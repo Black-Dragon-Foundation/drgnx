@@ -4,7 +4,8 @@
 //!
 //! The first frame is drawn before anything else is waited on (no hub, no file, no font beyond the UI's). A frame is
 //! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`. A
-//! window waits for its frame callback only when that commit asked for one.
+//! window waits for its frame callback only when that commit asked for one. The callback is what frees it: the shell's
+//! pacer says `FRAME_READY` then. Presentation feedback is statistics only.
 
 use crate::args::Args;
 use crate::chooser::Request;
@@ -17,7 +18,11 @@ use crate::turn::Desktop;
 use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
 use kvardi::Px;
-use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, ShellResult, WindowDesc};
+use skel::api::{
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NhShellBuffer, ShellBackend, ShellResult,
+    WindowDesc,
+};
+use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
 use std::collections::BTreeMap;
 use std::os::fd::BorrowedFd;
@@ -110,14 +115,30 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
-        // `drgnx` waits for this line to let the terminal go
         let mut announce = args.announce_window;
         // the file chooser's requests whose window the compositor has not given a handle yet, by window
         let mut dialog = BTreeMap::new();
         loop {
             while let Some(rec) = shell.next_event() {
+                // a `FRAME_READY` says that the pacer changed; only one that lets the window draw says that the frame
+                // callback came
+                if matches!(rec.event, ShellEvent::FrameReady)
+                    && shell.backend().window_ready(rec.window).unwrap_or(0) & NHSHELL_READY_CONTENT
+                        == 0
+                {
+                    continue;
+                }
+                let window = rec.window;
                 if app.step(rec)? == Changed::Quit {
                     return Ok(ExitCode::SUCCESS);
+                }
+                // a window that starts hidden gets no frame until it shows: it is open all the same
+                if announce
+                    && app
+                        .window(window)
+                        .is_some_and(|w| w.configured && w.suspended)
+                {
+                    say_open(&mut announce, args.detach_output);
                 }
             }
             // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
@@ -145,15 +166,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             for pic in raster.composed() {
                 if let Some(asked) = present(&mut shell, &mut app, &pic)? {
                     free |= !asked;
-                    if std::mem::take(&mut announce) {
-                        annall::out_line(runstav::editor::WINDOW_OPEN);
-                        // `drgnx` returns now: what starts from here on must not inherit a pipe that it closed
-                        if args.detach_output
-                            && let Err(e) = annall::detach_output()
-                        {
-                            annall::log_error(&e);
-                        }
-                    }
+                    say_open(&mut announce, args.detach_output);
                 }
                 idle_said = false;
             }
@@ -181,6 +194,18 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     raster.end();
     shell.backend().close();
     outcome
+}
+
+/// Say on stdout, once (ANNOUNCE), that the window is open: `drgnx` waits for this line to let the terminal go. With
+/// DETACH, leave its pipes then: what starts from here on must not inherit a pipe that it closed.
+fn say_open(announce: &mut bool, detach: bool) {
+    if !std::mem::take(announce) {
+        return;
+    }
+    annall::out_line(runstav::editor::WINDOW_OPEN);
+    if detach && let Err(e) = annall::detach_output() {
+        annall::log_error(&e);
+    }
 }
 
 /// Hand the raster every frame the app commits now.

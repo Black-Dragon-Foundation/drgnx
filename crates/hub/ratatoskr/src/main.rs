@@ -89,10 +89,11 @@ fn editor() -> ExitCode {
             args,
             env: stig::vars(),
             cwd: None,
-            // the editor is in a session of its own: Ctrl+C and a closed terminal do not end it
+            // without `--wait` the editor is in a session of its own: Ctrl+C and a closed terminal do not end it. With
+            // it, the editor stays in this session and group ([`window`]), so both reach it
             stdin_null: !foreground,
             pass_fds: Vec::new(),
-            new_session: !foreground,
+            new_session: !foreground && !wait,
         };
         let err = if foreground {
             draugr::exec(&spec)
@@ -113,11 +114,17 @@ fn editor() -> ExitCode {
 }
 
 /// Start the editor of SPEC and hand what it writes to this terminal until it says that its window is open; with WAIT, or
-/// when it says nothing, until it ends, with its code. It waits on the editor's pipes and on its end, never on time.
+/// when it says nothing, until it ends, with its code (128 + N when signal N ended it). With WAIT it stays in this
+/// process's group. It waits on the editor's pipes and on its end, never on time.
 fn window(b: &saman::Blocking, spec: &draugr::Spec, wait: bool) -> std::io::Result<ExitCode> {
     use std::io::{Read, Write};
     use std::os::fd::AsFd;
-    let mut child = draugr::spawn_direct(b, spec, &draugr::Opts::default())?;
+    use std::os::unix::process::ExitStatusExt;
+    let opts = draugr::Opts {
+        inherit_group: wait,
+        ..draugr::Opts::default()
+    };
+    let mut child = draugr::spawn_direct(b, spec, &opts)?;
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(std::io::Error::other("the editor has no pipes"));
     };
@@ -164,6 +171,19 @@ fn window(b: &saman::Blocking, spec: &draugr::Spec, wait: bool) -> std::io::Resu
                 if line != open.as_bytes() {
                     let _gone = annall::raw_out().write_all(&line);
                 } else if !wait {
+                    // what the editor wrote before this line is in the pipe by now. Bounded (1 MiB): a program it
+                    // started may write there without end
+                    for _ in 0..256 {
+                        if !err_open
+                            || !draugr::exit::ready(&[err.as_fd()], Some(Duration::ZERO))?
+                                .contains(&true)
+                        {
+                            break;
+                        }
+                        let n = err.read(&mut buf)?;
+                        err_open = n > 0;
+                        let _gone = annall::raw_err().write_all(&buf[..n]);
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
             }
@@ -171,6 +191,12 @@ fn window(b: &saman::Blocking, spec: &draugr::Spec, wait: bool) -> std::io::Resu
     }
     let _gone = annall::raw_out().write_all(&lines);
     let status = child.wait()?;
+    if let Some(signal) = status.signal() {
+        annall::err_line(&format!("drgnx: the editor was ended by signal {signal}"));
+        return Ok(ExitCode::from(
+            128u8.saturating_add(u8::try_from(signal).unwrap_or_default()),
+        ));
+    }
     Ok(status.code().map_or(ExitCode::FAILURE, code))
 }
 

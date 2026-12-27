@@ -39,7 +39,7 @@ pub trait Window {
     /// Whether the compositor has let go of buffer `b` (it may be drawn into again).
     fn released(&self, b: BufferId) -> bool;
     /// Every layer's change since the last commit, at once. `true`: the commit asked the compositor for a frame
-    /// callback, so a `FrameDone` follows; `false`: it asked for none (no damage, or layers only), and none comes.
+    /// callback, which `FRAME_READY` follows; `false`: it asked for none (no damage, or layers only), and none comes.
     fn commit(&mut self) -> villa::Result<bool>;
     /// Layer `l` and the layers under it go at the next commit (not the root).
     fn drop_layer(&mut self, l: LayerId) -> villa::Result<()>;

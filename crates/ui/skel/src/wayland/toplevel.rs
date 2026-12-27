@@ -716,7 +716,7 @@ impl WaylandShell {
     }
 
     /// Show the begun buffer; `damage` is in device pixels.  `true`: the commit asked for a frame callback, so a
-    /// `FrameDone` follows; `false`: it had no damage, and none comes.
+    /// `FRAME_READY` follows it; `false`: it had no damage, and none comes.
     pub fn present_commit(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult<bool> {
         self.live()?;
         self.present_commit_impl(id, damage)

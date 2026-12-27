@@ -12,7 +12,7 @@ use drgnx::link::Msg;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
 const W: u64 = 7;
@@ -31,10 +31,6 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     first_frame(b, size).0
@@ -46,7 +42,7 @@ fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     app.add_window(W, size, 120);
     assert!(app.step(configure(1, size)).unwrap().redraws());
     let f = app.commit(b).expect("the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     (app, f)
 }
 
@@ -57,13 +53,13 @@ fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
     eitri::fs::create_dir(b, &project).unwrap();
     app.open_now(b, &project).unwrap();
     app.commit(b);
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     dir
 }
 
 /// The next frame of APP (its last one is shown first).
 fn next_frame(b: &saman::Blocking, app: &mut App) -> Frame {
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app.commit(b).expect("a frame")
 }
 
@@ -137,7 +133,7 @@ fn a_window_given_room_shows_its_docks() {
         let mut app = shown(b, (700, 600));
         let _dir = open_project(b, &mut app);
         let narrow = app.cards(W).len();
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.step(configure(2, (1440, 900))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
@@ -146,7 +142,7 @@ fn a_window_given_room_shows_its_docks() {
             narrow < 3,
             "a window of 700 px kept all {narrow} cards: it did not fold"
         );
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.step(configure(3, (700, 600))).unwrap().redraws());
         app.commit(b).expect("a frame for the small size");
         assert!(
@@ -170,7 +166,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
-            app.step(frame_done()).unwrap();
+            crate::common::shown(&mut app, W);
             assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
@@ -670,7 +666,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
         app.intent(W, |d, _| Ok(d.set_attention(3, Vec::new())))
             .unwrap();
         for serial in 2..5 {
-            app.step(frame_done()).unwrap();
+            crate::common::shown(&mut app, W);
             app.step(configure(
                 serial,
                 (1440, 900 - i32::try_from(serial).unwrap()),

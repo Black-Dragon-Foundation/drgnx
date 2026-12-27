@@ -417,8 +417,14 @@ window and sends bounds (`xdg_toplevel.configure_bounds`), the shell cuts that s
 A window draws its next frame only when the last one is done with. It is in flight from the submit to the raster until the
 run loop commits the picture. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
 with damage does, a commit with none (a configure that changed nothing) does not. The app gets that answer with
-`App::committed`. With a callback the window stays in flight until `FrameDone`; without one it is free at once. No timer
+`App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
+pacer then posts `FRAME_READY`, and the run loop passes on a `FRAME_READY` only when `window_ready` says that the window
+may draw. Presentation feedback (`FrameDone`) is statistics and the first-presented trace: a compositor may discard it or
+have no `wp_presentation`. After a reconnect the old callbacks never come, so `RECONNECTED` frees every window. No timer
 takes part.
+
+A frame acks the configure that it was drawn for. A configure that arrives while the raster composes is acked by the next
+frame.
 
 A button record carries the pointer's place, as an enter and a motion do (`skel::event::PointerEv`). Wayland's button
 event has no place, so the shell's reader adds the latest one.

@@ -29,7 +29,7 @@ fn shown(b: &saman::Blocking) -> App {
     app.add_window(W, (1024, 768), 120);
     assert!(app.step(configure(1, 0)).unwrap().redraws());
     assert!(app.commit(b).is_some());
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 
@@ -68,7 +68,7 @@ fn a_frame_waits_for_the_last_one_to_be_shown() {
         ))
         .unwrap();
         assert!(app.commit(b).is_none());
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.commit(b).is_some());
         assert_eq!(app.commits, 2);
     })
@@ -116,7 +116,7 @@ fn a_window_waits_for_the_callback_of_its_frame_and_not_for_its_feedback() {
         app.step(frame_ready()).unwrap();
         assert!(app.frame_in_flight(W), "the frame is not committed yet");
         app.committed(W, true);
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(
             app.frame_in_flight(W),
             "a presented feedback frees no window"

@@ -9,7 +9,7 @@ use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
 use kvardi::Scale;
 use mot::{Theme, Token};
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 
 const W: u64 = 7;
 
@@ -33,17 +33,13 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert!(app.step(configure(1, size)).unwrap().redraws());
     assert!(app.commit(b).is_some(), "the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 
@@ -73,7 +69,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         eitri::fs::create_dir(b, &project).unwrap();
         app.open_now(b, &project).unwrap();
         app.commit(b);
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         let before = app.commits;
         assert!(app.step(configure(2, (1000, 700))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
