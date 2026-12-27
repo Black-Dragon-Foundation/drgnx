@@ -1308,3 +1308,158 @@ fn the_users_undo_covers_every_editor_writer_and_is_written_by_the_hub() {
     })
     .unwrap();
 }
+
+/// A writer that an editor run made for itself: no one has registered it.
+fn run_writer(n: u8) -> WriterId {
+    WriterId([n; 16])
+}
+
+/// A create of journal `doc` at `path` and one insert of `text`, by `w`.
+fn typed(w: WriterId, doc: u64, path: &str, text: &str) -> [Event; 2] {
+    [
+        event(w, 0, &[], create(doc, path)),
+        event(
+            w,
+            1,
+            &[],
+            Op::Insert {
+                doc: DocId(doc),
+                pos: 0,
+                text: text.into(),
+            },
+        ),
+    ]
+}
+
+async fn spec_of(svc: &Service, w: WriterId) -> Option<WriterSpec> {
+    svc.call(move |_b, st| st.writer_of(w)).await.unwrap()
+}
+
+async fn text_in(svc: &Service, s: StreamId, path: &'static str) -> Option<String> {
+    svc.call(move |b, st| st.text(b, s, Path::new(path)))
+        .await
+        .unwrap()
+        .unwrap()
+        .map(|t| String::from_utf8(t).unwrap())
+}
+
+/// An editor run makes its writer with no hub: the intake registers it with the first events it takes, as an editor's.
+#[test]
+fn a_run_that_was_offline_is_taken_later_under_its_own_writer() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            journal_events(b, &root, 1, &typed(w, 1, "a.txt", "offline"));
+            assert_eq!(spec_of(&svc, w).await, None);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("offline")
+            );
+            let spec = spec_of(&svc, w).await.expect("registered");
+            assert_eq!(spec.kind, WriterKind::Person);
+            assert_eq!(spec.machine, "editor");
+            assert_eq!(spec.name, "07".repeat(16));
+        })
+    })
+    .unwrap();
+}
+
+/// Two runs, one after the other, in one document's journal: each numbers from 0 as its own writer.
+#[test]
+fn two_runs_write_in_one_journal() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let first = typed(run_writer(7), 1, "a.txt", "one ");
+            journal_events(b, &root, 1, &first);
+            svc.intake_once().await.unwrap();
+            let next = event(
+                run_writer(8),
+                0,
+                &[first[1].id],
+                Op::Insert {
+                    doc: DocId(1),
+                    pos: 4,
+                    text: "two".into(),
+                },
+            );
+            journal_events(b, &root, 1, &[next]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("one two")
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// A journal writes as an editor only: one that names an agent's writer is not taken, keeps its file, and the user is told.
+#[test]
+fn a_journal_that_names_an_agents_writer_is_refused() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let agent = svc
+                .call(|_b, st| crate::streams::edit::agent_writer(st, &ext()))
+                .await
+                .unwrap()
+                .unwrap();
+            journal_events(b, &root, 1, &typed(agent, 1, "a.txt", "not mine"));
+            svc.intake_once().await.unwrap();
+            assert_eq!(count_events(&svc, trunk).await, 0);
+            assert_eq!(
+                spec_of(&svc, agent).await.unwrap().kind,
+                WriterKind::Outside
+            );
+            let (kept, _) = Journal::read_from(b, &root, DocId(1), Default::default()).unwrap();
+            assert_eq!(kept.len(), 2, "the journal keeps the text");
+            let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.kind == "notice" && e.payload.contains("writer")),
+                "{told:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// A journal with no whole event that reads makes no writer.
+#[test]
+fn a_damaged_first_event_registers_no_writer() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            journal_events(b, &root, 1, &[]);
+            append_bad_frame(b, &root, 1);
+            let before = svc
+                .call(|_b, st| st.writers_of(WriterKind::Person, "editor"))
+                .await
+                .unwrap()
+                .unwrap();
+            svc.intake_once().await.unwrap();
+            let after = svc
+                .call(|_b, st| st.writers_of(WriterKind::Person, "editor"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(after, before);
+        })
+    })
+    .unwrap();
+}

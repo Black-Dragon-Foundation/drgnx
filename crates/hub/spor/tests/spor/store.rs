@@ -346,3 +346,34 @@ fn a_number_in_a_gap_of_the_folded_ones_is_merged() {
     })
     .unwrap();
 }
+
+/// A new editor writer's row is part of the take's transaction: a take that stops before its commit leaves neither.
+#[test]
+fn a_take_that_stops_before_its_commit_registers_no_writer() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = skra::WriterId([7; 16]);
+        let (doc, evs) = Author::new(w).create("a.txt", "x");
+        let from = || TakeFrom::Journal {
+            root: d.path().join("journal"),
+            doc,
+            upto: JournalPos {
+                segment: 0,
+                offset: 99,
+            },
+        };
+        drop(
+            st.stage(b, s, &evs, &Cause::default(), from())
+                .expect("staged"),
+        );
+        assert_eq!(st.writer_of(w), None, "nothing is committed");
+        drop(st);
+        let mut st = open(b, d.path(), &bus());
+        st.take(b, s, &evs, &Cause::default(), from())
+            .expect("a take");
+        assert_eq!(st.writer_of(w).expect("registered").machine, "editor");
+    })
+    .unwrap();
+}
