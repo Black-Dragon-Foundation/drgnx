@@ -1923,6 +1923,7 @@ impl Model {
             // the tool of the model's `Remade` acts writes what the file holds, whoever made that text: the new document
             // is that tool's, as a file that git makes again is git's
             let tool = by.as_ref().is_some_and(|w| w.name == "outside:test");
+            let name = by.as_ref().map(|w| w.name.clone()).unwrap_or_default();
             let agent = !tool
                 && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
             let theirs = |c: char| {
@@ -1930,7 +1931,7 @@ impl Model {
             };
             if agent && text.chars().any(theirs) {
                 return Err(format!(
-                    "an agent is the author of {text:?}, which it did not make"
+                    "an agent is the author of {text:?}, which it did not make; writer {name:?} {writer:?}; all events: {events:?}; rows: {rows:?}"
                 ));
             }
         }
@@ -2203,13 +2204,19 @@ case!(
 
 // orders that the random test found, or that reading found, held here so that they do not depend on the seed
 case!(the_orders_that_failed_give_a_right_text, b, {
-    use Act::{Branch, NewRun, Outside, RemadeSame, Save, SessionWrite, Type};
+    use Act::{Branch, NewRun, Outside, Overwrite, RemadeSame, Save, SessionWrite, Type};
     use Step::{Intake, On};
-    let orders: [&[Step]; 7] = [
+    let orders: [&[Step]; 8] = [
         // the intake that was to stop had no disk take to stop after
         &[Intake(false), On(0, Outside), Intake(true)],
         // a file made again with the same text, with a window that the hub was not told of yet
         &[On(1, Outside), On(1, RemadeSame), On(0, Type(0))],
+        &[
+            On(1, Outside),
+            Intake(false),
+            On(1, Overwrite(0)),
+            On(0, Type(0)),
+        ],
         // a tool makes a file again that holds saved typing
         &[On(0, Type(0)), On(0, Save(0)), On(0, RemadeSame)],
         // typing in a window from before the checkout went to another branch
