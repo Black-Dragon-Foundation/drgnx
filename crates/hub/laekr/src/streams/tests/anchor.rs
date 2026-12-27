@@ -654,7 +654,18 @@ case!(
 impl Proj {
     /// A tool changes `path` in the trunk (none: it removes it); the file on disk stays. The path's document after it.
     async fn tool(&self, path: &'static str, text: Option<&'static str>) -> Option<DocId> {
-        let (s, root) = (self.trunk, self.d.path().to_path_buf());
+        self.tool_from(self.d.path().to_path_buf(), path, text)
+            .await
+    }
+
+    /// [`Proj::tool`], by a tool that writes in the folder `root`.
+    async fn tool_from(
+        &self,
+        root: PathBuf,
+        path: &'static str,
+        text: Option<&'static str>,
+    ) -> Option<DocId> {
+        let s = self.trunk;
         self.svc
             .call(move |b, st| {
                 let w = tool_writer(st, "test", &root).unwrap();
@@ -754,6 +765,26 @@ case!(a_crash_after_the_choice_gives_the_same_document, b, {
     p.intake().await;
     assert_eq!(p.doc_of(one.id).await, made);
 });
+
+case!(
+    a_file_of_another_project_at_the_same_path_is_not_written,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let other = p.d.path().join("other");
+        p.tool_from(other, "a.txt", Some("theirs\n")).await;
+        let mut r = p.open(b, 7);
+        let one = p.type_text(b, &mut r, "1");
+        p.intake().await;
+        let events = p.events().await;
+        assert!(
+            events.iter().all(|e| e.id != one.id),
+            "typing of this project is in the other's file: {events:?}"
+        );
+        let got = p.read().await;
+        assert_eq!(got, Ok(Some("theirs\n".to_owned())));
+    }
+);
 
 /// The user types in a new file that is not on disk.
 fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {

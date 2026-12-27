@@ -104,7 +104,8 @@ The hub takes a document's typing from the editor's journal and puts it on the v
 - The files are read on the caller's thread, not on the store's: the store's thread says which files it needs, and the
   intake runs again when they are read.
 - **One document for one path.** The editor names a document by a hash of its full path; a tool's new file has another
-  id. At each `Base` record the intake takes the stream's document at that path, or the editor's id when the stream has
+  id. At each `Base` record the intake takes the stream's document at that path when its text was written from this
+  project's folder only (a branch's trunk is one for all projects), or the editor's id when the stream has
   none, and keeps the choice in the row of that record (`journal_base.doc` is the editor's id, `stream_doc` the
   stream's). That row is the way back from a stream's document to the editor's: quarantine rows and notices already
   carry the editor's id.

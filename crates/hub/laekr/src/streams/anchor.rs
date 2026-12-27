@@ -290,6 +290,12 @@ pub(super) fn resolve(
         row.anchor = older(&rows);
         return Ok(Some(row));
     };
+    // the stream holds the path under a document that is not this journal's (another project's file): no version of it
+    // is a parent for these events, and the file's text is no change of it
+    if now.is_none() && st.paths(b, s)?.contains_key(&rel) {
+        row.why = Some("the hub holds this file under another document".to_owned());
+        return Ok(Some(row));
+    }
     let last = rows.last().map(|r| &r.version);
     let Some(read) = doc.files.get(path) else {
         return Ok(None);
