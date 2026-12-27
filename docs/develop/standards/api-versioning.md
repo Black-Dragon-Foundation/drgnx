@@ -49,15 +49,26 @@ extension with no such id gets `unavailable`. `buffers.writers` names an extensi
 setting names. What counts is what the origin, each extension that the call went through and the one that runs may
 all do. What an extension may not see is `not-found`; what it sees and may not do is `refused`. A file on the deny list
 is never seen. No grant lets an extension set a setting under a key in `mal::rights::CLOSED_SETTINGS`. A panel is read
-only by the extension that opened it.
+only by the extension that opened it. A run by an agent names no project, so `agents-run` opens commands to agents only
+when it is for all projects; the text that asks the user for the right says so.
+
+**Off.** One flag (`sattr::Stop`) says that an extension is off; `Editor::stop_extension` sets it. A running call ends,
+each call into the API is `refused`, and the extension's commands, keys, open questions, queued runs, notices, model
+types and handles go. The hosts turn an extension off after `Limits.failures` calls of its exports failed one after
+another (3 unless the user says otherwise). `Editor::start_extension` gives a new flag to a new host.
+
+**Memory.** A component's limit counts all of its memories together. An extension gets 8 MiB unless the user says
+otherwise.
 
 **Who is calling.** Every `Api` method gets the `Caller` first: the extension, the call's number, the origin of the
 request (an agent that has an extension act stays the agent), the chain of extensions and the place. The editor also
 decides on: namespaced command ids, notice keys and ids owned per extension (and a cap of 20), no reserved keys, and
 `commands.run` through the extension's door. An extension runs, describes and finds only its own commands and commands
 that are open to extensions and declare what they need (`bod::Need`). Both hosts hold an extension to the same
-`Limits`: Luau a step budget and a memory limit; a component fuel, a memory limit (a `ResourceLimiter`) and an epoch
-deadline (the `wasm::ticker`). A panic that poisoned the API's lock stops the extension: no call after it succeeds.
+`Limits`: Luau a step budget, a time limit and a memory limit; a component fuel, a memory limit (a `ResourceLimiter`)
+and one deadline for each call (`wasm::ticker`). The deadline and a stop move the engine's epoch once, and the guest's
+code then looks at both flags; nothing ticks. A panic that poisoned the API's lock stops the extension: no call after it
+succeeds.
 Every list is bounded by `Limits.max_list` (Luau before it reads or writes one; the component host on what the guest
 sent). A guest runs only through `wasm::Guest`, whose every call arms fuel and the epoch, sets the caller and puts it
 back after, as `LuauHost` does. Extension names are `[a-z0-9-]`, so the ids made from them cannot collide. A message

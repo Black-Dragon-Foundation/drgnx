@@ -17,7 +17,8 @@ pub enum Right {
     SettingsRead,
     /// Set the named settings for a document or a view.
     SettingsSet,
-    /// Agents may run its commands.
+    /// Agents may run its commands. It counts only for all projects (a run by an agent names none): the text that asks
+    /// the user for the right says so.
     AgentsRun,
     /// Ask the user questions.
     Ask,
