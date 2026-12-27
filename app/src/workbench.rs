@@ -269,6 +269,67 @@ impl App {
         Ok(r)
     }
 
+    /// The tab of window OS that has the keys, and whether its text has them (else its tab in the strip, its close button
+    /// or a word of its place).
+    pub(crate) fn focused_tab(&mut self, os: u64) -> Option<(TabId, bool)> {
+        if let Some(view) = self.docs.docs().focused_view(os) {
+            return self.tab_of_view(view).map(|t| (t, true));
+        }
+        let (_, arg) = self.docs.docs().focus_press(os)?;
+        let arg = arg?;
+        let strip = arg
+            .downcast::<Tab>()
+            .and_then(|o| self.workbench.snapshot(&mut self.engine).tab_id(o))
+            .map(TabId);
+        strip.or_else(|| self.tab_of_place(arg)).map(|t| (t, false))
+    }
+
+    /// The current tab of window OS's active group.
+    pub(crate) fn current_tab(&mut self, os: u64) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        snap.read().active_tab(w)
+    }
+
+    /// A command says where window OS's keys go: the text of tab TAB (when it is built). With no tab the window has no
+    /// focus, and an `autofocus` block (the start page's) takes it. No other window changes.
+    pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
+        match tab.and_then(|t| self.view_cell(t)) {
+            Some(view) => self.docs.documents().focus_view(os, view),
+            None => self.docs.documents().clear_focus(os),
+        }
+    }
+
+    /// The user closes tab TAB of window OS: when it had the keys, they go to the tab that is current then in the active
+    /// group.
+    pub(crate) fn close_tab(&mut self, os: u64, tab: TabId) -> Result<(), Refusal> {
+        let had = self.focused_tab(os).is_some_and(|(t, _)| t == tab);
+        self.intent(os, |d, _| d.close(tab, Origin::User).map(|_| ()))?;
+        if had {
+            let to = self.current_tab(os);
+            self.keys_to(os, to);
+        }
+        Ok(())
+    }
+
+    /// The user's intent F changes the split of window OS: a document's text that had the keys has them after it too.
+    pub(crate) fn intent_keeping_text<R>(
+        &mut self,
+        os: u64,
+        f: impl FnOnce(&mut Draft, WinId) -> Result<R, Refusal>,
+    ) -> Result<R, Refusal> {
+        let held = self.focused_tab(os).filter(|(_, text)| *text);
+        let done = self.intent(os, f)?;
+        if let Some((tab, _)) = held
+            && self
+                .focused_tab(os)
+                .is_none_or(|(t, text)| t != tab || !text)
+        {
+            self.keys_to(os, Some(tab));
+        }
+        Ok(done)
+    }
+
     /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a
     /// source (`open_path`, `poll_hub`, an intent): the view models are write-through copies, never a source.
     pub(crate) fn sync_chrome(&mut self) {
@@ -533,15 +594,14 @@ impl App {
                 else {
                     return Changed::Nothing;
                 };
-                let close = id == "tab.close";
-                let done = self.intent(os, |d, w| {
-                    if close {
-                        d.close(TabId(t), Origin::User).map(|_| ())
-                    } else {
+                let done = if id == "tab.close" {
+                    self.close_tab(os, TabId(t))
+                } else {
+                    self.intent(os, |d, w| {
                         d.focus(w, FocusTarget::Tab(TabId(t)), Origin::User)
                             .map(|_| ())
-                    }
-                });
+                    })
+                };
                 match done {
                     Ok(()) => self.all_dirty(),
                     Err(r) => {
@@ -571,9 +631,7 @@ impl App {
                 };
                 if id == "file.read-again" {
                     self.read_again(tab);
-                } else if let Err(r) =
-                    self.intent(os, |d, _| d.close(tab, Origin::User).map(|_| ()))
-                {
+                } else if let Err(r) = self.close_tab(os, tab) {
                     tracing::debug!("`{id}` was refused: {r}");
                 }
                 self.all_dirty()

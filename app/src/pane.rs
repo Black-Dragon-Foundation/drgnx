@@ -476,6 +476,29 @@ impl App {
             .map(|(id, _)| TabId(*id))
     }
 
+    /// The tab that shows view VIEW.
+    pub(crate) fn tab_of_view(&self, view: Obj<ViewModel>) -> Option<TabId> {
+        self.panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.view.get() == Some(view))
+            .map(|(id, _)| TabId(*id))
+    }
+
+    /// Where tab TAB's view is, once the tab has one.
+    pub(crate) fn view_cell(&self, tab: TabId) -> Option<Rc<Cell<Option<Obj<ViewModel>>>>> {
+        self.panes.tabs.get(&tab.0).map(|t| t.view.clone())
+    }
+
+    /// The file of the tab of window OS that has the keys, and whether its text has them (else its tab in the strip or a
+    /// word of its place); a test reads it.
+    #[doc(hidden)]
+    pub fn keys_in(&mut self, os: u64) -> Option<(PathBuf, bool)> {
+        let (tab, text) = self.focused_tab(os)?;
+        let path = self.panes.tabs.get(&tab.0)?.path.clone()?;
+        Some((path, text))
+    }
+
     /// Read the file of tab TAB again, when it still waits for it: its read before is abandoned.
     pub(crate) fn read_again(&mut self, tab: TabId) {
         let Some(path) = self.panes.tabs.get(&tab.0).and_then(|t| t.path.clone()) else {
@@ -648,7 +671,7 @@ impl App {
             .find(|(_, t)| t.path.as_deref() == Some(path))
             .map(|(id, _)| TabId(*id))
             .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
-        self.intent(os, |d, _| d.close(tab, smidja::Origin::User).map(|_| ()))
+        self.close_tab(os, tab)
             .map_err(|r| villa::Error::refused(r.to_string()))
     }
 
@@ -685,7 +708,11 @@ impl App {
             d.split(group, smidja::Side::Right, smidja::Origin::User)
                 .map(|_| ())
         })
-        .map_err(|r| villa::Error::refused(r.to_string()))
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        // the keys go to the same document in the group that the split made active
+        let to = self.current_tab(os);
+        self.keys_to(os, to);
+        Ok(())
     }
 
     /// Whether a read of the file PATH runs: a huge file shows its start while its whole is still read.

@@ -1260,8 +1260,85 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     click_word(&mut app, b, 2, "c.txt");
     app.close_file_tab(2, &sea).unwrap();
     common::draw(&mut app, b, 2);
+    assert!(app.keys_in(2).is_some_and(|(_, text)| text), "no text has the keys");
     let shown = app.window_rows(2);
     assert_eq!(enter(&mut app, b, 2), shown, "Enter went to another tab");
+    (stub, app, rt)
+}
+
+// Proves: a command that takes away the part with the keys says where they go (the text of the tab that is current then,
+// in its own window only); a change that no command of the user made leaves them nowhere, and Tab starts at the active
+// group.
+fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    for file in [&bee, &sea] {
+        app.pin_file_tab(1, file).unwrap();
+        read_done(b, &rt, &mut app, file);
+    }
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &a).unwrap();
+    common::draw(&mut app, b, 2);
+    click_word(&mut app, b, 2, "a.txt");
+    common::draw(&mut app, b, 2);
+    let other = app.keys_in(2);
+    assert_eq!(other, Some((a.clone(), false)));
+    let keys = |app: &mut App, b: &saman::Blocking| {
+        common::draw(app, b, 1);
+        common::draw(app, b, 2);
+        assert_eq!(app.keys_in(2), other, "the other window's keys moved");
+        app.keys_in(1)
+    };
+
+    click_word(&mut app, b, 1, "b.txt");
+    app.split_file_tab(1, &bee).unwrap();
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a split");
+    // tabs without the keys close: the keys stay
+    app.close_file_tab(1, &a).unwrap();
+    app.close_file_tab(1, &sea).unwrap();
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)));
+    // the last tab of a group that has the keys closes: the active group's text
+    click_word(&mut app, b, 1, "b.txt");
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), false)));
+    app.close_file_tab(1, &bee).unwrap();
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a group");
+
+    // a tab that closes by no command of the user: nowhere, and Tab starts at the active group
+    app.pin_file_tab(1, &a).unwrap();
+    common::draw(&mut app, b, 1);
+    click_word(&mut app, b, 1, "a.txt");
+    app.intent(1, |d, w| {
+        let Some(tab) = d.active_tab(w) else {
+            return Ok(());
+        };
+        d.close(tab, smidja::Origin::User).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(keys(&mut app, b), None, "an event moved the keys");
+    let tab = lykill::KeyCode::Named(lykill::Named::Tab);
+    common::key(&mut app, b, 1, lykill::KeyEvent::plain(tab));
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after Tab");
+
+    // "Cancel" of a file that is still read: the text of the tab before it
+    let hung = a.with_file_name("hung.txt");
+    eitri::fs::write(b, &hung, "hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&hung);
+    app.pin_file_tab(1, &hung).unwrap();
+    gate.reached();
+    common::draw(&mut app, b, 1);
+    click_word(&mut app, b, 1, "Cancel");
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after Cancel");
+    gate.release();
+
+    // the last tab of the only group: no text, no keys
+    app.close_file_tab(1, &bee).unwrap();
+    assert_eq!(keys(&mut app, b), None);
     (stub, app, rt)
 }
 }

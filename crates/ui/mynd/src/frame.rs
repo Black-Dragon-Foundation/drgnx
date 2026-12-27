@@ -108,7 +108,25 @@ impl Documents {
         // formula whose reads did not change is not run)
         // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one.
         // A window whose focused block is gone keeps its entry: its focus is nowhere until a click or a key moves it
-        if !self.inp.focus.contains_key(&window) {
+        let over = self.inp.overlay.contains_key(&window);
+        // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
+        if !over && let Some(view) = self.inp.wanted.get(&window).and_then(|v| v.get()) {
+            let built = mine
+                .iter()
+                .flat_map(|r| self.tree.subtree(r.block))
+                .find(|b| {
+                    matches!(
+                        self.tree.get(*b).map(|n| &n.kind),
+                        Some(Kind::View(v)) if matches!(v.src, crate::view::Source::View(o) if o.key() == view.key())
+                    ) && self.focusable(*b)
+                });
+            if let Some(b) = built {
+                self.inp.focus.insert(window, b);
+                self.inp.wanted.remove(&window);
+            }
+        }
+        if !self.inp.focus.contains_key(&window) && (over || !self.inp.wanted.contains_key(&window))
+        {
             let asking = mine
                 .iter()
                 .rev()

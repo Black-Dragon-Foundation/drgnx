@@ -461,6 +461,44 @@ fn enter_two_times_on_a_waiting_row_never_opens_another_row(b) {
     (app, rt)
 }
 
+// Proves: when the recent list is built again, Enter in each window runs the row that window's keys are on.
+fn enter_on_a_list_that_is_built_again_runs_the_row_of_its_window(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, three) = (
+        folder(b, dir.path(), "one"),
+        folder(b, dir.path(), "two"),
+        folder(b, dir.path(), "three"),
+    );
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two, &three], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    app.add_window(2, (1440, 900), 120);
+    crate::common::configure(&mut app, 2, (1440, 900));
+    let enter = || lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    // each window: a click asks its row, and Enter cancels; the keys stay on the row
+    for (window, name) in [(W, "one"), (2, "two")] {
+        crate::common::draw(&mut app, b, window);
+        let at = crate::common::middle(&mut app, window, name);
+        crate::common::click(&mut app, b, window, at);
+        app.run_start().unwrap();
+        assert!(says_opening(&mut app, b, window, name));
+        crate::common::key(&mut app, b, window, enter());
+        app.run_start().unwrap();
+        assert!(!says_opening(&mut app, b, window, name));
+    }
+    // an event builds the list again: a row leaves it
+    app.open_command(W, "project.forget-recent", serde_json::json!({ "path": three }))
+        .unwrap();
+    crate::common::settle(&mut app, b);
+    for (window, name) in [(W, "one"), (2, "two")] {
+        crate::common::key(&mut app, b, window, enter());
+        app.run_start().unwrap();
+        assert!(says_opening(&mut app, b, window, name), "window {window}");
+        app.press(window, "open.cancel", None);
+    }
+    (app, rt)
+}
+
 // Proves: a window with a project says in its status bar which folder it opens, and no other window does; after
 // "Cancel" the project stays.
 fn the_status_bar_of_the_window_that_asked_says_what_it_opens(b) {

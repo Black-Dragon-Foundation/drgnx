@@ -2,7 +2,12 @@
 //! moved past the threshold starts a drag), keys (lists and fields first, then the keymap in the focus's context) and
 //! text input for fields (the preedit is display-only until it is committed).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::view::ViewModel;
 use std::collections::HashMap;
+use tafl::Obj;
 
 use kvardi::Lp;
 use tafl::{AnyObj, Engine, Key, Origin};
@@ -65,6 +70,9 @@ pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 #[derive(Default)]
 pub(crate) struct Input {
     pub focus: HashMap<u64, BlockId>,
+    /// The view each window's focus goes to when its block is built ([`Documents::focus_view`]). Any other move of the
+    /// focus ends the wait.
+    pub wanted: HashMap<u64, Rc<Cell<Option<Obj<ViewModel>>>>>,
     pub keymap: lykill::Keymap,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
@@ -188,6 +196,7 @@ impl Documents {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.inp.focus.insert(window, *f);
+            self.inp.wanted.remove(&window);
         }
         let Some(obj) = self
             .shape_at(b, at)
@@ -265,6 +274,7 @@ impl Documents {
                     .map(|(key, _)| (*l, *key)),
                 _ => None,
             });
+        self.inp.wanted.remove(&window);
         let before = self.focused(window);
         let mut changed = false;
         let target = match row {

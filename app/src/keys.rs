@@ -271,6 +271,17 @@ impl App {
         if plain && ev.key == KeyCode::Named(Named::Enter) && self.quick_waits(os) {
             return Changed::Nothing;
         }
+        // Tab from a window whose focus is nowhere starts at the active group's text
+        if ev.key == KeyCode::Named(Named::Tab)
+            && plain
+            && self.palette.at.is_none()
+            && self.docs.docs().focused(os).is_none()
+            && let Some(tab) = self.current_tab(os)
+            && self.view_cell(tab).is_some_and(|v| v.get().is_some())
+        {
+            self.keys_to(os, Some(tab));
+            return self.all_dirty();
+        }
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
         let palette_before = self.palette_query();

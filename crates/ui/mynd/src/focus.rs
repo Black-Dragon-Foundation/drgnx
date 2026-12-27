@@ -2,9 +2,15 @@
 //! lists, presentations with a default command) that the last frame placed; the focus ring is a decoration of the
 //! focused block.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use tafl::Obj;
+
 use crate::block::{BlockId, BlockName, InstanceId, Kind};
 use crate::host::Documents;
 use crate::input::Overlay;
+use crate::view::ViewModel;
 
 /// What [`Documents::refocus`] compares.
 #[derive(PartialEq)]
@@ -122,9 +128,18 @@ impl Documents {
         }
     }
 
+    /// Window WINDOW's focus goes to the block of the view that VIEW holds, at the first frame in which that block is
+    /// there (VIEW may still be empty: a file that is read). Until then the window's focus is nowhere. A command that takes
+    /// the focused part away says so with this where the keys go.
+    pub fn focus_view(&mut self, window: u64, view: Rc<Cell<Option<Obj<ViewModel>>>>) {
+        self.inp.focus.remove(&window);
+        self.inp.wanted.insert(window, view);
+    }
+
     /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).
     pub fn clear_focus(&mut self, window: u64) {
         self.inp.focus.remove(&window);
+        self.inp.wanted.remove(&window);
     }
 
     /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
@@ -178,6 +193,7 @@ impl Documents {
             return false;
         }
         self.inp.focus.insert(window, b);
+        self.inp.wanted.remove(&window);
         true
     }
 
@@ -229,6 +245,7 @@ impl Documents {
             (Some(i), true) => (i + n - 1) % n,
         };
         self.inp.focus.insert(window, order[next]);
+        self.inp.wanted.remove(&window);
         true
     }
 }

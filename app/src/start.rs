@@ -351,7 +351,8 @@ impl Welcome {
     }
 
     /// The one writer: the models hold the roots, and the page shows unless a project is open (PROJECT_OPEN). A row keeps
-    /// its object while its place in the list holds. True when anything changed.
+    /// its object while its folder is in the list, so what is on the row (the focus) stays with that folder. True when
+    /// anything changed.
     pub fn sync(
         &self,
         e: &mut Engine,
@@ -375,8 +376,20 @@ impl Welcome {
         }
         let (start, list) = (self.start, self.list);
         let mut on_page = Vec::new();
+        // each row's place in the new list, by the folder it showed; a folder that left has a number that no row has
+        let before = self.on_page.borrow().clone();
+        let held: Vec<(u64, Obj<Recent>)> = have
+            .iter()
+            .zip(0..)
+            .map(|((o, _), left): (_, u64)| {
+                let place = before
+                    .iter()
+                    .find(|(row, _)| *row == o.erase())
+                    .and_then(|(_, root)| self.roots.iter().position(|r| r == root));
+                (place.map_or(u64::MAX - left, |p| p as u64), *o)
+            })
+            .collect();
         e.write(Origin::Model, |w| {
-            let held: Vec<(u64, Obj<Recent>)> = have.iter().map(|(o, r)| (r.index, *o)).collect();
             let mut wanted = Vec::new();
             for r in &want {
                 match held.iter().find(|(i, _)| *i == r.index) {
