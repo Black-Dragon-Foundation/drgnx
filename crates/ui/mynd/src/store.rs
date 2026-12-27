@@ -198,10 +198,15 @@ impl DocStore {
     }
 
     /// Document DOC is gone, with every view of it. Not an edit: no version.
-    pub(crate) fn remove_doc(&self, doc: DocId) {
+    pub(crate) fn remove_doc(&self, doc: DocId) -> Option<Document> {
         let mut s = saman::lock(&self.shared.state);
         s.views.retain(|_, v| v.doc != doc);
-        s.docs.remove(doc);
+        s.docs.remove(doc)
+    }
+
+    /// The text of the document D is D now; the text before is given back.
+    pub(crate) fn replace(&self, d: Document) -> Option<Document> {
+        saman::lock(&self.shared.state).docs.insert(d)
     }
 
     /// A new excerpt set: its number.

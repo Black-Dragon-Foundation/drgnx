@@ -77,10 +77,10 @@ impl Docs {
 
     /// Adds a document (one open under the same id is replaced). From now on it draws its event numbers from the set's
     /// counters; the numbers it has already used raise them.
-    pub fn insert(&mut self, mut doc: Document) {
+    pub fn insert(&mut self, mut doc: Document) -> Option<Document> {
         self.space.absorb(&doc.space);
         doc.space = self.space.clone();
-        self.docs.insert(doc.id, doc);
+        self.docs.insert(doc.id, doc)
     }
 
     pub fn get(&self, id: DocId) -> villa::Result<&Document> {
@@ -96,8 +96,8 @@ impl Docs {
     }
 
     /// Takes document ID out of the set (its tab is closed).
-    pub fn remove(&mut self, id: DocId) {
-        self.docs.remove(&id);
+    pub fn remove(&mut self, id: DocId) -> Option<Document> {
+        self.docs.remove(&id)
     }
 
     /// The open documents, in id order.

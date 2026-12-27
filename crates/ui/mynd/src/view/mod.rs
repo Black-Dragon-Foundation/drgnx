@@ -282,12 +282,14 @@ impl Documents {
         }
     }
 
-    /// Document DOC is gone, with its views and its highlighting.
-    pub fn close_text(&mut self, doc: DocId) {
-        self.text.store.remove_doc(doc);
+    /// Document DOC is gone, with its views and its highlighting. The document is given back, so that the owner lets it
+    /// go where the end of its file's mapping may wait.
+    pub fn close_text(&mut self, doc: DocId) -> Option<Document> {
+        let old = self.text.store.remove_doc(doc);
         self.text.highlights.remove(&doc);
         let st = self.text.store.state();
         self.text.panes.retain(|_, p| st.view(p.n).is_ok());
+        old
     }
 
     /// A new view of document DOC: its model object, which `Ui::view` shows.

@@ -67,6 +67,21 @@ struct File {
     gone: bool,
     /// The watches that say when the file changes: of its folder, and of the folder that a link points into.
     watches: Vec<eitri::watch::Watch>,
+    /// Ends the read that runs, when no tab shows the file any more.
+    stop: saman::Cancel,
+}
+
+impl File {
+    fn new(shows: Shows) -> File {
+        File {
+            shows,
+            reading: None,
+            again: false,
+            gone: false,
+            watches: Vec::new(),
+            stop: saman::Cancel::new(),
+        }
+    }
 }
 
 /// What a file's tabs show.
@@ -110,6 +125,8 @@ pub(crate) struct Panes {
     rx: mpsc::Receiver<Read>,
     /// The number of the last read that was started.
     ticket: u64,
+    /// A file above this size is mapped, not read into memory ([`HUGE`]; a test makes it small).
+    huge: u64,
     /// The pool the parses run on: made with the grammars.
     parsers: Option<Arc<saman::Executor>>,
     /// What colours the views, once the grammars are loaded.
@@ -127,6 +144,7 @@ impl Panes {
             tx,
             rx,
             ticket: 0,
+            huge: HUGE,
             parsers: None,
             highlighting: None,
             spare: Vec::new(),
@@ -393,13 +411,8 @@ impl App {
     }
 
     fn hold(&mut self, path: PathBuf, shows: Shows, gone: bool) {
-        let file = File {
-            shows,
-            reading: None,
-            again: false,
-            gone,
-            watches: Vec::new(),
-        };
+        let mut file = File::new(shows);
+        file.gone = gone;
         self.panes.files.insert(path, file);
     }
 
@@ -490,7 +503,8 @@ impl App {
     pub(crate) fn reset_panes(&mut self) {
         let old = std::mem::take(&mut self.panes.tabs);
         self.panes.spare.extend(old.into_values().map(|t| t.model));
-        self.panes.files.clear();
+        let files = std::mem::take(&mut self.panes.files);
+        drop_away(files.into_values().map(|f| f.watches).collect::<Vec<_>>());
         if let Some(h) = self.panes.highlighting.clone() {
             self.docs.documents().set_highlighting(h);
         }
@@ -522,13 +536,27 @@ impl App {
         {
             return;
         }
-        if let Some(File {
-            shows: Shows::Text(doc),
-            ..
-        }) = self.panes.files.remove(&path)
-        {
-            self.docs.documents().close_text(doc);
-        }
+        let Some(file) = self.panes.files.remove(&path) else {
+            return;
+        };
+        file.stop.cancel();
+        let doc = match file.shows {
+            Shows::Text(doc) => self.docs.documents().close_text(doc),
+            Shows::Nothing | Shows::Why(_) => None,
+        };
+        drop_away((file.watches, doc));
+    }
+
+    /// Files above BYTES are mapped and show their start first: for a test, which has no file of 64 MB.
+    #[doc(hidden)]
+    pub fn set_mapped_above(&mut self, bytes: u64) {
+        self.panes.huge = bytes;
+    }
+
+    /// How many reads were started: a test counts the reads of a file that changes all the time.
+    #[doc(hidden)]
+    pub fn pane_reads(&self) -> u64 {
+        self.panes.ticket
     }
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
@@ -596,16 +624,11 @@ impl App {
             .panes
             .files
             .entry(path.clone())
-            .or_insert_with(|| File {
-                shows: Shows::Nothing,
-                reading: None,
-                again: false,
-                gone: false,
-                watches: Vec::new(),
-            });
+            .or_insert_with(|| File::new(Shows::Nothing));
         file.reading = Some(ticket);
         file.again = false;
         let first = matches!(file.shows, Shows::Nothing);
+        let (stop, huge) = (file.stop.clone(), self.panes.huge);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         let started = saman::spawn_thread("app:open-file", move |b| {
             let tell = {
@@ -750,7 +773,7 @@ impl App {
                             && docs
                                 .text_doc(id, |d| d.buffer().len_bytes() > size)
                                 .unwrap_or(false);
-                        docs.reload_text(&mut self.engine, doc);
+                        drop_away(docs.reload_text(&mut self.engine, doc));
                         (id, cut)
                     }
                     None => (docs.open_text(doc), false),

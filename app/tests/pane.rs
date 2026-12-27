@@ -281,6 +281,25 @@ fn a_reload_that_fails_keeps_the_last_text(b) {
     (stub, app, rt)
 }
 
+fn a_folder_that_is_removed_and_made_again_is_watched_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let sub = file.with_file_name("sub");
+    eitri::fs::create_dir(b, &sub).unwrap();
+    let inner = sub.join("b.txt");
+    eitri::fs::write(b, &inner, "first\n").unwrap();
+    app.pin_file_tab(1, &inner).unwrap();
+    read_done(b, &rt, &mut app, &inner);
+    eitri::fs::remove_dir_all(b, &sub).unwrap();
+    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    eitri::fs::create_dir(b, &sub).unwrap();
+    eitri::fs::write(b, &inner, "second\n").unwrap();
+    rows_are(b, &rt, &mut app, &["second"]);
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.

@@ -80,7 +80,8 @@ pub enum ScrollBy {
 impl Documents {
     /// The text of the document D changed outside the editor: it is D now. Each of its views keeps the line at its
     /// top, found again in the new text also when lines above it changed, and its cursor's line and column.
-    pub fn reload_text(&mut self, e: &mut Engine, d: skjal::Document) {
+    /// The text before is given back ([`Documents::close_text`]).
+    pub fn reload_text(&mut self, e: &mut Engine, d: skjal::Document) -> Option<skjal::Document> {
         let doc = d.id;
         let panes: Vec<(Obj<ViewModel>, u64)> = {
             let st = self.text.store.state();
@@ -106,7 +107,7 @@ impl Documents {
                 Some((v, n, top, lines_from(buf, top).unwrap_or_default(), cursor))
             })
             .collect();
-        self.text.store.open(d);
+        let old = self.text.store.replace(d);
         self.text.highlights.remove(&doc);
         for (v, n, top, block, cursor) in kept {
             let found = {
@@ -134,6 +135,7 @@ impl Documents {
             }
             e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
         }
+        old
     }
 
     /// The view block B's view.
