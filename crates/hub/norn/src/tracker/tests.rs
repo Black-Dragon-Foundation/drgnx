@@ -570,7 +570,7 @@ fn a_stale_ver_is_a_conflict_with_changed_since() {
         (c.field.as_str(), &c.to, c.by.as_str(), c.class, c.tx),
         ("title", &json!("second"), "agent:b", Class::Agent, tx_b)
     );
-    assert_eq!(next, "re-read with task_read get, then retry with ver 2");
+    assert_eq!(next, "re-read with work op=task_get, then retry with ver 2");
     // Nothing written, no event.
     let e = fx.ent(&t);
     assert_eq!((e.ver, e.body), (2, None));

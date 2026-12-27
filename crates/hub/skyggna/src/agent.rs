@@ -268,7 +268,7 @@ async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
             Ok(json!({"debug_session": session, "epoch": epoch, "graph": g}))
         }
         w => Err(villa::Error::invalid(format!(
-            "debug_read reads sessions, runs, run, stop, fork or heap, not {w}"
+            "debug op=read reads sessions, runs, run, stop, fork or heap, not {w}"
         ))),
     }
 }
@@ -361,7 +361,7 @@ async fn probe(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
             Ok(json!({"removed": id}))
         }
         o => Err(villa::Error::invalid(format!(
-            "debug_probe does probe, breakpoint or remove, not {o}"
+            "debug op=probe does probe, breakpoint or remove, not {o}"
         ))),
     }
 }
@@ -406,7 +406,7 @@ async fn fork(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
     };
     if change.as_ref().is_some_and(|c| c.code) {
         return Err(villa::Error::invalid(
-            "an agent's code what-if is a fix: debug_fix",
+            "an agent's code what-if is a fix: debug op=fix",
         ));
     }
     let until: Option<DebugForkUntil> = match args.get("until") {
@@ -432,7 +432,7 @@ async fn fork(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
     if let Some(id) = v.get("fork").and_then(Value::as_str) {
         forks(f)?.mark(id, sid);
         return Ok(
-            json!({"fork": id, "then": "debug_read what=fork for its view once it is done"}),
+            json!({"fork": id, "then": "debug op=read what=fork for its view once it is done"}),
         );
     }
     if let Some(q) = v.get("ask").and_then(Value::as_str) {
@@ -475,7 +475,7 @@ async fn live(f: &dyn Host, args: &Value) -> villa::Result<Value> {
         "step-out" => super::session::Op::StepOut { thread: t },
         o => {
             return Err(villa::Error::invalid(format!(
-                "debug_live does evaluate, continue, next, step-in or step-out, not {o}"
+                "debug op=live does evaluate, continue, next, step-in or step-out, not {o}"
             )));
         }
     };

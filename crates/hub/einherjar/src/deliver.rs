@@ -48,6 +48,11 @@ fn notice_changes(ch: Vec<decisions::Decision>) -> Vec<NoticeChange> {
         .collect()
 }
 
+/// How a session writes the read of the decision log.
+fn read_call() -> String {
+    verk::surface::call_of("read_decisions")
+}
+
 /// What session S of JOB is behind on: the log's version, what it last read, the notice's changes (none: it is not
 /// behind) and the records whose lines they are.
 async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>, Vec<String>)> {
@@ -108,7 +113,7 @@ pub async fn gate(s: &Arc<Session>, tool: Option<&Value>) -> bool {
     {
         let text = format!(
             "{}\nYour last tool call was refused because you had not read these.",
-            messages::notice(v, &job, &changes, seen)
+            messages::notice(v, &job, &changes, seen, &read_call())
         );
         if let Some(out) = judged(front.as_ref(), of_records(records), text).await {
             s.steer_in(out);
@@ -256,7 +261,7 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         }
         if let Some((v, seen, changes, records)) = behind(s, job).await {
             told.insert(s.id.clone(), v);
-            let text = messages::notice(v, job, &changes, seen);
+            let text = messages::notice(v, job, &changes, seen, &read_call());
             if let Some(out) = judged(front, of_records(records), text).await {
                 annall::done(s.prompt(out, Origin::Hub), "deliver");
             }

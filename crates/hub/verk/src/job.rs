@@ -180,7 +180,7 @@ async fn resolve_recipient(coord: &Coord, who: &Identity, to: &str) -> Result<St
         return Ok(s.id.clone());
     }
     Err(Fail::not_found(format!(
-        "No agent \"{to}\" (list_agents names them; \"user\" is the user){}",
+        "No agent \"{to}\" (work op=agents names them; \"user\" is the user){}",
         if sessions.is_some() {
             ""
         } else {
@@ -659,9 +659,9 @@ async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<
     ) || (!job && args.status == "failed");
     if !allowed {
         let says = if job {
-            "In a job, a task's status is running, needs-input or in-review (complete_task); review and merge make it done"
+            "In a job, a task's status is running, needs-input or in-review (work op=job_complete); review and merge make it done"
         } else {
-            "A task's status is running, needs-input, in-review or failed (complete_task finishes it)"
+            "A task's status is running, needs-input, in-review or failed (work op=job_complete finishes it)"
         };
         return Err(Fail::args(says));
     }
@@ -751,7 +751,7 @@ impl CoordTool for Escalate {
 async fn escalate(coord: &Coord, who: &Identity, args: EscalateArgs) -> Result<String, Fail> {
     if who.outside_kind().is_some() {
         return Err(Fail::refused(
-            "escalate is for drgnx's own job agents: ask the user with ask_user",
+            "escalate is for drgnx's own job agents: ask the user with work op=ask",
         ));
     }
     let me = who.me()?.to_owned();

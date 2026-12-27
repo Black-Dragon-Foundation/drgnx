@@ -104,7 +104,7 @@ fn cut_at_heading(s: &str, max: usize) -> &str {
 }
 
 /// The brief's paragraph on conclusions (work-space design §7.2).
-pub const FINDINGS: &str = "When you establish a fact that changes what you do next, record it with `note_add` kind `finding`, naming its sources. When you choose between ways, use `record_decision`, as before.";
+pub const FINDINGS: &str = "When you establish a fact that changes what you do next, record it with `work op=note` kind `finding`, naming its sources. When you choose between ways, use `work op=decide`, as before.";
 
 /// The most of S that fits MAX bytes, with a note where it was cut.
 fn cut_with_pointer(s: &str, max: usize, pointer: &str) -> String {
@@ -455,7 +455,7 @@ pub fn gather(
         })
         .unwrap_or_default();
     let pointer = if view.is_empty() {
-        "the plan section continues in the graph (plan_read)".to_owned()
+        "the plan section continues in the graph (work op=plan)".to_owned()
     } else {
         "the rest of the section is in the plan view named below".to_owned()
     };

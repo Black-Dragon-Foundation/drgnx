@@ -616,13 +616,14 @@ pub async fn start(
         }
     };
     let prompt = format!(
-        "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call read_decisions (the job's decision log). Work only in this \
-         directory (a git worktree of your own). Commit your work. Then call complete_task.",
+        "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call {read} (the job's decision log). Work only in this \
+         directory (a git worktree of your own). Commit your work. Then call work op=job_complete.",
         task.row.title.as_deref().unwrap_or(""),
         handover.unwrap_or(""),
         notes
             .map(|n| format!("The reviewer asked for changes:\n{n}\n\n"))
             .unwrap_or_default(),
+        read = verk::surface::call_of("read_decisions"),
     );
     let facts = crate::cleared::Facts {
         records: vec![crate::brief::record_of_task(tid)],

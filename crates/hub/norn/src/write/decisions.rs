@@ -28,7 +28,7 @@ pub fn held_check(tx: &Tx, seen: Option<u64>) -> Result<Option<Held>, CoordError
     let Some(seen) = seen else { return Ok(None) };
     if seen > v {
         return Err(CoordError::Refused(format!(
-            "seen_version {seen} is from the future: the decision log is at {v} (call read_decisions)"
+            "seen_version {seen} is from the future: the decision log is at {v} (call work op=decisions)"
         )));
     }
     if v > seen {

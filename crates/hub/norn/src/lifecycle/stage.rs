@@ -184,7 +184,7 @@ impl ProcessWhy {
                 "{count} review finding(s) are still open: a fix round closes them, or a ruling does"
             ),
             ProcessWhy::NeedsRuling { round } => format!(
-                "round {round} needs the controller's ruling first: record it with ruling_add (the task, what, why, cost if wrong)"
+                "round {round} needs the controller's ruling first: record it with work op=ruling (the task, what, why, cost if wrong)"
             ),
         }
     }

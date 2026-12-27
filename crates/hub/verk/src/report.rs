@@ -1032,7 +1032,7 @@ struct AskUser;
 impl CoordTool for AskUser {
     type Args = AskUserArgs;
     const NAME: &'static str = "ask_user";
-    const DESCRIPTION: &'static str = "Ask the user a question; it waits for them in the cockpit (never a prompt). Go on with what does not depend on it: the answer comes as a message (read_inbox).";
+    const DESCRIPTION: &'static str = "Ask the user a question; it waits in their cockpit (never a prompt). Go on with what does not depend on it: the answer comes as a message (work op=inbox).";
 
     fn run<'a>(
         &'a self,
@@ -1117,7 +1117,7 @@ async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<St
         .await
         .map_err(err)?;
     coord.hub().notify();
-    let answer = "the user's answer comes as a message: read_inbox";
+    let answer = "the user's answer comes as a message: work op=inbox";
     Ok(match sent {
         SendResult::Ok { id, state } => json_text(&AskAnswer {
             ok: true,

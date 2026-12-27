@@ -9,7 +9,9 @@
 //! imported record's file, `data.paths`, `data.locator` (a research source), `data.sources[].path` (a finding, a
 //! decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane) and `data.owned` (a task). A relative path lies under the main
 //! checkout of the record's own project, so a removed worktree changes nothing. A record with a relative path and no
-//! project root is kept out, and so is a `~` path.
+//! project root is kept out, and so is a `~` path. A path is judged under every name it can mean
+//! ([`crate::checkout::names`]): a file of a linked worktree as the main checkout's file too, and one whose worktree is
+//! gone and cannot be told is kept out while the list names a file.
 //!
 //! A record that names a task, a job or a plan in its `data` takes their ties too, a task the ties of its job's plan: a
 //! job's task and its brief are the plan's text.
@@ -122,15 +124,15 @@ impl KeptOut {
         let out = saman::blocking::FS
             .run("records-kept-out", move |b| {
                 // records share files: each path is resolved once in this call
-                let mut seen: HashMap<PathBuf, bool> = HashMap::new();
+                let mut seen: HashMap<(PathBuf, Option<PathBuf>), bool> = HashMap::new();
                 records
                     .into_iter()
                     .filter(|(_, paths)| {
                         paths.iter().any(|path| match path {
                             Tied::NoRoot => true,
-                            Tied::At(p) => *seen
-                                .entry(p.clone())
-                                .or_insert_with(|| crate::privacy::path_denied(b, &list, p)),
+                            Tied::At(p, home) => *seen
+                                .entry((p.clone(), home.clone()))
+                                .or_insert_with(|| denied(b, &list, p, home.as_deref())),
                         })
                     })
                     .map(|(id, _)| id)
@@ -208,10 +210,19 @@ impl KeptOut {
     }
 }
 
-/// A tie of a record: a path, or a relative one with nothing to lie under.
+/// A tie of a record: a path with the main checkout of who names it, or a relative one with nothing to lie under.
 enum Tied {
-    At(PathBuf),
+    At(PathBuf, Option<PathBuf>),
     NoRoot,
+}
+
+/// Whether LIST keeps the file PATH from agents, under any name it can mean.
+fn denied(b: &saman::Blocking, list: &DenyList, path: &Path, home: Option<&Path>) -> bool {
+    let (names, all) = crate::checkout::names(b, path, home);
+    names
+        .iter()
+        .any(|p| crate::privacy::path_denied(b, list, p))
+        || (!all && list.names_files())
 }
 
 /// An entity as the judgement reads it.
@@ -455,11 +466,11 @@ fn literal(path: &str) -> PathBuf {
 /// PATH as it is judged: itself when absolute, else under ROOT.
 fn under(path: &Path, root: Option<&str>) -> Tied {
     if path.is_absolute() {
-        return Tied::At(path.to_owned());
+        return Tied::At(path.to_owned(), root.map(PathBuf::from));
     }
     let home = matches!(path.components().next(), Some(Component::Normal(first)) if first == "~");
     match root {
-        Some(root) if !home => Tied::At(Path::new(root).join(path)),
+        Some(root) if !home => Tied::At(Path::new(root).join(path), Some(root.into())),
         _ => Tied::NoRoot,
     }
 }
@@ -490,7 +501,7 @@ pub async fn held_paths(deny: &SharedDeny, root: Option<String>, paths: Vec<Stri
                 .iter()
                 .any(|p| match under(Path::new(p), root.as_deref()) {
                     Tied::NoRoot => true,
-                    Tied::At(at) => crate::privacy::path_denied(b, &list, &at),
+                    Tied::At(at, home) => denied(b, &list, &at, home.as_deref()),
                 })
         })
         .await

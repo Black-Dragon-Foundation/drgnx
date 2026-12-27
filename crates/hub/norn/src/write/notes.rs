@@ -73,7 +73,7 @@ pub struct NewNote<'a> {
 /// `file:PATH`.
 fn about_refusal(about: &str) -> String {
     format!(
-        "no such entity: {about}. about takes an entity id you can see (a task, decision, plan or note: see task_read), \
+        "no such entity: {about}. about takes an entity id you can see (a task, decision, plan or note: see work op=task_get), \
          file:PATH (a file, a plan's document too) or sym:NAME. A branch name is no entity: write it in the note's text"
     )
 }

@@ -719,6 +719,10 @@ impl DenyList {
     }
 
     /// The opt-ins whose file is not there, resolved.
+    pub(crate) fn names_files(&self) -> bool {
+        self.closed || self.broken.is_some() || self.fault.is_some() || !self.user.is_empty()
+    }
+
     pub fn absent(&self) -> &[PathBuf] {
         &self.absent
     }
@@ -1289,7 +1293,7 @@ fn fold(path: &Path) -> Cow<'_, Path> {
 
 /// PATH with every link resolved (`std::fs::canonicalize`). For a path that does not exist, the nearest existing
 /// parent is canonicalized and the rest appended, a dangling link followed to its target. `None` for a link loop.
-fn resolve(b: &saman::Blocking, path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve(b: &saman::Blocking, path: &Path) -> Option<PathBuf> {
     resolve_at(b, path, 0)
 }
 

@@ -317,3 +317,53 @@ fn loading_twice_is_idempotent() {
     assert!(!l.add("queue"));
     assert_eq!(l.now().len(), 1);
 }
+
+/// The notice of a moved decision log and the first prompt of a task name the read by [`call_of`]: every session the
+/// hub starts has that tool in its list and that op in it, and no description or argument of a tool it is served names
+/// a tool by a body's name, which no list has.
+#[test]
+fn a_text_names_the_read_of_the_decisions_as_every_session_has_it() {
+    let row = table::row_of("read_decisions").expect("the row");
+    assert_eq!(call_of("read_decisions"), call_text(row.tool, row.op));
+    assert_ne!(call_of("read_decisions"), "read_decisions");
+    for role in ROLES {
+        for tracker in [false, true] {
+            let surface = Surface::of(&Caller::hub(
+                role,
+                ToolSets {
+                    tracker,
+                    debug: false,
+                },
+            ));
+            assert!(
+                listed_names(&surface).contains(&row.tool.to_owned()),
+                "{role:?}: {} is not listed",
+                row.tool
+            );
+            assert!(surface.resolve(row.tool, row.op).is_ok(), "{role:?}");
+        }
+    }
+    let bodies: Vec<&str> = TOOL_TABLE
+        .iter()
+        .filter(|r| r.name != r.tool && r.name.contains('_'))
+        .map(|r| r.name)
+        .collect();
+    let mut named = Vec::new();
+    for caller in callers() {
+        for body in bodies_for(&caller) {
+            let said = format!("{} {}", body.description(), body.input_schema());
+            let words: BTreeSet<&str> = said
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '='))
+                .collect();
+            named.extend(
+                bodies
+                    .iter()
+                    .filter(|b| words.contains(**b))
+                    .map(|b| format!("{} names {b}", body.name())),
+            );
+        }
+    }
+    named.sort();
+    named.dedup();
+    assert_eq!(named, Vec::<String>::new());
+}

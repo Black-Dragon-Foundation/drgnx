@@ -569,7 +569,7 @@ async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> Draft {
     let text = format!(
         "[drgnx task {task}] You were rotated past your rule pack's context share: you are a fresh session in the \
          same worktree, and your earlier work is in its commits and files. Read git log and git status before you go \
-         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call complete_task."
+         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call work op=job_complete."
     );
     let facts = crate::cleared::Facts {
         records: vec![crate::brief::record_of_task(task)],
@@ -578,7 +578,7 @@ async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> Draft {
     let instead = Out::fixed(
         "[drgnx task {}] You were rotated past your rule pack's context share: you are a fresh session in the same \
          worktree, and your earlier work is in its commits and files. Read git log and git status before you go on. \
-         Work only in this directory. Commit your work. Then call complete_task.",
+         Work only in this directory. Commit your work. Then call work op=job_complete.",
         &[Id::record(task)],
     );
     Draft::new(facts, text, Some(instead))

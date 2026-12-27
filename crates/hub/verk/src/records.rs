@@ -20,7 +20,7 @@ use super::{Coord, Ctx, Identity};
 pub struct RecordsRead;
 
 /// `records_read`'s arguments: the record, and the answer's `next` for the page after the first (no `limit` and no
-/// typed cursor, as `plan_read`: the tool list is budgeted).
+/// typed cursor: the tool list is budgeted).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct RecordsReadArgs {
     record: ParsedId,

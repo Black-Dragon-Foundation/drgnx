@@ -88,7 +88,7 @@ pub fn start_hash(start: f64) -> String {
 pub fn outside_refusal(tool: &str, who: &Identity) -> String {
     match tool {
         "report_submit" => {
-            "report_submit ends a drgnx job's task: report your work with report_edit and report_test".into()
+            "report_submit ends a drgnx job's task: report your work with work op=report_edit and work op=report_test".into()
         }
         t if t.starts_with("task ") => {
             format!("{t} is a drgnx job's task: an outside agent names no job task")
@@ -100,7 +100,7 @@ pub fn outside_refusal(tool: &str, who: &Identity) -> String {
                 .map_or_else(|| "DIR".to_owned(), |h| h.display().to_string());
             format!(
                 "{tool} needs the user's binding for {kind} agents in this folder (drgnx outside bind --kind \
-                 {kind} --root {home} --role worker); until then report with report_edit and note_add"
+                 {kind} --root {home} --role worker); until then report with work op=report_edit and work op=note"
             )
         }
     }
@@ -265,7 +265,7 @@ mod tests {
         let out = Identity::outside("claude", 9, Some(1.0), Some(PathBuf::from("/w/org"))).unwrap();
         let bind = |t: &str| {
             format!(
-                "{t} needs the user's binding for claude agents in this folder (drgnx outside bind --kind claude --root /w/org --role worker); until then report with report_edit and note_add"
+                "{t} needs the user's binding for claude agents in this folder (drgnx outside bind --kind claude --root /w/org --role worker); until then report with work op=report_edit and work op=note"
             )
         };
         let table: [(&str, String); 10] = [
@@ -274,7 +274,7 @@ mod tests {
             ("complete_task", bind("complete_task")),
             (
                 "report_submit",
-                "report_submit ends a drgnx job's task: report your work with report_edit and report_test".into(),
+                "report_submit ends a drgnx job's task: report your work with work op=report_edit and work op=report_test".into(),
             ),
             (
                 "task j1#1",

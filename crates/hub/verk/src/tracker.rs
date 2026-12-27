@@ -247,7 +247,7 @@ async fn finish(coord: &Coord, who: &Identity, a: Answer, links: bool) -> ToolRe
     let n = unread(coord, who).await;
     let mut text = a.text;
     if n > 0 {
-        text.push_str(&format!("\nnotices: {n} (read_inbox)"));
+        text.push_str(&format!("\nnotices: {n} (work op=inbox)"));
     }
     let content = a
         .links
@@ -1393,7 +1393,7 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
     if let Some(s) = &a.sources {
         if kind != "finding" {
             return Err(Fail::args(
-                "sources go on a finding (note_add kind finding)",
+                "sources go on a finding (work op=note kind finding)",
             ));
         }
         norn::write::work::check_sources(s).map_err(|e| Fail::args(e.to_string()))?;
@@ -1584,7 +1584,7 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
             let notices = notices_unread(c, &caller.actor)?;
             let version = meta::version(c)?;
             if notices > 0 {
-                lines.push(format!("notices: {notices} (read_inbox)"));
+                lines.push(format!("notices: {notices} (work op=inbox)"));
             }
             lines.push(format!("decision log: version {version}"));
             out["notices"] = json!(notices);
