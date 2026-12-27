@@ -1484,7 +1484,7 @@ impl Session {
     }
 
     /// The budget's raise lifts the budget's hold on the queue ([`TurnEvent::Lift`] as its owner): with RESUME,
-    /// "Continue." goes first, labelled "resumed by you" ([`wheel::give_text`] of no change); the next turn starts
+    /// "Continue." goes first, labelled "resumed by you" ([`wheel::resumed`]); the next turn starts
     /// unless another source holds the queue.  Whether the budget held it.
     pub fn lift_budget(self: &Arc<Self>, resume: bool) -> bool {
         if self.status() == SessionStatus::Exited {
@@ -1493,7 +1493,7 @@ impl Session {
         let fx = self.turn_event(TurnEvent::Lift {
             source: life::Source::Budget,
             by: life::Source::Budget,
-            first: resume.then(|| wheel::give_text("")),
+            first: resume.then(wheel::resumed),
         });
         fx.contains(&TurnEffect::Persist)
     }
@@ -1553,7 +1553,7 @@ impl Session {
 
     /// The user gives the wheel back: refused until held.  A session in a worktree of its own has the editor save
     /// its buffers there first (refused while one stays unsaved); then the user's changes since the hold go to the
-    /// agent first ([`wheel::give_text`]), its queue after, and `agent-wheel free`.
+    /// agent first ([`wheel::give_allowed`]), its queue after, and `agent-wheel free`.
     pub async fn wheel_give(self: &Arc<Self>) -> Result<(), Error> {
         let base = match lock(&self.state).core().wheel() {
             Some(WheelHold::Held { base }) => wheel::HeldAt::from_store(base.as_deref()),
@@ -1590,12 +1590,11 @@ impl Session {
             None => (String::new(), Vec::new()),
         };
         let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
+        let first = wheel::give_allowed(self.front().as_deref(), &self.cwd, &diff).await;
         let stepped = {
             let mut l = self.locked();
             l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(wheel::give_text(
-                &diff,
-            ))));
+            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(first)));
             match wheel_answer(&stepped) {
                 Some(life::WheelAnswer::Given) => stepped,
                 Some(life::WheelAnswer::Refused(why)) => return Err(refuse(&why)),

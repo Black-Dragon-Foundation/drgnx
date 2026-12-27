@@ -357,3 +357,53 @@ fn repo_branch_of(st: &spor::Store, name: &str) -> spor::RepoBranch {
         name: name.to_owned(),
     }
 }
+
+/// The user's edits of a file that the deny list keeps from agents are not in the give, and neither is its name; with a
+/// list that cannot be read, no edit is.
+#[test]
+fn a_give_holds_nothing_of_a_denied_file() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let (work, list) = (
+            d.path().join("work"),
+            d.path().join("config/personal-notes-deny.json"),
+        );
+        let denied = serde_json::json!({"version": 1, "entries": [
+            {"kind": "file", "path": work.join("secret.md")}]})
+        .to_string();
+        let at = d.path().to_owned();
+        let (write, work_) = (list.clone(), work.clone());
+        let f = crate::clock::blocking(move |b| {
+            for dir in [at.join("hub"), at.join("config"), work_] {
+                eitri::fs::create_dir_all(b, dir).unwrap();
+            }
+            eitri::replace_file(b, &write, denied.as_bytes()).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &at)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
+        let diff = "diff --git a/secret.md b/secret.md\n@@ -1 +1 @@\n+HIDDEN\n\
+                    diff --git a/open.md b/open.md\n@@ -1 +1 @@\n+SHOWN\n";
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff).await;
+        assert!(q.text.contains("+SHOWN"), "{}", q.text);
+        assert!(q.text.contains(einherjar::wheel::KEPT), "{}", q.text);
+        assert!(
+            !q.text.contains("HIDDEN") && !q.text.contains("secret"),
+            "{}",
+            q.text
+        );
+        let write = list.clone();
+        crate::clock::blocking(move |b| eitri::replace_file(b, &write, b"{ not json").unwrap())
+            .await
+            .unwrap();
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff).await;
+        assert!(
+            !q.text.contains("SHOWN") && !q.text.contains("open.md"),
+            "{}",
+            q.text
+        );
+        assert!(q.text.contains(einherjar::wheel::KEPT), "{}", q.text);
+        f.end_now().await;
+    })
+}
