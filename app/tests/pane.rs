@@ -1115,9 +1115,9 @@ fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     let gate = eitri::fs::disk::slow(&file);
     app.pin_file_tab(1, &file).unwrap();
     gate.reached();
-    let says = |app: &App| app.window_boxes(1).iter().any(|x| x.text == "Try again");
+    let says = |app: &mut App| app.window_boxes(1).iter().any(|x| x.text == "Try again");
     let frame = app.commit(b).expect("a frame for the new tab");
-    assert!(!says(&app), "said before the first frame of the ask was shown");
+    assert!(!says(&mut app), "said before the first frame of the ask was shown");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
         frame.window,
@@ -1125,7 +1125,7 @@ fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     ))
     .expect("the frame done");
     assert!(app.commit(b).is_some(), "no frame with the words");
-    assert!(says(&app), "not said after the frame");
+    assert!(says(&mut app), "not said after the frame");
     gate.release();
     read_done(b, &rt, &mut app, &file);
     (stub, app, rt)

@@ -333,7 +333,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     crate::common::configure(&mut app, 2, (1440, 900));
     crate::common::draw(&mut app, b, W);
     crate::common::draw(&mut app, b, 2);
-    let says = |app: &App, window: u64| {
+    let says = |app: &mut App, window: u64| {
         app.window_boxes(window)
             .iter()
             .any(|x| x.kind == "text" && x.text == "Cancel")
@@ -361,7 +361,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     app.press(W, "welcome.open-recent", Some(row.erase()));
     app.run_start().unwrap();
     let frame = app.commit(b).expect("a frame for the ask");
-    assert!(!says(&app, W), "said before the first frame of the ask was shown");
+    assert!(!says(&mut app, W), "said before the first frame of the ask was shown");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
         frame.window,
@@ -369,7 +369,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     ))
     .expect("the frame done");
     shown(&mut app, b);
-    assert!(says(&app, W), "not said after the frame");
+    assert!(says(&mut app, W), "not said after the frame");
     crate::common::press(&mut app, b, W, "open.cancel", None);
     crate::common::settle(&mut app, b);
 
@@ -381,7 +381,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     app.open_command(2, "project.open", serde_json::json!({ "path": path }))
         .unwrap();
     let frame = app.commit(b).expect("a frame for the ask");
-    assert!(!says(&app, 2), "said before the first frame of the ask was shown");
+    assert!(!says(&mut app, 2), "said before the first frame of the ask was shown");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
         frame.window,
@@ -389,7 +389,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     ))
     .expect("the frame done");
     shown(&mut app, b);
-    assert!(says(&app, 2), "not said after the frame");
+    assert!(says(&mut app, 2), "not said after the frame");
     (app, rt)
 }
 
