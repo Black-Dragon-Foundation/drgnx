@@ -1008,12 +1008,78 @@ fn mirrors_in_another_folder_do_not_say_where_the_records_are() {
                 (
                     ids.to_vec(),
                     Some(
-                        "1 record is kept out by your deny list; 1 record is kept out because it names a file \
-                         that has no known place"
+                        "2 records are kept out because they name files that have no known place"
                             .to_owned()
                     )
                 )
             );
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_entry_outside_the_records_folder_names_nothing_in_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &["docs/x.md"]).await;
+            let elsewhere = fx.home.parent().unwrap().join("elsewhere/docs");
+            let settings = fx.home.join(".claude");
+            let nested = org.join("drgnx/vendor/lib/docs/y.md");
+            for f in [&elsewhere.join("a.md"), &settings.join("a.md"), &nested] {
+                file(b, f);
+            }
+            let entries = json!([
+                {"kind": "folder", "path": elsewhere},
+                {"kind": "folder", "path": settings},
+                {"kind": "file", "path": nested},
+            ]);
+            fx.entries(b, &json!({"version": 1, "entries": entries}).to_string());
+            hub_note(&fx, "note:pattern", json!({"owns": ["docs/*.md"]})).await;
+            let ids = [
+                memory(&fx, "nested", Scope::Org, &["file:docs/y.md"]).await,
+                memory(&fx, "doc", Scope::Org, &["file:docs/x.md"]).await,
+                memory(&fx, "agent", Scope::Org, &["file:.claude/settings.json"]).await,
+            ];
+            assert_eq!(
+                judged(&fx, b, &ids).await,
+                (
+                    ids[..1].to_vec(),
+                    Some("1 record is kept out by your deny list".to_owned())
+                )
+            );
+            // the pattern means `docs/y.md` of the nested repository too, so it goes with a list that names that one
+            fx.entries(
+                b,
+                &json!({"version": 1, "entries": [{"kind": "folder", "path": elsewhere}]})
+                    .to_string(),
+            );
+            let pattern = ["note:pattern".to_owned()];
+            assert_eq!(judged(&fx, b, &pattern).await, (Vec::new(), None));
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_of_a_linked_worktree_outside_the_records_folder_stays_out() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &[]).await;
+            let away = eitri::fs::canonicalize(b, fx.home.parent().unwrap())
+                .unwrap()
+                .join("away");
+            let denied = away.join("docs/w.md");
+            file(b, &denied);
+            // as git lists a linked worktree: the path of its `.git` file
+            let listed = org.join("drgnx/.git/worktrees/away/gitdir");
+            eitri::fs::create_dir_all(b, listed.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &listed, format!("{}\n", away.join(".git").display())).unwrap();
+            denies(&fx, b, &[denied]);
+            let ids = [memory(&fx, "away", Scope::Org, &["file:docs/w.md"]).await];
+            assert_eq!(judged(&fx, b, &ids).await.0, ids.to_vec());
         })
     })
     .unwrap();
