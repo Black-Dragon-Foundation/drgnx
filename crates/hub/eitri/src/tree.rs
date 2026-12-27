@@ -80,7 +80,8 @@ fn counted(st: &rustix::fs::Stat, links: Option<Links>) -> u64 {
     let named = match links {
         None => true,
         Some(Links::UpTo(max)) => n <= max as _,
-        Some(Links::Except(not)) => n != not as _,
+        // `cmp` and not `!=`: `!=` leaves the type of `as _` open where `st_nlink` is a `u16` (macOS)
+        Some(Links::Except(not)) => n.cmp(&(not as _)).is_ne(),
     };
     if regular && !named { 0 } else { blocks(st) }
 }
