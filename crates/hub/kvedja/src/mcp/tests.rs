@@ -777,12 +777,12 @@ fn the_status_has_the_history_line() {
     };
     let some = of(json!({"on": true, "done": 5769, "needed": 13964, "refused": 0}));
     assert!(
-        some.contains("history: 5769 of 13964 messages have vectors\n"),
+        some.contains("history: 5769 of 13964 message vectors\n"),
         "{some}"
     );
     let refused = of(json!({"on": true, "done": 5767, "needed": 13964, "refused": 2}));
     assert!(
-        refused.contains("history: 5767 of 13964 messages have vectors, 2 refused\n"),
+        refused.contains("history: 5767 of 13964 message vectors, 2 refused\n"),
         "{refused}"
     );
     let off = of(json!({"on": false, "done": 5769, "needed": 13964, "refused": 0}));

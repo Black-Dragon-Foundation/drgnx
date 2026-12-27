@@ -41,7 +41,7 @@ use muninn::search::history::{
 };
 use muninn::search::manage::{PauseWhy, RootState};
 use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
-use muninn::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
+use muninn::search::sources::{Failed, FillOutcome, Item, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
@@ -1915,6 +1915,16 @@ fn the_setting_off_sends_nothing_and_keeps_the_vectors() {
             until(&p, "sent the new file", |_| sent(&tei, "delta-run")).await;
             until(&p, "idle", |t| *t == Tier2::Idle).await;
             assert!(!sent(&tei, message), "{:?}", tei.texts());
+            // the messages that are left are no work of an `index now`: it ends
+            p.index_now().await.unwrap();
+            let ended = async {
+                while p.index_now_runs() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            stund::real::timeout(LIMIT, ended)
+                .await
+                .expect("`index now` does not end while the setting is off");
             let st = p.history_status().await.unwrap();
             assert_eq!((st.needed, st.missing), (4, 1), "{st:?}");
 
@@ -2040,4 +2050,282 @@ fn a_project_with_no_history_file_makes_none() {
         })
     })
     .unwrap()
+}
+
+/// A window of messages that the source refuses, each one, does not end the fill: the older messages get theirs.
+#[test]
+fn a_refused_window_does_not_end_the_fill() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            for i in 0..8 {
+                let message = format!("refused row {i}");
+                git_plain(b, &root, &["commit", "-q", "--allow-empty", "-m", &message]);
+            }
+            p.history_sync().await.unwrap();
+            p.close().await;
+            drop(p);
+            let tei = Gated::refusing(SourceKind::Embed, &ident("tei"), "refused row");
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing, st.refused), (11, 0, 8), "{st:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// A message with no text, or with blank characters only, is not sent and is not wanted.
+#[test]
+fn an_empty_message_is_not_sent_and_not_wanted() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            for message in ["", "   "] {
+                let how = [
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "--allow-empty-message",
+                    "--cleanup=verbatim",
+                    "-m",
+                    message,
+                ];
+                git_plain(b, &root, &how);
+            }
+            p.history_sync().await.unwrap();
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing), (3, 3), "{st:?}");
+            p.close().await;
+            drop(p);
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing), (3, 0), "{st:?}");
+            let texts = tei.texts();
+            assert!(texts.iter().all(|t| !t.trim().is_empty()), "{texts:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// How a [`Faulty`] source fails.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// A request with a text that holds "bad" fails, as when the engine ends at it and is started again.
+    AtBad,
+    /// Each request with a text of the user fails; a control text is answered.
+    AllReal,
+    /// Like `AtBad`, and after the first request that it answers, it ends for good.
+    Ends,
+    /// Each request fails, and the source knows that no text is the cause (no connection, a spent quota).
+    Certain,
+}
+
+struct Faulty {
+    ident: Identity,
+    fault: Fault,
+    requests: Mutex<Vec<usize>>,
+    answered: AtomicUsize,
+}
+
+impl Faulty {
+    fn new(fault: Fault) -> Arc<Faulty> {
+        Arc::new(Faulty {
+            ident: ident("faulty"),
+            fault,
+            requests: Mutex::default(),
+            answered: AtomicUsize::new(0),
+        })
+    }
+    fn answer(&self, items: &[Item]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        saman::lock(&self.requests).push(items.len());
+        let bad = items.iter().any(|(_, _, t)| t.contains("bad"));
+        let control = items.iter().all(|(_, _, t)| t == "control");
+        let fails = match self.fault {
+            Fault::AtBad => bad,
+            Fault::AllReal => !control,
+            Fault::Ends => bad || self.answered.load(Ordering::SeqCst) > 0,
+            Fault::Certain => true,
+        };
+        if fails {
+            return Err(EmbedError("the engine died twice in one request".into()));
+        }
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![vec![0.5; DIMS]; items.len()])
+    }
+}
+
+impl Source for Faulty {
+    fn id(&self) -> &str {
+        "f"
+    }
+    fn kind(&self) -> SourceKind {
+        SourceKind::Embed
+    }
+    fn identity(&self) -> Option<Identity> {
+        Some(self.ident.clone())
+    }
+    fn may_send_text(&self) -> bool {
+        true
+    }
+    fn max_batch(&self) -> usize {
+        32
+    }
+    fn lookup<'a>(
+        &'a self,
+        _kind: KeyKind,
+        keys: &'a [[u8; 32]],
+    ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
+        Box::pin(async move { Ok(vec![None; keys.len()]) })
+    }
+    fn embed<'a>(
+        &'a self,
+        items: &'a [Item],
+        _overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move { self.answer(items) })
+    }
+    fn embed_marked<'a>(
+        &'a self,
+        items: &'a [Item],
+        _overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
+        Box::pin(async move {
+            self.answer(items).map_err(|error| Failed {
+                error,
+                not_the_text: matches!(self.fault, Fault::Certain),
+            })
+        })
+    }
+    fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
+        Box::pin(async move { Ok(self.ident.clone()) })
+    }
+}
+
+/// One fill of TEXTS through a chain over a source that fails as FAULT says: the outcome, the keys that it records as
+/// the text's fault, whether the source is still asked, and the size of each request.
+async fn faulty_fill(
+    fault: Fault,
+    texts: &[String],
+) -> (FillOutcome, Vec<String>, bool, Vec<usize>) {
+    let state = tempfile::tempdir().unwrap();
+    let caches = Caches::shared(state.path());
+    let source = Faulty::new(fault);
+    let cache = quiet_cache(&caches, &source.ident).await;
+    let items: Vec<Item> = texts
+        .iter()
+        .map(|t| (KeyKind::Chunk, hrafn::chunk_key(t), t.clone()))
+        .collect();
+    let mut chain = SourceChain::new(source.ident.fp, vec![source.clone() as Arc<dyn Source>]);
+    let out = chain.fill(&cache, &items, eykt::clock::now()).await;
+    let skipped = chain
+        .take_skipped()
+        .into_iter()
+        .map(|(_, key, why)| {
+            assert_eq!(why, SkipReason::Poison);
+            texts
+                .iter()
+                .find(|t| hrafn::chunk_key(t) == key)
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    let requests = saman::lock(&source.requests).clone();
+    (out, skipped, chain.ready(eykt::clock::now()), requests)
+}
+
+fn words(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("good {i}")).collect()
+}
+
+/// A lone text at which the engine ends is that text's fault once a control text is answered and it fails again.
+#[test]
+fn a_lone_text_that_ends_the_engine_is_recorded_as_bad() {
+    saman::block_on_current(async {
+        let bad = vec!["bad text".to_string()];
+        let (_, skipped, ready, requests) = faulty_fill(Fault::AtBad, &bad).await;
+        assert_eq!(skipped, bad, "{requests:?}");
+        assert!(ready, "the source is not down");
+        assert_eq!(requests, [1, 1, 1]);
+    });
+}
+
+/// One bad text of 32: the others get vectors, the bad one is recorded, with one control text.
+#[test]
+fn one_bad_text_of_32_costs_one_control_and_one_more_try() {
+    saman::block_on_current(async {
+        let mut texts = words(32);
+        texts[5] = "bad text".into();
+        let (out, skipped, ready, requests) = faulty_fill(Fault::AtBad, &texts).await;
+        assert!(matches!(out, FillOutcome::Filled { n: 31, .. }), "{out:?}");
+        assert_eq!(skipped, ["bad text"]);
+        assert!(ready);
+        // the batch, 5 cuts in halves, the control and the bad text once more
+        assert_eq!(requests.len(), 13, "{requests:?}");
+    });
+}
+
+/// A source that answers the control and no text of the user is at fault: nothing is recorded as a bad text.
+#[test]
+fn a_source_that_answers_no_real_text_records_nothing() {
+    saman::block_on_current(async {
+        let (out, skipped, ready, requests) = faulty_fill(Fault::AllReal, &words(8)).await;
+        assert_eq!(out, FillOutcome::AllDown, "{requests:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(!ready, "the source is down");
+    });
+}
+
+/// A source that ends after it answered a part records no text as bad, and keeps what it answered.
+#[test]
+fn a_source_that_ends_in_a_batch_records_nothing() {
+    saman::block_on_current(async {
+        let texts: Vec<String> = ["good a", "good b", "bad c", "bad d"]
+            .map(String::from)
+            .into();
+        let (out, skipped, _, requests) = faulty_fill(Fault::Ends, &texts).await;
+        assert!(skipped.is_empty(), "{skipped:?} {requests:?}");
+        assert!(matches!(out, FillOutcome::Filled { n: 2, .. }), "{out:?}");
+    });
+}
+
+/// A failure that is known not to be the text's gets no control text and no cut.
+#[test]
+fn a_certain_failure_gets_no_control_text() {
+    saman::block_on_current(async {
+        let (out, skipped, ready, requests) = faulty_fill(Fault::Certain, &words(8)).await;
+        assert_eq!(out, FillOutcome::AllDown);
+        assert!(skipped.is_empty() && !ready, "{skipped:?}");
+        assert_eq!(requests, [8]);
+    });
 }

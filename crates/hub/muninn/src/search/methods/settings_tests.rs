@@ -188,3 +188,54 @@ fn the_base_of_the_repositorys_file_stays_inside_the_project() {
         host.end().await;
     });
 }
+
+/// The setting reaches an open project by the event of the change, both ways, with no question in between.
+#[test]
+fn the_history_setting_reaches_an_open_project_by_the_event() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let p = hub.project(&*host, &root).await.unwrap();
+        p.history_sync().await.unwrap();
+        assert!(p.history_status().await.unwrap().on);
+        for on in [false, true] {
+            let line = format!("search.history-vectors = {on}\n");
+            write(b, &root.join(".drgnx/settings.toml"), &line);
+            host.settings.refresh().await;
+            let follows = async {
+                while p.history_status().await.unwrap().on != on {
+                    crate::clock::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            crate::clock::timeout(std::time::Duration::from_secs(30), follows)
+                .await
+                .unwrap_or_else(|_| panic!("the project did not follow {on}"));
+        }
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
+/// A history that does not open is said in the history part of the status, and the rest of the status is there.
+#[test]
+fn a_history_that_does_not_open_does_not_fail_the_status() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let p = hub.project(&*host, &root).await.unwrap();
+        let state = runstav::paths::state_dir(&super::kit_tests::env_of(dir.path()));
+        let db = crate::search::history::history_path(&state, p.id());
+        write(
+            b,
+            &db,
+            "this is no database, and it is long enough to be read as one\n",
+        );
+        let status = hub.status(&*host, &root).await.unwrap();
+        let history = status.history.expect("the history part");
+        assert!(history.error.is_some(), "{history:?}");
+        hub.close_projects().await;
+        host.end().await;
+    });
+}

@@ -1467,6 +1467,15 @@ fn a_path_with_only_docs_answers_with_no_scope() {
                 "# Widgets\n\nHow to make a widget and give it its size.\n",
             )
             .unwrap();
+            // docs outside the path that rank above the one inside it
+            for i in 0..6 {
+                eitri::fs::write(
+                    b,
+                    proj.join(format!("docs/a{i}.md")),
+                    "# Widget\n\nwidget widget widget widget.\n",
+                )
+                .unwrap();
+            }
             git(b, &proj, &["add", "-A"]);
             git(b, &proj, &["commit", "-q", "-m", "docs"]);
             let (hub, mut c) = ready(b, &root);
@@ -1488,10 +1497,9 @@ fn a_path_with_only_docs_answers_with_no_scope() {
             let (r, w) = stream.into_split();
             let client = mcp_on!(r, w);
             let r = client
-                .call_tool(
-                    CallToolRequestParams::new("search")
-                        .with_arguments(args(json!({"query": "widget", "path": "docs/develop"}))),
-                )
+                .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+                    json!({"query": "widget", "path": "docs/develop", "limit": 1}),
+                )))
                 .await
                 .unwrap();
             let text = text_of(&r);

@@ -1570,13 +1570,29 @@ async fn groups() -> (
     indexed_with(&files).await
 }
 
-/// The code hits of `Auto` are those of `Code`: same files, lines, scores and order. The docs take no place of theirs.
+/// The code hits of `Auto` are those of `Code`: same files, lines, scores and order, with and without vectors and with
+/// and without a reranker. The docs take no place of theirs, and the reranker leaves the docs as they are.
 #[test]
 fn the_code_hits_of_auto_are_those_of_code() {
     saman::block_on_current(async {
-        let (_d, store, texts) = indexed().await;
+        let (d, store, texts) = indexed().await;
         let now = unchanged(texts);
-        let mut docs = 0;
+        let c = cache(d.path()).await;
+        let spread = |t: &str| {
+            let mut v = vec![0.0_f32; DIMS];
+            for (i, b) in t.bytes().enumerate() {
+                v[i % DIMS] += f32::from(b % 7) - 3.0;
+            }
+            v
+        };
+        embed_with(&store, &c, &spread, &spread).await;
+        let rows = |hits: &[hrafn::query::Hit], docs: bool| -> Vec<(String, u32, u32, f64)> {
+            hits.iter()
+                .filter(|h| h.docs == docs)
+                .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
+                .collect()
+        };
+        let mut seen_docs = 0;
         for text in [
             "timer",
             "timer fires",
@@ -1599,22 +1615,37 @@ fn the_code_hits_of_auto_are_those_of_code() {
             "body with a timer",
             "due",
         ] {
-            let code = search(&store, &q(text, Scope::Code), hrafn::View::Base, None, &now)
-                .await
-                .unwrap();
-            let auto = search(&store, &q(text, Scope::Auto), hrafn::View::Base, None, &now)
-                .await
-                .unwrap();
-            let rows = |hits: &[hrafn::query::Hit]| -> Vec<(String, u32, u32, f64)> {
-                hits.iter()
-                    .filter(|h| !h.docs)
-                    .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
-                    .collect()
-            };
-            assert_eq!(rows(&auto.hits), rows(&code.hits), "{text}");
-            docs += auto.hits.iter().filter(|h| h.docs).count();
+            let v = spread(text);
+            for vectors in [false, true] {
+                let qvec = vectors.then_some((&c, v.as_slice()));
+                let ask = async |scope, rr: Option<&dyn hrafn::rerank::Reranker>| {
+                    hrafn::rerank::search_reranked(
+                        &store,
+                        &q(text, scope),
+                        hrafn::View::Base,
+                        qvec,
+                        &now,
+                        rr,
+                    )
+                    .await
+                    .unwrap()
+                    .hits
+                };
+                let mut docs = Vec::new();
+                for rr in [None, Some(&Backwards as &dyn hrafn::rerank::Reranker)] {
+                    let code = ask(Scope::Code, rr).await;
+                    let auto = ask(Scope::Auto, rr).await;
+                    assert_eq!(rows(&auto, false), rows(&code, false), "{text} {vectors}");
+                    seen_docs += auto.iter().filter(|h| h.docs).count();
+                    docs.push(rows(&auto, true));
+                }
+                assert_eq!(
+                    docs[0], docs[1],
+                    "{text} {vectors}: the reranker moved the docs"
+                );
+            }
         }
-        assert!(docs > 0, "no question had a docs hit");
+        assert!(seen_docs > 0, "no question had a docs hit");
     });
 }
 
@@ -1647,13 +1678,22 @@ fn auto_adds_three_docs_or_fills_the_limit() {
     });
 }
 
-/// A scope that the caller names answers with one group, and no hit is marked.
+/// A scope that the caller names answers as before `Auto` came: these files, in this order.
 #[test]
 fn an_explicit_scope_gives_the_same_bytes_as_before() {
     saman::block_on_current(async {
         let (_d, store, texts) = groups().await;
         let now = unchanged(texts);
-        for scope in [Scope::Code, Scope::Tests, Scope::Docs, Scope::All] {
+        let code: Vec<String> = [4, 5, 6, 7, 8, 9, 10, 11, 0, 1]
+            .map(|i| format!("core/c{i:02}.el"))
+            .into();
+        let docs: Vec<String> = (0..10).map(|i| format!("docs/d{i:02}.md")).collect();
+        for (scope, want) in [
+            (Scope::Code, &code),
+            (Scope::Tests, &Vec::new()),
+            (Scope::Docs, &docs),
+            (Scope::All, &code),
+        ] {
             let a = search(
                 &store,
                 &q("zulualpha", scope),
@@ -1663,10 +1703,9 @@ fn an_explicit_scope_gives_the_same_bytes_as_before() {
             )
             .await
             .unwrap();
-            assert!(
-                a.hits.len() <= 10 && a.hits.iter().all(|h| !h.docs),
-                "{scope:?}"
-            );
+            let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+            assert_eq!(paths, *want, "{scope:?}");
+            assert!(a.hits.iter().all(|h| !h.docs), "{scope:?}");
         }
     });
 }
