@@ -710,6 +710,21 @@ case!(a_claim_with_no_tree_before_its_call_is_unsure, b, {
     assert!(kept[Path::new("a.txt")].unsure);
 });
 
+// a trunk that an earlier version left has no repository: a revert takes nothing from it
+case!(an_old_trunk_gives_nothing_to_a_revert, b, {
+    let p = proj("v1\n", b).await;
+    claimed_after_outside_change(&p, b, true).await;
+    {
+        let c = urdr::open_fixture(&p.dir.join("streams/streams.db")).unwrap();
+        c.execute("update streams set repo = null", []).unwrap();
+    }
+    let svc = p.svc.clone();
+    let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+        .await
+        .unwrap();
+    assert!(kept.is_empty());
+});
+
 fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ran = crate::proc::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
