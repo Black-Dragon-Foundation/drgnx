@@ -16,6 +16,7 @@ use stjorn::records::worker::Worker;
 use urdr::graph::TxMeta;
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::entity::{EntityNew, Origin};
+use urdr::graph::link;
 use verk::table::{TOOL_TABLE, ToolRow, Writes};
 
 /// In every text field of every record of the fixture.
@@ -107,7 +108,7 @@ const NOT_CALLED: &[(&str, &str, &str)] = &[
     (
         "report_read",
         "",
-        "reports carry no tie to a file (the guide says so)",
+        "the manager's tool: its read is reports/get, called as `reports of the task`",
     ),
     (
         "transcript_slice",
@@ -130,6 +131,7 @@ const SHOWS: &[&str] = &[
     "read_inbox ",
     "lane_read ",
     "task_read find",
+    "reports of the task",
 ];
 
 /// The other called reads: each may answer with no mark when nothing is denied, with why.
@@ -163,65 +165,180 @@ const WRITES_CALLED: &[(&str, &str)] = &[
     ("task_write", "claim"),
     ("task_write", "update"),
     ("task_write", "link"),
+    ("record_conflict_resolve", ""),
 ];
 
-/// The writes that this test does not call. Their answers were not read for record text one by one: a write that quotes
-/// a record moves from here to [`WRITES_CALLED`]. A new write stands in neither list and fails the test.
-const WRITES_NOT_CALLED: &[&str] = &[
-    "change",
-    "tx",
-    "report_edit",
-    "report_test",
-    "ask_user",
-    "escalate",
-    "note_add",
-    "access_request",
-    "settings_change",
-    "task_write",
-    "claim_task",
-    "update_task",
-    "complete_task",
-    "plan_write",
-    "records_write",
-    "queue_write",
-    "lane_write",
-    "memory_write",
-    "recap_write",
-    "dead_end_add",
-    "entity_write",
-    "source_add",
-    "research_write",
-    "finding_add",
-    "dispatch",
-    "impl_report",
-    "review_finding_add",
-    "review_done",
-    "ruling_add",
-    "debug_probe",
-    "debug_fork",
-    "debug_live",
-    "debug_hypothesis",
-    "debug_fix",
-    "record_conflict_resolve",
-    "job_start",
-    "job_result",
-    "job_log",
-    "job_stop",
-    "report_submit",
-    "extensions_suggest",
-    "huddle_reply",
-    "comment_reply",
-    "agent_start",
-    "agent_message",
-    "agent_pause",
-    "agent_stop",
-    "agent_move",
-    "report_read",
-    "transcript_slice",
-    "trial_merge",
-    "merge",
-    "edit_file",
-    "write_file",
+/// The writes that this test does not call, each with what its answer holds. A write that quotes a record is in
+/// [`WRITES_CALLED`] instead. A new write stands in neither list and fails the test.
+const WRITES_NOT_CALLED: &[(&str, &str)] = &[
+    (
+        "change",
+        "a change of code files, not of records: the file doors judge them",
+    ),
+    (
+        "tx",
+        "a change of code files, not of records: the file doors judge them",
+    ),
+    (
+        "edit_file",
+        "a change of code files, not of records: the file doors judge them",
+    ),
+    (
+        "write_file",
+        "a change of code files, not of records: the file doors judge them",
+    ),
+    (
+        "report_edit",
+        "ids; a report that is held back for its rate is answered with a fixed text",
+    ),
+    (
+        "report_test",
+        "ids; a report that is held back for its rate is answered with a fixed text",
+    ),
+    (
+        "ask_user",
+        "ids; a report that is held back for its rate is answered with a fixed text",
+    ),
+    ("escalate", "the answer of send_message, which is called"),
+    ("note_add", "the ids of the note and of what it is about"),
+    ("access_request", "a card number"),
+    ("settings_change", "settings, not records"),
+    (
+        "task_write",
+        "its other verbs pass the judgement of the named task that claim, update and link pass, before the verb runs",
+    ),
+    (
+        "claim_task",
+        "ids, an agent's name, or decisions that are judged; an overlap names a path that both tasks own",
+    ),
+    (
+        "update_task",
+        "ids, an agent's name, or decisions that are judged; an overlap names a path that both tasks own",
+    ),
+    (
+        "complete_task",
+        "ids, an agent's name, or decisions that are judged; an overlap names a path that both tasks own",
+    ),
+    (
+        "plan_write",
+        "the ids of what was written, a path and a transaction",
+    ),
+    (
+        "records_write",
+        "the ids of what was written, a path and a transaction",
+    ),
+    (
+        "queue_write",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "lane_write",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "recap_write",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "dead_end_add",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "source_add",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "research_write",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "finding_add",
+        "the id of what was written; a refusal names the caller's own words and ids",
+    ),
+    (
+        "memory_write",
+        "its refusal quotes a memory: a_memory_refusal_does_not_quote_a_memory_of_a_denied_file calls it",
+    ),
+    (
+        "entity_write",
+        "the entity as written: the caller's own name, aliases and attributes, and the writer",
+    ),
+    ("dispatch", "ids and stage words"),
+    ("impl_report", "ids and stage words"),
+    ("review_finding_add", "ids and stage words"),
+    ("review_done", "ids and stage words"),
+    ("ruling_add", "ids and stage words"),
+    (
+        "debug_probe",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
+        "debug_fork",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
+        "debug_live",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
+        "debug_hypothesis",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
+        "debug_fix",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
+        "job_start",
+        "a runner job's state and output: no record, and the guide says that the list does not cover it",
+    ),
+    (
+        "job_result",
+        "a runner job's state and output: no record, and the guide says that the list does not cover it",
+    ),
+    (
+        "job_log",
+        "a runner job's state and output: no record, and the guide says that the list does not cover it",
+    ),
+    (
+        "job_stop",
+        "a runner job's state and output: no record, and the guide says that the list does not cover it",
+    ),
+    (
+        "report_submit",
+        "the ids of the report and its follow-ups, and the caller's own lines that were not recorded",
+    ),
+    (
+        "extensions_suggest",
+        "the card that was made, from the catalog of extensions",
+    ),
+    ("huddle_reply", "the other session and a count"),
+    ("comment_reply", "the id of the reply"),
+    (
+        "agent_start",
+        "ids, a branch, a folder, a model and flags of the manager's own workers",
+    ),
+    (
+        "agent_message",
+        "ids, a branch, a folder, a model and flags of the manager's own workers",
+    ),
+    (
+        "agent_pause",
+        "ids, a branch, a folder, a model and flags of the manager's own workers",
+    ),
+    (
+        "agent_stop",
+        "ids, a branch, a folder, a model and flags of the manager's own workers",
+    ),
+    (
+        "agent_move",
+        "ids, a branch, a folder, a model and flags of the manager's own workers",
+    ),
+    (
+        "trial_merge",
+        "branch names, paths in conflict and git's words",
+    ),
+    ("merge", "branch names, paths in conflict and git's words"),
 ];
 
 struct Ids {
@@ -323,7 +440,10 @@ fn every_read_of_the_table_is_called_or_listed_with_its_reason() {
             continue;
         }
         assert!(
-            WRITES_CALLED.contains(&(row.name, row.verb)) || WRITES_NOT_CALLED.contains(&row.name),
+            WRITES_CALLED.contains(&(row.name, row.verb))
+                || WRITES_NOT_CALLED
+                    .iter()
+                    .any(|(n, why)| *n == row.name && !why.is_empty()),
             "{} {}: a new write is called (WRITES_CALLED) or listed (WRITES_NOT_CALLED)",
             row.name,
             row.verb
@@ -574,6 +694,22 @@ async fn writes(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> {
     let tools = verk::outside_tools_for_tier(verk::ToolTier::Full);
     let mut out = Vec::new();
     for (name, verb) in WRITES_CALLED {
+        // the one write that returns a record's text: it goes through the records' door, as its read does
+        if *name == "record_conflict_resolve" {
+            let text =
+                w.f.mcp
+                    .coord()
+                    .hub()
+                    .proposal(
+                        ids.conflict.clone(),
+                        Some(false),
+                        who.id().map(str::to_owned),
+                    )
+                    .await
+                    .unwrap_or_else(|fail| fail.to_string());
+            out.push((format!("{name} {verb}"), text));
+            continue;
+        }
         let args = match (*name, *verb) {
             ("send_message", _) => json!({"to": "s2", "text": "x", "seen_version": 0}),
             ("record_decision", _) => {
@@ -651,7 +787,27 @@ async fn seed_others(
                             at: None,
                         },
                     )?;
-                    let mut made = vec![comment, reply, note];
+                    // a report of the denied task with no tie of its own: it goes with its task
+                    let report = "report:canary-of-the-task".to_owned();
+                    let n = entity::create(
+                        tx,
+                        EntityNew {
+                            id: report.clone(),
+                            kind: "report".to_owned(),
+                            home: Home::project(project),
+                            title: Some(format!("{MARK} report")),
+                            status: None,
+                            body: None,
+                            priority: None,
+                            assignee: None,
+                            data: json!({"differences": format!("{MARK} differences")}),
+                            origin: Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                    let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
+                    link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
+                    let mut made = vec![comment, reply, note, report];
                     for kind in BARE {
                         let id = format!("{kind}:canary-{kind}");
                         entity::create(
@@ -821,6 +977,18 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
     }
     let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
     out.push(("prompt: manager digest".into(), digest.unwrap_or_default()));
+    let caller = Caller {
+        class: Class::Agent,
+        sid: Some(sid.clone()),
+        job: None,
+        conn_id: 0,
+    };
+    let ask = serde_json::from_value(json!({"task": ids.task})).expect("the params of reports/get");
+    let reports = stjorn::runner::effects::reports_get(&*w.f, &caller, ask).await;
+    out.push((
+        "reports of the task".into(),
+        reports.map_or_else(|e| e.message, |r| json!(r).to_string()),
+    ));
     let summary = einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
     out.push(("prompt: hand-over summary".into(), summary));
     out
