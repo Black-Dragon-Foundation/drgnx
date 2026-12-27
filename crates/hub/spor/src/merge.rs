@@ -244,7 +244,6 @@ impl Store {
         }
         let list_into = self.list(b, into)?;
         let list_from = self.list(b, from)?;
-        let ids_into: HashSet<EventId> = list_into.iter().map(|e| e.id).collect();
         let ids_from: HashSet<EventId> = list_from.iter().map(|e| e.id).collect();
         let new = self.news_of(into, from, &list_into, &list_from)?;
         let new_docs: BTreeSet<DocId> = new

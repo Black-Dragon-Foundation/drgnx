@@ -896,7 +896,7 @@ impl Store {
         // a journal writes as an editor only, so that nothing writes as somebody else through it
         let editors = match &from {
             TakeFrom::Journal { root, doc, .. } | TakeFrom::JournalChecked { root, doc, .. } => {
-                self.editors_of(b, s, evs, root, *doc)?
+                self.editors_of(s, evs, root, *doc)?
             }
             _ => Vec::new(),
         };
@@ -912,10 +912,9 @@ impl Store {
             | TakeFrom::JournalChecked { root, doc, .. } = &from
             {
                 self.tell_once(
-                    b,
                     s,
                     format!("clash:{}:{}:{}", root.display(), doc.0, id_str(&id)),
-                    format!(
+                    &format!(
                         "An edit of document {} was not taken from the editor's journal: {text}. The text is still in the \
                          journal of {}.",
                         doc.0,
@@ -1058,7 +1057,6 @@ impl Store {
     /// registers them. A writer that it knows as anything but an editor's refuses the whole journal, and the user is told.
     fn editors_of(
         &mut self,
-        b: &saman::Blocking,
         s: StreamId,
         evs: &[Event],
         root: &Path,
@@ -1082,10 +1080,9 @@ impl Store {
                 spec.kind.word()
             );
             self.tell_once(
-                b,
                 s,
                 format!("writer:{}:{}:{}", root.display(), doc.0, writer_hex(w)),
-                format!("An edit was not taken: {text}. The journal keeps its text."),
+                &format!("An edit was not taken: {text}. The journal keeps its text."),
             )?;
             return Err(villa::Error::refused(text));
         }
@@ -1124,21 +1121,13 @@ impl Store {
             .map(|ev| ev.id))
     }
 
-    /// Puts one notice for the user in the outbox. The same `key` is told once from the open of the store to its end: the
-    /// cause stays (a journal is read again on every pass), and an acknowledged notice must not come back each time.
-    fn tell_once(
-        &mut self,
-        b: &saman::Blocking,
-        s: StreamId,
-        key: String,
-        text: String,
-    ) -> villa::Result<()> {
+    /// [`Store::notice`], and the same `key` only once from the open of the store to its end: the cause stays (a journal
+    /// is read again on every pass), and an acknowledged notice must not come back each time.
+    fn tell_once(&mut self, s: StreamId, key: String, text: &str) -> villa::Result<()> {
         if self.told.contains(&key) {
             return Ok(());
         }
-        let mut staged = self.stage(b, s, &[], &Cause::default(), TakeFrom::Tool)?;
-        staged.tw.notices.push((key.clone(), text));
-        self.commit(staged)?;
+        self.notice(s, &key, text)?;
         self.told.insert(key);
         Ok(())
     }
