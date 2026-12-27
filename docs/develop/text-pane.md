@@ -61,9 +61,9 @@ the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`). A pres
 column, where the caret shows.
 
 While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
-(`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before counts no more.
-A path has two read threads at once at most: with two on their way, one that hangs does not stop the other, and more
-clicks wait for the newest one.
+(`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before is abandoned.
+Each tab that waits has a read of its own, and the first answer counts for every tab of the file. The reads are looks
+(`app/src/looks.rs`; see ui.md).
 "Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. The line shows only after a
 frame drawn after the ask was shown (the window's `FrameDone`) and there is still no text: the tab's place is empty
 until then, so a fast read never shows the words. No timer is used.

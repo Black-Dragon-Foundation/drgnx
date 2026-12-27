@@ -395,13 +395,16 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   source). The reason is `why_words(PauseWhy)`: an exhaustive match, so a new reason cannot go unsaid; the hub's own text
   is shown beside it as a detail. The buttons are the commands of the palette (`index.*`); `App::press` runs them, and
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
-- **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests. `Opens::on_its_way` says
-  what a window waits for; `sync_chrome` puts it in that window's status bar (`StatusBar.opening`), or on its start page
-  (`WindowView.opening_row` and `.opening`). It says it only after a frame drawn after the ask was shown (the window's
-  `FrameDone`, `App::say_waits`), so a fast open shows no words; an ask that changes no pixel damages one pixel, so that the
-  compositor answers. The waiting row has the press `open.cancel`, so Enter on it cancels, and the
-  focus stays on the row that asked. `open.cancel` takes the window out of the look, and a window that cancelled a
-  look does not join it again.
+- **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests: a window waits for one at
+  most. `Opens::on_its_way` says what a window waits for; `sync_chrome` puts it in that window's status bar
+  (`StatusBar.opening`), or on its start page (`WindowView.opening_row` and `.opening`). It says it only after a frame
+  drawn after the ask was shown (the window's `FrameDone`, `App::say_waits`), so a fast open shows no words; an ask that
+  changes no pixel damages one pixel of the content layer, so that the compositor answers. The waiting row has the press
+  `open.cancel`, so Enter on it cancels, and the focus stays on the row that asked. A held key runs nothing.
+- **Looks** (`app/src/looks.rs`, `App::asks`). Each open and each read of a tab's file is a look of its own, on a thread of its own:
+  no ask joins another look, so a new ask is never behind one that hangs. A look that nobody waits for any more (a newer
+  ask of the window or the tab, "Cancel", a closed window or tab) is abandoned. Only abandoned looks that still run are
+  counted, with 32 for the app (`MOST_ABANDONED`): at that number a new ask waits until one ends, and says so.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
   uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
@@ -516,14 +519,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
   UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
-  task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
-  counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
-  path that is being opened already is not asked again: the window waits for the answer on its way. A new request of a
-  window takes it out of its older looks (`Opens::take_out`, the one place that does it). A window that cancelled a look
-  asks a new one, and a path has two looks at most: the next ask joins the newer one. A look that nobody waits for and
-  that no thread has taken is dropped. A look on a mount
-  that hangs keeps its thread until the kernel lets go; when all four threads are taken, the next request says that it
-  waits. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
+  look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
+  older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
   what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
   The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
   mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI

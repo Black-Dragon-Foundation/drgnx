@@ -32,7 +32,9 @@ pub enum Msg {
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
-    /// The look of an open request ended (`app::open`): the project, or why not. The windows that wait for it are kept
+    /// The thread of a look ended (`app::looks`), with or without an answer.
+    LookEnded(u64),
+    /// The look of an open request ended (`app::open`): the project, or why not. The window that waits for it is kept
     /// under the look's number.
     Opened {
         flight: u64,

@@ -182,6 +182,8 @@ pub struct App {
     pub(crate) chooser: crate::chooser::Chooser,
     /// The windows' open requests: [`crate::open`] writes them.
     pub(crate) opens: crate::open::Opens,
+    /// The threads of the opens and the file reads.
+    pub(crate) asks: crate::looks::Looks,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -385,6 +387,7 @@ impl App {
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
             opens: Default::default(),
+            asks: Default::default(),
             welcome,
             palette,
             quick: Default::default(),
@@ -701,6 +704,9 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::LookEnded(look) => {
+                    self.look_ended(*look);
+                }
                 Msg::Opened { flight, project } => {
                     shown |= self.open_answered(*flight, project) != Changed::Nothing;
                 }
@@ -923,7 +929,7 @@ impl App {
         }
         self.end_chooser(id);
         self.unsay_wait(id);
-        self.opens.window_closed(id);
+        self.end_open(id);
         self.end_composition(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;

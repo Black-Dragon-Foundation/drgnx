@@ -1081,8 +1081,8 @@ fn a_file_that_is_still_read_says_so_and_can_be_tried_again_or_cancelled(b) {
 }
 
 
-// Proves: "Try again" on a file whose read hangs starts one more read at most: more clicks join it.
-fn try_again_keeps_two_reads_of_a_path_at_most(b) {
+// Proves: each "Try again" on a file whose read hangs starts a read of its own and abandons the one before.
+fn each_try_again_starts_a_read_and_abandons_the_one_before(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
@@ -1092,11 +1092,12 @@ fn try_again_keeps_two_reads_of_a_path_at_most(b) {
     let gate = eitri::fs::disk::slow(&file);
     app.pin_file_tab(1, &file).unwrap();
     gate.reached();
-    let reads = app.pane_reads();
+    let (reads, abandoned) = (app.pane_reads(), app.looks_now().1);
     for _ in 0..3 {
         click_word(&mut app, b, 1, "Try again");
     }
-    assert_eq!(app.pane_reads(), reads + 1, "a third read of one path");
+    assert_eq!(app.pane_reads(), reads + 3, "a click started no read");
+    assert_eq!(app.looks_now().1, abandoned + 3);
     gate.release();
     read_done(b, &rt, &mut app, &file);
     assert_eq!(app.pane_state(&file), Some("ready"));
