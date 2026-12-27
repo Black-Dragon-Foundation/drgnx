@@ -1563,6 +1563,9 @@ struct Model {
     /// Typed pieces that are in the text of this branch or of an earlier one: a journal's typing goes to the branch of
     /// its `Base`, and a `Base` that the hub reads after a switch is of the new branch.
     either: String,
+    /// The pieces that a window from before a switch typed after it: the event before them is in the other branch, so
+    /// the hub can hold them in the journal, to wait for it, in no stream and no row yet.
+    over_switch: String,
     /// Something was done in the project since the last check.
     touched: bool,
     /// A save that no intake has seen: a change from outside now can leave the hub unsure.
@@ -1613,6 +1616,7 @@ impl Model {
             fresh_branch: false,
             branch: 0,
             either: String::new(),
+            over_switch: String::new(),
             touched: true,
             pending: false,
             outside: String::new(),
@@ -1668,7 +1672,10 @@ impl Model {
         self.p.type_text(b, &mut r, &c);
         match r.branch == self.branch {
             true => self.unsaved.push_str(&c),
-            false => self.either.push_str(&c),
+            false => {
+                self.either.push_str(&c);
+                self.over_switch.push_str(&c);
+            }
         }
         self.runs[i] = r;
         self.typed.push_str(&c);
@@ -1950,7 +1957,8 @@ impl Model {
                 ));
             }
         }
-        match self.typed.chars().find(|c| !held.contains(*c)) {
+        let gone = |c: char| !held.contains(c) && !self.over_switch.contains(c);
+        match self.typed.chars().find(|c| gone(*c)) {
             Some(c) => Err(format!("the typed piece {c:?} is lost")),
             None => Ok(()),
         }
@@ -2221,7 +2229,7 @@ case!(
 case!(the_orders_that_failed_give_a_right_text, b, {
     use Act::{Branch, NewRun, Outside, Overwrite, RemadeSame, Restart, Save, SessionWrite, Type};
     use Step::{Intake, On};
-    let orders: [&[Step]; 9] = [
+    let orders: [&[Step]; 10] = [
         // the intake that was to stop had no disk take to stop after
         &[Intake(false), On(0, Outside), Intake(true)],
         // a file made again with the same text, with a window that the hub was not told of yet
@@ -2244,6 +2252,14 @@ case!(the_orders_that_failed_give_a_right_text, b, {
         &[On(0, Type(0)), On(0, Save(0)), On(0, RemadeSame)],
         // typing in a window from before the checkout went to another branch
         &[On(1, SessionWrite), On(0, Branch), On(0, Type(0))],
+        // and a later one, on typing that the other branch holds: it waits for that
+        &[
+            On(0, SessionWrite),
+            On(1, Type(0)),
+            On(1, NewRun),
+            On(1, Branch),
+            On(1, Type(0)),
+        ],
         // a window with no typing before a later one
         &[On(0, Outside), On(0, NewRun)],
         // a session's write after a change that the window did not see: the agent is not the author of that line
