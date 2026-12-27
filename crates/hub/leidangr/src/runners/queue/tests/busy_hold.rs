@@ -3,7 +3,7 @@
 //! the queue fed by hand.
 
 use super::*;
-use crate::runners::attempts::ASK_WAIT_S;
+use crate::runners::attempts::{ASK_WAIT_S, EVICTED, LAST_ATTEMPT_WAIT_S};
 use sleipnir::sync::slot::SlotFamily;
 
 /// The refusals that a core more free may end.
@@ -303,5 +303,71 @@ fn a_holder_that_the_hub_ends_by_its_own_bound_frees_its_slot() {
         assert_eq!(offered(q, 701), None, "x2 is asked for its state");
         q.tick(701 + ASK_WAIT_S);
         assert_eq!(offered(q, 702 + ASK_WAIT_S).as_deref(), Some("r1"));
+    });
+}
+
+/// Job x2 is sent away from r1 at NOW: r1 is told to stop its attempt there, and may be silent about it.
+fn sent_away(q: &Queue, now: u64) {
+    q.hand(move |b, q, st| {
+        let ev = AEvent::Move {
+            job: "x2".into(),
+            reason: EVICTED,
+        };
+        let effects = st.attempts.step(now, ev);
+        q.apply(b, st, effects, now, &mut vec![]);
+        Queue::put_attempts(st, "x2");
+    });
+}
+
+// [D] pure: a runner that never says that a stopped attempt ended reads the slot for the longest wait, and not for ever
+#[test]
+fn a_stopped_holder_with_no_word_of_its_end_frees_its_slot_at_the_limit() {
+    with_queue(|q| {
+        waits_for_a_slot(q, &[("x2", "p1")]);
+        sent_away(q, 103);
+        let limit = 103 + LAST_ATTEMPT_WAIT_S;
+        assert_eq!(offered(q, limit - 1), None, "x2 may run there still");
+        // x2 is in the queue again, before x1: one pull for each of them
+        tick_pulling(q, "r1", limit, 2);
+        assert_eq!(offered(q, limit).as_deref(), Some("r1"));
+    });
+}
+
+// [D] pure: the stopped attempt is over in the tick that asks for the word of the job's new attempt on another machine:
+// the question is about the new one, and the slot of the old one is free
+#[test]
+fn a_stopped_holder_frees_its_slot_while_its_next_attempt_is_asked() {
+    with_queue(|q| {
+        waits_for_a_slot(q, &[("x2", "p1")]);
+        sent_away(q, 103);
+        add(q, "r2", 600);
+        hello(q, "r2", true, 104);
+        q.tick(104);
+        let r = current(q, "x2");
+        assert_eq!(r.attempt, 2);
+        admitted(q, "r2", &r, 256, 104);
+        started(q, "r2", &r, 104);
+        // the time box of attempt 2 (600 s) and the wait for attempt 1 are over in one tick
+        q.tick(800);
+        let asked = q.core(|st| st.attempts.current("x2").and_then(|(_, a)| a.asked));
+        assert_eq!(asked, Some(800), "attempt 2 is asked");
+        assert_eq!(offered(q, 801).as_deref(), Some("r1"));
+    });
+}
+
+// [D] pure: the job ended at its stop wait, and the hub does not have its record any more when the runner says that the
+// attempt ended: its family is not known, and every refusal for a slot there ends
+#[test]
+fn the_end_of_a_job_that_the_hub_does_not_have_frees_the_slots() {
+    with_queue(|q| {
+        waits_for_a_slot(q, &[("x2", "p1")]);
+        let r = current(q, "x2");
+        q.stop_on_owner("x2", "you", 103).unwrap();
+        let late = 103 + jb::STOP_WAIT_S + 1;
+        assert_eq!(offered(q, late), None, "r1 did not say that x2 ended");
+        assert!(q.core(|st| st.job("x2").is_none()), "x2 is live no more");
+        let result = json!({ "verdict": "Cancelled" });
+        frame(q, "r1", Frame::Finished { r, result }, late + 1);
+        assert_eq!(offered(q, late + 2).as_deref(), Some("r1"));
     });
 }

@@ -115,17 +115,14 @@ impl Queue {
         let over = st.attempts.stops_over(now);
         place |= !over.is_empty();
         jobs.extend(over);
-        // an attempt that the hub ended by its own bound, or whose end its runner never said, reads no slot any more
-        let asked = |job: &&String| {
-            !effects
-                .iter()
-                .any(|e| matches!(e, Effect::ResumeLog { job: j, .. } if j == *job))
-        };
-        for job in jobs.iter().filter(asked) {
+        // an attempt that the hub ended by its own bound, or whose end its runner never said, reads no slot any more. One
+        // that is open (it is asked for its word) reads its slot still, whatever became of the job's other attempts
+        for job in &jobs {
             let on: std::collections::BTreeSet<String> = st
                 .attempts
                 .of(job)
                 .into_iter()
+                .filter(|(_, a)| !a.state.open())
                 .map(|(_, a)| a.runner)
                 .collect();
             for name in on {
