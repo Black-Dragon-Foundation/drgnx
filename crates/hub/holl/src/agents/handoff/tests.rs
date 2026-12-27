@@ -57,7 +57,7 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
             )
             .await
             .unwrap();
-        let (s, _records) = summary(&f, "s1", d.path(), None, Some(4)).await;
+        let (s, records) = summary(&f, "s1", d.path(), None, Some(4)).await;
         for want in [
             "2 steps; last tools (newest first): Edit new.txt, Read kept.txt",
             "refs/kept/4",
@@ -69,6 +69,8 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
         for gone in ["gone", "bbbb222", "cccc333", "after", "eeee555"] {
             assert!(!s.contains(gone), "{gone:?} named in {s}");
         }
+        // the question at the send trusts this list: what the text shows, and nothing that it leaves out
+        assert_eq!(records, ["decision:1"]);
         f.end_now().await;
     })
 }
