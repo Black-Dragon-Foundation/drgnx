@@ -358,12 +358,7 @@ impl Emit<'_> {
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
         let top = map.row_of_line(view.scroll.top_line);
-        // a row very far from the top is far out of the view: its place is clamped, not wrapped round
-        let y_of = |row: u64| {
-            let down = (row as i64 - top as i64).saturating_mul(i64::from(lh));
-            let far = i64::from(i32::MAX / 2);
-            r.y + down.clamp(-far, far) as i32
-        };
+        let y_of = |row: u64| row_y(r.y, row, top, lh);
         let shown = |row: u64| {
             let y = y_of(row);
             y + lh > r.y && y < r.y + r.h
@@ -833,5 +828,25 @@ fn colour_of(d: Deco) -> Token {
         Deco::Added => Token::AddBg,
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
+    }
+}
+
+/// Where the row ROW is, when the row TOP is at Y and a row is LH high. A row very far from the top is far out of the
+/// view: its place is clamped, not wrapped round.
+fn row_y(y: i32, row: u64, top: u64, lh: i32) -> i32 {
+    let down = (row as i64 - top as i64).saturating_mul(i64::from(lh));
+    let far = i64::from(i32::MAX / 2);
+    y + down.clamp(-far, far) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_y;
+
+    #[test]
+    fn a_row_very_far_from_the_top_stays_far_on_its_side() {
+        assert_eq!(row_y(10, 3, 1, 21), 52);
+        assert!(row_y(0, 200_000_000, 0, 21) > 1_000_000);
+        assert!(row_y(0, 0, 200_000_000, 21) < -1_000_000);
     }
 }

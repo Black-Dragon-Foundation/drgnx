@@ -292,6 +292,16 @@ async fn a_finished_parse_calls_the_wake(tok) {
 
 }
 
+#[test]
+fn a_file_above_the_limit_shows_no_colour_and_is_told_once() {
+    assert!(HighlightOff::above_limit(10, 10).is_none());
+    let off = HighlightOff::above_limit(11, 10).expect("above the limit");
+    let mut told = Told::default();
+    assert!(told.say(&off));
+    let other = HighlightOff::above_limit(99, 10).expect("above the limit");
+    assert!(!told.say(&other), "once for a session, not once for a file");
+}
+
 /// Each set of colour rules is reached by a file: the packs' manifests give its language to some file name.
 #[test]
 fn each_query_set_can_be_reached_by_a_file_name() {

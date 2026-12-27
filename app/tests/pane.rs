@@ -386,6 +386,31 @@ fn a_large_file_shows_its_start_and_then_its_whole(b) {
     (stub, app, rt)
 }
 
+fn a_closed_file_is_given_to_the_one_that_drops_it_elsewhere(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.set_closer(move |held| saman::delivered(tx.send(held), "the test"));
+    app.close_file_tab(1, &file).unwrap();
+    assert!(rx.try_recv().is_ok(), "the closed file was let go on this thread");
+    (stub, app, rt)
+}
+
+fn two_tabs_of_one_file_show_the_new_text_after_a_reload(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    app.split_file_tab(1, &file).unwrap();
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.window_rows(1), ["one", "one"]);
+    eitri::fs::write(b, &file, "two\n").unwrap();
+    rows_are(b, &rt, &mut app, &["two", "two"]);
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.

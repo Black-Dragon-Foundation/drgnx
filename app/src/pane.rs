@@ -148,6 +148,8 @@ pub(crate) struct Panes {
     spare: Vec<Obj<Source>>,
     /// Why files show no colour, as far as it was said: once for a session.
     told: mynd::Told,
+    /// What drops the watches and documents of closed files ([`drop_on_a_thread`]; a test keeps them).
+    closer: Closer,
 }
 
 impl Panes {
@@ -164,6 +166,7 @@ impl Panes {
             highlighting: None,
             spare: Vec::new(),
             told: mynd::Told::default(),
+            closer: Arc::new(drop_on_a_thread),
         }
     }
 }
@@ -209,6 +212,14 @@ fn text_only(head: &[u8]) -> villa::Result<()> {
     Ok(())
 }
 
+/// The first bytes of FROM; refused when they say that it is not text, and then no more of it is read.
+fn text_head(from: &mut impl std::io::Read) -> villa::Result<Vec<u8>> {
+    let mut head = Vec::with_capacity(SNIFF);
+    std::io::Read::take(from, SNIFF as u64).read_to_end(&mut head)?;
+    text_only(&head)?;
+    Ok(head)
+}
+
 /// The bytes of FILE after HEAD, at most LIMIT bytes in all; `None` when the file holds more. STOP ends the read.
 fn read_to_limit(
     file: &mut std::fs::File,
@@ -245,9 +256,7 @@ fn read_file(
 ) -> villa::Result<skjal::Document> {
     let real = eitri::fs::canonicalize(b, path)?;
     let mut file = eitri::open_read(b, &real)?;
-    let mut head = Vec::with_capacity(SNIFF);
-    std::io::Read::take(&mut file, SNIFF as u64).read_to_end(&mut head)?;
-    text_only(&head)?;
+    let head = text_head(&mut file)?;
     if file.metadata()?.len() <= huge
         && let Some(bytes) = read_to_limit(&mut file, head, huge, stop)?
     {
@@ -319,9 +328,12 @@ fn watch_one(
     }
 }
 
+/// What takes a closed file's watches and documents, to drop them.
+type Closer = Arc<dyn Fn(Box<dyn std::any::Any + Send>) + Send + Sync>;
+
 /// Drops WHAT on a thread of its own: the end of a watch or of a mapping of a folder that does not answer must not
 /// stop the thread that draws.
-fn drop_away<T: Send + 'static>(what: T) {
+fn drop_on_a_thread(what: Box<dyn std::any::Any + Send>) {
     match saman::spawn_thread("app:close-file", move |_| drop(what)) {
         Ok(thread) => drop(thread),
         Err(e) => tracing::warn!("a closed file is let go here: {e}"),
@@ -482,6 +494,42 @@ impl App {
             .map_err(|r| villa::Error::refused(r.to_string()))
     }
 
+    /// CLOSER takes the watches and documents of closed files from now on: for a test.
+    #[doc(hidden)]
+    pub fn set_closer(
+        &mut self,
+        closer: impl Fn(Box<dyn std::any::Any + Send>) + Send + Sync + 'static,
+    ) {
+        self.panes.closer = Arc::new(closer);
+    }
+
+    /// Splits the group whose tab shows PATH to the right: a lone tab is then shown in both, so two tabs show the
+    /// file. For a test.
+    #[doc(hidden)]
+    pub fn split_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
+        let tab = self
+            .panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        let group = self
+            .workbench
+            .snapshot(&mut self.engine)
+            .parts()
+            .groups
+            .iter()
+            .find(|(_, g)| g.active == Some(tab))
+            .map(|(id, _)| *id)
+            .ok_or_else(|| villa::Error::not_found("No group shows this tab."))?;
+        self.intent(os, |d, _| {
+            d.split(group, smidja::Side::Right, smidja::Origin::User)
+                .map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))
+    }
+
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
     pub fn pane_state(&self, path: &Path) -> Option<&'static str> {
         self.panes.files.get(path).map(|f| match f.shows {
@@ -548,7 +596,9 @@ impl App {
         let old = std::mem::take(&mut self.panes.tabs);
         self.panes.spare.extend(old.into_values().map(|t| t.model));
         let files = std::mem::take(&mut self.panes.files);
-        drop_away(files.into_values().map(|f| f.watches).collect::<Vec<_>>());
+        (self.panes.closer)(Box::new(
+            files.into_values().map(|f| f.watches).collect::<Vec<_>>(),
+        ));
         if let Some(h) = self.panes.highlighting.clone() {
             self.docs.documents().set_highlighting(h);
         }
@@ -588,7 +638,7 @@ impl App {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,
         };
-        drop_away((file.watches, doc));
+        (self.panes.closer)(Box::new((file.watches, doc)));
     }
 
     /// Files above BYTES are mapped and show their start first: for a test, which has no file of 64 MB.
@@ -803,12 +853,13 @@ impl App {
             .get_mut(&path)
             .filter(|f| f.reading == Some(ticket))
         else {
-            drop_away((watches, doc.ok()));
+            (self.panes.closer)(Box::new((watches, doc.ok())));
             return;
         };
         // the start of a large file carries the watches, its whole none
         if !watches.is_empty() {
-            drop_away(std::mem::replace(&mut file.watches, watches));
+            let before = std::mem::replace(&mut file.watches, watches);
+            (self.panes.closer)(Box::new(before));
         }
         if !head {
             file.reading = None;
@@ -832,7 +883,8 @@ impl App {
                             && docs
                                 .text_doc(id, |d| d.buffer().len_bytes() > size)
                                 .unwrap_or(false);
-                        drop_away(docs.reload_text(&mut self.engine, doc));
+                        let before = docs.reload_text(&mut self.engine, doc);
+                        (self.panes.closer)(Box::new(before));
                         (id, cut)
                     }
                     None => (docs.open_text(doc), false),
@@ -991,5 +1043,48 @@ impl App {
         };
         self.panes.highlighting = Some(h.clone());
         self.docs.documents().set_highlighting(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Sender;
+
+    /// A file that counts what is read of it.
+    struct Counted(u64);
+
+    impl std::io::Read for Counted {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            into.fill(0);
+            self.0 += into.len() as u64;
+            Ok(into.len())
+        }
+    }
+
+    #[test]
+    fn a_binary_file_is_refused_before_the_rest_of_it_is_read() {
+        let mut file = Counted(0);
+        assert!(text_head(&mut file).is_err());
+        assert!(file.0 <= SNIFF as u64, "{} bytes read", file.0);
+    }
+
+    /// A value that says on which thread it is dropped.
+    struct Where(Sender<std::thread::ThreadId>);
+
+    impl Drop for Where {
+        fn drop(&mut self) {
+            saman::delivered(self.0.send(std::thread::current().id()), "the test");
+        }
+    }
+
+    #[test]
+    fn what_a_closed_file_held_is_dropped_on_a_thread_of_its_own() {
+        let (tx, rx) = mpsc::channel();
+        drop_on_a_thread(Box::new(Where(tx)));
+        let there = saman::entry(|b| saman::recv_timeout(b, &rx, Duration::from_secs(10)))
+            .expect("entry")
+            .expect("the drop ends");
+        assert_ne!(there, std::thread::current().id(), "the drop ran here");
     }
 }
