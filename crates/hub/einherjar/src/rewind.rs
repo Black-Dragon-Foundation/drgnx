@@ -16,6 +16,7 @@ pub use runstav::methods::history::RestoreLevel;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use stjorn::cleared::{Draft, Facts, Out};
 
 /// Whether CAPS (an agent's `agentCapabilities`) advertise `sessionCapabilities.fork`.
 pub fn can_fork(caps: Option<&Value>) -> bool {
@@ -330,16 +331,29 @@ pub async fn rewind_conversation(
         first.clone(),
     )
     .await?
-    .map(|(text, _)| text);
-    let summary = labelled(
+    .map(|(text, records)| {
+        Draft::new(
+            Facts {
+                records,
+                ..Default::default()
+            },
+            text,
+            first.clone().map(Out::user),
+        )
+    });
+    let (summary, records) = labelled(
         front,
         t,
         &cwd,
         task.as_deref(),
         steps.first().map_or(1, |(s, _)| s.seq),
     )
-    .await
-    .0;
+    .await;
+    let facts = Facts {
+        records,
+        ..Default::default()
+    };
+    let summary = Draft::new(facts, summary, None);
     // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
     // is resumed for it on its cell
     let cell = hub.cell(front, &t.sid).await?;
@@ -472,7 +486,7 @@ pub async fn fork_conversation(
         (format!("{summary}\n\n{first}"), records)
     };
     // held: the user's own words go alone
-    let facts = stjorn::cleared::Facts {
+    let facts = Facts {
         records,
         ..Default::default()
     };
@@ -480,7 +494,7 @@ pub async fn fork_conversation(
         Some(out) => out,
         None => {
             stjorn::cleared::held_card(front, &started.id).await;
-            stjorn::cleared::Out::user(first)
+            Out::user(first)
         }
     };
     hub.prompt(&started.id, out, Origin::User)?;

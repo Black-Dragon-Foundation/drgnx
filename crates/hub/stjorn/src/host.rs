@@ -285,7 +285,7 @@ pub trait Agents: Send + Sync {
         p: MoveParams,
     ) -> Boxed<'a, Result<Started, Error>>;
     /// Session SID ends and starts afresh with FIRST as its first prompt (false: it could not).
-    fn rotate<'a>(&'a self, sid: &'a str, first: String) -> Boxed<'a, bool>;
+    fn rotate<'a>(&'a self, sid: &'a str, first: crate::cleared::Draft) -> Boxed<'a, bool>;
     /// Session SID's role is ROLE in the store.
     fn record_role<'a>(&'a self, sid: &'a str, role: &'a str) -> Boxed<'a, ()>;
     /// Session SID's rows leave the store.

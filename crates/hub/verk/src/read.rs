@@ -16,6 +16,7 @@ use norn::read::messages::{Message, inbox, message};
 use norn::read::tasks::{opt, tasks};
 use norn::scope::Caller;
 use norn::store::{CoordError, Tx};
+use norn::write::cards::{NewCard, card_create};
 use norn::write::messages::mark;
 use norn::write::meta::set_seen;
 use std::sync::Arc;
@@ -276,28 +277,54 @@ async fn read_decisions(
         .await
         .map_err(err)?;
     let held = |n: i64| kept.keeps(&format!("decision:{n}"));
-    // a decision that is not shown is not seen: the version stops before the first of them
-    let upto = last.map(|last| {
-        found
-            .iter()
-            .filter(|d| held(d.n))
-            .filter_map(|d| d.ver.map(|ver| ver as u64))
-            .filter(|ver| *ver > last)
-            .min()
-            .map_or(v, |first| first - 1)
-    });
+    // a decision of the caller's own job that it has not seen and is not shown: the user gets a word
+    let own = match who {
+        Identity::Session { job, .. } => job.as_deref(),
+        _ => None,
+    };
+    let unshown: Vec<i64> = found
+        .iter()
+        .filter(|d| held(d.n) && own.is_some() && d.job.as_deref() == own)
+        .filter(|d| d.ver.zip(last).is_some_and(|(ver, last)| ver as u64 > last))
+        .map(|d| d.n)
+        .collect();
     let found: Vec<_> = found.iter().filter(|d| !held(d.n)).cloned().collect();
     super::kept::stands().await?;
-    if let (Some(me), Some(last), Some(upto)) = (me, last, upto)
-        && last != upto
+    if let (Some(me), Some(last)) = (me, last)
+        && last != v
     {
+        // the version is seen, the held ones too: the gate is for what an agent can read, and a decision that it may
+        // not read holds up none of its calls
+        let now = coord.now();
+        let job = own.map(str::to_owned);
+        let told = !unshown.is_empty();
         coord
             .db()
             .write(who.tx_meta("mcp:read_decisions"), move |tx| {
-                set_seen(tx, &me, upto)
+                set_seen(tx, &me, v)?;
+                if unshown.is_empty() {
+                    return Ok(());
+                }
+                let title = format!(
+                    "session {me} was not shown {} decision(s) of its job: your deny list keeps something in them from \
+                     agents, or it cannot be asked",
+                    unshown.len()
+                );
+                let card = NewCard {
+                    job,
+                    task: None,
+                    kind: Some("agent".into()),
+                    title: Some(title),
+                    data: Some(serde_json::json!({"session": me, "decisions": unshown})),
+                };
+                card_create(tx, card, now)?;
+                Ok(())
             })
             .await
             .map_err(err)?;
+        if told {
+            coord.hub().notify();
+        }
     }
     Ok(json_text(&DecisionsOut {
         version: v,

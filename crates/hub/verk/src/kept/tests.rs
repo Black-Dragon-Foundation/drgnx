@@ -314,3 +314,95 @@ fn an_answer_does_not_leave_under_a_list_that_moved() {
         assert!(fail.to_string().contains(norn::deny::LIST_MOVED), "{fail}");
     })
 }
+
+/// A decision that is not shown holds up no call: the version is seen. The user gets one word of a held decision of the
+/// caller's own job, and none of another job's.
+#[test]
+fn a_read_of_the_decisions_is_seen_past_a_held_one() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (d, coord, mut who) = world().await;
+        if let Identity::Session { job, .. } = &mut who {
+            *job = Some("J".into());
+        }
+        let secret = eitri::fs::canonicalize_async(d.path().join("work"))
+            .await
+            .unwrap()
+            .join("secret.md");
+        // decision N of JOB, of the denied file when TIED
+        let decide = async |n: i64, job: &'static str, tied: Option<PathBuf>| {
+            coord
+                .db()
+                .write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                    let data = match tied {
+                        Some(file) => json!({"records": {"file": file}}),
+                        None => json!({}),
+                    };
+                    entity::create(
+                        tx,
+                        EntityNew {
+                            id: format!("decision:{n}"),
+                            kind: "decision".into(),
+                            home: Home::found(None, "a fixture"),
+                            title: Some("t".into()),
+                            status: None,
+                            body: None,
+                            priority: None,
+                            assignee: None,
+                            data,
+                            origin: Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                    let v = norn::write::meta::bump_version(tx)?;
+                    let subject = if n == 2 { "the parser" } else { CANARY };
+                    tx.sql().execute(
+                        "insert into decision (n, kind, subject, status, at, ver, job) \
+                         values (?1, 'build', ?2, 'current', 1.0, ?3, ?4)",
+                        (n, subject, v as i64, job),
+                    )?;
+                    Ok(v)
+                })
+                .await
+                .unwrap()
+        };
+        let tools = crate::tools();
+        let read = tools.iter().find(|t| t.name() == "read_decisions").unwrap();
+        let answer = async || {
+            let got = read.call(&(coord.clone(), who.clone()), json!({})).await;
+            let ToolResult::Ok { text, .. } = got else {
+                panic!("no decisions");
+            };
+            text
+        };
+        let seen_and_cards = async || {
+            coord
+                .db()
+                .read(|c| {
+                    let cards: i64 = c.query_row(
+                        "select count(*) from card where title like '%was not shown%'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    Ok((norn::write::meta::seen(c, "s1")?, cards))
+                })
+                .await
+                .unwrap()
+        };
+
+        decide(1, "K", Some(secret.clone())).await;
+        let v = decide(2, "J", None).await;
+        let text = answer().await;
+        assert!(
+            text.contains("the parser") && !text.contains(CANARY),
+            "{text}"
+        );
+        assert_eq!(seen_and_cards().await, (v, 0));
+
+        let v = decide(3, "J", Some(secret)).await;
+        let text = answer().await;
+        assert!(!text.contains(CANARY), "{text}");
+        assert_eq!(seen_and_cards().await, (v, 1));
+        answer().await;
+        assert_eq!(seen_and_cards().await, (v, 1));
+    })
+}
