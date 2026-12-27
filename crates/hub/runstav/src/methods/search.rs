@@ -193,7 +193,7 @@ impl QueryView {
     }
 
     /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
-    /// BASE` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
+    /// BASE (main checkout, with uncommitted files)` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
     /// paths`. Every tool prints this, so none says "current" without the view having said so.
     pub fn line(&self) -> String {
         let short = |c: &str| c.chars().take(7).collect::<String>();
@@ -210,7 +210,10 @@ impl QueryView {
                 let at = at
                     .as_deref()
                     .map_or(String::new(), |a| format!(" at {}", short(a)));
-                let of = base.map_or(String::new(), |b| format!(" from the base at {b}"));
+                // the base is the main checkout's files, not the commit's: what is changed or untracked there counts
+                let of = base.map_or(String::new(), |b| {
+                    format!(" from the base at {b} (main checkout, with uncommitted files)")
+                });
                 format!(
                     "worktree {key}{at}: {} files differ{of}",
                     self.differing_files
@@ -2908,7 +2911,7 @@ mod tests {
         assert_eq!(view_of(None, vec![]).line(), "base at a96363f; exact");
         assert_eq!(
             view_of(Some("standards"), vec![]).line(),
-            "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
+            "worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files); exact"
         );
         let lag = QueryViewLag {
             why: "owed".into(),

@@ -99,7 +99,7 @@ fn without_prose(cmd: &str) -> String {
 
 /// The delimiter of the heredoc that LINE opens (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`), or none; a here-string
 /// (`<<<`) opens none.
-fn heredoc_delimiter(line: &str) -> Option<String> {
+pub(super) fn heredoc_delimiter(line: &str) -> Option<String> {
     let mut rest = line;
     while let Some(at) = rest.find("<<") {
         let after = &rest[at + 2..];
@@ -108,7 +108,7 @@ fn heredoc_delimiter(line: &str) -> Option<String> {
             continue;
         }
         let after = after.strip_prefix('-').unwrap_or(after).trim_start();
-        let after = after.trim_start_matches(['\'', '"']);
+        let after = after.trim_start_matches(['\'', '"', '\\']);
         let word: String = after
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')

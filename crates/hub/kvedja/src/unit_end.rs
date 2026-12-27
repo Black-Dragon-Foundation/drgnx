@@ -174,7 +174,8 @@ impl UnitEnd {
             // the connection lives as long as the signal is waited for
             let _conn = conn;
             let mut removed = pin!(removed);
-            while poll_fn(|cx| removed.as_mut().poll_next(cx)).await.is_some() {
+            // an error is the end of the connection, and the stream's end follows it: no ring between the two
+            while let Some(Ok(_)) = poll_fn(|cx| removed.as_mut().poll_next(cx)).await {
                 ringer.ring();
             }
             // said before the ring: who wakes sees it

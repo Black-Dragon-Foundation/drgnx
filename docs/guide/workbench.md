@@ -119,9 +119,17 @@ that drgnx runs): commit or discard first.
     call is refused (above), and the editor's call is refused when its session read other text at one of the lines.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
-- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
-  (the place or handle that a search gave; a `path:line` with no hash is the user's only), `to` is the new name. The answer shows each changed line
-  before and after (at most 30).
+- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition and
+  `to` is the new name. The answer shows each changed line before and after (at most 30).
+  - `def`, also of `signature` and `move`, is the handle that `code` `symbols` or `outline` gave for the definition
+    (`H:src/a.rs#name:12-30@…`), or `path:line@hash` of the line with its name. A handle whose lines are the
+    definition's own takes that definition; where one line holds two, its `#name` and its last line say which. Any other
+    handle (a `search` hit, a range that `read` gave) is taken only when its lines hold the name of one definition and
+    its `#name`, if it has one, is that name: the `#name` of a `search` hit is the first definition of its piece of the
+    file alone. The lines of an `impl` or `extern` block, with no `#name`, take nothing in it. Else the refusal names
+    the definitions in those lines, each as a `def` that the op takes. A `path:line` or `path:A-B` with no hash is the
+    user's only.
+    `op=help` says these forms.
   - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
     in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
     its own file. **A method that is called on a value is never proven**: the resolver reads no types, so `v.len()` can
@@ -189,7 +197,7 @@ that drgnx runs): commit or discard first.
   and names them (at most ten): text that has no vector yet, unsaved editor text (it never gets one), every changed
   file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
-- **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
+- **`tx check`** looks at the overlay only and runs no build and no test. It answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
   file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
   token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next
