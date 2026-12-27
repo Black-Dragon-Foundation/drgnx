@@ -7,7 +7,7 @@ impl Session {
     /// Permission request P answered with ANSWER (none: cancelled), and its pending presence settled: refused, the call
     /// will not run and its entry goes; allowed, the call's own updates carry it on (an id the agent has not reported
     /// is the request's own: its entry goes, the call left open).
-    pub(super) fn settle(&self, p: Pending, answer: Option<String>) {
+    pub(super) fn settle(self: &Arc<Self>, p: Pending, answer: Option<String>) {
         let allowed = answer.as_deref().is_some_and(|a| {
             p.options
                 .iter()
@@ -24,7 +24,16 @@ impl Session {
         if !allowed && let Some(id) = &call {
             lock(&self.state).call_refused(id);
         }
-        reply(p.resp, answer);
+        // the tree is taken when the user has answered, not when the card was shown: the user can work meanwhile
+        if allowed {
+            let (s, tool, resp) = (self.clone(), p.public.tool.clone(), p.resp);
+            crate::clock::spawn("session:start-tree", async move {
+                s.note_start(tool.as_ref()).await;
+                reply(resp, answer);
+            });
+        } else {
+            reply(p.resp, answer);
+        }
         let Some(call) = call else { return };
         if !allowed {
             self.presence.close_live(&self.id, &call, None);
@@ -150,6 +159,7 @@ impl Session {
                 .await
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
+                    s.note_start(req.get("toolCall")).await;
                     reply(resp, option);
                     return;
                 }
@@ -184,6 +194,7 @@ impl Session {
                     if pick_allow(&options).is_some()
                         && !s.grants.revoked_covers(req.get("toolCall")) =>
                 {
+                    s.note_start(req.get("toolCall")).await;
                     reply(resp, pick_allow(&options))
                 }
                 gate => {

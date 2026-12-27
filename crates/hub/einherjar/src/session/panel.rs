@@ -306,6 +306,8 @@ async fn before_tool(s: &Arc<Session>, tool: Value) -> Value {
     let answer = verdict(s, &tool).await;
     if answer["outcome"] == "deny" {
         s.refused_step_ends(Some(&tool));
+    } else {
+        s.note_start(Some(&tool)).await;
     }
     answer
 }

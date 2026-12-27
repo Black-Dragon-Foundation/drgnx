@@ -12,7 +12,7 @@
 //!   pass reads the event again; only the first time an event was seen is kept, in memory, for the time limit. When the
 //!   document has more waiting events than the bound, or one waited past the limit, it is quarantined as a missing parent.
 
-use super::sessions::repo_branch;
+use super::sessions::{head_branch, repo_branch};
 use bru::Top;
 use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -326,6 +326,12 @@ fn intake_doc(
                 }
             }
         }
+        // typing goes to the branch of the text that it stands on: the checkout can be on another one by now
+        let typed_on = match &base {
+            Some(row) => st.repo_branch_of(row.stream)?,
+            None => None,
+        };
+        let here = typed_on.as_ref().unwrap_or(branch);
         if !part.is_empty() || last {
             let (anchored, out) = match &base {
                 Some(row) => anchor::stand(row, &mut part),
@@ -337,7 +343,7 @@ fn intake_doc(
             let (part, place) = set_aside(
                 b2,
                 st,
-                branch,
+                here,
                 (part, place),
                 &as_typed,
                 &anchored,
@@ -380,7 +386,7 @@ fn intake_doc(
             // waiting table is taken
             let mut splits = Vec::new();
             for (task, evs) in groups {
-                let s = st.stream_for(b2, task, branch)?;
+                let s = st.stream_for(b2, task, here)?;
                 let split = st.split_ready(b2, s, &evs)?;
                 splits.push((s, split));
             }
@@ -614,7 +620,7 @@ fn intake_doc(
 }
 
 /// A document whose journal was not taken: its journal folder, its id and why.
-type NotTaken = (PathBuf, DocId, String);
+pub(super) type NotTaken = (PathBuf, DocId, String);
 
 /// What one round of an intake did.
 pub(super) struct Round {
@@ -643,7 +649,9 @@ pub(super) fn intake_round(
     for (root, name, dir) in projects {
         // a stream's paths are from the top of the checkout, and its trunk is of the repository's branch
         let top = Top::of(b, dir);
-        let (branch, dir) = (&repo_branch(b, dir, name), top.dir());
+        // the branch that the checkout is on now; a detached head has none, and keeps the one the project was opened on
+        let name = head_branch(b, top.dir()).unwrap_or_else(|| name.clone());
+        let (branch, dir) = (&repo_branch(b, dir, &name), top.dir());
         let cause = causes.get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
@@ -726,7 +734,7 @@ impl Service {
         &self,
         b: &saman::Blocking,
         projects: Vec<(PathBuf, String, PathBuf)>,
-    ) -> villa::Result<Taken> {
+    ) -> villa::Result<(Taken, Vec<NotTaken>)> {
         let causes = saman::lock(&self.noted).clone();
         let mut done = Rounds::default();
         let mut files = Files::default();
@@ -743,7 +751,7 @@ impl Service {
             files = asked;
         }
         self.used_up(&done.caused);
-        Ok(done.taken)
+        Ok((done.taken, done.failed))
     }
 
     /// [`Service::intake_here`] for a caller on the runtime.

@@ -170,6 +170,11 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   is joined with the folder's prefix before it reaches a stream. A repository that is moved gets new trunks. A trunk made
   before the key existed has no repository: it stays in the store, no request finds it, and no write to a disk takes a text
   from it.
+- **A session's claim.** Before a call that may write runs, the hub takes a tree of the session's folder (at the
+  permission question and at `_drgnx/before_tool`; at most 2 s). The claim takes what a file held then as the disk's,
+  unless the stream has a later event for it, so a change made outside before the call is not the session's. With no such
+  tree the claim is marked `unsure`: keep mine and the revert of a hunk then ask, with both texts. A change made outside
+  while the call runs counts as the session's. Editors' journals are read and `HEAD` is read first.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.

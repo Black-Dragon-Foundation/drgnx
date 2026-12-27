@@ -13,6 +13,8 @@ pub struct StepFlow {
     pub hub: Option<Arc<crate::host::HubCell>>,
     /// The session's tool call running and its steps claimed, for the hold over its tree's watcher events.
     pub(super) flight: Arc<crate::history::Flight>,
+    /// The trees taken before the session's calls.
+    pub(super) starts: Arc<crate::history::Starts>,
 }
 
 impl Default for StepFlow {
@@ -22,6 +24,7 @@ impl Default for StepFlow {
             written: tokio::sync::watch::channel(0).0,
             hub: None,
             flight: Arc::default(),
+            starts: Arc::default(),
         }
     }
 }
@@ -247,6 +250,10 @@ pub async fn write_steps(
             )
             .await;
             turn_start = c.turn_id.is_some();
+            // the tree after this step: what a later call that told the hub too late is measured from
+            if let Some(tree) = &snapshot {
+                after_step(&sink, &ctx, tree).await;
+            }
             let step = Step {
                 id,
                 session: ctx.session.clone(),
@@ -498,6 +505,94 @@ pub(super) async fn anchor(
     (snapshot, head, history_op)
 }
 
+/// Keeps TREE, the one after a step, with the history's place then.
+async fn after_step(sink: &StepSink, ctx: &StepCtx, tree: &str) {
+    let (Some(snap), Some(hubs)) = (&sink.snap, ctx.history.clone()) else {
+        return;
+    };
+    let cause = spor::Cause {
+        session: Some(ctx.session.clone()),
+        task: ctx.task.clone(),
+        ..Default::default()
+    };
+    let cwd = ctx.cwd.clone();
+    let mark = crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
+        .await
+        .ok()
+        .flatten();
+    if let Some(mark) = mark {
+        ctx.flow.starts.after(crate::history::Start {
+            checkpoints: snap.root().to_path_buf(),
+            tree: tree.to_owned(),
+            mark,
+            before_run: false,
+        });
+    }
+}
+
+/// The most a call waits for the tree before it: a shell step must not get slow.
+const CALL_TREE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl super::Session {
+    /// Takes the tree before the call TOOL runs, so that its claim tells its changes from ones made outside it. A call
+    /// that only reads needs none; without one in time, its claim says that the changes are possibly not only the agent's.
+    pub(super) async fn note_start(&self, tool: Option<&Value>) {
+        let Some(tool) = tool else {
+            return;
+        };
+        let kind = tool.get("kind").and_then(Value::as_str);
+        if matches!(
+            kind,
+            Some("read" | "search" | "fetch" | "think" | "switch_mode")
+        ) {
+            return;
+        }
+        let (Some(call), Some(snap), Some(hubs)) = (
+            tool.get("toolCallId").and_then(Value::as_str),
+            self.snap.as_ref(),
+            self.history.clone(),
+        ) else {
+            return;
+        };
+        // timer: deadline: a git that waits (a slow or lost file system) tells nobody, so only the clock can end this wait
+        let got = crate::clock::timeout(CALL_TREE_WITHIN, self.tree_of_call(snap, hubs)).await;
+        match got {
+            Ok(Some(start)) => self.flow.starts.before(call, start),
+            Ok(None) => {}
+            Err(late) => tracing::warn!(sid = %self.id, "no tree before a call in time ({late})"),
+        }
+    }
+
+    async fn tree_of_call(
+        &self,
+        snap: &crate::timeline::Snap,
+        hubs: Arc<dyn crate::history::EditHistory>,
+    ) -> Option<crate::history::Start> {
+        let (cwd, cause) = (self.cwd.clone(), self.call_cause());
+        // the history's place first: what comes after it is newer than the tree
+        let mark = crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
+            .await
+            .ok()
+            .flatten()?;
+        let (checkpoints, tree) = snap.call_tree(&self.id, &self.cwd).await?;
+        Some(crate::history::Start {
+            checkpoints,
+            tree,
+            mark,
+            before_run: true,
+        })
+    }
+
+    /// What names the stream of this session's claims.
+    fn call_cause(&self) -> spor::Cause {
+        spor::Cause {
+            session: Some(self.id.clone()),
+            task: self.task.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// The steps a session closes, claimed in order as they close, then on to the writer task (TX): a tool step that may
 /// have written files (any kind but read, search, fetch, think) claims its edits in the project's edit history
 /// ([`crate::history::TreeHistory::claim`]): the files it named, the watcher's events held while its call ran, and, when GIT
@@ -537,8 +632,10 @@ pub async fn claim_steps(
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
+            let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
             let r = crate::clock::blocking(move |b| {
-                hub.claim(b, &named, plain_git, &sid, cause, end).err()
+                hub.claim(b, &named, plain_git, &sid, cause, end, start.as_ref())
+                    .err()
             })
             .await;
             if let Ok(Some(e)) = r {

@@ -609,6 +609,18 @@ impl Store {
             .ok_or_else(|| villa::Error::not_found(format!("there is no stream {}", s.0)))
     }
 
+    /// The repository's branch that stream `s` is of: its trunk's. None for a trunk of an earlier version.
+    pub fn repo_branch_of(&self, s: StreamId) -> villa::Result<Option<RepoBranch>> {
+        let mut at = self.stream(s)?;
+        while let Some(parent) = at.parent {
+            at = self.stream(parent)?;
+        }
+        Ok(match (at.repo, at.branch) {
+            (Some(repo), Some(name)) => Some(RepoBranch { repo, name }),
+            _ => None,
+        })
+    }
+
     fn query_ids(&self, sql: &str, p: impl urdr::sql::Params) -> villa::Result<Vec<u64>> {
         query_ids(self.owned.conn(), sql, p)
     }

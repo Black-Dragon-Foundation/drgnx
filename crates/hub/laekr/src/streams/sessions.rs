@@ -9,11 +9,12 @@
 //! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
 use bru::Top;
+use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use einherjar::history::{EditHistory, Flight, Landing, TreeHistory};
+use einherjar::history::{EditHistory, Flight, Landing, Start, TreeHistory};
 use skra::TaskId;
 use spor::{Cause, RepoBranch, TakeFrom};
 
@@ -50,19 +51,19 @@ impl Sessions {
 impl EditHistory for Sessions {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
         let top = Top::of(b, root);
-        let name = self
+        let opened = self
             .svc
             .opened_branch(root)
-            .or_else(|| self.svc.opened_branch(top.dir()))
-            .or_else(|| head_branch(b, top.dir()))?;
-        let branch = repo_branch(b, root, &name);
+            .or_else(|| self.svc.opened_branch(top.dir()));
+        // a checkout with no branch and no editor has no history
+        opened.clone().or_else(|| head_branch(b, top.dir()))?;
         Some(Arc::new(InTree {
             svc: self.svc.clone(),
             ended: self.ended.clone(),
             prefix: top.prefix_of(root).to_path_buf(),
             top,
             dir: root.to_path_buf(),
-            branch,
+            opened,
             born: crate::clock::wall_secs(),
         }))
     }
@@ -71,6 +72,7 @@ impl EditHistory for Sessions {
 /// The text of the `HEAD` file of the checkout `root`: its `.git/HEAD`, or, in a linked worktree (its `.git` is a file that
 /// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
 fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
+    use std::collections::BTreeMap;
     use std::os::fd::AsFd;
     let dir = eitri::fs::open(b, root).ok()?;
     if let Ok(head) = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096) {
@@ -171,7 +173,8 @@ struct InTree {
     /// The session's folder, and its path from the top: the session's own paths are from here.
     dir: PathBuf,
     prefix: PathBuf,
-    branch: RepoBranch,
+    /// The branch an editor opened the checkout on: what a detached head keeps.
+    opened: Option<String>,
     /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
     /// older than this was not made by the session.
     born: f64,
@@ -202,6 +205,63 @@ impl InTree {
         String::from_utf8(out).ok()
     }
 
+    /// The trunk's key as the checkout is now: `HEAD` is read at each use, since a terminal switches branches.
+    fn branch(&self, b: &saman::Blocking) -> RepoBranch {
+        let name = head_branch(b, self.top.dir())
+            .or_else(|| self.opened.clone())
+            .unwrap_or_default();
+        repo_branch(b, self.top.dir(), &name)
+    }
+
+    /// The typing that waits in the editors' journals is taken first, so that a session's change is not measured from a
+    /// text that lacks it. The files of `paths` whose journal does not read are left out: their text is not known.
+    fn take_typing(&self, b: &saman::Blocking, paths: &mut Vec<PathBuf>) -> villa::Result<()> {
+        let (_, failed) = self.svc.intake_here(b, self.svc.projects())?;
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let docs: Vec<skra::DocId> = failed.iter().map(|f| f.1).collect();
+        let (branch, top) = (self.branch(b), self.top.clone());
+        let held = self.svc.call_sync(b, move |b, st| -> villa::Result<_> {
+            let s = st.trunk(&branch)?;
+            st.paths(b, s)
+        })??;
+        paths.retain(|p| {
+            !docs.contains(&skra::doc_id_of(&top.join(p)))
+                && !held.get(p).is_some_and(|d| docs.contains(d))
+        });
+        Ok(())
+    }
+
+    /// What each of `paths` held in the tree of `start`: none where the tree has no such file. A path outside the
+    /// session's folder, and a file that is no text, are not in the answer.
+    fn texts_at(
+        &self,
+        b: &saman::Blocking,
+        start: &Start,
+        paths: &[PathBuf],
+    ) -> BTreeMap<PathBuf, Option<String>> {
+        let mut out = BTreeMap::new();
+        for p in paths {
+            let Some(rel) = p.strip_prefix(&self.prefix).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            let (root, dir, tree) = (&start.checkpoints, &self.dir, &start.tree);
+            let text = match crate::snapshot::blob_id(b, root, dir, tree, rel) {
+                None => None,
+                Some(_) => match crate::snapshot::blob(b, root, dir, tree, rel)
+                    .ok()
+                    .and_then(|t| String::from_utf8(t).ok())
+                {
+                    Some(text) => Some(text),
+                    None => continue,
+                },
+            };
+            out.insert(p.clone(), text);
+        }
+        out
+    }
+
     fn live(&self, sid: &str) -> villa::Result<()> {
         if (self.ended)(sid) {
             return Err(villa::Error::refused(format!(
@@ -226,6 +286,7 @@ impl TreeHistory for InTree {
         sid: &str,
         cause: Cause,
         _end: f64,
+        start: Option<&Start>,
     ) -> villa::Result<()> {
         self.live(sid)?;
         // a session names a file from its folder; git names one from the top, as a stream does
@@ -244,6 +305,17 @@ impl TreeHistory for InTree {
         if paths.is_empty() {
             return Ok(());
         }
+        // what each file held when the call was about to run, where the hub has a tree from then
+        let started: BTreeMap<PathBuf, Option<String>> = start
+            .map(|start| self.texts_at(b2, start, &paths))
+            .unwrap_or_default();
+        // without a tree from before the call, or for a file that is not in it, the changes can be the user's too
+        let cause = Cause {
+            unsure: start.is_none_or(|s| !s.before_run)
+                || paths.iter().any(|p| !started.contains_key(p)),
+            ..cause
+        };
+        let mark = start.map_or(0, |s| usize::try_from(s.mark).unwrap_or(0));
         // a file the stream lacks has a text the agent's change is measured from: the disk's own when it is older than the
         // session (the user's, never the agent's), else the head's (git) when the tree is plain git
         let bases: Vec<(PathBuf, Option<String>, bool)> = paths
@@ -256,8 +328,12 @@ impl TreeHistory for InTree {
                 (p.clone(), head, before)
             })
             .collect();
+        self.take_typing(b2, &mut paths)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
         let (branch, top, who) = (
-            self.branch.clone(),
+            self.branch(b2),
             self.top.clone(),
             Agent {
                 sid: sid.to_owned(),
@@ -269,7 +345,29 @@ impl TreeHistory for InTree {
             let s = st.stream_for(b, task, &branch)?;
             let w = agent_writer(st, &who)?;
             let mut rest = Vec::new();
+            let then = st.version_at(b, s, mark)?;
             for (p, head, before) in bases {
+                if let Some(text) = started.get(&p) {
+                    // what was on disk when the call was about to run is the disk's, unless the stream has moved on
+                    let doc = st.paths(b, s)?.get(&p).copied();
+                    let moved = match doc {
+                        Some(d) => !st.events(b, s, Some(d), &then)?.is_empty(),
+                        None => false,
+                    };
+                    if !moved && (doc.is_some() || text.is_some()) && !st.not_known_at(s, &p)? {
+                        let disk = tool_writer(st, DISK_BASE, top.dir())?;
+                        let by = By(disk, None);
+                        match take_disk(b, st, s, &p, text.as_deref(), by, &Cause::default()) {
+                            // a file held as bytes
+                            Err(e) if e.kind() == villa::Kind::Refused => {}
+                            other => {
+                                other?;
+                            }
+                        }
+                    }
+                    rest.push(p);
+                    continue;
+                }
                 // a file with a mark gets no base either: the take below leaves it out and says so
                 if !st.paths(b, s)?.contains_key(&p) && !st.not_known_at(s, &p)? {
                     let base = if before {
@@ -306,6 +404,17 @@ impl TreeHistory for InTree {
         })?
     }
 
+    fn mark(&self, b2: &saman::Blocking, cause: &Cause) -> villa::Result<i64> {
+        let (branch, task) = (self.branch(b2), task_of(cause));
+        let len = self
+            .svc
+            .call_sync(b2, move |b, st| -> villa::Result<usize> {
+                let s = st.stream_for(b, task, &branch)?;
+                st.list_len(b, s)
+            })??;
+        i64::try_from(len).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
+    }
+
     fn newest_caused(
         &self,
         b2: &saman::Blocking,
@@ -336,7 +445,7 @@ impl TreeHistory for InTree {
     }
 
     fn boundary(&self, b2: &saman::Blocking, _now: f64) -> villa::Result<i64> {
-        let branch = self.branch.clone();
+        let branch = self.branch(b2);
         let len = self
             .svc
             .call_sync(b2, move |b, st| -> villa::Result<usize> {
@@ -351,7 +460,7 @@ impl TreeHistory for InTree {
         b2: &saman::Blocking,
         since: i64,
     ) -> villa::Result<(String, Vec<String>)> {
-        let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
+        let (branch, len) = (self.branch(b2), usize::try_from(since).unwrap_or(0));
         self.svc.call_sync(b2, move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
             let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
@@ -406,7 +515,14 @@ impl TreeHistory for InTree {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Ok(());
         };
-        let (branch, rel, text) = (self.branch.clone(), self.prefix.join(rel), text.to_owned());
+        let mut rels = vec![self.prefix.join(rel)];
+        self.take_typing(b2, &mut rels)?;
+        // a file whose journal does not read is left out; the write still lands
+        let Some(rel) = rels.pop() else {
+            landing.land(b2);
+            return Ok(());
+        };
+        let (branch, text) = (self.branch(b2), text.to_owned());
         let who = Agent {
             sid: sid.to_owned(),
             root: Some(self.top.dir().to_path_buf()),

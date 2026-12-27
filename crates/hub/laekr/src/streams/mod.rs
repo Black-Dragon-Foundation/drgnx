@@ -372,17 +372,22 @@ impl Service {
         on.map(|(root, _)| root.clone()).collect()
     }
 
-    /// The branch the checkout at `root` follows: the one the editor opened it on, else the one its `HEAD` names (read on
-    /// a blocking thread).
+    /// Takes the typing that waits in the editors' journals, on this thread: before a change that is measured from what
+    /// the files hold.
+    pub fn read_journals(&self, b: &saman::Blocking) -> villa::Result<()> {
+        self.intake_here(b, self.projects()).map(|_| ())
+    }
+
+    /// The branch the checkout at `root` follows now: the one its `HEAD` names (read on a blocking thread), else (a
+    /// detached head, no git) the one the editor opened it on.
     pub async fn branch_at(&self, root: &Path) -> Option<String> {
-        if let Some(branch) = self.opened_branch(root) {
-            return Some(branch);
-        }
         let at = root.to_path_buf();
-        crate::clock::blocking(move |b| sessions::head_branch(b, bru::Top::of(b, &at).dir()))
-            .await
-            .ok()
-            .flatten()
+        let head =
+            crate::clock::blocking(move |b| sessions::head_branch(b, bru::Top::of(b, &at).dir()))
+                .await
+                .ok()
+                .flatten();
+        head.or_else(|| self.opened_branch(root))
     }
 
     /// [`Service::branch_at`] with the repository of the checkout: the key of its trunk.
