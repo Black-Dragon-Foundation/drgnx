@@ -82,6 +82,8 @@ pub(crate) struct Seen {
     /// The left edge of the text's first column, and the view's top.
     pub x: f32,
     pub y: f32,
+    /// How wide the text is: it ends before the strip of the scroll bar.
+    pub width: f32,
     /// The left edge of the scroll bar, when the view has one.
     pub bar_x: Option<f32>,
 }

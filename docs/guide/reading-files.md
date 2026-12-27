@@ -37,7 +37,7 @@ The arrow keys scroll the file. They do not move the cursor.
 | "The file is shorter now. It was read again." | a different program cut the file |
 | an empty row with the number 1 | the file is empty |
 | an empty pane for a moment | the editor reads the file |
-| a line that stops at the right edge | the line is longer than the pane is wide |
+| a line that stops a little before the right edge | the line is longer than the pane is wide |
 | "This file is read only" | you pressed a key that changes text |
 
 A very large file shows its first lines before the editor has read all of it ([large files](large-files.md)).

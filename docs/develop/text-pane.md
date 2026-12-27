@@ -55,6 +55,10 @@ A press in the text puts the cursor at the nearest character. A press on the scr
 the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
 they scroll. A key that would change the text says that the file is read only, one time for each tab.
 
+The text of a view with line numbers ends 12 px before the edge of its card, also when the file has no scroll bar. The
+thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and
+the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`).
+
 ## Colours
 
 The language of a file is what the packs' manifests say of its name (`skald::builtin::language_of`), asked on the thread
