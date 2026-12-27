@@ -31,3 +31,8 @@ and wakes the UI thread when it ends. A view draws the colours only of the text 
 (`Highlighter::sync` compares the buffer's `local_version`). A file above `view.highlight-above` shows no colour.
 
 A row's text is one item for each piece of one colour (`skuggsja::highlight::segments`), with 254 pieces at most.
+
+## Rows
+
+A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row
+and no number. An empty file has one row, number 1.

@@ -720,7 +720,7 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
             .filter(|r| r.0 == subtle)
             .map(|r| r.1 + r.2)
             .collect();
-        assert_eq!(numbers, [35, 35, 35], "{runs:?}");
+        assert_eq!(numbers, [35, 35], "{runs:?}");
         let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
         assert_eq!(text, [53, 53], "{runs:?}");
     })

@@ -74,7 +74,8 @@ fn a_file_that_the_editor_is_started_with_opens_in_a_tab_and_shows_its_text(b) {
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", text, false));
     rt.block_on(read_done(b, &mut app, &file));
     assert_eq!(app.pane_state(&file), Some("ready"));
-    assert_eq!(app.window_rows(1), ["fn main() {", "    let x = 1;", "}", ""]);
+    // the empty place after the last newline is not a line
+    assert_eq!(app.window_rows(1), ["fn main() {", "    let x = 1;", "}"]);
     (stub, app, rt)
 }
 
