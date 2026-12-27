@@ -335,7 +335,7 @@ pub async fn hunks(
     p: w::BranchHunksParams,
 ) -> Result<w::BranchHunks, Error> {
     user_only(c)?;
-    let scope = format!("history/hunks|{}|{}", p.branch, p.since);
+    let scope = format!("history/hunks|{}|{}|{}", p.worktree, p.branch, p.since);
     let page = Page::resolve(
         p.limit,
         p.cursor.as_ref(),
@@ -345,28 +345,15 @@ pub async fn hunks(
     )?;
     let svc = service(f)?.clone();
     let since = usize::try_from(p.since).map_err(|_| invalid("since", "a negative record"))?;
-    let name = p.branch.clone();
-    let files = on(&svc, move |b, st| {
-        let found = match name.strip_prefix("stream:").map(str::parse::<u64>) {
-            Some(Ok(id)) => st
-                .streams()?
-                .into_iter()
-                .find(|s| s.id.0 == id)
-                .map(|s| s.id),
-            // the request names no checkout: the newest trunk of that name, of whichever repository
-            _ => st
-                .streams()?
-                .into_iter()
-                .filter(|s| s.branch.as_deref() == Some(name.as_str()) && s.repo.is_some())
-                .map(|s| s.id)
-                .max_by_key(|s| s.0),
+    let (root, name) = (PathBuf::from(&p.worktree), p.branch.clone());
+    let (files, unknown) = on(&svc, move |b, st| {
+        let s = match name.strip_prefix("stream:").map(str::parse::<u64>) {
+            Some(Ok(id)) => st.stream(skra::StreamId(id))?.id,
+            _ => super::branches::named(b, st, &root, &name)?,
         };
-        found.map(|s| hunks_since(b, st, s, since)).transpose()
+        hunks_since(b, st, s, since)
     })
     .await?;
-    let Some((files, unknown)) = files else {
-        return Err(invalid("branch", format!("no stream holds {}", p.branch)));
-    };
     // a page is a number of hunks, over all the files; each page groups its hunks by file again
     let rows: Vec<(String, w::LineHunk)> = files
         .into_iter()

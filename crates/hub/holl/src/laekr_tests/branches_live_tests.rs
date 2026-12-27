@@ -333,6 +333,7 @@ async fn compared(t: &Two, a: &str, b: &str) -> w::Compared {
         &t.fx.front,
         &user(),
         w::CompareParams {
+            worktree: t.fx.work().display().to_string(),
             a: a.into(),
             b: b.into(),
             limit: Some(w::HUNKS_MAX_LIMIT),

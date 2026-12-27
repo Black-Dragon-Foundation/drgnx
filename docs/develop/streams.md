@@ -222,7 +222,7 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
   writer's registry row; a session's writer is named by its session id.
 - `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
-  is a trunk's git branch or `stream:<id>`.
+  is a trunk's git branch in the repository of the request's `worktree`, or `stream:<id>`.
 - `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
   the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
 - `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
@@ -243,8 +243,8 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
   branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
   first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
-  differs from the stream is refused as stale. A compare names no checkout, so it takes the newest repository that has a
-  trunk of both branches. Dropping a fork removes its tree and keeps its stream.
+  differs from the stream is refused as stale. A compare names a checkout and takes both branches from its repository.
+  Dropping a fork removes its tree and keeps its stream.
 - `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
   (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
   session's newest take at or before the step, else the base commit's file.
