@@ -2531,14 +2531,18 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
                 let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
                 let root = home.path().join("src/p");
                 eitri::fs::create_dir_all_async(&root).await.unwrap();
-                let st = stofn::proc::Command::new("git")
-                    .arg("-C")
-                    .arg(&root)
-                    .args(["init", "-q", "-b", "main"])
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .status(b)
-                    .unwrap();
-                assert!(st.success());
+                let git = |args: &[&str]| {
+                    let st = stofn::proc::Command::new("git")
+                        .arg("-C")
+                        .arg(&root)
+                        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                        .args(args)
+                        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                        .status(b)
+                        .unwrap();
+                    assert!(st.success(), "git {args:?}");
+                };
+                git(&["init", "-q", "-b", "main"]);
                 let config = home.path().join(".config/drgnx");
                 eitri::fs::create_dir_all_async(&config).await.unwrap();
                 if bypassed {
@@ -2577,6 +2581,8 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
                 eitri::fs::write_async(root.join("long.txt"), long)
                     .await
                     .unwrap();
+                git(&["add", "-A"]);
+                git(&["commit", "-q", "-m", "one long file"]);
                 if !bypassed {
                     deny.set(SharedDeny::empty().held().now());
                 }
