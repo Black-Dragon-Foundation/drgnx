@@ -241,7 +241,12 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     // above the status bar (24 px)
     assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
     assert!((card.w.0 - 360.0).abs() <= 1.0, "width {}", card.w.0);
-    let close = boxes.iter().find(|x| x.text == "x").expect("the close button").rect;
+    // an icon button's box says its label; the icon is its mark
+    let close = boxes
+        .iter()
+        .find(|x| x.kind == "button" && x.text == "Dismiss")
+        .expect("the close button")
+        .rect;
     common::click(&mut app, b, 1, (close.x.0 + close.w.0 / 2.0, close.y.0 + close.h.0 / 2.0));
     assert!(app.notices().is_empty(), "the close button dismisses the notice");
     (stub, app, rt)
