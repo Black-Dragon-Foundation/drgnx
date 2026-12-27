@@ -337,7 +337,7 @@ pub fn systemd_start(
     mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
     // whether the end of the unit is heard (none: not asked for yet), and the state said last
-    let mut heard: Option<villa::Result<()>> = Some(wake.arm(For::Unit(unit), left(deadline)));
+    let mut heard: Option<villa::Result<()>> = None;
     let mut told = None;
     loop {
         let said = match sd.run(b, args)? {
@@ -378,11 +378,14 @@ pub fn systemd_start(
         match &heard {
             None => {}
             Some(Ok(())) => {
-                wake.wake(For::Files, left(deadline));
+                wake.wake(For::Unit(unit), left(deadline));
             }
             // the one wait here whose own event is known to be missing: the unit's end wakes nothing, so this one can last
             // to the deadline. An error at once would refuse a start that `systemd-run` can still make
-            Some(Err(e)) => return Err(villa::Error::unavailable(e.to_string())),
+            Some(Err(_)) => {
+                wake.wake(For::Files, left(deadline));
+                continue;
+            }
         }
         // before the next look; a connection that the bus closed is made again
         let armed = wake.arm(For::Unit(unit), left(deadline));
@@ -488,7 +491,7 @@ impl Said {
         for line in self.0.iter_mut().rev() {
             match &mut line.wait {
                 None => break,
-                Some((same, times)) if *same == what && *times == 0 => {
+                Some((same, times)) if *same == what => {
                     *times += 1;
                     line.to = to;
                     line.text = why.to_owned();
@@ -507,8 +510,9 @@ impl Said {
 
     /// LINE is kept, and the oldest ones go when the text is too long.
     fn keep(&mut self, line: Line) {
-        if self.0.iter().map(|l| l.text().len()).sum::<usize>() < SAID_MOST {
-            self.0.push(line);
+        self.0.push(line);
+        while self.0.len() > 1 && self.0.iter().map(|l| l.text().len()).sum::<usize>() > SAID_MOST {
+            self.0.remove(0);
         }
     }
 }
@@ -617,7 +621,7 @@ impl<'a> OsWake<'a> {
             return Ok(new);
         };
         if let Some(lock) = &self.lock
-            && armed.lock
+            && !armed.lock
             && eitri::fs::present(self.b, lock)
         {
             armed.lock = watched(armed.wait.watch_lock(lock), "the hub's lock file");
@@ -682,13 +686,6 @@ impl Wake for OsWake<'_> {
     fn wake(&mut self, what: For<'_>, within: Duration) -> bool {
         use jord::linux::jobwait::NO_PIDFD_EVERY;
         let begun = self.since.elapsed();
-        let turned = match what {
-            For::End(pid) => Some(pid),
-            For::Files | For::Unit(_) => None,
-        };
-        if self.armed.as_ref().is_some_and(|a| a.pid != turned) {
-            self.armed = None;
-        }
         let new = self.watch_files();
         let (Ok(new), Some(armed)) = (new, &mut self.armed) else {
             // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound
@@ -696,7 +693,7 @@ impl Wake for OsWake<'_> {
             stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
             return false;
         };
-        if new && what == For::End(0) {
+        if new {
             return true;
         }
         let pid = match what {
@@ -804,13 +801,12 @@ fn wait_holder(
     wake: &mut dyn Wake,
 ) {
     let here = pid.filter(|p| procs.alive(*p));
-    if here.is_some() {
-        *again = false;
-        wake.wake(on(here), left(deadline));
-        return;
-    }
-    let within = left(deadline).min(LOOK_AGAIN);
-    *again = wake.wake(For::Files, within);
+    let within = if *again || (here.is_none() && !jord::linux::jobwait::HEARS_CLOSE) {
+        left(deadline).min(LOOK_AGAIN)
+    } else {
+        left(deadline)
+    };
+    *again = wake.wake(on(here), within);
 }
 
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
@@ -1034,6 +1030,16 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         .and_then(|p| p.parse::<u32>().ok());
     let mut wake = ensure_wake(b, &socket, crate::start_wait::log_dir(env));
     let code = bring_up(b, env, &socket, timeout, say, own, &mut wake);
+    // the update shows them when its start of the hub was slow
+    if own.is_some() {
+        for line in wake.said() {
+            annall::err_line(&line);
+        }
+    }
+    // the hub keeps them in its log: the log has one writer
+    if code == 0 {
+        crate::control::client::note(b, &socket, &wake.said(), Duration::from_secs(2));
+    }
     code
 }
 
@@ -1240,8 +1246,7 @@ impl Asked {
         started: impl Fn(u32) -> Option<u64>,
         answers: &mut dyn FnMut() -> bool,
     ) -> bool {
-        let _not_asked = answers;
-        started(self.pid) != Some(self.start)
+        started(self.pid) != Some(self.start) && !answers()
     }
 }
 
@@ -1275,10 +1280,9 @@ fn wait_stopped(
                 ..
             }) => pid,
             Ok(_) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(Unstopped::Unread(e)),
-            Err(_) => return Ok(()),
+            Err(e) => return Err(Unstopped::Unread(e)),
         };
-        if ended() || pid.is_some_and(|p| !procs.alive(p)) {
+        if ended() {
             return Ok(());
         }
         if clock::real_now() >= deadline {
@@ -1359,12 +1363,7 @@ fn ending(
                 }
                 pid
             }
-            Err(e) => {
-                if late {
-                    return Err(Held::Unreadable(e.kind()));
-                }
-                None
-            }
+            Err(e) => return Err(Held::Unreadable(e.kind())),
             Ok(Holder::Nobody) => {
                 return match seen {
                     Some(pid) => wait_exit(procs, pid, deadline, wake)
@@ -1375,9 +1374,6 @@ fn ending(
             }
         };
         wait_holder(procs, pid, &mut again, deadline, wake);
-        if let Some(p) = pid.filter(|p| !procs.alive(*p)) {
-            return Err(Held::Nameless(p));
-        }
     }
 }
 

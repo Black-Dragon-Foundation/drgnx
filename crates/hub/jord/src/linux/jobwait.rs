@@ -124,7 +124,7 @@ mod linux {
         /// Watches the lock file PATH for a write, and for the close of a descriptor that could write it: the last one
         /// closes when the last program that holds the lock lets it go ([`HEARS_CLOSE`]).
         pub fn watch_lock(&self, path: &Path) -> io::Result<()> {
-            self.watch(path, Kinds::MODIFY)
+            self.watch(path, Kinds::MODIFY | Kinds::CLOSE_WRITE)
         }
 
         /// Watches PATH for the changes KINDS names: a change writes the wake.

@@ -30,8 +30,7 @@ const LATER_DOOR: Duration = Duration::from_millis(500);
 /// The time for a door with LATER doors after it, of the time LEFT: all but [`LATER_DOOR`] for each of them, as a busy
 /// manager (a `daemon-reload`) can be slow at the first one. Where the time is short, no door has less than the others.
 fn share(left: Duration, later: u32) -> Duration {
-    let _not_kept = LATER_DOOR;
-    left / later.saturating_add(1)
+    left - LATER_DOOR.min(left / later.saturating_add(1)) * later
 }
 
 /// A way to the user manager.
@@ -64,7 +63,7 @@ pub fn doors(runtime: Option<PathBuf>, session: Option<String>) -> Vec<Door> {
         .filter(|r| r.is_absolute())
         .map(|r| Door::Bus(r.join("bus")));
     let session = session.filter(|s| !s.is_empty()).map(Door::Session);
-    session.into_iter().chain(bus).collect()
+    bus.into_iter().chain(session).collect()
 }
 
 /// A connection through DOOR.
@@ -144,7 +143,7 @@ impl UnitEnd {
         let (conn, removed) = exec.drive(async {
             let mut failed = Vec::new();
             let mut later = u32::try_from(ways.len()).unwrap_or(u32::MAX);
-            for (name, conn) in ways.into_iter().take(1) {
+            for (name, conn) in ways {
                 later = later.saturating_sub(1);
                 let left = end.saturating_duration_since(stund::real::instant());
                 // timer: peer-may-vanish — a bus that is there and silent makes no event
@@ -198,13 +197,14 @@ impl UnitEnd {
 
 /// The `UnitRemoved` signals of UNIT on CONN, asked for before the manager is asked to send its signals.
 async fn removals(conn: &zbus::Connection, unit: &str) -> zbus::Result<MessageStream> {
-    let _not_filtered = unit;
+    let name = format!("{unit}.service");
     // no sender: a signal that another program makes up costs one look
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .path(MANAGER)
         .interface(INTERFACE)
         .member("UnitRemoved")
+        .arg(0, name.as_str())
         .build()?
         .to_owned();
     let removed = MessageStream::for_match_rule(rule, conn, None).await?;

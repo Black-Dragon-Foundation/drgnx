@@ -248,7 +248,7 @@ pub fn holder(b: &saman::Blocking, path: &Path) -> io::Result<Holder> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
     };
-    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared) {
         Ok(()) => {
             // released by name, not by the close: a child forked meanwhile shares this open file (see `eitri::LockFile`)
             annall::done(
