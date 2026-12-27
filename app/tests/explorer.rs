@@ -903,6 +903,52 @@ fn a_name_that_is_not_utf8_is_shown_and_opens_and_closes_under_its_own_path(b) {
     (stub, app, rt)
 }
 
+// Proves: git marks belong to the project, not to a window: a second window on it shows them with no second listing or
+// watch, and it keeps them and takes their changes when the first window closes.
+fn a_second_window_shares_the_git_marks_and_their_watch(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let marked = |git: &str| {
+        json!({"total": 1, "entries": [{"name": "one.rs", "folder": false, "git": git}]})
+    };
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), marked("modified"));
+    let letter = |app: &mut App, l: &str| app.window_boxes(2).iter().any(|x| x.text == l);
+    rt.block_on(take(&mut stub, "the follow of the store `explorer`", |r| {
+        r["method"] == "bus/subscribe"
+            && r["params"]["cursors"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+    }));
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw_all(&mut app, b, &[1, 2]);
+    assert!(letter(&mut app, "M"), "{}", app.window_text(2));
+    app.window_closed(1);
+    let asked_root = root.to_string_lossy().into_owned();
+    for (version, git, shows) in [(1, "added", "A"), (2, "conflict", "C")] {
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": version,
+            "delta": {"kind": "folders", "dirs": [asked_root.as_str()]}}}));
+        rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+        app.turn(b, &mut common::Recording).expect("the turn");
+        let request = rt.drive(take(&mut stub, "the listing after the change", |r| {
+            r["method"] == "explorer/list" && r["params"]["dir"] == asked_root.as_str()
+        }));
+        assert_eq!(request["params"]["watch"], true);
+        stub.push(&json!({"id": request["id"], "result": marked(git)}));
+        rt.drive(told(b, &mut app, is_listed));
+        app.turn(b, &mut common::Recording).expect("the turn");
+        common::draw_all(&mut app, b, &[2]);
+        assert!(letter(&mut app, shows), "{}", app.window_text(2));
+    }
+    // one listing for each change: the second window asked for none, and no watch was ended
+    let mut more = std::mem::take(&mut stub.queue);
+    more.extend(std::iter::from_fn(|| stub.try_next()));
+    more.retain(|r| r["method"] == "explorer/list");
+    assert!(more.is_empty(), "{more:?}");
+    (stub, app, rt)
+}
+
 fn the_wheel_scrolls_the_explorer(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

@@ -241,7 +241,7 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     rt.drive(told_listed(b, &mut app));
     let name = "f\u{FFFD}.txt";
@@ -280,6 +280,22 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
         .rect;
     common::click(&mut app, b, 1, (tab.x.0 + tab.w.0 / 2.0, tab.y.0 + tab.h.0 / 2.0));
     rows_are(b, &rt, &mut app, &["odd text"]);
+
+    // a second window opens it from its Explorer: it shows and is marked there, and window 1 stays
+    app.pin_file_tab(1, &other).unwrap();
+    rows_are(b, &rt, &mut app, &["other text"]);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    let row = common::middle(&mut app, 2, name);
+    common::click(&mut app, b, 2, row);
+    common::draw_all(&mut app, b, &[1, 2]);
+    assert_eq!(app.window_rows(2), ["odd text"]);
+    assert_eq!(app.selected_explorer_row(2).as_deref(), Some(name));
+    // the row, the tab and the breadcrumb say the name
+    assert!(app.window_text(2).matches(name).count() >= 3, "{}", app.window_text(2));
+    assert_eq!(app.window_rows(1), ["other text"]);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("other.txt"));
 
     eitri::fs::remove_file(b, &odd).unwrap();
     until_app(b, &rt, &mut app, |app| app.crossed_out_tabs() == [name]);

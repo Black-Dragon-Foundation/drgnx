@@ -5,6 +5,7 @@ use drgnx::frame::App;
 use drgnx::project::{Project, Recent};
 use drgnx::settings::Files;
 use serde_json::json;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -101,6 +102,17 @@ fn two_opens_at_once_both_land(b) {
     let mut want = roots;
     want.sort();
     assert_eq!(got, want, "every open landed");
+}
+
+// Proves: a root whose name is not UTF-8 is kept in the list's file under its own name.
+fn a_root_whose_name_is_not_utf8_is_remembered_and_forgotten(b) {
+    let d = tempfile::tempdir().unwrap();
+    let odd = folder(b, &d.path().join(std::ffi::OsStr::from_bytes(b"p\xe9")));
+    let recent = Recent::at(d.path().join("recent.toml"));
+    recent.remember(b, &odd).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![odd.clone()]);
+    recent.forget(b, &odd).unwrap();
+    assert!(recent.list(b).unwrap().is_empty());
 }
 
 fn a_file_opens_its_project_and_itself(b) {

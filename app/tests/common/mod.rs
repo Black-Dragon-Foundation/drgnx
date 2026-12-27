@@ -67,7 +67,7 @@ thread_local! {
     static ASKED: RefCell<Asked> = RefCell::default();
 }
 
-struct Recording;
+pub(crate) struct Recording;
 
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
@@ -276,6 +276,20 @@ pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f6
     app.step(Record::new(ShellEvent::Scroll(scroll), id, 0))
         .expect("the wheel");
     turn(app, b, id);
+}
+
+/// Draws until no window of IDS has a frame to draw: [`App::commit`] draws one window a call, whichever changed.
+pub fn draw_all(app: &mut App, b: &saman::Blocking, ids: &[u64]) {
+    while app.commit(b).is_some() {
+        for &id in ids {
+            app.step(Record::new(
+                ShellEvent::FrameDone(FrameDoneEv::default()),
+                id,
+                0,
+            ))
+            .expect("the frame done");
+        }
+    }
 }
 
 /// The user clicks the left button at AT (window px) in window ID, and the turn runs. The answer is the release's.

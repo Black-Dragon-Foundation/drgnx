@@ -7,6 +7,7 @@ use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 const W: u64 = 1;
@@ -207,6 +208,46 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     app.press(W, "file.open-folder", None);
     assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
+}
+
+// Proves: a root whose name is not UTF-8 opens from its row and from a command's path text, and its X takes it out.
+fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"p\xe9"));
+    eitri::fs::create_dir_all(b, &odd).unwrap();
+    let odd = eitri::fs::canonicalize(b, odd).unwrap();
+    let listed = |b: &saman::Blocking| {
+        Recent::at(Files::in_dir(dir.path()).recent.clone())
+            .list(b)
+            .unwrap()
+    };
+
+    let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
+    assert_eq!(listed(b), [odd.clone()]);
+    let (row, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.forget", Some(row.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert!(app.start_rows().is_empty());
+    assert!(listed(b).is_empty());
+    let by_command = app;
+
+    let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
+    let (row, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(odd.as_path()));
+
+    let mut typed = by_command;
+    let path = runstav::path_text::encode(&odd);
+    typed
+        .open_command(W, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    crate::common::settle(&mut typed, b);
+    assert_eq!(typed.project().map(|p| p.root()), Some(odd.as_path()));
+    (typed, app, rt)
 }
 
 fn enter_opens_the_first_recent_project_that_is_there(b) {
