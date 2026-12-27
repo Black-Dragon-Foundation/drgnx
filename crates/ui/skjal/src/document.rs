@@ -136,7 +136,38 @@ pub struct Document {
     base: Option<[u8; 32]>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
+    /// The events the document has, by number: what the hub sends back is not applied again.
+    had: Had,
     next_req: u64,
+}
+
+/// The numbers of each writer's events that a document has, as runs of numbers: a writer's events of one document have
+/// gaps, and an event may come before an earlier one.
+#[derive(Debug, Default)]
+struct Had(BTreeMap<WriterId, BTreeMap<u64, u64>>);
+
+impl Had {
+    fn has(&self, id: EventId) -> bool {
+        self.0
+            .get(&id.writer)
+            .and_then(|runs| runs.range(..=id.seq).next_back())
+            .is_some_and(|(_, last)| id.seq <= *last)
+    }
+
+    /// Adds `id`, and joins the runs that now touch.
+    fn add(&mut self, id: EventId) {
+        if self.has(id) {
+            return;
+        }
+        let runs = self.0.entry(id.writer).or_default();
+        let last = runs.remove(&id.seq.saturating_add(1)).unwrap_or(id.seq);
+        match runs.range_mut(..id.seq).next_back() {
+            Some((_, end)) if end.checked_add(1) == Some(id.seq) => *end = last,
+            _ => {
+                runs.insert(id.seq, last);
+            }
+        }
+    }
 }
 
 /// A save, ready to run: the file's path, the bytes to write and a handle to the document's journal. It holds no document,
@@ -300,6 +331,7 @@ impl Document {
             version: Version::default(),
             space: SeqSpace::new(),
             writers: BTreeSet::new(),
+            had: Had::default(),
             next_req: 0,
         })
     }
@@ -321,6 +353,7 @@ impl Document {
             version: Version::default(),
             space: SeqSpace::new(),
             writers: BTreeSet::new(),
+            had: Had::default(),
             next_req: 0,
         }
     }
@@ -462,6 +495,15 @@ impl Document {
         for (w, n) in &unsaved.seqs {
             d.space.raise(*w, *n);
             d.writers.insert(*w);
+        }
+        // the text does not hold the events set aside, and the hub does: they are not to come back into it
+        for ev in &unsaved.aside {
+            d.had.add(ev.id);
+        }
+        if !proved {
+            for ev in &unsaved.events {
+                d.had.add(ev.id);
+            }
         }
         d.last_journaled = unsaved.events.last().or(unsaved.aside.last()).map(|e| e.id);
         // the one restart story: unsaved events in the journal make the document dirty since the first of them
@@ -663,6 +705,7 @@ impl Document {
     /// The state sees the edit (`Edited`) in the same step.
     fn took(&mut self, by: WriterId, id: EventId) -> villa::Result<()> {
         self.writers.insert(by);
+        self.had.add(id);
         self.version = Version(vec![id]);
         self.last_journaled = Some(id);
         self.transition(DocEvent::Edited { id }).map(|_| ())
@@ -712,10 +755,13 @@ impl Document {
     }
 
     /// Applies events from the bus: others' changes (positions are against this document's text now, as the hub
-    /// sends them). Events of other documents are skipped. Each one is journaled first, as an `Applied` record (the hub
+    /// sends them). Events of other documents, and events the document has, are skipped. Each one is journaled first, as an `Applied` record (the hub
     /// skips those: it has the event), so a replay has every position against the text it was made on.
     pub fn apply_remote(&mut self, b: &saman::Blocking, evs: &[Event]) -> villa::Result<()> {
         for ev in evs {
+            if self.had.has(ev.id) {
+                continue;
+            }
             let Some(edit) = self.edit_of(ev) else {
                 continue;
             };
@@ -765,6 +811,7 @@ impl Document {
         )?;
         self.space.raise(ev.id.writer, ev.id.seq + 1);
         self.writers.insert(ev.id.writer);
+        self.had.add(ev.id);
         // the frontier: a head the event names is behind it now, a head it does not name stays one
         let mut heads = std::mem::take(&mut self.version.0);
         heads.retain(|h| !ev.parents.0.contains(h));

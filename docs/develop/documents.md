@@ -13,7 +13,7 @@ state held by the editor's document set; its restart story is the journal. It is
 - `edit(by, Edit)` changes the buffer and appends events to the journal. It never calls the hub. A replacement is two
   events (the delete, then the insert). The journal opens at the first edit, under the root the port gave at start
   (`with_journal_root`). A read-only document refuses `edit` with `Kind::Refused` and has no journal.
-- `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now.
+- `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now. An event that the document has (typed here, applied before, or set aside at a restart) is skipped, so the hub may send an event again. The document's version is the frontier of its events: the next typed event names each head.
   They are not journaled: the hub has them.
 - `undo(by, port)` sends the request through `StreamPort` and returns a `ReqId` at once. The inverse events come back
   later through `apply_remote`, and undo only that writer's changes.
