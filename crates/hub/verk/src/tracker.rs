@@ -1262,6 +1262,12 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     {
         return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
+    // a task that is kept out is not worked on: the answer of a change quotes it
+    if let Some(id) = &a.id
+        && super::kept::of_answer(coord).await?.keeps(id)
+    {
+        return Err(Fail::refused("this task is not open to an agent"));
+    }
     let op = task_op(a)?;
     let name = op.name();
     let caller = caller_of(coord, who, true).await?;
