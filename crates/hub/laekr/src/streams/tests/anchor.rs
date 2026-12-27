@@ -2313,6 +2313,8 @@ case!(the_orders_that_failed_give_a_right_text, b, {
     }
 });
 
+// The order below is finding F3: the hub reads the window's `Base` only after the change of the branch, and after
+// a session wrote the file there, so the typing has no place and the new branch's text is marked.
 // A change of the branch with unsaved typing is not solved (design page "Unsaved text over a branch change"), so
 // the random orders have no `Branch`. Each order here goes wrong that way: it must still fail, and it leaves this list
 // when the design is built.
@@ -2324,7 +2326,7 @@ case!(orders_over_a_branch_change_that_are_not_solved, b, {
     for steps in orders {
         got.push(model(steps, b).await);
     }
-    panic!("{got:?}");
+    assert!(got.iter().all(Result::is_err), "{got:?}");
 });
 
 // typing over a switch waits for an event of the other branch: when that branch does not come back, the typed text is
