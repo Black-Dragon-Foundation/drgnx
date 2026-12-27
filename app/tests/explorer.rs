@@ -274,6 +274,16 @@ async fn take(wire: &mut Wire, what: &str, pick: impl Fn(&Value) -> bool) -> Val
     .unwrap_or_else(|_| panic!("the hub stub never got {what}"))
 }
 
+/// The hub drops the connection, and the link comes back while the app takes no turn: at its next one it has seen
+/// neither. It returns when the new connection subscribed, so the link is ready again. Requests of the connection that
+/// was dropped are forgotten.
+pub(crate) fn lose_unseen(rt: &saman::Executor, wire: &mut Wire) {
+    wire.queue.clear();
+    while wire.stub.try_next().is_some() {}
+    wire.stub.drop_connection();
+    rt.drive(until(wire, "bus/subscribe"));
+}
+
 /// The next request of METHOD.
 pub(crate) async fn until(wire: &mut Wire, method: &str) -> Value {
     take(wire, &format!("a `{method}` request"), |r| {
