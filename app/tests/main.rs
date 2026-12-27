@@ -23,6 +23,7 @@ mod models;
 mod no_c_abi;
 mod palette;
 mod pane;
+mod perf;
 mod pool_io;
 mod project;
 mod quick;
