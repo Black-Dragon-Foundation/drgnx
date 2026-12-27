@@ -446,7 +446,10 @@ fn a_claim_over_a_denied_task_names_neither_it_nor_its_path() {
         let claim = tools.iter().find(|t| t.name() == "claim_task").unwrap();
         let args = json!({"task": "task:J#2", "seen_version": 0});
         let got = claim.call(&(coord.clone(), who.clone()), args).await;
-        let said = format!("{got:?}");
+        let ToolResult::Err(refused) = got else {
+            panic!("the claim went");
+        };
+        let said = format!("{refused:?}");
         assert!(said.contains("deny list keeps"), "{said}");
         assert!(
             !said.contains("J#3") && !said.contains("src/a.rs"),
