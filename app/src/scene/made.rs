@@ -202,8 +202,12 @@ fn start(app: &mut App, name: &str) {
     app.welcome
         .set_recent(roots.to_vec(), vec![false, false, true]);
     // the scenes of an open on its way show the page of a ready desktop
-    let ready = name.starts_with("start-opening");
-    let embedder = match if ready { "start-ready" } else { name } {
+    let page = if name.starts_with("start-opening") {
+        "start-ready"
+    } else {
+        name
+    };
+    let embedder = match page {
         "start-ready" | "start-light" | "start-hc" | "start-long" => EmbedderStatus {
             state: EmbedderState::Running,
             device: Some(Device {

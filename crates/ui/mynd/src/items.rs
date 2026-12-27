@@ -627,7 +627,8 @@ impl Emit<'_> {
                 }
                 let pad = Lp(PAD / 2.0).to_px(s).0;
                 // the value, and after it the text that the input method still composes
-                let preedit = self.preedit.get(&b);
+                let composed = self.preedit;
+                let preedit = composed.get(&b);
                 let shown = preedit.map_or_else(
                     || std::borrow::Cow::Borrowed(text),
                     |p| std::borrow::Cow::Owned(format!("{text}{p}")),
