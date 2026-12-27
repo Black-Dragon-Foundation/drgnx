@@ -246,7 +246,7 @@ fn each_group_has_the_breadcrumb_of_its_own_file(b) {
     app.pin_file_tab(1, &two).unwrap();
     read_done(b, &rt, &mut app, &two);
     let groups = app.group_ids(1);
-    let focus = |app: &mut App, to| {
+    let focus = |app: &mut App, to: FocusTarget| {
         app.intent(1, |d, w| d.focus(w, to, Origin::User))
             .expect("the focus moves");
     };
