@@ -304,7 +304,8 @@ stays with its texts.
 
 ## Your shell and git
 
-Before a git command of yours (stage, commit, push, and the like), drgnx reads the variables of your login shell, so
+Before a git command of yours (stage, commit, push, and the like), drgnx reads the variables of your login shell in
+the repository's folder (a tool that only that folder has, as with `mise`, is there too), so
 that your hooks and filters find the programs they need, with your agent socket (`SSH_AUTH_SOCK`) and your
 `GIT_CONFIG_COUNT` variables. When it cannot read them, git runs without them, and a failed command says so. A commit
 (`tx commit` with a message, or the editor's) is stricter. When your shell does not start or does not answer in time,

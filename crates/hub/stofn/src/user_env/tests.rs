@@ -104,13 +104,33 @@ fn a_hook_finds_a_program_that_only_the_startup_file_names() {
             "echo welcome\nprintf 'no newline'\n{}\nexport TWO_LINES='a\nb'\nexport MY_TOKEN=s GIT_DIR=/nowhere",
             path_line(tmp.path())
         );
-        let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), None);
+        let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), tmp.path(), None);
         assert_eq!(env.unread(), None);
         assert_eq!(value(&env, "TWO_LINES"), Some("a\nb"));
         // the names that `env/set` refuses, and the ones that point git elsewhere
         assert_eq!(value(&env, "MY_TOKEN"), None);
         assert_eq!(value(&env, "GIT_DIR"), None);
         let root = repository(b, tmp.path(), &env);
+        commit(b, &root, &env).unwrap();
+    })
+    .unwrap();
+}
+
+/// A startup file that gives one folder its own programs, as mise does: the hook of the repository in that folder finds
+/// them.
+#[test]
+fn a_hook_finds_a_program_that_only_its_folder_has() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let startup = format!(
+            "case \"$(pwd)\" in */repo) {};; esac",
+            path_line(tmp.path())
+        );
+        let shell = shell(b, tmp.path(), &startup);
+        let elsewhere = UserEnv::read(b, &shell, tmp.path(), None);
+        let root = repository(b, tmp.path(), &elsewhere);
+        assert!(commit(b, &root, &elsewhere).is_err());
+        let env = UserEnv::read(b, &shell, &root, None);
         commit(b, &root, &env).unwrap();
     })
     .unwrap();
@@ -127,7 +147,7 @@ fn a_git_error_says_that_the_login_shell_was_not_read() {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let shell = shell(b, tmp.path(), startup);
-            let env = UserEnv::read_within(b, &shell, None, Duration::from_millis(500));
+            let env = UserEnv::read_within(b, &shell, tmp.path(), None, Duration::from_millis(500));
             let said = env.unread().unwrap_or_default().to_owned();
             assert!(said.contains(why), "{name}: {said}");
             let root = repository(b, tmp.path(), &env);
@@ -151,7 +171,12 @@ fn a_cancelled_read_does_not_wait_for_the_shell() {
         let tmp = tempfile::tempdir().unwrap();
         let stop = Stop::new().unwrap();
         stop.stop();
-        let env = UserEnv::read(b, &shell(b, tmp.path(), "exec sleep 1000"), Some(&stop));
+        let env = UserEnv::read(
+            b,
+            &shell(b, tmp.path(), "exec sleep 1000"),
+            tmp.path(),
+            Some(&stop),
+        );
         assert!(env.unread().unwrap_or_default().contains("stopped"));
     })
     .unwrap();
@@ -167,7 +192,7 @@ fn the_git_config_of_the_shell_is_taken_whole_or_not_at_all() {
             let startup = format!(
                 "export GIT_CONFIG_COUNT={count} GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=n"
             );
-            let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), None);
+            let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), tmp.path(), None);
             assert_eq!(env.unread(), None);
             for name in group {
                 assert_eq!(value(&env, name).is_some(), whole, "{count}: {name}");
@@ -184,7 +209,7 @@ fn the_ssh_agent_socket_of_the_shell_reaches_git() {
     saman::entry(|b| {
         let tmp = tempfile::tempdir().unwrap();
         let shell = shell(b, tmp.path(), "export SSH_AUTH_SOCK=/nowhere/agent.sock");
-        let env = UserEnv::read(b, &shell, None);
+        let env = UserEnv::read(b, &shell, tmp.path(), None);
         assert_eq!(value(&env, "SSH_AUTH_SOCK"), Some("/nowhere/agent.sock"));
     })
     .unwrap();
@@ -200,7 +225,7 @@ fn a_program_that_a_startup_file_leaves_is_ended() {
             "sleep 1000 </dev/null >/dev/null 2>&1 &\necho $! >'{}'",
             at.display()
         );
-        let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), None);
+        let env = UserEnv::read(b, &shell(b, tmp.path(), &startup), tmp.path(), None);
         assert_eq!(env.unread(), None);
         let pid: i32 = eitri::fs::read_to_string(b, &at)
             .unwrap()
