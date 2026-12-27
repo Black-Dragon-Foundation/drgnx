@@ -265,7 +265,7 @@ mod reader {
         }),
         ("bell", |s, w| s.bell(w)),
         ("inhibit_idle", |s, w| s.inhibit_idle(w, true)),
-        ("window_export", |s, w| s.window_export(w, 100).map(drop)),
+        ("window_export", |s, w| s.window_export(w).map(drop)),
         ("session_open", |s, _| {
             s.session_open(None, NHSHELL_SESSION_LAUNCH)
         }),

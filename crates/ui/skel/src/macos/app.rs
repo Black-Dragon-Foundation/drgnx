@@ -1049,7 +1049,7 @@ impl ShellBackend for MacShell {
         Ok(())
     }
 
-    fn window_export(&mut self, _window: WindowId, _timeout_ms: u32) -> ShellResult<String> {
+    fn window_export(&mut self, _window: WindowId) -> ShellResult<Option<String>> {
         Err(ShellError::Unsupported)
     }
 

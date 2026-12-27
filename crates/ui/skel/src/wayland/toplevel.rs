@@ -510,9 +510,9 @@ impl ShellBackend for WaylandShell {
         self.inhibit_idle_impl(id, on)
     }
 
-    fn window_export(&mut self, id: WindowId, timeout_ms: u32) -> ShellResult<String> {
+    fn window_export(&mut self, id: WindowId) -> ShellResult<Option<String>> {
         self.live()?;
-        let r = self.export_impl(id, timeout_ms);
+        let r = self.export_impl(id, 200).map(Some);
         self.waited(r)
     }
 
