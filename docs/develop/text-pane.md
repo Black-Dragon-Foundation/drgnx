@@ -57,7 +57,8 @@ they scroll. A key that would change the text says that the file is read only, o
 
 The text of a view with line numbers ends 12 px before the edge of its card, also when the file has no scroll bar. The
 thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and
-the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`).
+the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`). A press past it puts the cursor on the last whole
+column, where the caret shows.
 
 While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
 (`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before counts no more.
