@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use skra::{
     BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, Op, StreamId, TaskId,
-    Version, content_hash,
+    content_hash,
 };
 use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
