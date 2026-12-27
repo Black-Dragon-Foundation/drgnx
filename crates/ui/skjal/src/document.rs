@@ -29,33 +29,9 @@ pub fn scratch_stream(user: WriterId) -> String {
 /// How many scratch documents this process made: part of each one's id, so two never share a journal.
 static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
 
-/// A language's id (`rust`, `markdown`, `text`).
+/// A language's id (`rust`, `markdown`, `text`): the name of its pack.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct LanguageId(pub String);
-
-impl LanguageId {
-    /// Detected from the file name's extension; `text` for no known one.
-    pub fn detect(path: &Path) -> LanguageId {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let id = match ext.as_str() {
-            "rs" => "rust",
-            "md" | "markdown" => "markdown",
-            "toml" => "toml",
-            "json" => "json",
-            "luau" | "lua" => "luau",
-            "py" => "python",
-            "sh" => "shell",
-            "c" | "h" => "c",
-            "zig" => "zig",
-            _ => "text",
-        };
-        LanguageId(id.to_string())
-    }
-}
 
 /// The editor's document set: the one owner of the open documents.
 #[derive(Default)]
@@ -399,7 +375,8 @@ impl Document {
             stream: None,
             stream_name: None,
             binding: Some(path.to_path_buf()),
-            language: LanguageId::detect(path),
+            // whoever opens a file knows which language it is (the packs' manifests); it sets it
+            language: LanguageId("text".to_string()),
             state: DocState::loaded(read_only),
             buffer,
             journal: None,

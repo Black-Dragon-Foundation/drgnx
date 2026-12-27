@@ -27,17 +27,8 @@ pub(crate) struct FileStatus {
 /// The name the user reads for the language ID.
 fn language_name(id: &str) -> &str {
     match id {
-        "rust" | "rs" => "Rust",
-        "markdown" | "md" => "Markdown",
-        "toml" => "TOML",
-        "json" => "JSON",
-        "luau" => "Luau",
-        "python" | "py" => "Python",
-        "shell" => "Shell",
-        "c" => "C",
-        "zig" => "Zig",
         "text" => "Plain text",
-        other => other,
+        other => skald::builtin::language_name(other).unwrap_or(other),
     }
 }
 

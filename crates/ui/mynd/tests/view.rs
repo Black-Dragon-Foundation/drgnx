@@ -35,7 +35,12 @@ const CAROL: WriterId = WriterId([4; 16]);
 fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
     let p = sb.home().join(name);
     eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
-    Document::open_file(b, &p, false).expect("open the file")
+    let mut d = Document::open_file(b, &p, false).expect("open the file");
+    // as the app does it: whoever opens a file says which language it is
+    if name.ends_with(".rs") {
+        d.language = skjal::LanguageId("rust".into());
+    }
+    d
 }
 
 /// N lines, `line 0` …

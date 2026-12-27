@@ -291,3 +291,21 @@ async fn a_finished_parse_calls_the_wake(tok) {
 }
 
 }
+
+/// Each set of colour rules is reached by a file: the packs' manifests give its language to some file name.
+#[test]
+fn each_query_set_can_be_reached_by_a_file_name() {
+    for (pack, _) in skuggsja::highlight::builtin_queries() {
+        let m = skald::builtin::get(pack).expect("a query set is of a built-in pack");
+        let mut names = m
+            .files
+            .extensions
+            .iter()
+            .map(|e| format!("a.{e}"))
+            .chain(m.files.names.iter().cloned());
+        assert!(
+            names.any(|n| skald::builtin::language_of(Path::new(&n)) == Some(pack)),
+            "no file name gives {pack}"
+        );
+    }
+}

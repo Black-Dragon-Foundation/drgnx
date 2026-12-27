@@ -193,6 +193,14 @@ fn reason(err: &villa::Error) -> String {
     }
 }
 
+/// DOC with the language that its file's name says: the packs' manifests answer.
+fn named(mut doc: skjal::Document) -> skjal::Document {
+    if let Some(id) = doc.binding.as_deref().and_then(skald::builtin::language_of) {
+        doc.language = skjal::LanguageId(id.to_owned());
+    }
+    doc
+}
+
 /// What a file is made of: it is refused when its first bytes say that it is not text.
 fn text_only(head: &[u8]) -> villa::Result<()> {
     if head[..head.len().min(SNIFF)].contains(&0) {
@@ -243,12 +251,12 @@ fn read_file(
     if file.metadata()?.len() <= huge
         && let Some(bytes) = read_to_limit(&mut file, head, huge, stop)?
     {
-        return Ok(skjal::Document::view_bytes(path, &bytes));
+        return Ok(named(skjal::Document::view_bytes(path, &bytes)));
     }
     if first && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS) {
-        answer_head(start);
+        answer_head(named(start));
     }
-    skjal::Document::view_file(b, path, &real, stop)
+    skjal::Document::view_file(b, path, &real, stop).map(named)
 }
 
 /// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
@@ -405,13 +413,13 @@ impl App {
 
     /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
     pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
-        let id = self.docs.documents().open_text(doc);
+        let id = self.docs.documents().open_text(named(doc));
         self.hold(path, Shows::Text(id), false);
     }
 
     /// [`App::hold_made`] for a file that was deleted while its text showed: the notice says so.
     pub(crate) fn hold_made_deleted(&mut self, path: PathBuf, doc: skjal::Document) {
-        let id = self.docs.documents().open_text(doc);
+        let id = self.docs.documents().open_text(named(doc));
         self.say_deleted(&path);
         self.hold(path, Shows::Text(id), true);
     }

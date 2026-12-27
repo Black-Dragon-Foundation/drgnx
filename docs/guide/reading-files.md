@@ -42,6 +42,9 @@ The arrow keys scroll the file. They do not move the cursor.
 
 A very large file shows its first lines before the editor has read all of it ([large files](large-files.md)).
 
+When a file is a link and the folder of its target is removed and made again, the pane does not see it: close the tab and
+open the file again.
+
 ## Not built yet
 
 These come in later versions:

@@ -55,6 +55,9 @@ they scroll. A key that would change the text says that the file is read only, o
 
 ## Colours
 
+The language of a file is what the packs' manifests say of its name (`skald::builtin::language_of`), asked on the thread
+that reads it. A test holds that each set of colour rules is reached by some file name.
+
 The grammars come from the same files as the hub's (`skald::registry::grammar_paths`). A parse runs on its own pool
 and wakes the UI thread when it ends. A view draws the colours only of the text that the parse read
 (`Highlighter::sync` compares the buffer's `local_version`). A file above `view.highlight-above` shows no colour.
@@ -74,6 +77,9 @@ a folder that is removed and made again (`git checkout`) is heard. Each read mak
 changes, it is read again. Each view keeps the line at its top, found again in the new text, and its cursor's line and
 column (`mynd::Documents::reload_text`): what the last good draw stood on, so that a file that is written in place and
 is empty for a moment keeps the place. Colours of the parts that did not change stay while the new text is parsed.
+
+**Limit:** a link whose target is in a folder that is removed and made again is not heard: only the link's own folder is
+watched then. A change of the link itself, or opening the tab again, reads the file again.
 
 A file that changes all the time is read once in 500 ms at most: no event says that its writer is done, so the reading
 thread waits. A file of a huge size may grow while it is read: what it had at the open is shown, and the next read has

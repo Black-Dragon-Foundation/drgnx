@@ -17,7 +17,9 @@ state held by the editor's document set; its restart story is the journal. It is
   They are not journaled: the hub has them.
 - `undo(by, port)` sends the request through `StreamPort` and returns a `ReqId` at once. The inverse events come back
   later through `apply_remote`, and undo only that writer's changes.
-- The language is detected from the file name and saved as the document-level setting `language`.
+- A document knows no language of its own. Whoever opens a file asks the packs' manifests (`skald::builtin::language_of`,
+  by the file's name and extension, with a small table for Markdown and Luau, which no pack claims) and sets it; a choice
+  of the user is saved as the document-level setting `language`.
 
 A `View` is one pane's look at a document: cursors, scroll, folds, wrap and the writer it follows. Two panes on one
 document are two views. Cursors and folds are held as anchors, so an edit by anyone moves every writer's cursors;

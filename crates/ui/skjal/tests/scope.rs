@@ -170,8 +170,8 @@ fn language_rust_and_excerpts_view_matches_a_binding() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let mut d = open(b, &sb, "a.rs", None);
+        d.language = skjal::LanguageId("rust".into());
         let f = Features::new();
-        assert_eq!(d.language.0, "rust");
         let mut keys = lykill::Keymap::new();
         keys.bind(
             "ctrl+k",
