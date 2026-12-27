@@ -1833,3 +1833,52 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
     hub.end(b);
 }).unwrap();
 }
+
+/// A hook whose project is FOLDER, with a worktree beside it, over the ROOTS that the hub serves.
+fn project(folder: &str, roots: &[&str]) -> Context {
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let mut all = served(Path::new(folder), &roots);
+    all.push(Served {
+        root: "/w/beside".into(),
+        server: all[0].server.clone(),
+        worktree: true,
+    });
+    Context {
+        served: all,
+        ..org(&[])
+    }
+}
+
+/// The project's own folder is code when the hub serves no code inside it: a name grep in the repository that is the
+/// project is refused as in any repository. A folder with the code inside keeps the exact-string grep for its own files.
+#[test]
+fn a_project_that_is_the_code_refuses_a_name_grep() {
+    let repo = project("/w/repo", &[]);
+    for (dir, cmd, want) in [
+        ("/w/repo", "grep -rn push_numbered crates/", "deny-name"),
+        ("/w/beside", "grep -n -F 'ctx:' src/lib.rs", "deny-name"),
+        (
+            "/w/repo",
+            "grep -rln push_numbered crates/",
+            "allow-literal",
+        ),
+        ("/w/repo", "grep -n -F 'Tests' README.md", "allow-literal"),
+    ] {
+        assert_eq!(judge(cmd, Path::new(dir), &repo).rule, want, "{cmd}");
+    }
+    let outer = project("/w/org", &["/w/org/repo"]);
+    for (cmd, want) in [
+        ("grep -rn push_numbered repo/crates", "deny-name"),
+        ("grep -n -F 'runners' settings.toml", "allow-literal"),
+    ] {
+        assert_eq!(judge(cmd, Path::new("/w/org"), &outer).rule, want, "{cmd}");
+    }
+    // only documents, and nothing inside: Markdown keeps its grep, and any other file counts as code
+    let docs = project("/w/docs", &[]);
+    for (cmd, want) in [
+        ("grep -rn 'the hub' notes/a.md", "allow-literal"),
+        ("grep -n -F 'the hub' list.txt", "deny-name"),
+    ] {
+        assert_eq!(judge(cmd, Path::new("/w/docs"), &docs).rule, want, "{cmd}");
+    }
+}

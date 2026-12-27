@@ -165,6 +165,8 @@ that drgnx runs): commit or discard first.
 - **`change move`** moves one top-level item of a Rust file (a function, type, constant or static, with its doc
   comments and attributes) to another file of the same crate. `def` is the place of the item; `to` is the file, which
   must exist (`change edit` creates one, and you declare its `mod`).
+  - The item goes to the end of the file, or before the file's inline `#[cfg(test)]` module, after which clippy
+    takes no item. The `use` lines that the call adds are not sorted: rustfmt sorts them.
   - The item takes the imports that it names; each proven use names the new place, and the old file imports the item
     when it still uses it. A private item becomes `pub(crate)` when a use stays outside its new module. Imports of the
     old file that only the item used go.
