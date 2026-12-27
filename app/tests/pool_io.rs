@@ -131,7 +131,7 @@ fn a_run_start_does_not_wait_for_its_file_read() {
     saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     let ex = link_pool();
-    let (app, work) = app_in(b, d.path(), &ex);
+    let (mut app, work) = app_in(b, d.path(), &ex);
     let data = folder(b, &d.path().join("data"));
     eitri::fs::write(b,
         data.join("last-update.toml"),
