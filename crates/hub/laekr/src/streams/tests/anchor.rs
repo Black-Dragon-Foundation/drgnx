@@ -730,6 +730,59 @@ case!(a_claim_measures_from_the_tree_before_its_call, b, {
     assert_eq!((k.now.as_str(), k.after.as_str()), ("v3\n", "v2\n"));
 });
 
+// the stream has a change that the tree before the call does not have: the claim says that it cannot tell
+case!(a_claim_after_the_stream_moved_is_unsure, b, {
+    let p = proj("v1\n", b).await;
+    p.tool_text("v1\n").await;
+    let held = tempfile::tempdir().unwrap();
+    let (svc, dir, checkpoints) = (p.svc.clone(), p.dir.clone(), held.path().to_path_buf());
+    let cause = Cause {
+        session: Some("a1".into()),
+        step: Some("3".into()),
+        ..Cause::default()
+    };
+    let (c, at) = (cause.clone(), checkpoints.clone());
+    let start = crate::clock::blocking(move |b| {
+        let tree = Sessions::new(svc, Arc::new(|_| false))
+            .of_tree(b, &dir)
+            .unwrap();
+        Start {
+            mark: tree.mark(b, &c).unwrap(),
+            tree: crate::snapshot::write_tree_before(b, &at, &dir, "a1").unwrap(),
+            checkpoints: at,
+            before_run: true,
+        }
+    })
+    .await
+    .unwrap();
+    p.tool_text("v1\ntyped\n").await;
+    let (svc, dir) = (p.svc.clone(), p.dir.clone());
+    crate::clock::blocking(move |b| {
+        let tree = Sessions::new(svc, Arc::new(|_| false))
+            .of_tree(b, &dir)
+            .unwrap();
+        eitri::fs::write(b, dir.join("a.txt"), "v3\n").unwrap();
+        let named = ["a.txt".to_string()];
+        let step = StepClaim {
+            named: &named,
+            plain_git: false,
+            sid: "a1",
+            cause,
+            end: 0.0,
+            start: Some(&start),
+        };
+        tree.claim(b, step).unwrap();
+    })
+    .await
+    .unwrap();
+    let svc = p.svc.clone();
+    let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kept[Path::new("a.txt")].unsure);
+});
+
 // with no tree from before the call, the claim says so, and keep mine does not decide alone
 case!(a_claim_with_no_tree_before_its_call_is_unsure, b, {
     let p = proj("v1\n", b).await;

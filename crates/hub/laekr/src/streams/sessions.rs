@@ -345,6 +345,7 @@ impl TreeHistory for InTree {
         self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
             let w = agent_writer(st, &who)?;
+            let mut cause = cause;
             let mut rest = Vec::new();
             let then = st.version_at(b, s, mark)?;
             for (p, head, before) in bases {
@@ -355,6 +356,8 @@ impl TreeHistory for InTree {
                         Some(d) => !st.events(b, s, Some(d), &then)?.is_empty(),
                         None => false,
                     };
+                    // the stream has a change that the tree does not: whose the difference is, is not known
+                    cause.unsure |= moved;
                     if !moved && (doc.is_some() || text.is_some()) && !st.not_known_at(s, &p)? {
                         let disk = tool_writer(st, DISK_BASE, top.dir())?;
                         let by = By(disk, None);

@@ -554,6 +554,7 @@ impl super::Session {
         ) else {
             return;
         };
+        self.flow.starts.forget(call);
         // timer: deadline: a git that waits (a slow or lost file system) tells nobody, so only the clock can end this wait
         let got = crate::clock::timeout(CALL_TREE_WITHIN, self.tree_of_call(snap, hubs)).await;
         match got {

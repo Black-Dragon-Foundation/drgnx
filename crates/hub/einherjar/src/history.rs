@@ -52,6 +52,11 @@ impl Starts {
         saman::lock(&self.calls).insert(call.to_owned(), start);
     }
 
+    /// A new tree of the call `call` is being taken: an older one is not the tree before it any more.
+    pub fn forget(&self, call: &str) {
+        saman::lock(&self.calls).remove(call);
+    }
+
     /// The tree after a step.
     pub fn after(&self, start: Start) {
         *saman::lock(&self.after) = Some(Start {
@@ -181,5 +186,31 @@ impl Landing {
             Place::Failed(e) => Err(e),
             _ => Err(villa::Error::internal("the write of the file did not end")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(tree: &str, before_run: bool) -> Start {
+        Start {
+            checkpoints: PathBuf::new(),
+            tree: tree.into(),
+            mark: 0,
+            before_run,
+        }
+    }
+
+    /// A card waits after a first tree, and the second one is late: the call is measured from the tree after the last
+    /// step, which says that it is not from before the call, and never from the first.
+    #[test]
+    fn a_tree_from_before_a_wait_is_not_the_tree_before_the_call() {
+        let starts = Starts::default();
+        starts.after(start("step", true));
+        starts.before("c", start("first", true));
+        starts.forget("c");
+        let got = starts.take(Some("c")).expect("the tree after the step");
+        assert_eq!((got.tree.as_str(), got.before_run), ("step", false));
     }
 }
