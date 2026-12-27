@@ -629,6 +629,8 @@ impl Emit<'_> {
                 // the value, and after it the text that the input method still composes
                 let composed = self.preedit;
                 let preedit = composed.get(&b).map(|(text, _)| text);
+                // where the input method's caret stands in it; none when it hides the caret
+                let at_caret = composed.get(&b).map(|(_, caret)| *caret);
                 let shown = preedit.map_or_else(
                     || std::borrow::Cow::Borrowed(text),
                     |p| std::borrow::Cow::Owned(format!("{text}{p}")),
@@ -642,9 +644,14 @@ impl Emit<'_> {
                         .width()
                 };
                 let end = wide(self, &shown);
-                // a composed text longer than the field shows its end, with the caret: the text moves to the left
+                let caret_at = match at_caret {
+                    None => Some(end),
+                    Some(at) => at.map(|at| wide(self, &shown[..text.len() + at])),
+                };
+                // a composed text longer than the field moves to the left, so that the caret shows (its end, when the
+                // caret is there or hidden)
                 let moved = if preedit.is_some() {
-                    (pad + end + hairline(s) as i32 - r.w).max(0)
+                    (pad + caret_at.unwrap_or(end) + hairline(s) as i32 - r.w).max(0)
                 } else {
                     0
                 };
@@ -684,20 +691,24 @@ impl Emit<'_> {
                 }
                 // the caret, after the text: a field's cursor is at its end
                 if focused {
-                    let x = (r.x + pad + end - moved).min(r.x + r.w - hairline(s) as i32);
+                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved)
+                        .min(r.x + r.w - hairline(s) as i32);
                     let caret = Rect::new(
                         Px(x),
                         Px(r.y + (r.h - line) / 2),
                         Px(hairline(s) as i32),
                         Px(line),
                     );
+                    // the input method's window stands at it, also when it hides the caret
                     self.caret = Some((b, caret));
-                    self.push(Prim::Quad {
-                        id: name.item(13),
-                        rect: caret,
-                        radius: 0.0,
-                        fill: t.colour(Token::Fg).to_argb(),
-                    });
+                    if caret_at.is_some() {
+                        self.push(Prim::Quad {
+                            id: name.item(13),
+                            rect: caret,
+                            radius: 0.0,
+                            fill: t.colour(Token::Fg).to_argb(),
+                        });
+                    }
                 }
             }
             Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,

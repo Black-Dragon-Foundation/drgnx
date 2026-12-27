@@ -301,8 +301,9 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   focus's object.
 - **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
   `.group()` share one. An item that left the list is selected no more.
-- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the caret
-  after it, and never written to the state; a commit appends to
+- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the input
+  method's caret in it (byte offsets; none shows when it hides it, and a range that is not between two characters puts it
+  at the end). A composed text longer than the field moves to the left so that the caret shows. It is never written to the state; a commit appends to
   the state; a surrounding delete removes chars before the cursor (at the field's end).
 - **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
 
@@ -513,7 +514,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
   of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
-  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value; `mynd` does not draw it yet.
+  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
   counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
