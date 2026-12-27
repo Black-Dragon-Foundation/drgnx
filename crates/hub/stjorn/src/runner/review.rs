@@ -1801,7 +1801,7 @@ async fn held_clash(front: &dyn Host, c: &Card, why: &str) -> Result<(), Error> 
     }
     let held = format!("no clash reviewer: {why}");
     let title = format!("clash {} has {held}", c.id);
-    patch_card(front, c.id, |m| {
+    patch_card(front, c.id, move |m| {
         m.insert("held".into(), json!(held));
     })
     .await?;
