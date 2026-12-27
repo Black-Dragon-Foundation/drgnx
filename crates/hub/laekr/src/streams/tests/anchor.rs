@@ -2274,6 +2274,25 @@ case!(the_orders_that_failed_give_a_right_text, b, {
     }
 });
 
+// typing over a switch waits for an event of the other branch: when that branch does not come back, the typed text is
+// in the row
+case!(typing_that_waited_too_long_is_in_its_row, b, {
+    let mut p = proj("", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "first");
+    p.intake().await;
+    p.open(b, 8);
+    let head = p.dir.join(".git/HEAD");
+    eitri::fs::write(b, head, "ref: refs/heads/other\n").unwrap();
+    p.trunk = p.svc.open_project(&p.dir, "other").await.unwrap().0;
+    p.type_text(b, &mut r, "kept words");
+    p.intake().await;
+    p.svc.set_hold(100, std::time::Duration::ZERO);
+    p.intake().await;
+    let rows = p.rows().await;
+    assert!(format!("{rows:?}").contains("kept words"), "{rows:?}");
+});
+
 // a `Base` of a text that the hub never saw, with no typing on it: the file's text comes in as the disk's, and nothing is
 // marked
 case!(a_window_of_an_unknown_text_marks_nothing_until_typing, b, {
