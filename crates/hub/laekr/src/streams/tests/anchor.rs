@@ -2111,3 +2111,61 @@ fn any_order_of_work_gives_a_right_text_or_none() {
         })
         .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
 }
+
+// a shell call names no file, so what changed while it ran can be the user's too; a call that names one file is sure of
+// that file only
+case!(only_a_file_that_the_call_named_is_the_agents_alone, b, {
+    for names in [&[][..], &["a.txt"][..]] {
+        let p = proj("v1\n", b).await;
+        eitri::fs::write(b, p.dir.join("b.txt"), "b\n").unwrap();
+        eitri::fs::remove_dir_all(b, p.dir.join(".git")).unwrap();
+        git_in(b, &p.dir, &["init", "-q", "-b", "main"]);
+        git_in(b, &p.dir, &["add", "a.txt", "b.txt"]);
+        git_in(b, &p.dir, &["commit", "-q", "-m", "base"]);
+        let held = tempfile::tempdir().unwrap();
+        let (svc, dir, checkpoints) = (p.svc.clone(), p.dir.clone(), held.path().to_path_buf());
+        let named: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .unwrap();
+            let cause = Cause {
+                session: Some("a1".into()),
+                step: Some("3".into()),
+                ..Cause::default()
+            };
+            let start = Start {
+                mark: tree.mark(b, &cause).unwrap(),
+                tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+                checkpoints,
+                before_run: true,
+            };
+            // the call writes one file, and the user saves the other while it runs
+            eitri::fs::write(b, dir.join("a.txt"), "v2\n").unwrap();
+            eitri::fs::write(b, dir.join("b.txt"), "mine\n").unwrap();
+            let step = StepClaim {
+                named: &named,
+                reports: &[],
+                plain_git: true,
+                sid: "a1",
+                cause,
+                end: 0.0,
+                start: Some(&start),
+            };
+            tree.claim(b, step).unwrap();
+        })
+        .await
+        .unwrap();
+        let svc = p.svc.clone();
+        let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            kept[Path::new("a.txt")].unsure,
+            names.is_empty(),
+            "{names:?}"
+        );
+        assert!(kept[Path::new("b.txt")].unsure, "{names:?}");
+    }
+});

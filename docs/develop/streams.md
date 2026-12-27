@@ -176,9 +176,9 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   journals are read and `HEAD` is read first.
 - **Unsure, for each file.** A file is the agent's alone where the edit tool's report is the whole change (the text
   that the stream had, with the report's old and new text put in, is the text on disk; no tree is necessary), or where
-  the tree from before the call has the file and the stream has not moved. Every other file of the claim is marked
-  `unsure`: keep mine and the revert of a hunk then ask, with both texts. A change made outside while the call runs counts
-  as the session's.
+  the call named the file, the tree from before the call has it and the stream has not moved. A call names a file with an
+  edit tool's path, a returned patch or a write through the hub; no name is taken from the text of a shell command. Every
+  other file of the claim is marked `unsure`: keep mine and the revert of a hunk then ask, with both texts.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.

@@ -408,7 +408,10 @@ impl TreeHistory for InTree {
             // tree from before the call has the file and the stream has not moved; every other can be the user's too
             let (mut sure, mut unsure) = (Vec::new(), Vec::new());
             for p in rest {
-                let mut alone = before_run && started.contains_key(&p) && !moved_on.contains(&p);
+                let mut alone = by_name.contains(&p)
+                    && before_run
+                    && started.contains_key(&p)
+                    && !moved_on.contains(&p);
                 if !alone && by_name.contains(&p) {
                     let before = st.text(b, s, &p)?.and_then(|t| String::from_utf8(t).ok());
                     let now = eitri::fs::read_to_string(b, top.join(&p)).ok();

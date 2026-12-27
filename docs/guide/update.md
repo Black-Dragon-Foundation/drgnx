@@ -8,8 +8,9 @@ ran before, so `drgnx update --back` returns to it.
 The update that gives each project its own text history starts that history new. For work from before it, drgnx no longer
 says who wrote a line and cannot undo a single change, but "revert to here" still works, from the checkpoints.
 
-A file that you, or a program, change while an agent's command runs counts as the agent's change. When drgnx cannot
-tell the agent's changes from others, a revert shows both texts and asks you.
+drgnx cannot tell which files an agent's shell command changed and which you changed while it ran. For such files, and
+for every file that the agent's edit tool did not name, keep mine and the revert of a single change show both texts and
+ask you. Your text stays until you answer.
 
 ## The install
 
