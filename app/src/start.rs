@@ -169,10 +169,13 @@ pub struct Welcome {
     /// The roots the rows show, as the file last gave them, and which of them are gone.
     roots: Vec<PathBuf>,
     gone: Vec<bool>,
-    /// The rows asked to open, taken by the app.
-    opens: Rc<RefCell<Vec<tafl::AnyObj>>>,
-    /// The rows asked to be forgotten (the X of a gone folder), taken by the app.
-    forgets: Rc<RefCell<Vec<tafl::AnyObj>>>,
+    /// The folder each row object shows, as [`Welcome::sync`] last wrote it: a pressed row is read here at once, before
+    /// the list can change its order.
+    on_page: Rc<RefCell<Vec<(tafl::AnyObj, PathBuf)>>>,
+    /// The folders of the rows asked to open, taken by the app.
+    opens: Rc<RefCell<Vec<PathBuf>>>,
+    /// The folders of the rows asked to be forgotten (the X of a gone folder), taken by the app.
+    forgets: Rc<RefCell<Vec<PathBuf>>>,
 }
 
 impl Welcome {
@@ -209,6 +212,7 @@ impl Welcome {
             now,
             roots: Vec::new(),
             gone: Vec::new(),
+            on_page: Rc::default(),
             opens: Rc::default(),
             forgets: Rc::default(),
         }
@@ -240,22 +244,33 @@ impl Welcome {
     /// The presentation and the command of the rows, in DOCS.
     pub fn install(&self, docs: &mut mynd::Documents) {
         docs.present::<Recent>();
-        let out = self.opens.clone();
-        docs.command::<Recent>(
-            "welcome.open-recent",
-            move |_w: &mut tafl::Wr, row: Obj<Recent>| {
-                out.borrow_mut().push(row.erase());
+        for (id, out) in [
+            ("welcome.open-recent", &self.opens),
+            ("welcome.forget", &self.forgets),
+        ] {
+            let (on_page, out) = (self.on_page.clone(), out.clone());
+            docs.command::<Recent>(id, move |_w: &mut tafl::Wr, row: Obj<Recent>| {
+                let row = row.erase();
+                if let Some((_, root)) = on_page.borrow().iter().find(|(o, _)| *o == row) {
+                    out.borrow_mut().push(root.clone());
+                }
                 Ok(())
-            },
-        );
-        let out = self.forgets.clone();
-        docs.command::<Recent>(
-            "welcome.forget",
-            move |_w: &mut tafl::Wr, row: Obj<Recent>| {
-                out.borrow_mut().push(row.erase());
-                Ok(())
-            },
-        );
+            });
+        }
+    }
+
+    /// The list is ROOTS, as the file holds it after a write: a folder keeps what the last check said of it.
+    pub fn relist(&mut self, roots: Vec<PathBuf>) {
+        self.gone = roots
+            .iter()
+            .map(|r| {
+                self.roots
+                    .iter()
+                    .zip(&self.gone)
+                    .any(|(old, gone)| old == r && *gone)
+            })
+            .collect();
+        self.roots = roots;
     }
 
     /// ROOT is out of the list (the file's one writer took it out): the rows follow at the next [`Welcome::sync`].
@@ -305,24 +320,14 @@ impl Welcome {
         &self.roots
     }
 
-    /// The rows asked to open since the last call, as their places in the list.
-    pub fn take_opens(&self, e: &mut Engine) -> Vec<usize> {
-        self.places(e, &self.opens)
+    /// The folders of the rows asked to open since the last call.
+    pub fn take_opens(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.opens.borrow_mut())
     }
 
-    /// The rows asked to be forgotten since the last call, as their places in the list.
-    pub fn take_forgets(&self, e: &mut Engine) -> Vec<usize> {
-        self.places(e, &self.forgets)
-    }
-
-    fn places(&self, e: &mut Engine, from: &Rc<RefCell<Vec<tafl::AnyObj>>>) -> Vec<usize> {
-        let asked = std::mem::take(&mut *from.borrow_mut());
-        let rows = self.rows(e);
-        asked
-            .into_iter()
-            .filter_map(|a| rows.iter().find(|(o, _)| o.erase() == a))
-            .map(|(_, r)| r.index as usize)
-            .collect()
+    /// The folders of the rows asked to be forgotten since the last call.
+    pub fn take_forgets(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.forgets.borrow_mut())
     }
 
     /// The rows now.
@@ -354,6 +359,7 @@ impl Welcome {
             return false;
         }
         let (start, list) = (self.start, self.list);
+        let mut on_page = Vec::new();
         e.write(Origin::Model, |w| {
             let held: Vec<(u64, Obj<Recent>)> = have.iter().map(|(o, r)| (r.index, *o)).collect();
             let mut wanted = Vec::new();
@@ -366,6 +372,11 @@ impl Welcome {
                     None => wanted.push((r.index, w.insert(r.clone()))),
                 }
             }
+            on_page = wanted
+                .iter()
+                .zip(&self.roots)
+                .map(|((_, o), root)| (o.erase(), root.clone()))
+                .collect();
             crate::models::order(w, list, &held, &wanted);
             start.update(w, |m| {
                 m.shown = !project_open;
@@ -375,6 +386,7 @@ impl Welcome {
                 m.gpu_tone = gpu.tone.clone();
             });
         });
+        *self.on_page.borrow_mut() = on_page;
         true
     }
 }
@@ -409,17 +421,11 @@ impl crate::frame::App {
     /// the list. It reads no file. A folder that cannot be opened is a notice.
     pub fn run_start(&mut self) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
-        for i in self.welcome.take_opens(&mut self.engine) {
-            let root = self.welcome.roots().get(i).cloned();
-            if let Some(root) = root {
-                out = self.ask_open("project.open-recent", Wanted::Path(root));
-            }
+        for root in self.welcome.take_opens() {
+            out = self.ask_open("project.open-recent", Wanted::Path(root));
         }
-        for i in self.welcome.take_forgets(&mut self.engine) {
-            // by folder, as the row names it: the file may have changed since the page read it
-            let Some(root) = self.welcome.roots().get(i).cloned() else {
-                continue;
-            };
+        // by folder, as the row named it: the file may have changed since the page read it
+        for root in self.welcome.take_forgets() {
             out = match self
                 .open_command("project.forget-recent", serde_json::json!({ "path": root }))
             {

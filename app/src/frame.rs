@@ -507,9 +507,15 @@ impl App {
     /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
     fn opened(&mut self, project: Project) -> Changed {
         // the list's file is read and written on the work pool: a failure is one notice
+        // the page follows the file: each write tells what the file holds, in the writes' order
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
-        self.io
-            .run("app:recent", move |b| recent.remember(b, &root));
+        let post = self.post.clone();
+        self.io.run("app:recent", move |b| {
+            if let Some(roots) = recent.remember_canonical(b, &root)? {
+                post.send(Msg::Recent(roots));
+            }
+            Ok(())
+        });
         self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
@@ -700,9 +706,16 @@ impl App {
                     };
                     shown |= got != Changed::Nothing;
                 }
+                Msg::Recent(roots) => {
+                    self.welcome.relist(roots.clone());
+                    shown = true;
+                }
                 Msg::Forgot { root, done } => match done.as_ref() {
-                    Ok(()) => {
-                        self.welcome.forget(root);
+                    Ok(roots) => {
+                        match roots {
+                            Some(roots) => self.welcome.relist(roots.clone()),
+                            None => self.welcome.forget(root),
+                        }
                         shown = true;
                     }
                     Err(e) => {

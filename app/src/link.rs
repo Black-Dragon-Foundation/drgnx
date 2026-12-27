@@ -35,11 +35,14 @@ pub enum Msg {
         command: String,
         project: Arc<villa::Result<crate::project::Project>>,
     },
-    /// The recent list was written without ROOT (`project.forget-recent`), or why it was not.
+    /// The recent list was written without ROOT (`project.forget-recent`): the roots it holds now (none when there is
+    /// no list), or why it was not.
     Forgot {
         root: std::path::PathBuf,
-        done: Arc<villa::Result<()>>,
+        done: Arc<villa::Result<Option<Vec<std::path::PathBuf>>>>,
     },
+    /// The recent list was written after an open: the roots it holds now.
+    Recent(Vec<std::path::PathBuf>),
     /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
     Gone(Vec<(std::path::PathBuf, bool)>),
     /// The desktop's file chooser ended a request (`app::chooser`).

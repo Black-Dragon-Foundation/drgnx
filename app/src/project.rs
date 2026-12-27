@@ -137,30 +137,37 @@ impl Recent {
 
     /// ROOT is now the newest root. A link to a root is the root; a root already in the list moves to the front.
     pub fn remember(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
-        let _turn = self.write.enter(b);
-        let rows = crate::start::after(&read(b, file)?, &root, MAX_RECENT);
-        write(b, file, &rows)
+        self.remember_canonical(b, &root).map(drop)
     }
 
-    /// [`Recent::remember`] for a ROOT that is canonical already.
-    pub fn remember_canonical(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
-        self.remember(b, root)
+    /// [`Recent::remember`] for a ROOT that is canonical already ([`Project::open`]'s): it reads nothing of the root, so
+    /// a root on a mount that hangs holds no job. The roots as written; none when there is no list.
+    pub fn remember_canonical(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+    ) -> villa::Result<Option<Vec<PathBuf>>> {
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
+        let _turn = self.write.enter(b);
+        let rows = crate::start::after(&read(b, file)?, root, MAX_RECENT);
+        write(b, file, &rows)?;
+        Ok(Some(rows))
     }
 
     /// ROOT is no longer in the list (a root that is not in it changes nothing). ROOT is a root as the list holds it, so a
-    /// folder that is gone can be forgotten too.
-    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+    /// folder that is gone can be forgotten too. The roots as written; none when there is no list.
+    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<Option<Vec<PathBuf>>> {
         let Some(file) = &self.file else {
-            return Ok(());
+            return Ok(None);
         };
         let _turn = self.write.enter(b);
         let mut rows = read(b, file)?;
         rows.retain(|r| r != root);
-        write(b, file, &rows)
+        write(b, file, &rows)?;
+        Ok(Some(rows))
     }
 }
 
