@@ -13,7 +13,7 @@ use einherjar::history::{EditHistory, Landing, Start};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use skra::BadWhy;
-use spor::{Cause, TakeFrom};
+use spor::{Cause, TakeFrom, WriterKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A project with one file, the hub's service and a clock for the events.
@@ -38,8 +38,10 @@ struct Run {
     text: String,
     /// Typed since the last save: a restart replays it.
     dirty: bool,
-    /// Another wrote the file since this run read it: it was told, and does not type or save until it restarts.
+    /// Another wrote the file since this run read it: it was told, and does not type on until it restarts.
     stale: bool,
+    /// Stale by changes from outside only: its user can type and save over them.
+    outside: bool,
 }
 
 fn hash(t: &str) -> [u8; 32] {
@@ -110,6 +112,7 @@ impl Proj {
             parent: None,
             dirty: false,
             stale: false,
+            outside: false,
             text,
         }
     }
@@ -661,7 +664,9 @@ case!(a_returned_patch_takes_the_disk_first, b, {
 async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: bool) {
     p.tool_text("v1\n").await;
     p.write(b, "v2\n");
-    let (svc, dir, checkpoints) = (p.svc.clone(), p.dir.clone(), p.dir.join(".checkpoints"));
+    let (svc, dir) = (p.svc.clone(), p.dir.clone());
+    let held = tempfile::tempdir().unwrap();
+    let checkpoints = held.path().to_path_buf();
     crate::clock::blocking(move |b| {
         let tree = Sessions::new(svc, Arc::new(|_| false))
             .of_tree(b, &dir)
@@ -1167,6 +1172,7 @@ fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {
         text: String::new(),
         dirty: false,
         stale: false,
+        outside: false,
     };
     p.type_text(b, &mut r, "u")
 }
@@ -1299,6 +1305,10 @@ enum Act {
     OutsideBack(usize),
     /// The file and its document are removed and made again.
     Remade,
+    /// The file and its document are removed and made again with the same text.
+    RemadeSame,
+    /// A run that was told of a change from outside types and saves over it.
+    Overwrite(usize),
     /// The file and its document are renamed, and a new file is made at the old path.
     Renamed,
     /// The checkout goes to another branch.
@@ -1330,6 +1340,8 @@ fn act() -> impl Strategy<Value = Act> {
         2 => Just(Act::Outside),
         1 => (0..4usize).prop_map(Act::OutsideBack),
         1 => Just(Act::Remade),
+        1 => Just(Act::RemadeSame),
+        2 => (0..3usize).prop_map(Act::Overwrite),
         1 => Just(Act::Renamed),
         1 => Just(Act::Branch),
         1 => Just(Act::AgentEdit),
@@ -1368,6 +1380,12 @@ struct Model {
     fresh_branch: bool,
     /// Something was done in the project since the last check.
     touched: bool,
+    /// A save that no intake has seen: a change from outside now can leave the hub unsure.
+    pending: bool,
+    /// The pieces that were written from outside: no agent is their author.
+    outside: String,
+    /// Where the trees of this project's claims are.
+    checkpoints: Arc<tempfile::TempDir>,
 }
 
 /// The numbers that pieces, writers and branches are made from, one row for both projects.
@@ -1403,6 +1421,9 @@ impl Model {
             trunks: vec![trunk],
             fresh_branch: false,
             touched: true,
+            pending: false,
+            outside: String::new(),
+            checkpoints: Arc::new(tempfile::tempdir().unwrap()),
         }
     }
 
@@ -1411,8 +1432,18 @@ impl Model {
         for (i, r) in self.runs.iter_mut().enumerate() {
             if Some(i) != writer {
                 r.stale = true;
+                r.outside = false;
             }
         }
+    }
+
+    /// The file was written from outside: each run is told.
+    fn changed_outside(&mut self) {
+        for r in &mut self.runs {
+            r.outside |= !r.stale;
+            r.stale = true;
+        }
+        self.conflict |= self.pending;
     }
 
     /// The file is another document from now on: what no save wrote belongs to the old one.
@@ -1436,7 +1467,7 @@ impl Model {
         self.p.open(b, n.writer)
     }
 
-    fn type_in(&mut self, b: &saman::Blocking, i: usize, n: &mut Numbers) {
+    fn type_in(&mut self, b: &saman::Blocking, i: usize, n: &mut Numbers) -> String {
         let c = n.piece();
         let mut r = self.runs[i].clone();
         self.p.type_text(b, &mut r, &c);
@@ -1444,11 +1475,13 @@ impl Model {
         self.unsaved.push_str(&c);
         self.typed.push_str(&c);
         self.fresh_branch = false;
+        c
     }
 
-    /// The file holds `text`, which run `i` wrote.
+    /// The file holds `text`, which run `i` wrote: what another run typed and did not save is in the stream no more.
     fn wrote(&mut self, i: usize, text: &str) {
-        self.unsaved.retain(|c| !text.contains(c));
+        self.unsaved.clear();
+        self.pending = true;
         self.known = text.to_owned();
         self.saved.push(text.to_owned());
         self.stale_others(Some(i));
@@ -1458,7 +1491,13 @@ impl Model {
     /// A session writes the file and tells the hub: at the write, or (`claim`) later.
     async fn session(&mut self, b: &saman::Blocking, n: &mut Numbers, claim: bool) {
         let text = format!("{}{}", self.p.disk(b), n.piece());
-        let told = self.p.session(&text, claim).await;
+        let told = if claim {
+            self.p
+                .claim_from_tree(&text, self.checkpoints.clone())
+                .await
+        } else {
+            self.p.session(&text, false).await
+        };
         self.stale_others(None);
         if told.is_ok() {
             self.conflict |= !self.unsaved.is_empty();
@@ -1474,7 +1513,7 @@ impl Model {
                 let i = i % self.runs.len();
                 // a run that was told of an outside change does not type on
                 if !self.runs[i].stale {
-                    self.type_in(b, i, n);
+                    let _typed = self.type_in(b, i, n);
                 }
             }
             Act::Save(i) => {
@@ -1500,11 +1539,13 @@ impl Model {
                     .sync(b)
                     .unwrap();
                 if matches!(a, Act::SaveLate(_)) {
-                    self.type_in(b, i, n);
+                    let late = self.type_in(b, i, n);
                     self.p.write(b, &text);
                     j.mark_saved(b, self.p.doc(), upto, seqs).unwrap();
                     j.sync(b).unwrap();
                     self.wrote(i, &text);
+                    // typed after the intent: it is in no file yet
+                    self.unsaved = late;
                 } else {
                     self.p.write(b, &text);
                     self.wrote(i, &text);
@@ -1529,16 +1570,43 @@ impl Model {
                 }
             }
             Act::Outside => {
-                let now = format!("{}{}", self.p.disk(b), n.piece());
+                let piece = n.piece();
+                self.outside.push_str(&piece);
+                let now = format!("{}{piece}", self.p.disk(b));
                 self.p.write(b, &now);
-                self.stale_others(None);
+                self.changed_outside();
             }
             Act::OutsideBack(k) => {
                 let now = self.saved[k % self.saved.len()].clone();
                 if now != self.p.disk(b) {
                     self.p.write(b, &now);
-                    self.stale_others(None);
+                    self.changed_outside();
                 }
+            }
+            Act::Overwrite(i) => {
+                let i = i % self.runs.len();
+                if !self.runs[i].outside {
+                    return;
+                }
+                let _typed = self.type_in(b, i, n);
+                let mut r = self.runs[i].clone();
+                self.p.save(b, &mut r);
+                let text = r.text.clone();
+                (r.stale, r.outside) = (false, false);
+                self.runs[i] = r;
+                self.wrote(i, &text);
+                // the hub can set the typing aside, so "not known" is a right answer until the next save
+                self.conflict = true;
+            }
+            Act::RemadeSame => {
+                let same = self.p.disk(b);
+                if same.is_empty() {
+                    return;
+                }
+                self.p.tool("a.txt", None).await;
+                self.p.write(b, &same);
+                self.p.tool_text(&same).await;
+                self.another_file(&same);
             }
             Act::Remade => {
                 let new = n.piece();
@@ -1636,6 +1704,26 @@ impl Model {
                 held.push_str(text);
             }
         }
+        for e in &events {
+            let Op::Insert { text, .. } = &e.op else {
+                continue;
+            };
+            let writer = e.id.writer;
+            let by = self
+                .p
+                .svc
+                .call(move |_, st| st.writer_of(writer))
+                .await
+                .unwrap();
+            let agent =
+                by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
+            let theirs = |c: char| self.typed.contains(c) || self.outside.contains(c);
+            if agent && text.chars().any(theirs) {
+                return Err(format!(
+                    "an agent is the author of {text:?}, which it did not make"
+                ));
+            }
+        }
         match self.typed.chars().find(|c| !held.contains(*c)) {
             Some(c) => Err(format!("the typed piece {c:?} is lost")),
             None => Ok(()),
@@ -1683,6 +1771,36 @@ impl Proj {
                 });
                 tree.on_agent_write(b, "a.txt", t.as_bytes(), "a1", Cause::default(), &landing)
             }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A shell command of a session makes `a.txt` be `text`: the hub took a tree before it, and the step's claim takes
+    /// the file.
+    async fn claim_from_tree(
+        &self,
+        text: &str,
+        checkpoints: Arc<tempfile::TempDir>,
+    ) -> villa::Result<()> {
+        let (svc, dir, t) = (self.svc.clone(), self.dir.clone(), text.to_owned());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .expect("a checkout the editor opened");
+            let cause = Cause {
+                session: Some("a1".into()),
+                ..Cause::default()
+            };
+            let start = Start {
+                mark: tree.mark(b, &cause)?,
+                tree: crate::snapshot::write_tree_before(b, checkpoints.path(), &dir, "a1")?,
+                checkpoints: checkpoints.path().to_path_buf(),
+                before_run: true,
+            };
+            eitri::fs::write(b, dir.join("a.txt"), &t).unwrap();
+            let named = ["a.txt".to_string()];
+            tree.claim(b, &named, false, "a1", cause, 0.0, Some(&start))
         })
         .await
         .unwrap()
@@ -1769,7 +1887,7 @@ async fn model(steps: &[Step], b: &saman::Blocking) -> Result<(), String> {
                         }
                     }
                     m.check(b).await.map_err(of)?;
-                    m.touched = false;
+                    (m.touched, m.pending) = (false, false);
                 }
             }
         }
@@ -1779,18 +1897,17 @@ async fn model(steps: &[Step], b: &saman::Blocking) -> Result<(), String> {
         m.runs.clear();
         let run = m.open_run(b, &mut n);
         m.runs.push(run);
-        m.type_in(b, 0, &mut n);
+        let _typed = m.type_in(b, 0, &mut n);
         let mut r = m.runs[0].clone();
         m.p.save(b, &mut r);
+        let text = r.text.clone();
+        m.wrote(0, &text);
         m.p.intake().await;
-        match m.p.read().await {
-            Ok(Some(_)) => {}
-            got => {
-                return Err(format!(
-                    "project {i} after a save at the end of {steps:?}: {got:?}"
-                ));
-            }
-        }
+        // the save ends every doubt: the text is known, and it is the right one
+        (m.conflict, m.fresh_branch) = (false, false);
+        m.check(b)
+            .await
+            .map_err(|e| format!("project {i} after a save at the end of {steps:?}: {e}"))?;
     }
     Ok(())
 }

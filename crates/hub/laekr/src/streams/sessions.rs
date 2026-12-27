@@ -309,9 +309,10 @@ impl TreeHistory for InTree {
         let started: BTreeMap<PathBuf, Option<String>> = start
             .map(|start| self.texts_at(b2, start, &paths))
             .unwrap_or_default();
-        // without a tree from before the call, the changes can be the user's too
+        // without a tree from before the call, or for a file that is not in it, the changes can be the user's too
         let cause = Cause {
-            unsure: start.is_none_or(|s| !s.before_run),
+            unsure: start.is_none_or(|s| !s.before_run)
+                || paths.iter().any(|p| !started.contains_key(p)),
             ..cause
         };
         let mark = start.map_or(0, |s| usize::try_from(s.mark).unwrap_or(0));
