@@ -137,6 +137,12 @@ impl Context {
             .max_by_key(|s| s.root.as_os_str().len())
     }
 
+    /// Whether S holds code: a root inside the project does, and so does the project's own folder when the hub serves
+    /// no root inside it.
+    fn holds_code(&self, s: &Served) -> bool {
+        s.server != "drgnx-search" || self.served.iter().all(|x| x.server == "drgnx-search")
+    }
+
     /// A file the rule is about: under a served root, not exempt, and one Hrafn holds (not in [`Context::unheld`]).
     fn guarded(&self, p: &str) -> bool {
         self.root_of(p).is_some()
@@ -783,9 +789,7 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
         // over code a name or a string is Hrafn's job too (`find_usages`, `search`); only a count or a file list stays
         // grep's. Docs, kb and plans keep the exact-string grep.
         let code = |p: &String| {
-            cx.guarded(p)
-                && !p.ends_with(".md")
-                && cx.root_of(p).is_some_and(|s| s.server != "drgnx-search")
+            cx.guarded(p) && !p.ends_with(".md") && cx.root_of(p).is_some_and(|s| cx.holds_code(s))
         };
         if !g.listing && g.paths.iter().any(code) {
             return Verdict {
@@ -1244,7 +1248,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
     }
     let t = target(v, cx);
     let server = t.map_or("drgnx-search", |s| s.server.as_str());
-    let code = server != "drgnx-search";
+    let code = t.is_some_and(|s| cx.holds_code(s));
     // a repository inside the project is not the session's own: `code` asks it by its root as the `worktree` (the project's
     // own folder is the session's, and takes none)
     let wt_path = match t {
