@@ -48,7 +48,7 @@ impl DocEmbedder for Engine {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             saman::lock(&self.got).extend_from_slice(texts);
             if let Some(held) = &self.held {
                 held.acquire().await.unwrap().forget();

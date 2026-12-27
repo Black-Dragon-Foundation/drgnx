@@ -17,7 +17,7 @@ use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::Fingerprint;
 use muninn::embed::{self, Outcome};
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
-use muninn::search::{DocEmbedder, builtin_identity, prefer};
+use muninn::search::{DocEmbedder, builtin_identity, prefer, send};
 use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::gateway::{ProviderConfig, SpendParams};
@@ -324,7 +324,8 @@ fn ollama_embed_through_gateway_counts_spend() {
                 "the model is the fingerprint"
             );
             let texts = vec!["alpha beta".to_string(), "gamma".to_string()];
-            let got = e.embed(&texts).await.unwrap();
+            let gate = send::Gate::not_of_files(send::NotOfFiles::Eval);
+            let got = e.embed_docs(&texts, false, &gate).await.unwrap();
             assert_eq!((got.len(), got[0].len()), (2, 8));
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/api/embed");

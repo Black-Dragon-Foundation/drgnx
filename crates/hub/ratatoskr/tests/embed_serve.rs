@@ -859,7 +859,7 @@ fn one_refused_text_does_not_mark_the_served_remote_down() {
             let m = Machine::start_with(b, true, false, &["--refuse", "broken"]).await;
             let remote = Arc::new(RemoteVectors::new(RemoteSpec {
                 id: "desk".into(),
-                url: m.running().url(),
+                url: m.running().url().to_owned(),
                 token: Some(hulda::Secret::new(m.token.clone())),
                 trusted: true,
                 pins: Arc::new(MemPins::default()),

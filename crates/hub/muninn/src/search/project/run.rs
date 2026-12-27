@@ -350,7 +350,7 @@ impl Inner {
                 }
             }
             let mut sent = false;
-            loop {
+            let looked = loop {
                 let (overriding, decision) = self.gates().await;
                 let hold = decision.hold.clone().map(Tier2::Waiting);
                 slots = self.slots(slots, hold.is_some(), overriding).await;
@@ -381,7 +381,7 @@ impl Inner {
                 }
                 let order = self.order().await;
                 // a refused key whose time came before this is taken by the steps below
-                let looked = wall_ms();
+                let at = wall_ms();
                 let mut reads = 0;
                 let running = || self.publish(Tier2::Running);
                 match run_pass_with(
@@ -447,8 +447,8 @@ impl Inner {
                     }
                     Err(err) => self.publish(Tier2::failed(Fault::Store(err.to_string()))),
                 }
-                break;
-            }
+                break at;
+            };
             if !sent {
                 let ask_again = self.settle_now().await;
                 // (unreferenced vectors are the caches' to collect: their hourly sweep)

@@ -158,7 +158,7 @@ impl Source for Fake {
         saman::lock(&self.lookups).push((kind, keys.len()));
         self.requested();
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -188,7 +188,7 @@ impl Source for Fake {
             .iter()
             .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -1141,7 +1141,6 @@ impl DocEmbedder for Wide {
         texts: &'a [String],
         _overriding: bool,
         _gate: &'a Gate,
-        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.sizes).push(texts.len());
         Box::pin(async move { Ok(vec![vec![0.5; DIMS]; texts.len()]) })

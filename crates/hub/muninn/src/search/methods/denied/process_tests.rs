@@ -289,7 +289,7 @@ impl Source for Counts {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()])
         })

@@ -436,7 +436,7 @@ struct Live {
 }
 
 #[derive(Default)]
-struct Gate {
+struct Hold {
     hold_until: Option<stund::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
@@ -478,7 +478,7 @@ struct Inner {
     power_root: PathBuf,
     /// The hub's state directory: the disk floor is its filesystem's.
     state_dir: PathBuf,
-    gate: Mutex<Gate>,
+    gate: Mutex<Hold>,
     /// What is not a fact of tier 2's state: the failure count and the floor's backoff ([`tier2::Core`]).
     core: Mutex<tier2::Core>,
     /// The remote sources whose probe failed, each with its backoff.
@@ -846,7 +846,7 @@ impl Project {
                 chains: Mutex::new(Vec::new()),
                 power_root: spec.power_root,
                 state_dir: spec.state.clone(),
-                gate: Mutex::new(Gate::default()),
+                gate: Mutex::new(Hold::default()),
                 core: Mutex::new(tier2::Core::new()),
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
