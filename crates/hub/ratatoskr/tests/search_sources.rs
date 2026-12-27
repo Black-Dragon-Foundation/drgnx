@@ -13,6 +13,7 @@ use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::embed::is_loopback;
 use muninn::search::caches::Caches;
+use muninn::search::send::Gate;
 use norn::deny::SharedDeny;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
@@ -152,10 +153,12 @@ impl Source for Fake {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         saman::lock(&self.lookups).push((kind, keys.len()));
         self.requested();
         Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -176,6 +179,7 @@ impl Source for Fake {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
         self.requested();
@@ -184,6 +188,7 @@ impl Source for Fake {
             .iter()
             .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -1126,6 +1131,8 @@ impl DocEmbedder for Wide {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        _gate: &'a Gate,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.sizes).push(texts.len());
         Box::pin(async move { Ok(vec![vec![0.5; DIMS]; texts.len()]) })

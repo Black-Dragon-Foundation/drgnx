@@ -4,9 +4,15 @@
 
 use hrafn::rerank::{Reranker, check_installable};
 use muninn::search::rerank::LlamaRerank;
+use muninn::search::send::{Gate, NotOfFiles};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 /// A server on a free port that answers every request with STATUS and BODY, and sends the request bodies it got to the
 /// channel.
@@ -69,7 +75,7 @@ fn the_scores_come_back_in_the_documents_order() {
             ]}),
         )
         .await;
-        let scores = LlamaRerank::new(port)
+        let scores = LlamaRerank::new(port, gate())
             .score("how do I sort", &docs())
             .await
             .unwrap();
@@ -86,7 +92,7 @@ fn the_scores_come_back_in_the_documents_order() {
 fn an_answer_that_is_not_one_score_a_document_is_an_error() {
     saman::block_on_current(async {
         let (port, _seen) = serve(500, json!({"error": "no rerank template"})).await;
-        let e = LlamaRerank::new(port)
+        let e = LlamaRerank::new(port, gate())
             .score("q", &docs())
             .await
             .unwrap_err();
@@ -96,19 +102,24 @@ fn an_answer_that_is_not_one_score_a_document_is_an_error() {
             json!({"results": [{"index": 0, "relevance_score": 1.0}]}),
         )
         .await;
-        let e = LlamaRerank::new(port)
+        let e = LlamaRerank::new(port, gate())
             .score("q", &docs())
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no score for document 1"), "{e}");
         let (port, _seen) = serve(200, json!({"results": "none"})).await;
-        assert!(LlamaRerank::new(port).score("q", &docs()).await.is_err());
+        assert!(
+            LlamaRerank::new(port, gate())
+                .score("q", &docs())
+                .await
+                .is_err()
+        );
         // a model whose file lacks its template scores every pair near zero
         let flat: Vec<Value> = (0..3)
             .map(|i| json!({"index": i, "relevance_score": 0.0001}))
             .collect();
         let (port, _seen) = serve(200, json!({"results": flat})).await;
-        let refused = check_installable(&LlamaRerank::new(port))
+        let refused = check_installable(&LlamaRerank::new(port, gate()))
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("rerank template"), "{refused}");

@@ -11,6 +11,7 @@ use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
 use crate::search::caches::Caches;
 use crate::search::project::{Project, ProjectSpec};
+use crate::search::send::Gate;
 use crate::search::sources::{FillOutcome, Item, Sends, Source, SourceChain, SourceKind};
 use crate::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use hrafn::{KeyKind, QuantRow, VectorCache};
@@ -274,6 +275,7 @@ impl Source for Counts {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -281,9 +283,13 @@ impl Source for Counts {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
-        Box::pin(async move { Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()]) })
+        Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
+            Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()])
+        })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         Box::pin(async { Ok(self.ident.clone()) })

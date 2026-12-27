@@ -4,6 +4,7 @@
 //! test gives, and every wait is bounded.
 
 use super::*;
+use crate::search::send::{Gate, NotOfFiles};
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,6 +16,11 @@ use hrafn::files::Caller;
 use hrafn_embed::fingerprint::Identity;
 use tokio::sync::Semaphore;
 use urdr::graph::search::{BoxFuture, EmbedError};
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 const FP: Fingerprint = Fingerprint([1; 32]);
 const DIMS: u32 = 8;
@@ -39,8 +45,10 @@ impl DocEmbedder for Engine {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
             saman::lock(&self.got).extend_from_slice(texts);
             if let Some(held) = &self.held {
                 held.acquire().await.unwrap().forget();
@@ -109,7 +117,7 @@ impl Rig {
 
     async fn step(&self, meaning: &Arc<Meaning>, plan: Plan) {
         let project = PathBuf::from("/project");
-        if let Some(step) = meaning.queue(&project, FP, plan.missing, self.engine.clone()) {
+        if let Some(step) = meaning.queue(&project, FP, plan.missing, self.engine.clone(), gate()) {
             step.await;
         }
     }
@@ -244,7 +252,7 @@ fn a_step_embeds_nothing_that_no_overlay_wants_any_more() {
             let meaning = Arc::new(Meaning::new(MEMORY_LIMIT));
             let plan = meaning.rank(&owner(), &asides, rig.by()).await.unwrap();
             let project = PathBuf::from("/project");
-            let step = meaning.queue(&project, FP, plan.missing, rig.engine.clone());
+            let step = meaning.queue(&project, FP, plan.missing, rig.engine.clone(), gate());
             assert!(step.is_some());
             assert_eq!(meaning.owners(), [owner()]);
             // the overlay ends before the step runs
@@ -315,11 +323,17 @@ fn a_query_does_not_wait_for_a_step_and_one_step_runs_at_a_time() {
             let project = PathBuf::from("/project");
             let plan = meaning.rank(&owner(), &asides, rig.by()).await.unwrap();
             let step = meaning
-                .queue(&project, FP, plan.missing.clone(), rig.engine.clone())
+                .queue(
+                    &project,
+                    FP,
+                    plan.missing.clone(),
+                    rig.engine.clone(),
+                    gate(),
+                )
                 .expect("no step runs yet");
             assert!(
                 meaning
-                    .queue(&project, FP, plan.missing, rig.engine.clone())
+                    .queue(&project, FP, plan.missing, rig.engine.clone(), gate())
                     .is_none(),
                 "a step runs for this project"
             );
@@ -352,8 +366,14 @@ fn a_step_that_is_dropped_leaves_the_project_free_for_the_next_one() {
             let meaning = Arc::new(Meaning::new(MEMORY_LIMIT));
             let project = PathBuf::from("/project");
             let plan = meaning.rank(&owner(), &asides, rig.by()).await.unwrap();
-            drop(meaning.queue(&project, FP, plan.missing.clone(), rig.engine.clone()));
-            let next = meaning.queue(&project, FP, plan.missing, rig.engine.clone());
+            drop(meaning.queue(
+                &project,
+                FP,
+                plan.missing.clone(),
+                rig.engine.clone(),
+                gate(),
+            ));
+            let next = meaning.queue(&project, FP, plan.missing, rig.engine.clone(), gate());
             next.expect("the dropped step does not count").await;
             assert_eq!(rig.got().len(), 1);
         }

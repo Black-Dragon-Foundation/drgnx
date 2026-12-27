@@ -6,15 +6,43 @@
 //! ([`super::engine_pick::Pin`]): the next start begins from it.
 
 use super::engine::ENGINE_BATCH;
+use super::send::{Gate, NotOfFiles};
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::Identity;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use urdr::graph::search::{BoxFuture, EmbedError};
+
+/// Each of JOBS' answers, in their order, all run at once in the caller.
+async fn all<F: Future>(jobs: Vec<F>) -> Vec<F::Output> {
+    let mut jobs: Vec<_> = jobs.into_iter().map(|j| (Box::pin(j), None)).collect();
+    std::future::poll_fn(|cx| {
+        let mut waits = false;
+        for (job, out) in &mut jobs {
+            if out.is_none() {
+                match job.as_mut().poll(cx) {
+                    Poll::Ready(o) => *out = Some(o),
+                    Poll::Pending => waits = true,
+                }
+            }
+        }
+        match waits {
+            true => Poll::Pending,
+            false => Poll::Ready(()),
+        }
+    })
+    .await;
+    jobs.into_iter().filter_map(|(_, out)| out).collect()
+}
 
 /// One engine of the pool.
 pub trait Lane: Send + Sync + 'static {
-    fn embed<'a>(&'a self, texts: &'a [String])
-    -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
+    /// Vectors for TEXTS; GATE is asked directly before each request that carries them ([`super::send`]).
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
     fn query<'a>(
         &'a self,
         q: &'a str,
@@ -30,7 +58,11 @@ pub trait Lane: Send + Sync + 'static {
         None
     }
     /// TEXT's tokens as its model's tokenizer counts them.
-    fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
+    fn count<'a>(
+        &'a self,
+        _text: &'a str,
+        _gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
     }
     /// Its process starts now when it is kept warm. A lane with none has nothing to start.
@@ -269,7 +301,14 @@ impl EnginePool {
     /// Vectors for TEXTS in their order: one share per live member by its rate, all at once; a member that fails is
     /// left out for [`DOWN_FOR`] (when another is left) and its share goes to the others. A text over the model's tokens
     /// is the text's fault, no member's: the pool answers with that error and every member stays live.
-    pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    ///
+    /// The shares run in the caller, with no task of their own: a caller that ends (its project closed) takes them with
+    /// it, and the engine drops a request whose caller is gone.
+    pub async fn embed_docs(
+        &self,
+        texts: &[String],
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -292,26 +331,15 @@ impl EnginePool {
                 at += n;
                 let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
                 let m = m.clone();
-                // the member's task is the caller's: its engine counts the request under the caller's name
-                let caller = super::engine::caller_now();
-                jobs.push((
-                    ids,
-                    crate::clock::spawn(
-                        "search:engine-pool",
-                        super::engine::as_caller(caller, async move {
-                            let begun = crate::clock::real_now();
-                            let got = m.lane.embed(&batch).await;
-                            (m, batch.len(), begun.elapsed(), got)
-                        }),
-                    ),
-                ));
+                jobs.push(async move {
+                    let begun = crate::clock::real_now();
+                    let got = m.lane.embed(&batch, gate).await;
+                    (ids, m, batch.len(), begun.elapsed(), got)
+                });
             }
             let mut retry = Vec::new();
             let mut last_error = None;
-            for (ids, job) in jobs {
-                let (m, n, took, got) = job
-                    .await
-                    .map_err(|e| EmbedError(format!("an engine task ended: {e}")))?;
+            for (ids, m, n, took, got) in all(jobs).await {
                 match got {
                     Ok(vectors) if vectors.len() == ids.len() => {
                         self.measured(&m, n, took);
@@ -329,7 +357,11 @@ impl EnginePool {
                             )),
                             Err(e) => e,
                         };
-                        if alive.len() == 1 || super::engine::too_long(&why) {
+                        // what the gate refuses is no member's failure
+                        if alive.len() == 1
+                            || super::engine::too_long(&why)
+                            || gate.may().await.is_err()
+                        {
                             return Err(why);
                         }
                         tracing::warn!(
@@ -386,10 +418,10 @@ impl EnginePool {
 
     /// TEXT's tokens, counted by a live member (every member runs the same model, so the first one that answers is
     /// the count).
-    pub async fn count_tokens(&self, text: &str) -> Result<usize, EmbedError> {
+    pub async fn count_tokens(&self, text: &str, gate: &Gate) -> Result<usize, EmbedError> {
         let mut last = EmbedError("every engine of the pool failed".into());
         for m in self.alive() {
-            match m.lane.count(text).await {
+            match m.lane.count(text, gate).await {
                 Ok(n) => return Ok(n),
                 Err(e) => last = e,
             }
@@ -442,25 +474,34 @@ impl super::DocEmbedder for EnginePool {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(EnginePool::embed_docs(self, texts))
+        Box::pin(EnginePool::embed_docs(self, texts, gate))
     }
 }
 
 /// The pool's tokenizer as Hrafn's chunker asks for it: the model's own limit, the engine's own count.
-pub struct PoolTokens(pub Arc<EnginePool>);
+pub struct PoolTokens {
+    pub pool: Arc<EnginePool>,
+    /// Asked directly before each text that is counted.
+    pub gate: Gate,
+}
 
 impl hrafn::TokenCount for PoolTokens {
     fn limit(&self) -> usize {
-        self.0.identity.record.max_tokens as usize
+        self.pool.identity.record.max_tokens as usize
     }
 
     fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, std::io::Result<usize>> {
         Box::pin(async move {
-            self.0
-                .count_tokens(text)
-                .await
-                .map_err(|e| std::io::Error::other(e.0))
+            match self.pool.count_tokens(text, &self.gate).await {
+                Ok(n) => Ok(n),
+                // held is no missing tokenizer: the cut stops, so it does not come out another way
+                Err(e) => Err(match self.gate.may().await {
+                    Err(held) => hrafn::tokens::held(held.0),
+                    Ok(_) => std::io::Error::other(e.0),
+                }),
+            }
         })
     }
 }
@@ -478,7 +519,11 @@ impl urdr::graph::search::Embedder for EnginePool {
         &'a self,
         texts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(EnginePool::embed_docs(self, texts))
+        // the urdr trait is the records' door: files go by [`super::DocEmbedder`]
+        Box::pin(async move {
+            let gate = Gate::not_of_files(NotOfFiles::Records);
+            EnginePool::embed_docs(self, texts, &gate).await
+        })
     }
 
     /// The fingerprint's hex: the key of the entity vectors it makes.

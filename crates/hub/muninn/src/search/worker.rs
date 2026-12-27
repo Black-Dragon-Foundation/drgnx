@@ -17,6 +17,7 @@
 //! a request, and `--test-power-root DIR` stands for `/sys`.
 
 use super::power;
+use super::send::{Gate, NotOfFiles};
 use hrafn_embed::device::{self, Choice};
 use hrafn_embed::fingerprint::Identity;
 use hrafn_embed::pace::Pacer;
@@ -846,9 +847,10 @@ impl Core {
         id: u64,
         line: &str,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
         let mut live = saman::lock(&self.live).take();
-        let out = self.attached(&mut live, id, line, mode).await;
+        let out = self.attached(&mut live, id, line, mode, gate).await;
         *saman::lock(&self.live) = live;
         out
     }
@@ -861,6 +863,7 @@ impl Core {
         id: u64,
         line: &str,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(EmbedError("the embed worker has ended with the hub".into()));
@@ -886,6 +889,9 @@ impl Core {
             *live = Some(self.spawn(m).await?);
         }
         let l = live.as_mut().expect("started");
+        // the last look, after the wait for a turn and for the worker's start: the line is written next. The worker is
+        // the hub's own child, and what waits in its input is not asked about again.
+        let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
         let (tx, rx) = oneshot::channel();
         {
             let mut p = saman::lock(&l.pending);
@@ -916,16 +922,17 @@ impl WorkerEmbedder {
         texts: &[String],
         instruction: Option<&str>,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let line = json!({"id": id, "kind": if query { "query" } else { "doc" }, "texts": texts, "instruction": instruction})
             .to_string()
             + "\n";
         for _ in 0..2 {
-            let (core, line) = (self.core.clone(), line.clone());
+            let (core, line, gate) = (self.core.clone(), line.clone(), gate.clone());
             let attached = self
                 .turns
-                .run(async move { core.attach(id, &line, mode).await })
+                .run(async move { core.attach(id, &line, mode, &gate).await })
                 .await
                 .map_err(|e| EmbedError(e.to_string()))??;
             let (reply, pending) = attached;
@@ -958,13 +965,14 @@ impl WorkerEmbedder {
         &self,
         texts: &[String],
         overriding: bool,
+        gate: &Gate,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
         let mode = if overriding {
             Mode::Auto
         } else {
             self.power_mode().await
         };
-        self.call(false, texts, None, Some(mode)).await
+        self.call(false, texts, None, Some(mode), gate).await
     }
 
     /// A query's vector: a running worker answers it, whatever its device; otherwise one is started by the power rule
@@ -974,7 +982,10 @@ impl WorkerEmbedder {
         q: &str,
         instruction: Option<&str>,
     ) -> Result<Vec<f32>, EmbedError> {
-        let mut v = self.call(true, &[q.to_string()], instruction, None).await?;
+        let gate = Gate::not_of_files(NotOfFiles::Question);
+        let mut v = self
+            .call(true, &[q.to_string()], instruction, None, &gate)
+            .await?;
         v.pop()
             .ok_or_else(|| EmbedError("the worker gave no vector".into()))
     }
@@ -1104,8 +1115,9 @@ impl super::DocEmbedder for WorkerEmbedder {
         &'a self,
         texts: &'a [String],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(WorkerEmbedder::embed_docs(self, texts, overriding))
+        Box::pin(WorkerEmbedder::embed_docs(self, texts, overriding, gate))
     }
 }
 
@@ -1122,7 +1134,11 @@ impl Embedder for WorkerEmbedder {
         &'a self,
         texts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(self.embed_docs(texts, false))
+        // the urdr trait is the records' door: files go by `DocEmbedder`
+        Box::pin(async move {
+            let gate = Gate::not_of_files(NotOfFiles::Records);
+            self.embed_docs(texts, false, &gate).await
+        })
     }
 
     /// The fingerprint's hex: the key of the entity vectors the built-in model makes.

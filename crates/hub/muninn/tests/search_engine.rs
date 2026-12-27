@@ -15,6 +15,7 @@ use muninn::search::engine::{
     SelfCheck, as_caller,
 };
 use muninn::search::engine_pool::{DOWN_FOR, MemberState};
+use muninn::search::send::{Gate, NotOfFiles};
 use norn::deny::SharedDeny;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
@@ -22,6 +23,11 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tempfile::TempDir;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 const DIMS: usize = 8;
 const MAX_TOKENS: u32 = 64;
@@ -174,7 +180,10 @@ fn engine_starts_on_demand_and_exits_idle() {
             assert!(r.starts(b).is_empty(), "nothing runs before a request");
             assert_eq!(e.pid(), None);
 
-            let v = e.embed_docs(&texts(&["a short one", "b"])).await.unwrap();
+            let v = e
+                .embed_docs(&texts(&["a short one", "b"]), &gate())
+                .await
+                .unwrap();
             assert_eq!(v.len(), 2);
             assert!(v.iter().all(|x| x.len() == DIMS));
             let starts = r.starts(b);
@@ -214,7 +223,7 @@ fn engine_starts_on_demand_and_exits_idle() {
             });
             assert_eq!(e.pid(), None);
 
-            e.embed_docs(&texts(&["again"])).await.unwrap();
+            e.embed_docs(&texts(&["again"]), &gate()).await.unwrap();
             assert_eq!(r.starts(b).len(), 2, "started again on demand");
             e.close().await;
         })
@@ -232,16 +241,16 @@ fn two_callers_requests_show_in_one_minute_line_with_their_counts() {
         on_hub_runtime(async {
             let r = Rig::new(b, &[]);
             let e = r.engine();
-            as_caller("tier2 p1", e.embed_docs(&texts(&["a", "b", "c"])))
+            as_caller("tier2 p1", e.embed_docs(&texts(&["a", "b", "c"]), &gate()))
                 .await
                 .unwrap();
-            as_caller("history p1", e.embed_docs(&texts(&["d"])))
+            as_caller("history p1", e.embed_docs(&texts(&["d"]), &gate()))
                 .await
                 .unwrap();
-            as_caller("tier2 p1", e.embed_docs(&texts(&["e"])))
+            as_caller("tier2 p1", e.embed_docs(&texts(&["e"]), &gate()))
                 .await
                 .unwrap();
-            e.embed_docs(&texts(&["f"])).await.unwrap();
+            e.embed_docs(&texts(&["f"]), &gate()).await.unwrap();
             assert_eq!(e.callers_line(), None, "nothing is said before the minute ends");
             clock::advance(REPORT_EVERY).await;
             let line = skuld::wait_until("the minute's line", 30, || e.callers_line());
@@ -267,9 +276,11 @@ fn a_longer_batch_never_starts_the_engine_again() {
             spec.record.max_tokens = 4096;
             spec.ubatch = 4096;
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a short one"])).await.unwrap();
+            e.embed_docs(&texts(&["a short one"]), &gate())
+                .await
+                .unwrap();
             let long = "y".repeat(1500);
-            e.embed_docs(&[long]).await.unwrap();
+            e.embed_docs(&[long], &gate()).await.unwrap();
             let starts = r.starts(b);
             assert_eq!(starts.len(), 1, "one start for both batches: {starts:?}");
             let args = &starts[0];
@@ -299,7 +310,7 @@ fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
             spec.ubatch = 4096;
             let e = LocalEngine::new(spec);
             let long: Vec<String> = (0..4).map(|i| format!("{i}{}", "z".repeat(3000))).collect();
-            assert_eq!(e.embed_docs(&long).await.unwrap().len(), 4);
+            assert_eq!(e.embed_docs(&long, &gate()).await.unwrap().len(), 4);
             let starts = r.starts(b);
             assert_eq!(starts.len(), 1, "one start: {starts:?}");
             assert_eq!(flag_after(&starts[0], "-c").as_deref(), Some("8192"));
@@ -334,8 +345,10 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
             spec.record.max_tokens = 4096;
             spec.ubatch = 4096;
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a short one"])).await.unwrap();
-            e.embed_docs(&["y".repeat(1500)]).await.unwrap();
+            e.embed_docs(&texts(&["a short one"]), &gate())
+                .await
+                .unwrap();
+            e.embed_docs(&["y".repeat(1500)], &gate()).await.unwrap();
             let starts = r.starts(b);
             let c: Vec<Option<String>> = starts.iter().map(|a| flag_after(a, "-c")).collect();
             assert_eq!(
@@ -364,7 +377,7 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
             spec.ubatch = 4096;
             let e = LocalEngine::new(spec);
             let long = "y".repeat(3000);
-            e.embed_docs(&[long.clone(), "a short one".into()])
+            e.embed_docs(&[long.clone(), "a short one".into()], &gate())
                 .await
                 .unwrap();
             let starts = r.starts(b);
@@ -412,7 +425,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
             let e = std::sync::Arc::new(LocalEngine::new(spec));
             let pass = |name: &'static str, t: [&str; 2]| {
                 let (e, t) = (e.clone(), texts(&t));
-                clock::spawn(name, async move { e.embed_docs(&t).await })
+                clock::spawn(name, async move { e.embed_docs(&t, &gate()).await })
             };
             // the entity vectors' pass, its first request in flight
             let a = pass("test:entity-pass", ["slow a1", "slow a2"]);
@@ -467,7 +480,7 @@ fn a_dropped_document_wait_is_no_longer_counted() {
             let e = std::sync::Arc::new(LocalEngine::new(spec));
             let pass = |name: &'static str, t: [&str; 1]| {
                 let (e, t) = (e.clone(), texts(&t));
-                clock::spawn(name, async move { e.embed_docs(&t).await })
+                clock::spawn(name, async move { e.embed_docs(&t, &gate()).await })
             };
             let a = pass("test:in-flight", ["slow a1"]);
             skuld::wait_until("the first request came", 30, || {
@@ -517,7 +530,9 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
             let e = std::sync::Arc::new(LocalEngine::new(spec));
             let a = {
                 let (e, t) = (e.clone(), texts(&["slow a1"]));
-                clock::spawn("test:entity-pass", async move { e.embed_docs(&t).await })
+                clock::spawn("test:entity-pass", async move {
+                    e.embed_docs(&t, &gate()).await
+                })
             };
             skuld::wait_until("the background request came", 30, || {
                 r.arrivals(b)
@@ -577,7 +592,7 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
             let index = {
                 let e = e.clone();
                 clock::spawn("test:index-pass", async move {
-                    e.embed_docs(&texts(&["a chunk"])).await
+                    e.embed_docs(&texts(&["a chunk"]), &gate()).await
                 })
             };
             skuld::wait_until_async("indexing waits on the device", 30, || async { e.holding() })
@@ -624,12 +639,12 @@ fn keep_warm_always_keeps_the_engine_past_idle() {
             let mut spec = r.spec();
             spec.keep_warm = KeepWarm::Always;
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let pid = e.pid().expect("running");
             clock::advance(IDLE * 3).await;
             assert!(alive(pid), "still up after three idle times");
             assert_eq!(e.pid(), Some(pid));
-            e.embed_docs(&texts(&["b"])).await.unwrap();
+            e.embed_docs(&texts(&["b"]), &gate()).await.unwrap();
             assert_eq!(r.starts(b).len(), 1, "no second start");
             e.close().await;
         })
@@ -655,7 +670,7 @@ fn a_kept_warm_engine_is_started_before_its_first_request() {
                 (e.warmth() == "kept warm").then_some(())
             });
             assert_eq!(r.starts(b).len(), 1);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             assert_eq!(r.starts(b).len(), 1, "the first request adds no start");
             e.close().await;
 
@@ -664,7 +679,7 @@ fn a_kept_warm_engine_is_started_before_its_first_request() {
             spec.keep_warm = KeepWarm::OnDemand;
             let e = LocalEngine::new(spec);
             e.warm();
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             assert_eq!(
                 on_demand.starts(b).len(),
                 1,
@@ -686,7 +701,7 @@ fn a_kept_warm_engine_rests_on_battery_until_the_charger_comes() {
             let mut spec = r.spec();
             spec.keep_warm = KeepWarm::Always;
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let pid = e.pid().expect("running");
             e.rest();
             skuld::wait_until("the engine rests", 30, || {
@@ -700,7 +715,7 @@ fn a_kept_warm_engine_rests_on_battery_until_the_charger_comes() {
             assert_eq!(r.starts(b).len(), 1, "no request, no start");
 
             // a request starts it, and it rests again
-            e.embed_docs(&texts(&["b"])).await.unwrap();
+            e.embed_docs(&texts(&["b"]), &gate()).await.unwrap();
             assert_eq!(r.starts(b).len(), 2);
             assert_eq!(e.warmth(), "up");
 
@@ -763,7 +778,7 @@ fn keep_warm_on_demand_stops_the_engine_when_idle() {
             let mut spec = r.spec();
             spec.keep_warm = KeepWarm::OnDemand;
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let pid = e.pid().expect("running");
             clock::advance(IDLE).await;
             skuld::wait_until("the engine exits after its idle time", 30, || {
@@ -783,7 +798,7 @@ fn engine_never_truncates() {
             let r = Rig::new(b, &[]);
             let e = r.engine();
             let long = "x".repeat(MAX_TOKENS as usize * 3);
-            let got = e.embed_docs(&[long]).await;
+            let got = e.embed_docs(&[long], &gate()).await;
             let why = got.expect_err("an over-long text is an error").0;
             assert!(
                 why.contains(&MAX_TOKENS.to_string()) && why.contains("tokens"),
@@ -809,10 +824,13 @@ fn engine_counts_tokens_for_the_chunker() {
             let r = Rig::new(b, &[]);
             let e = r.engine();
             let long = e
-                .count_tokens(&"x".repeat(MAX_TOKENS as usize * 3))
+                .count_tokens(&"x".repeat(MAX_TOKENS as usize * 3), &gate())
                 .await
                 .expect("the engine counts");
-            let short = e.count_tokens("x").await.expect("the engine counts");
+            let short = e
+                .count_tokens("x", &gate())
+                .await
+                .expect("the engine counts");
             assert!(long > MAX_TOKENS as usize, "{long}");
             assert!(short >= 1 && short <= MAX_TOKENS as usize, "{short}");
             assert_eq!(
@@ -848,7 +866,10 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
                 "Bananas ripen faster in a paper bag.".to_string(),
                 "Use sorted() to sort a list in Python.".to_string(),
             ];
-            let scores = lane.score("how do I sort a list in Python", &docs).await;
+            let scores = lane
+                .gated(gate())
+                .score("how do I sort a list in Python", &docs)
+                .await;
             assert!(scores.is_ok(), "{scores:?}");
             let scores = scores.unwrap();
             assert!(scores[1] > scores[0], "{scores:?}");
@@ -866,7 +887,10 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
             }
             assert!(!args.contains("--embedding"), "{args}");
             // the next request uses the running server
-            lane.score("sort a list", &docs).await.unwrap();
+            lane.gated(gate())
+                .score("sort a list", &docs)
+                .await
+                .unwrap();
             assert_eq!(rig.starts(b).len(), 1);
             lane.close().await;
             owners.stop(&saman::Cancel::new()).await;
@@ -895,7 +919,12 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                     owners: owners.clone(),
                 });
                 let docs = vec!["a".to_string(), "b".to_string()];
-                let err = lane.score("q", &docs).await.unwrap_err().to_string();
+                let err = lane
+                    .gated(gate())
+                    .score("q", &docs)
+                    .await
+                    .unwrap_err()
+                    .to_string();
                 assert!(
                     err.contains("GPU") && err.contains("no CPU fallback"),
                     "{err}"
@@ -969,7 +998,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
 /// the embedding request adds), asking the engine only for the chunks its bytes do not prove fit.
 #[test]
 fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
-    use muninn::search::engine_pool::{EnginePool, Lane, PoolTokens};
+    use muninn::search::engine_pool::{EnginePool, Lane};
     use muninn::search::project::{Project, ProjectSpec};
     saman::entry(|b| {
         on_hub_runtime(async {
@@ -1035,7 +1064,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             })
             .await
             .unwrap();
-            p.set_token_count(Some(std::sync::Arc::new(PoolTokens(pool))));
+            p.set_token_count(Some(pool));
             let long: String = (0..200)
                 .map(|i| format!("line {i} says alpha beta gamma delta\n"))
                 .collect();
@@ -1087,7 +1116,7 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
             let sound = Rig::new(b, &[]);
             let reference = sound
                 .engine()
-                .embed_docs(&texts(&[TEXT]))
+                .embed_docs(&texts(&[TEXT]), &gate())
                 .await
                 .unwrap()
                 .remove(0);
@@ -1109,7 +1138,7 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
             let bad = LocalEngine::new(spec);
             let why = bad.selfcheck().await.expect_err("refused").0;
             assert!(why.contains("0.99"), "it says the threshold: {why}");
-            let got = bad.embed_docs(&texts(&["any text"])).await;
+            let got = bad.embed_docs(&texts(&["any text"]), &gate()).await;
             assert!(
                 got.is_err(),
                 "an engine that failed its check embeds nothing: {got:?}"
@@ -1131,7 +1160,10 @@ fn crash_mid_request_restarts_once() {
         on_hub_runtime(async {
             let r = Rig::new(b, &["--crash-once", "{dir}/crashed"]);
             let e = r.engine();
-            let v = e.embed_docs(&texts(&["one", "two"])).await.unwrap();
+            let v = e
+                .embed_docs(&texts(&["one", "two"]), &gate())
+                .await
+                .unwrap();
             assert_eq!(v.len(), 2);
             assert!(
                 eitri::fs::present_async(&r.dir.path().join("crashed")).await,
@@ -1172,7 +1204,7 @@ fn the_engine_runs_under_the_supervisor() {
             let r = dying_rig(b);
             let e = r.engine();
             for n in 0..=INTENSITY {
-                let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+                let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
                 assert!(err.0.contains("exited"), "start {n}: {err:?}");
             }
             assert_eq!(
@@ -1185,7 +1217,7 @@ fn the_engine_runs_under_the_supervisor() {
                     }
                 }
             );
-            let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+            let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
             assert!(err.0.contains("60 s"), "{err:?}");
             let starts = eitri::fs::read_to_string_async(r.dir.path().join("starts"))
                 .await
@@ -1215,7 +1247,7 @@ fn an_idle_stop_is_not_a_crash() {
             let e = LocalEngine::new(spec);
             let rounds = INTENSITY + 2;
             for round in 0..rounds {
-                e.embed_docs(&texts(&["a"])).await.unwrap();
+                e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
                 let pid = e.pid().expect("running");
                 assert_eq!(
                     e.child_state(),
@@ -1234,7 +1266,7 @@ fn an_idle_stop_is_not_a_crash() {
                     "round {round}: an idle stop, not a crash"
                 );
             }
-            e.embed_docs(&texts(&["again"])).await.unwrap();
+            e.embed_docs(&texts(&["again"]), &gate()).await.unwrap();
             assert_eq!(
                 r.starts(b).len(),
                 (rounds + 1) as usize,
@@ -1259,7 +1291,7 @@ fn batches_sorted_by_length() {
                 &"d".repeat(10),
                 &"e".repeat(20),
             ]);
-            let got = e.embed_docs(&given).await.unwrap();
+            let got = e.embed_docs(&given, &gate()).await.unwrap();
             let asked = r.embeds(b);
             assert!(
                 asked.len() > 1,
@@ -1273,7 +1305,10 @@ fn batches_sorted_by_length() {
             assert_eq!(lengths.len(), given.len(), "each text once");
             // and the answer is in the caller's order
             for (t, v) in given.iter().zip(&got) {
-                let one = e.embed_docs(std::slice::from_ref(t)).await.unwrap();
+                let one = e
+                    .embed_docs(std::slice::from_ref(t), &gate())
+                    .await
+                    .unwrap();
                 assert_eq!(&one[0], v, "{t}");
             }
             e.close().await;
@@ -1319,7 +1354,7 @@ fn the_engine_is_pinned_to_its_device_with_no_split() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let starts = r.starts(b);
             assert_eq!(
                 starts.len(),
@@ -1373,7 +1408,7 @@ fn a_cpu_engine_says_so_in_its_args() {
             let mut spec = r.spec();
             spec.device = Some("none".into());
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let args = &r.starts(b)[0];
             assert_eq!(flag_after(args, "--device").as_deref(), Some("none"));
             assert_eq!(flag_after(args, "-ngl").as_deref(), Some("0"));
@@ -1396,7 +1431,7 @@ fn the_cpu_limit_sets_the_engines_threads() {
             let mut spec = r.spec();
             spec.limits.cpu_percent = Some(1);
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             assert_eq!(
                 flag_after(&r.starts(b)[0], "-t").as_deref(),
                 Some("1"),
@@ -1417,7 +1452,7 @@ fn a_start_over_the_video_memory_limit_is_refused_and_not_started() {
             spec.device = Some("ROCm0".into());
             spec.limits.vram_mib = Some(100);
             let e = LocalEngine::new(spec);
-            let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+            let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
             assert!(err.0.contains("search.vram-limit"), "{}", err.0);
             assert!(r.starts(b).is_empty(), "never started over the ceiling");
             assert_eq!(e.pid(), None);
@@ -1437,7 +1472,7 @@ fn a_start_without_the_free_video_memory_is_refused_with_the_numbers() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let e = LocalEngine::new(spec);
-            let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+            let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
             assert!(err.0.contains("50 MiB free"), "{}", err.0);
             assert!(r.starts(b).is_empty());
         })
@@ -1471,6 +1506,7 @@ impl muninn::search::engine_pool::Lane for Fake {
     fn embed<'a>(
         &'a self,
         t: &'a [String],
+        _gate: &'a Gate,
     ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<Vec<f32>>, urdr::graph::search::EmbedError>>
     {
         Box::pin(async move {
@@ -1560,7 +1596,7 @@ fn a_pool_gives_each_engine_batches_by_its_rate_and_keeps_the_order() {
         on_hub_runtime(async {
             let (fast, slow) = (Fake::new(false), Fake::new(false));
             let p = pool_of(b, &[("CUDA0", &fast, 3.0), ("CUDA1", &slow, 1.0)]);
-            let v = p.embed_docs(&numbered(8)).await.unwrap();
+            let v = p.embed_docs(&numbered(8), &gate()).await.unwrap();
             assert!(in_order(&v), "{v:?}");
             assert_eq!((fast.count(), slow.count()), (6, 2));
         })
@@ -1581,7 +1617,7 @@ fn eight_engines_share_a_batch_by_their_rates() {
                 .map(|(i, (f, id))| (id.as_str(), f, (8 - i) as f64))
                 .collect();
             let p = pool_of(b, &lanes);
-            let v = p.embed_docs(&numbered(72)).await.unwrap();
+            let v = p.embed_docs(&numbered(72), &gate()).await.unwrap();
             assert!(in_order(&v));
             let counts: Vec<usize> = fakes.iter().map(|f| f.count()).collect();
             assert_eq!(counts, [16, 14, 12, 10, 8, 6, 4, 2]);
@@ -1596,13 +1632,13 @@ fn a_dead_engines_batch_moves_to_the_others() {
         on_hub_runtime(async {
             let (dead, live) = (Fake::new(true), Fake::new(false));
             let p = pool_of(b, &[("ROCm0", &dead, 5.0), ("ROCm1", &live, 5.0)]);
-            let v = p.embed_docs(&numbered(10)).await.unwrap();
+            let v = p.embed_docs(&numbered(10), &gate()).await.unwrap();
             assert!(in_order(&v), "every text has its own vector");
             assert_eq!((dead.count(), live.count()), (0, 10));
             // the dead one gets nothing the next time
             saman::lock(&live.got).clear();
             dead.fail.store(false, std::sync::atomic::Ordering::SeqCst);
-            let v = p.embed_docs(&numbered(4)).await.unwrap();
+            let v = p.embed_docs(&numbered(4), &gate()).await.unwrap();
             assert!(in_order(&v));
             assert_eq!((dead.count(), live.count()), (0, 4));
         })
@@ -1616,12 +1652,12 @@ fn the_only_engine_failing_is_an_error_not_a_silent_loss() {
         on_hub_runtime(async {
             let a = Fake::new(true);
             let p = pool_of(b, &[("CUDA0", &a, 1.0)]);
-            let err = p.embed_docs(&numbered(3)).await.unwrap_err();
+            let err = p.embed_docs(&numbered(3), &gate()).await.unwrap_err();
             assert!(err.0.contains("died"), "{}", err.0);
             let (x, y) = (Fake::new(true), Fake::new(true));
             let p = pool_of(b, &[("A", &x, 1.0), ("B", &y, 1.0)]);
             assert!(
-                p.embed_docs(&numbered(3)).await.is_err(),
+                p.embed_docs(&numbered(3), &gate()).await.is_err(),
                 "all dead is an error"
             );
         })
@@ -1665,7 +1701,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
             assert_eq!(e.holding(), None);
             let run = saman::spawn("embed", {
                 let e = e.clone();
-                async move { e.embed_docs(&several()).await }
+                async move { e.embed_docs(&several(), &gate()).await }
             });
             let why =
                 skuld::wait_until_async("the engine says it is held", 30, || async { e.holding() })
@@ -1700,7 +1736,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let e = Arc::new(LocalEngine::new(spec));
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let devices = r.dir.path().join("devices.txt");
             eitri::fs::write_async(
                 &devices,
@@ -1711,7 +1747,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
             let before = r.embeds(b).len();
             let run = saman::spawn("embed", {
                 let e = e.clone();
-                async move { e.embed_docs(&several()).await }
+                async move { e.embed_docs(&several(), &gate()).await }
             });
             let why =
                 skuld::wait_until_async("the engine says it is held", 30, || async { e.holding() })
@@ -1762,7 +1798,7 @@ fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
             assert_eq!(engine_entry(&chain).state, "answering");
             let run = saman::spawn("embed", {
                 let e = e.clone();
-                async move { e.embed_docs(&several()).await }
+                async move { e.embed_docs(&several(), &gate()).await }
             });
             skuld::wait_until_async("held", 30, || async { e.holding() }).await;
             let entry = engine_entry(&chain);
@@ -1786,7 +1822,7 @@ fn little_free_video_memory_that_never_changes_does_not_hold() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let e = Arc::new(LocalEngine::new(spec));
-            let out = e.embed_docs(&several()).await.unwrap();
+            let out = e.embed_docs(&several(), &gate()).await.unwrap();
             assert_eq!(out.len(), 5);
             assert!(r.embeds(b).len() > 1, "several batches ran");
             assert_eq!(e.holding(), None);
@@ -1804,7 +1840,11 @@ async fn refused_engine(b: &saman::Blocking) -> (Rig, LocalEngine) {
     const TEXT: &str = "(defun drgnx-selfcheck () \"The engine's own check.\")";
     let sound = Rig::new(b, &[]);
     let first = sound.engine();
-    let reference = first.embed_docs(&texts(&[TEXT])).await.unwrap().remove(0);
+    let reference = first
+        .embed_docs(&texts(&[TEXT]), &gate())
+        .await
+        .unwrap()
+        .remove(0);
     first.close().await;
     let off = Rig::new(b, &["--perturb"]);
     let mut spec = off.spec();
@@ -1824,7 +1864,7 @@ fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let (off, e) = refused_engine(b).await;
-            assert!(e.embed_docs(&texts(&["a"])).await.is_err());
+            assert!(e.embed_docs(&texts(&["a"]), &gate()).await.is_err());
             match e.state() {
                 EngineState::Refused {
                     reason: Refusal::Cosine(c),
@@ -1836,10 +1876,10 @@ fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
                 other => panic!("refused, with the cosine: {other:?}"),
             }
             assert_eq!(off.starts(b).len(), 1);
-            assert!(e.embed_docs(&texts(&["b"])).await.is_err());
+            assert!(e.embed_docs(&texts(&["b"]), &gate()).await.is_err());
             assert_eq!(off.starts(b).len(), 1, "not started again within its wait");
             clock::advance(REFUSED_RETRY).await;
-            assert!(e.embed_docs(&texts(&["c"])).await.is_err());
+            assert!(e.embed_docs(&texts(&["c"]), &gate()).await.is_err());
             assert_eq!(off.starts(b).len(), 2, "tried again once the wait is over");
             e.close().await;
         })
@@ -1858,7 +1898,7 @@ fn f3c_a_close_during_a_start_ends_it_at_once() {
             let e = Arc::new(r.engine());
             let req = saman::spawn("embed", {
                 let e = e.clone();
-                async move { e.embed_docs(&texts(&["a"])).await }
+                async move { e.embed_docs(&texts(&["a"]), &gate()).await }
             });
             let pid = skuld::wait_until_async("the engine starts", 30, || async {
                 match e.state() {
@@ -1892,7 +1932,7 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
             let e = Arc::new(r.engine());
             let doc = saman::spawn("embed", {
                 let e = e.clone();
-                async move { e.embed_docs(&texts(&["a"])).await }
+                async move { e.embed_docs(&texts(&["a"]), &gate()).await }
             });
             skuld::wait_until("the engine starts", 30, || {
                 (!r.starts(b).is_empty()).then_some(())
@@ -1936,9 +1976,11 @@ fn f3d_a_dropped_request_leaves_no_hold_behind() {
             let g = game.clone();
             spec.hold = Some(Arc::new(move |_b, _, _| saman::lock(&g).clone()));
             let e = LocalEngine::new(spec);
-            let waited =
-                clock::real_timeout(Duration::from_millis(300), e.embed_docs(&texts(&["doc"])))
-                    .await;
+            let waited = clock::real_timeout(
+                Duration::from_millis(300),
+                e.embed_docs(&texts(&["doc"]), &gate()),
+            )
+            .await;
             assert!(waited.is_err(), "it waited on the held device");
             *saman::lock(&game) = None;
             let q = clock::real_timeout(Duration::from_secs(10), e.embed_query("a question", None))
@@ -1961,7 +2003,7 @@ fn f3e_dropping_the_engine_during_its_start_kills_the_process() {
             let e = r.engine();
             let one = texts(&["a"]);
             let pid = {
-                let mut req = std::pin::pin!(e.embed_docs(&one));
+                let mut req = std::pin::pin!(e.embed_docs(&one, &gate()));
                 let started = async {
                     loop {
                         if let EngineState::Starting { pid: Some(p) } = e.state() {
@@ -1999,7 +2041,9 @@ fn f3b_a_failed_member_revives_after_its_wait() {
         on_hub_runtime(async {
             let (dead, live) = (Fake::new(true), Fake::new(false));
             let p = pool_of(b, &[("ROCm0", &dead, 5.0), ("ROCm1", &live, 5.0)]);
-            assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
+            assert!(in_order(
+                &p.embed_docs(&numbered(10), &gate()).await.unwrap()
+            ));
             assert!(
                 matches!(&p.members()[0], (id, MemberState::Down { .. }) if id == "ROCm0"),
                 "{:?}",
@@ -2007,7 +2051,9 @@ fn f3b_a_failed_member_revives_after_its_wait() {
             );
             dead.fail.store(false, std::sync::atomic::Ordering::SeqCst);
             clock::advance(DOWN_FOR).await;
-            assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
+            assert!(in_order(
+                &p.embed_docs(&numbered(10), &gate()).await.unwrap()
+            ));
             assert!(dead.count() > 0, "the member is back");
             assert_eq!(p.members()[0].1, MemberState::Live);
         })
@@ -2026,7 +2072,7 @@ fn f4_a_text_over_the_tokens_takes_no_member_down() {
                 .too_long
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let p = pool_of(b, &[("CUDA0", &first, 1.0), ("CUDA1", &second, 1.0)]);
-            let err = p.embed_docs(&numbered(4)).await.unwrap_err();
+            let err = p.embed_docs(&numbered(4), &gate()).await.unwrap_err();
             assert!(muninn::search::engine::too_long(&err), "{}", err.0);
             assert!(
                 p.members().iter().all(|(_, s)| *s == MemberState::Live),
@@ -2070,7 +2116,7 @@ fn engine_events(b: &saman::Blocking, evs: Vec<u8>) {
             for x in evs {
                 match x {
                     0 => {
-                        e.embed_docs(&texts(&["doc"])).await.unwrap();
+                        e.embed_docs(&texts(&["doc"]), &gate()).await.unwrap();
                         match e.state() {
                             EngineState::Ready { pid, .. } => pids.push(pid),
                             other => panic!("ready after an answer: {other:?}"),
@@ -2089,7 +2135,7 @@ fn engine_events(b: &saman::Blocking, evs: Vec<u8>) {
                     _ => {
                         let given_up = clock::real_timeout(
                             Duration::from_millis(1),
-                            e.embed_docs(&texts(&["dropped"])),
+                            e.embed_docs(&texts(&["dropped"]), &gate()),
                         )
                         .await;
                         if let Ok(v) = given_up {
@@ -2118,10 +2164,10 @@ fn f7_every_document_request_looks_at_the_device() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let e = LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let looks = r.lines(b, "list").len();
-            e.embed_docs(&texts(&["b"])).await.unwrap();
-            e.embed_docs(&texts(&["c"])).await.unwrap();
+            e.embed_docs(&texts(&["b"]), &gate()).await.unwrap();
+            e.embed_docs(&texts(&["c"]), &gate()).await.unwrap();
             assert_eq!(r.lines(b, "list").len(), looks + 2, "one look a request");
             e.close().await;
         })
@@ -2234,10 +2280,13 @@ fn our_own_second_engine_does_not_hold_the_first() {
             let r = std::sync::Arc::new(rig_with_devices(b, ROCM_ONE));
             let foreign = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let (a, b) = two_of_ours(&r, &foreign);
-            a.embed_docs(&texts(&["a"])).await.unwrap();
-            b.embed_docs(&texts(&["b"])).await.unwrap();
-            let got =
-                clock::real_timeout(Duration::from_secs(10), a.embed_docs(&texts(&["c"]))).await;
+            a.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
+            b.embed_docs(&texts(&["b"]), &gate()).await.unwrap();
+            let got = clock::real_timeout(
+                Duration::from_secs(10),
+                a.embed_docs(&texts(&["c"]), &gate()),
+            )
+            .await;
             assert!(
                 matches!(got, Ok(Ok(_))),
                 "not held by our own engine: {:?}",
@@ -2288,11 +2337,13 @@ fn an_engine_restart_never_leaves_the_device_held_by_its_own_memory() {
                 &std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             ));
             let e = &LocalEngine::new(spec);
-            e.embed_docs(&texts(&["a"])).await.unwrap();
+            e.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
             let in_time = |what: &'static str| async move {
-                let got =
-                    clock::real_timeout(Duration::from_secs(10), e.embed_docs(&texts(&[what])))
-                        .await;
+                let got = clock::real_timeout(
+                    Duration::from_secs(10),
+                    e.embed_docs(&texts(&[what]), &gate()),
+                )
+                .await;
                 assert!(
                     matches!(got, Ok(Ok(_))),
                     "{what}: not held by its own memory: {:?}",
@@ -2322,12 +2373,12 @@ fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
             let r = std::sync::Arc::new(rig_with_devices(b, ROCM_ONE));
             let foreign = std::sync::Arc::new(AtomicU64::new(0));
             let (a, b) = two_of_ours(&r, &foreign);
-            a.embed_docs(&texts(&["a"])).await.unwrap();
-            b.embed_docs(&texts(&["b"])).await.unwrap();
+            a.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
+            b.embed_docs(&texts(&["b"]), &gate()).await.unwrap();
             foreign.store(need_of(&a), Ordering::SeqCst);
             let run = saman::spawn("embed", {
                 let a = a.clone();
-                async move { a.embed_docs(&several()).await }
+                async move { a.embed_docs(&several(), &gate()).await }
             });
             let why =
                 skuld::wait_until_async("the engine says it is held", 30, || async { a.holding() })
@@ -2342,6 +2393,117 @@ fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
             assert_eq!(a.holding(), None);
             a.close().await;
             b.close().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A lane whose batch waits until it is let go. It says when its request was dropped.
+struct Waits {
+    entered: tokio::sync::Notify,
+    go: tokio::sync::Semaphore,
+    gone: std::sync::atomic::AtomicBool,
+}
+
+/// Sets its flag when the request that holds it ends.
+struct Gone<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Gone<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl muninn::search::engine_pool::Lane for Waits {
+    fn embed<'a>(
+        &'a self,
+        t: &'a [String],
+        _gate: &'a Gate,
+    ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<Vec<f32>>, urdr::graph::search::EmbedError>>
+    {
+        Box::pin(async move {
+            let _gone = Gone(&self.gone);
+            self.entered.notify_one();
+            // never closed
+            if let Ok(go) = self.go.acquire().await {
+                go.forget();
+            }
+            Ok(vec![vec![0.0]; t.len()])
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<f32>, urdr::graph::search::EmbedError>> {
+        Box::pin(async { Ok(vec![0.0]) })
+    }
+}
+
+/// The caller of a batch ends (its project closed): each member's request ends with it, and none goes on to send its
+/// texts.
+#[test]
+fn a_pool_batch_ends_with_its_caller() {
+    use muninn::search::engine_pool::{EnginePool, Lane};
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let lane = Arc::new(Waits {
+                entered: tokio::sync::Notify::new(),
+                go: tokio::sync::Semaphore::new(0),
+                gone: false.into(),
+            });
+            let identity = Rig::new(b, &[]).engine().identity();
+            let own: Arc<dyn Lane> = lane.clone();
+            let pool = Arc::new(EnginePool::new(
+                vec![("g".to_string(), own, 1.0)],
+                identity,
+                None,
+            ));
+            let p = pool.clone();
+            let caller = clock::spawn("test:caller", async move {
+                p.embed_docs(&texts(&["a chunk"]), &gate()).await
+            });
+            lane.entered.notified().await;
+            annall::done(caller.stop().await, "test caller");
+            assert!(
+                lane.gone.load(std::sync::atomic::Ordering::SeqCst),
+                "the member's request goes on without its caller"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// The list moves while the engine starts: the batch that waits for it is not sent, and neither is a text to count.
+#[test]
+fn a_request_that_waited_asks_before_it_sends() {
+    use muninn::search::sources::Sends;
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let rig = Rig::new(b, &[]);
+            let e = rig.engine();
+            let deny = SharedDeny::empty();
+            let project = Gate::of_project(Arc::new(Sends::new(deny.clone(), deny.held().now())));
+            let batch = texts(&["a secret chunk"]);
+            let embed = e.embed_docs(&batch, &project);
+            let count = e.count_tokens("a secret line", &project);
+            tokio::pin!(embed, count);
+            // both are asked for, and the engine has not started yet
+            tokio::select! {
+                biased;
+                got = &mut embed => panic!("answered with no engine: {got:?}"),
+                got = &mut count => panic!("counted with no engine: {got:?}"),
+                () = async {} => {}
+            }
+            deny.set(SharedDeny::empty().held().now());
+            let (embedded, counted) = tokio::join!(embed, count);
+            assert!(embedded.is_err(), "{embedded:?}");
+            assert!(counted.is_err(), "{counted:?}");
+            assert_eq!(rig.arrivals(b), Vec::<Vec<String>>::new());
+            e.close().await;
         })
     })
     .unwrap();

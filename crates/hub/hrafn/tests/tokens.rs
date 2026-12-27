@@ -147,3 +147,40 @@ fn without_a_count_the_bytes_bound_decides() {
         }
     })
 }
+
+/// A counter that may send no text now.
+struct Holds;
+
+impl TokenCount for Holds {
+    fn limit(&self) -> usize {
+        LIMIT
+    }
+
+    fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, io::Result<usize>> {
+        Box::pin(async { Err(hrafn::tokens::held("the list moved".into())) })
+    }
+}
+
+/// Pattern D. A held counter is no missing tokenizer: the file gets no cut by the byte bound, and nothing of it is
+/// stored, so that the index does not depend on when the hold was.
+#[test]
+fn a_held_count_stores_no_chunk_of_the_file() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
+        s.set_token_count(Some(Arc::new(Holds)));
+        let text = source();
+        let refreshed = refresh(
+            &s,
+            &listed(),
+            &hrafn::read_with(move |_, _| Ok(text.clone().into_bytes())),
+            &[],
+        )
+        .await;
+        let stored = texts(&s).await;
+        assert!(stored.is_empty(), "{} chunks stored", stored.len());
+        assert!(refreshed.is_err(), "{refreshed:?}");
+    })
+}

@@ -218,7 +218,8 @@ pub(crate) async fn build_fitted(
         }
         let mut all = true;
         for c in b.chunks.iter().filter(|c| c.embed) {
-            if !crate::tokens::fits(&c.embed_text, limit, counter).await {
+            let fits = crate::tokens::fits(&c.embed_text, limit, counter).await;
+            if !fits.map_err(|held| StoreError::Held(held.to_string()))? {
                 all = false;
                 break;
             }

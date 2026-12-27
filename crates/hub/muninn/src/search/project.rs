@@ -57,8 +57,10 @@ pub use pressure::{Slow, wire as store_pressure_wire};
 pub use track::{Doubt, TreeState, UnwatchedWhy};
 
 use super::caches::Caches;
+use super::engine_pool::{EnginePool, PoolTokens};
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
+use super::send::Gate;
 use super::sources::{
     ChainEntry, DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, run_pass_with,
 };
@@ -567,7 +569,7 @@ struct Inner {
     /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
     history_new: std::sync::atomic::AtomicBool,
     /// `search.history-vectors`: off, no commit message is sent. Its one writer is [`Project::set_history_vectors`].
-    history_vectors: std::sync::atomic::AtomicBool,
+    history_vectors: Arc<std::sync::atomic::AtomicBool>,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -886,7 +888,7 @@ impl Project {
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
                 history_new: std::sync::atomic::AtomicBool::new(false),
-                history_vectors: std::sync::atomic::AtomicBool::new(true),
+                history_vectors: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
@@ -1286,8 +1288,17 @@ impl Project {
 
     /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
     /// bound alone). Applies to the files chunked from now on.
-    pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {
+    pub fn set_token_count(&self, engine: Option<Arc<EnginePool>>) {
+        let tokens = engine.map(|pool| {
+            let gate = self.gate();
+            Arc::new(PoolTokens { pool, gate }) as Arc<dyn hrafn::TokenCount>
+        });
         self.inner.store.set_token_count(tokens);
+    }
+
+    /// The gate of this project's files' texts: what each send of one asks ([`super::send`]).
+    pub fn gate(&self) -> Gate {
+        Gate::of_project(self.inner.sends.clone())
     }
 
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.

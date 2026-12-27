@@ -136,7 +136,10 @@ impl Hub {
         };
         let engine = engine.filter(|e| cache.is_some_and(|c| c.fp_hex() == e.identity().fp.hex()));
         let set = self.parsers().current();
-        let counter = engine.map(|e| PoolTokens(e.clone()));
+        let counter = engine.map(|e| PoolTokens {
+            pool: e.clone(),
+            gate: p.gate(),
+        });
         let by = engine.zip(cache).map(|(e, cache)| By {
             fp: e.identity().fp,
             set: &set,
@@ -155,7 +158,7 @@ impl Hub {
             && !missing.is_empty()
             && let Some((_, bulk)) = self.engine_bulk(host).await
             && bulk.identity().fp == fp
-            && let Some(step) = self.meaning.queue(p.root(), fp, missing, bulk)
+            && let Some(step) = self.meaning.queue(p.root(), fp, missing, bulk, p.gate())
         {
             self.follow_overlays();
             let caller = format!("overlay-vectors {}", p.root().display());

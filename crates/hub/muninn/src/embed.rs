@@ -27,6 +27,7 @@
 //!   [`IDLE`] (the writer's `texts`, [`urdr::graph::writer::WriterStatus::texts`]).  Lease, status, event and `kv` writes do
 //!   not count: housekeeping (leases, the prune) writes every minute, and would keep every round away.
 
+use crate::search::send::{Gate, NotOfFiles};
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity, Pooling};
 use norn::deny::{DenyList, SharedDeny, Source, Verdict};
 use norn::store::{CoordDb, CoordError};
@@ -249,7 +250,8 @@ impl ProviderEmbedder {
         instruction: Option<&str>,
     ) -> Result<Vec<f32>, EmbedError> {
         let text = query_text(q, instruction);
-        let mut v = Embedder::embed(self, &[text]).await?;
+        let gate = Gate::not_of_files(NotOfFiles::Question);
+        let mut v = self.embed_gated(&[text], &gate).await?;
         v.pop()
             .ok_or_else(|| EmbedError(format!("{} answered no vector", self.provider)))
     }
@@ -260,9 +262,9 @@ impl ProviderEmbedder {
         &self,
         method: &str,
         path: &str,
-        body: Option<String>,
+        body: Option<(String, &Gate)>,
     ) -> Result<Vec<u8>, String> {
-        let body = body.unwrap_or_default();
+        let (body, gate) = body.map_or((String::new(), None), |(b, g)| (b, Some(g)));
         let head = format!(
             "{method} /p/{}/{path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -274,6 +276,10 @@ impl ProviderEmbedder {
         let mut s = TcpStream::connect(("127.0.0.1", self.port))
             .await
             .map_err(|e| format!("the gateway does not answer: {e}"))?;
+        // the last look: the request is written next. The gateway's own queue is past it.
+        if let Some(gate) = gate {
+            let _permit = gate.may().await.map_err(|held| held.0)?;
+        }
         s.write_all(head.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
@@ -297,7 +303,7 @@ impl ProviderEmbedder {
     }
 
     /// Embeds TEXTS (an Ollama request never truncates, and sets its context to CTX tokens).
-    async fn post(&self, texts: &[String], ctx: u32) -> Result<Vec<Vec<f32>>, String> {
+    async fn post(&self, texts: &[String], ctx: u32, gate: &Gate) -> Result<Vec<Vec<f32>>, String> {
         let (path, body) = match &self.api {
             Api::Tei => ("embed", json!({"inputs": texts})),
             Api::Ollama(model) => (
@@ -306,7 +312,9 @@ impl ProviderEmbedder {
                        "options": {"num_ctx": ctx}}),
             ),
         };
-        let payload = self.request("POST", path, Some(body.to_string())).await?;
+        let payload = self
+            .request("POST", path, Some((body.to_string(), gate)))
+            .await?;
         let vectors =
             |e: serde_json::Error| format!("{} answered what is not vectors: {e}", self.provider);
         let rows: Vec<Vec<f32>> = match &self.api {
@@ -346,20 +354,10 @@ impl Embedder for ProviderEmbedder {
         &'a self,
         texts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        // the urdr trait is the records' door: files go by `DocEmbedder`
         Box::pin(async move {
-            let Some(id) = self.known() else {
-                return Err(EmbedError(format!(
-                    "{} has not stated its model yet: it is probed before it embeds",
-                    self.provider
-                )));
-            };
-            match crate::clock::timeout(DEADLINE, self.post(texts, id.record.max_tokens)).await {
-                Ok(r) => r.map_err(EmbedError),
-                Err(_) => Err(EmbedError(format!(
-                    "{} did not answer in time",
-                    self.provider
-                ))),
-            }
+            let gate = Gate::not_of_files(NotOfFiles::Records);
+            self.embed_gated(texts, &gate).await
         })
     }
 
@@ -370,6 +368,28 @@ impl Embedder for ProviderEmbedder {
 }
 
 impl ProviderEmbedder {
+    /// Vectors for TEXTS, sent as GATE allows.
+    async fn embed_gated(
+        &self,
+        texts: &[String],
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let Some(id) = self.known() else {
+            return Err(EmbedError(format!(
+                "{} has not stated its model yet: it is probed before it embeds",
+                self.provider
+            )));
+        };
+        let post = self.post(texts, id.record.max_tokens, gate);
+        match crate::clock::timeout(DEADLINE, post).await {
+            Ok(r) => r.map_err(EmbedError),
+            Err(_) => Err(EmbedError(format!(
+                "{} did not answer in time",
+                self.provider
+            ))),
+        }
+    }
+
     /// Asks the server what its model is, and remembers the answer ([`DocEmbedder::probe`]).
     async fn probe_identity(&self) -> Result<Identity, EmbedError> {
         let asked = async {
@@ -388,7 +408,10 @@ impl ProviderEmbedder {
                         .request(
                             "POST",
                             "api/show",
-                            Some(json!({"model": model}).to_string()),
+                            Some((
+                                json!({"model": model}).to_string(),
+                                &Gate::not_of_files(NotOfFiles::Fixed),
+                            )),
                         )
                         .await?;
                     let show: Value = serde_json::from_slice(&show)
@@ -436,7 +459,11 @@ impl ProviderEmbedder {
             return Ok(*d);
         }
         let rows = self
-            .post(&[PROBE_TEXT.to_owned()], crate::embed_direct::OLLAMA_CTX)
+            .post(
+                &[PROBE_TEXT.to_owned()],
+                crate::embed_direct::OLLAMA_CTX,
+                &Gate::not_of_files(NotOfFiles::Fixed),
+            )
             .await?;
         let dims = rows
             .first()
@@ -563,8 +590,9 @@ impl crate::search::DocEmbedder for ProviderEmbedder {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        self.embed(texts)
+        Box::pin(self.embed_gated(texts, gate))
     }
 }
 

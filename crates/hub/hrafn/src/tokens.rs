@@ -32,18 +32,39 @@ pub trait TokenCount: Send + Sync {
     /// The model's stated limit, in tokens.
     fn limit(&self) -> usize;
     /// TEXT's tokens exactly as the model's tokenizer counts them, the special tokens included. An error (the engine
-    /// is not there, or refused) leaves the byte bound to decide.
+    /// is not there, or refused) leaves the byte bound to decide; [`held`] stops the cut.
     fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, io::Result<usize>>;
 }
 
-/// Whether TEXT fits LIMIT tokens: by its bytes when they are enough, else by COUNTER's count, else (no counter, or it
-/// failed) not.
-pub async fn fits(text: &str, limit: usize, counter: Option<&dyn TokenCount>) -> bool {
-    if text.len() + SPECIAL_TOKENS <= limit {
-        return true;
+/// The error of a counter that may send no text now, with WHY. It is no missing tokenizer: a cut by the byte bound in
+/// its place would give the file other chunks, so other keys, and the index would then depend on when the hold was.
+pub fn held(why: String) -> io::Error {
+    io::Error::other(HeldCount(why))
+}
+
+#[derive(Debug)]
+struct HeldCount(String);
+
+impl std::fmt::Display for HeldCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
-    match counter {
-        Some(c) => c.count(text).await.is_ok_and(|n| n <= limit),
-        None => false,
+}
+
+impl std::error::Error for HeldCount {}
+
+/// Whether TEXT fits LIMIT tokens: by its bytes when they are enough, else by COUNTER's count, else (no counter, or it
+/// failed) not. An error is [`held`]'s: the caller cuts and stores nothing of the file.
+pub async fn fits(text: &str, limit: usize, counter: Option<&dyn TokenCount>) -> io::Result<bool> {
+    if text.len() + SPECIAL_TOKENS <= limit {
+        return Ok(true);
+    }
+    let Some(c) = counter else {
+        return Ok(false);
+    };
+    match c.count(text).await {
+        Ok(n) => Ok(n <= limit),
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<HeldCount>()) => Err(e),
+        Err(_) => Ok(false),
     }
 }

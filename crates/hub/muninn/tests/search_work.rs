@@ -15,6 +15,7 @@ use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::CacheSet;
 use muninn::search::engine::TOO_LONG;
 use muninn::search::history::History;
+use muninn::search::send::Gate;
 use muninn::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::Path;
@@ -64,6 +65,7 @@ impl Source for Stops {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -71,8 +73,10 @@ impl Source for Stops {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
             if self.down.load(Ordering::SeqCst) {
                 return Err(EmbedError("the engine stopped".into()));
             }

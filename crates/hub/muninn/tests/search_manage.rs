@@ -12,6 +12,7 @@ use eykt::clock;
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
+use muninn::search::send::Gate;
 use norn::deny::SharedDeny;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
@@ -193,6 +194,7 @@ impl Source for Gated {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -200,9 +202,11 @@ impl Source for Gated {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         self.calls.send_modify(|n| *n += 1);
         Box::pin(async move {
+            gate.may().await.map_err(|held| EmbedError(held.0))?;
             if let Some(h) = &self.hold {
                 h.acquire().await.unwrap().forget();
             }

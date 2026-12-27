@@ -47,6 +47,7 @@
 
 use super::engine_hold;
 use super::engine_limits::{self, Limits};
+use super::send::{Gate, NotOfFiles};
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity};
 use hrafn_embed::pace::{Pacer, by_length};
@@ -376,6 +377,8 @@ enum Cmd {
     Embed {
         texts: Vec<String>,
         question: bool,
+        /// Asked directly before each request that carries them.
+        gate: Gate,
         /// Who asked ([`as_caller`]).
         caller: String,
         reply: oneshot::Sender<Result<Vec<Vec<f32>>, EmbedError>>,
@@ -387,6 +390,7 @@ enum Cmd {
     /// TEXT's tokens as the engine's tokenizer counts them, the engine started for it.
     Count {
         text: String,
+        gate: Gate,
         caller: String,
         reply: oneshot::Sender<Result<usize, EmbedError>>,
     },
@@ -442,6 +446,8 @@ impl Answer {
 struct Job {
     texts: Vec<String>,
     question: bool,
+    /// What [`Gate::may`] says directly before each request with a text: a job can wait for hours in the queue.
+    gate: Gate,
     /// Who asked ([`as_caller`]): the name its requests are counted under.
     caller: String,
     answer: Answer,
@@ -467,7 +473,14 @@ struct Job {
 }
 
 impl Job {
-    fn new(texts: Vec<String>, question: bool, caller: String, answer: Answer, ubatch: u32) -> Job {
+    fn new(
+        texts: Vec<String>,
+        question: bool,
+        gate: Gate,
+        caller: String,
+        answer: Answer,
+        ubatch: u32,
+    ) -> Job {
         let n = texts.len();
         Job {
             tokens: texts.iter().map(|t| t.len() + SPECIAL_TOKENS).collect(),
@@ -475,6 +488,7 @@ impl Job {
             out: vec![Vec::new(); n],
             texts,
             question,
+            gate,
             caller,
             answer,
             order: None,
@@ -561,6 +575,41 @@ pub(super) async fn http(
     path: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Vec<u8>), String> {
+    http_after(port, method, path, body, None).await
+}
+
+/// [`http`] for a request that carries text: GATE is asked when the connection stands, and the request is written next
+/// ([`super::send`]). Nothing is written when it says no.
+pub(super) async fn http_text(
+    port: u16,
+    path: &str,
+    body: &Value,
+    gate: &Gate,
+) -> Result<(u16, Vec<u8>), Wire> {
+    match http_after(port, "POST", path, Some(body), Some(gate)).await {
+        Ok(answer) => Ok(answer),
+        Err(e) => match gate.may().await {
+            Err(held) => Err(Wire::Held(held.0)),
+            Ok(_) => Err(Wire::Broke(e)),
+        },
+    }
+}
+
+/// Why [`http_text`] has no answer.
+pub(super) enum Wire {
+    /// The gate said no: it is no fault of the engine or of the text.
+    Held(String),
+    /// The connection broke or never came.
+    Broke(String),
+}
+
+async fn http_after(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    gate: Option<&Gate>,
+) -> Result<(u16, Vec<u8>), String> {
     let body = body.map(Value::to_string).unwrap_or_default();
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
@@ -571,6 +620,10 @@ pub(super) async fn http(
         let mut s = TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|e| format!("the engine does not answer: {e}"))?;
+        if let Some(gate) = gate {
+            // used up by the write below
+            let _permit = gate.may().await.map_err(|held| held.0)?;
+        }
         s.write_all(head.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
@@ -589,15 +642,14 @@ pub(super) async fn http(
 }
 
 /// The vectors of TEXTS from the engine on PORT, in one request, normalised.
-async fn post_embeddings(port: u16, texts: &[String]) -> Result<Vec<Vec<f32>>, Fail> {
-    let (status, body) = http(
-        port,
-        "POST",
-        "/v1/embeddings",
-        Some(&json!({"input": texts})),
-    )
-    .await
-    .map_err(Fail::Broke)?;
+async fn post_embeddings(port: u16, texts: &[String], gate: &Gate) -> Result<Vec<Vec<f32>>, Fail> {
+    let (status, body) = http_text(port, "/v1/embeddings", &json!({"input": texts}), gate)
+        .await
+        .map_err(|e| match e {
+            // answered, so no crash is counted for it
+            Wire::Held(why) => Fail::Answered(why),
+            Wire::Broke(e) => Fail::Broke(e),
+        })?;
     if status != 200 {
         let text = String::from_utf8_lossy(&body);
         let said: String = text.chars().take(200).collect();
@@ -642,10 +694,12 @@ async fn post_embeddings(port: u16, texts: &[String]) -> Result<Vec<Vec<f32>>, F
 }
 
 /// The tokens of TEXT as the engine on PORT counts them, with the special tokens.
-async fn count(port: u16, text: String) -> Result<usize, EmbedError> {
-    let (status, body) = http(port, "POST", "/tokenize", Some(&json!({"content": text})))
+async fn count(port: u16, text: String, gate: Gate) -> Result<usize, EmbedError> {
+    let (status, body) = http_text(port, "/tokenize", &json!({"content": text}), &gate)
         .await
-        .map_err(EmbedError)?;
+        .map_err(|e| match e {
+            Wire::Held(why) | Wire::Broke(why) => EmbedError(why),
+        })?;
     let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     match (status, v["tokens"].as_array()) {
         (200, Some(t)) => Ok(t.len() + SPECIAL_TOKENS),
@@ -912,7 +966,13 @@ async fn start(
     let mut checked = None;
     if let Some(check) = &s.selfcheck {
         annall::done(progress.send(Progress::Checking(n, pid)), "progress send");
-        let refused = match post_embeddings(r.port, std::slice::from_ref(&check.text)).await {
+        let refused = match post_embeddings(
+            r.port,
+            std::slice::from_ref(&check.text),
+            &Gate::not_of_files(NotOfFiles::Fixed),
+        )
+        .await
+        {
             Ok(mut v) => {
                 let c = cosine(&v.remove(0), &check.vector);
                 checked = Some(c);
@@ -1153,12 +1213,14 @@ impl Owner {
                 Woke::Cmd(Some(Cmd::Embed {
                     texts,
                     question,
+                    gate,
                     caller,
                     reply,
                 })) => {
                     let job = Job::new(
                         texts,
                         question,
+                        gate,
                         caller,
                         Answer::Vectors(reply),
                         self.spec.ubatch,
@@ -1173,6 +1235,7 @@ impl Owner {
                     let job = Job::new(
                         Vec::new(),
                         true,
+                        Gate::not_of_files(NotOfFiles::Fixed),
                         "self-check".to_owned(),
                         Answer::Cosine(reply),
                         self.spec.ubatch,
@@ -1188,6 +1251,7 @@ impl Owner {
                     self.questions.push_back(Job::new(
                         Vec::new(),
                         true,
+                        Gate::not_of_files(NotOfFiles::Fixed),
                         "warm-up".to_owned(),
                         Answer::Cosine(reply),
                         self.spec.ubatch,
@@ -1196,6 +1260,7 @@ impl Owner {
                 Woke::Cmd(Some(Cmd::Rest)) => self.publish(|s| s.stay = false),
                 Woke::Cmd(Some(Cmd::Count {
                     text,
+                    gate,
                     caller,
                     reply,
                 })) => {
@@ -1203,6 +1268,7 @@ impl Owner {
                     let job = Job::new(
                         vec![text],
                         false,
+                        gate,
                         caller,
                         Answer::Count(reply),
                         self.spec.ubatch,
@@ -1530,9 +1596,10 @@ impl Owner {
             return match self.port_for(ctx) {
                 Some(port) => {
                     let text = job.texts[0].clone();
+                    let gate = job.gate.clone();
                     self.note(&job.caller, 1);
                     Next::Step(Box::pin(async move {
-                        Step::Counted(0, count(port, text).await)
+                        Step::Counted(0, count(port, text, gate).await)
                     }))
                 }
                 None => Next::Engine(ctx),
@@ -1544,9 +1611,10 @@ impl Owner {
             return match self.port_for(ctx) {
                 Some(port) => {
                     let text = job.texts[i].clone();
+                    let gate = job.gate.clone();
                     self.note(&job.caller, 1);
                     Next::Step(Box::pin(async move {
-                        Step::Counted(i, count(port, text).await)
+                        Step::Counted(i, count(port, text, gate).await)
                     }))
                 }
                 None => Next::Engine(ctx),
@@ -1596,9 +1664,10 @@ impl Owner {
         let reaped = self.running.as_ref().map(|r| r.reaped.clone());
         let cap = s.limits.gpu_busy;
         self.note(&job.caller, batch.len());
+        let gate = job.gate.clone();
         Next::Step(Box::pin(async move {
             let begun = crate::clock::real_now();
-            let got = post_embeddings(port, &batch).await;
+            let got = post_embeddings(port, &batch, &gate).await;
             let died = match (&got, reaped) {
                 (Err(Fail::Broke(_)), Some(reaped)) => {
                     // the process's exit says whether it died: wait a while for that signal, then read it; the wait's
@@ -1847,7 +1916,11 @@ impl LocalEngine {
 
     /// Vectors for TEXTS, in their order (the module's doc: never truncated, shortest first, one restart), in their
     /// turn after the questions.
-    pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    pub async fn embed_docs(
+        &self,
+        texts: &[String],
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -1855,6 +1928,7 @@ impl LocalEngine {
         self.send(Cmd::Embed {
             texts: texts.to_vec(),
             question: false,
+            gate: gate.clone(),
             caller: caller_now(),
             reply,
         });
@@ -1876,6 +1950,7 @@ impl LocalEngine {
         self.send(Cmd::Embed {
             texts: vec![text],
             question: true,
+            gate: Gate::not_of_files(NotOfFiles::Question),
             caller: "question".to_owned(),
             reply,
         });
@@ -1896,10 +1971,11 @@ impl LocalEngine {
     /// TEXT's tokens as the engine's tokenizer counts them (the model's own, special tokens included, as the never-cut
     /// check counts): the engine started if it is not running, in a document request's turn. An error says why there is
     /// no count (refused, held, ended).
-    pub async fn count_tokens(&self, text: &str) -> Result<usize, EmbedError> {
+    pub async fn count_tokens(&self, text: &str, gate: &Gate) -> Result<usize, EmbedError> {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Count {
             text: text.to_owned(),
+            gate: gate.clone(),
             caller: caller_now(),
             reply,
         });
@@ -2018,8 +2094,9 @@ impl super::DocEmbedder for LocalEngine {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(LocalEngine::embed_docs(self, texts))
+        Box::pin(LocalEngine::embed_docs(self, texts, gate))
     }
 }
 
@@ -2028,8 +2105,12 @@ impl super::engine_pool::Lane for LocalEngine {
         Some(LocalEngine::warmth(self))
     }
 
-    fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
-        Box::pin(self.count_tokens(text))
+    fn count<'a>(
+        &'a self,
+        text: &'a str,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<usize, EmbedError>> {
+        Box::pin(self.count_tokens(text, gate))
     }
 
     fn holding(&self) -> Option<String> {
@@ -2051,8 +2132,9 @@ impl super::engine_pool::Lane for LocalEngine {
     fn embed<'a>(
         &'a self,
         texts: &'a [String],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(LocalEngine::embed_docs(self, texts))
+        Box::pin(LocalEngine::embed_docs(self, texts, gate))
     }
 
     fn query<'a>(
@@ -2077,7 +2159,11 @@ impl Embedder for LocalEngine {
         &'a self,
         texts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(LocalEngine::embed_docs(self, texts))
+        // the urdr trait is the records' door: files go by [`super::DocEmbedder`]
+        Box::pin(async move {
+            let gate = Gate::not_of_files(NotOfFiles::Records);
+            LocalEngine::embed_docs(self, texts, &gate).await
+        })
     }
 
     /// The fingerprint's hex: the key of the entity vectors it makes.
@@ -2087,7 +2173,7 @@ impl Embedder for LocalEngine {
 }
 
 mod reranker;
-pub use reranker::{RerankEngine, RerankSpec};
+pub use reranker::{GatedRerank, RerankEngine, RerankSpec};
 
 #[cfg(test)]
 mod tests {

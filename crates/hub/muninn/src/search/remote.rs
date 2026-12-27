@@ -11,6 +11,7 @@
 //! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged: a server
 //!   that repeats it has it taken out of its words.
 
+use super::send::Gate;
 use super::sources::{Failed, Item, Source, SourceKind};
 use crate::embed_serve::{
     EmbedAnswer, EmbedItem, EmbedRequest, Info, LookupAnswer, LookupRequest, WireKind, key_hex,
@@ -119,7 +120,12 @@ impl RemoteVectors {
     }
 
     /// METHOD PATH with BODY: the answer's JSON. Errors name the provider and never the token.
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(Value, &Gate)>,
+    ) -> Result<Value, Failed> {
         let id = &self.spec.id;
         let answer =
             match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
@@ -145,7 +151,7 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        body: Option<(Value, &Gate)>,
     ) -> Result<Value, CallError> {
         let (tls, rest) = if let Some(r) = self.spec.url.strip_prefix("https://") {
             (true, r)
@@ -181,13 +187,14 @@ impl RemoteVectors {
                 format!("Bearer {}", t.expose()),
             );
         }
+        let (body, gate) = body.map_or((None, None), |(body, gate)| (Some(body), Some(gate)));
         let req = req
             .body(http_body_util::Full::new(bytes::Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
             .map_err(|e| format!("the request: {e}"))?;
         if !tls {
-            return exchange(tcp, req).await;
+            return exchange(tcp, req, gate).await;
         }
         let pinned = self.spec.pins.get().await;
         let seen = Arc::new(Mutex::new(None));
@@ -216,7 +223,7 @@ impl RemoteVectors {
             return Err(CallError::certain(CHANGED_CERT.into()));
         }
         let stream = stream.map_err(|e| CallError::certain(format!("TLS: {e}")))?;
-        let answer = exchange(stream, req).await?;
+        let answer = exchange(stream, req, gate).await?;
         if pinned.is_none()
             && let Some(s) = seen
         {
@@ -230,6 +237,7 @@ impl RemoteVectors {
         &self,
         kind: KeyKind,
         keys: &[[u8; 32]],
+        gate: &Gate,
     ) -> Result<Vec<Option<QuantRow>>, Failed> {
         let mut out = Vec::with_capacity(keys.len());
         for part in keys.chunks(self.max_batch().max(1)) {
@@ -239,7 +247,7 @@ impl RemoteVectors {
                 keys: part.iter().map(key_hex).collect(),
             };
             let a: LookupAnswer = self
-                .call_as("POST", "/v1/lookup", Some(to_value(&req)))
+                .call_as("POST", "/v1/lookup", Some((to_value(&req), gate)))
                 .await?;
             for k in part {
                 out.push(match a.found.get(&key_hex(k)) {
@@ -257,7 +265,7 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        body: Option<(Value, &Gate)>,
     ) -> Result<T, Failed> {
         let v = self.call(method, path, body).await?;
         Ok(serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))?)
@@ -331,6 +339,7 @@ impl From<String> for CallError {
 async fn exchange<S>(
     s: S,
     req: hyper::Request<http_body_util::Full<bytes::Bytes>>,
+    gate: Option<&Gate>,
 ) -> Result<Value, CallError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -342,6 +351,13 @@ where
     let conn = crate::clock::spawn("search:vectors", async move {
         annall::done(conn.await, "remote");
     });
+    // the last look: the connection stands, and the request is written next
+    if let Some(gate) = gate
+        && let Err(held) = gate.may().await
+    {
+        conn.abort();
+        return Err(CallError::certain(held.0));
+    }
     let resp = crate::clock::real(sender.send_request(req))
         .await
         .map_err(|e| format!("HTTP: {e}"));
@@ -464,16 +480,22 @@ impl Source for RemoteVectors {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        Box::pin(async move { self.lookup_rows(kind, keys).await.map_err(|f| f.error) })
+        Box::pin(async move {
+            self.lookup_rows(kind, keys, gate)
+                .await
+                .map_err(|f| f.error)
+        })
     }
 
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        let marked = self.embed_marked(items, overriding);
+        let marked = self.embed_marked(items, overriding, gate);
         Box::pin(async move { marked.await.map_err(|f| f.error) })
     }
 
@@ -482,6 +504,7 @@ impl Source for RemoteVectors {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
             if !self.spec.trusted {
@@ -496,7 +519,7 @@ impl Source for RemoteVectors {
                     continue;
                 }
                 let keys: Vec<[u8; 32]> = at.iter().map(|&i| items[i].1).collect();
-                let rows = self.lookup_rows(kind, &keys).await?;
+                let rows = self.lookup_rows(kind, &keys, gate).await?;
                 let mut missing = Vec::new();
                 for (&i, row) in at.iter().zip(rows) {
                     match row.and_then(|r| dequantize(&r, dims)) {
@@ -517,7 +540,7 @@ impl Source for RemoteVectors {
                             .collect(),
                     };
                     let a: EmbedAnswer = self
-                        .call_as("POST", "/v1/embed", Some(to_value(&req)))
+                        .call_as("POST", "/v1/embed", Some((to_value(&req), gate)))
                         .await?;
                     if let Some(l) = &self.spec.ledger {
                         let texts: Vec<&str> = part.iter().map(|&i| items[i].2.as_str()).collect();

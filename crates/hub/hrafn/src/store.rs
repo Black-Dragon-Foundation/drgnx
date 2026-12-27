@@ -32,6 +32,9 @@ pub enum StoreError {
     /// A blocking class did not run the work (`saman::blocking`: its queue was full, or the task ended): the villa
     /// error, kind and context kept.
     Blocking(villa::Error),
+    /// A file's cut needs a token count, and no text may go to the tokenizer now (`tokens::held`), with why: nothing of
+    /// the file is stored, and a later pass cuts it.
+    Held(String),
 }
 
 impl fmt::Display for StoreError {
@@ -47,6 +50,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::Mismatch(why) => write!(f, "vector cache: {why}"),
             StoreError::Blocking(e) => write!(f, "code store: {e}"),
+            StoreError::Held(why) => write!(f, "code store: a file is not cut now: {why}"),
         }
     }
 }

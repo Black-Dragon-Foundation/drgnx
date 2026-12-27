@@ -532,6 +532,8 @@ impl Inner {
                 }
                 let mut reads = 0;
                 let quiet = || {};
+                // the setting is asked with the list, before each request that carries a commit's text
+                slot.chain.set_setting(Some(self.history_vectors.clone()));
                 let step = slot.chain.step_with(
                     h.as_ref(),
                     &mut slot.history,
@@ -540,7 +542,9 @@ impl Inner {
                     &mut reads,
                     &quiet,
                 );
-                match step.await? {
+                let step = step.await;
+                slot.chain.set_setting(None);
+                match step? {
                     FillOutcome::Filled { n, .. } => {
                         out.embedded += n;
                         out.filled = true;
@@ -555,7 +559,8 @@ impl Inner {
                     }
                     // the round ends here: the project follows the list first
                     FillOutcome::ListMoved => {
-                        out.list_moved = true;
+                        // the setting went off under the fill: no list to follow
+                        out.list_moved = self.history_vectors();
                         return Ok(out);
                     }
                     FillOutcome::Nothing => {}

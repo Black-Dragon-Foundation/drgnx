@@ -19,6 +19,7 @@ use muninn::search::project::{
     Doubt, Project, ProjectError, ProjectSpec, Status, Tier2, TreeState, UnwatchedWhy, Wait,
     project_id,
 };
+use muninn::search::send::{Gate, NotOfFiles};
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use norn::deny::SharedDeny;
 use serde_json::{Value, json};
@@ -30,6 +31,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 const MODEL: &str = "granite-embedding-small-english-r2";
 const DIMS: usize = 384;
@@ -307,11 +313,11 @@ fn rss_exit_is_not_a_crash_loop() {
             ));
             let long = "word ".repeat(900);
             let texts = vec![long.clone(), long.clone(), long];
-            let err = e.embed_docs(&texts, false).await.unwrap_err();
+            let err = e.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("memory"), "{err:?}");
             let facts = e.facts();
             assert_eq!((facts.crashes, facts.spawns), (0, 1), "{facts:?}");
-            let err = e.embed_docs(&texts, false).await.unwrap_err();
+            let err = e.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("memory"), "{err:?}");
             let facts = e.facts();
             assert_eq!((facts.crashes, facts.spawns), (0, 2), "{facts:?}");
@@ -378,7 +384,7 @@ fn worker_crash_is_reported_and_retried_once() {
                 ],
             ));
             let got = once
-                .embed_docs(&["(defun a () 1)".to_string()], false)
+                .embed_docs(&["(defun a () 1)".to_string()], false, &gate())
                 .await
                 .unwrap();
             assert_eq!(got.len(), 1);
@@ -392,7 +398,7 @@ fn worker_crash_is_reported_and_retried_once() {
                 &["--device", "cpu", "--test-crash-always"],
             ));
             let err = always
-                .embed_docs(&["(defun a () 1)".to_string()], false)
+                .embed_docs(&["(defun a () 1)".to_string()], false, &gate())
                 .await
                 .unwrap_err();
             assert!(err.0.contains("crash"), "{err:?}");
@@ -425,9 +431,9 @@ fn the_embed_worker_runs_under_the_supervisor() {
             let texts = ["(defun a () 1)".to_string()];
             // each request starts a worker twice (the first crash is retried once)
             for _ in 0..2 {
-                always.embed_docs(&texts, false).await.unwrap_err();
+                always.embed_docs(&texts, false, &gate()).await.unwrap_err();
             }
-            let err = always.embed_docs(&texts, false).await.unwrap_err();
+            let err = always.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("60 s"), "{err:?}");
             assert_eq!(
                 always.child_state(),
@@ -463,7 +469,7 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
             let texts = ["(defun a () 1)".to_string()];
             let rounds = INTENSITY + 2;
             for round in 0..rounds {
-                e.embed_docs(&texts, false).await.unwrap();
+                e.embed_docs(&texts, false, &gate()).await.unwrap();
                 skuld::wait_until_async("the worker exits after its idle time", 60, || async {
                     (e.child_state()
                         == ChildState::Down {
@@ -474,7 +480,7 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
                 .await;
                 assert_eq!(e.facts().crashes, 0, "round {round}");
             }
-            e.embed_docs(&texts, false).await.unwrap();
+            e.embed_docs(&texts, false, &gate()).await.unwrap();
             assert_eq!(e.facts().spawns, rounds + 1, "started again each time");
             assert_eq!(e.child_state(), ChildState::Running { pid: None });
         })
