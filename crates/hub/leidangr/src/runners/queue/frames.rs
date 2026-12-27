@@ -1,4 +1,6 @@
+use super::super::attempts::AttemptState;
 use super::*;
+use sleipnir::sync::slot::SlotFamily;
 
 impl Queue {
     /// Runner NAME's health check at NOW: started when due (its probe asked, its canary offered, offered again after a
@@ -523,15 +525,72 @@ impl Queue {
     fn holds_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.clear();
+            r.slot_ended.clear();
         }
     }
 
     /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or it fills again): the
-    /// jobs it refused for its busy threads, slot family, island or admission are given to it again.
+    /// jobs it refused for its busy threads, island or admission are given to it again. The checkout slots are not among
+    /// it: they change with an end in their own family only ([`Queue::slot_may_end`]).
     fn busy_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.clear();
+            r.busy_held
+                .retain(|_, why| matches!(why, WaitReason::State { .. }));
         }
+    }
+
+    /// An attempt of job ENDED is over on runner NAME: it finished, was given back, or the hub ended it. It may have read a
+    /// checkout slot, so the jobs that the runner refused for the slots of its family are given to it again, and a refusal
+    /// of this family that the runner has not sent yet, or that is on its way, holds nothing: it was judged with this
+    /// attempt. Each end gives one more offer, so no job is offered and refused in a loop. When the hub does not have the
+    /// job any more, its family is not known and every such refusal ends: one offer too many does no harm, and a job that
+    /// waits for ever does. A health canary has no checkout.
+    pub(super) fn slot_may_end(st: &mut Core, name: &str, ended: &str) {
+        if is_canary(ended) {
+            return;
+        }
+        let family_of = |st: &Core, id: &str| st.job(id).map(|j| SlotFamily::of(&j.spec).id());
+        let family = family_of(st, ended);
+        let offers: Vec<JobRef> = st
+            .attempts
+            .attempts()
+            .filter(|(_, a)| a.runner == name && a.state == AttemptState::Offered)
+            .map(|((job, attempt), a)| JobRef {
+                job: job.clone(),
+                attempt: *attempt,
+                nonce: a.nonce,
+            })
+            .collect();
+        let old = st
+            .runners
+            .get_mut(name)
+            .map(|r| std::mem::take(&mut r.slot_ended))
+            .unwrap_or_default();
+        let slot_ended = offers
+            .into_iter()
+            .filter(|r| old.contains(r) || family.is_none() || family_of(st, &r.job) == family)
+            .collect();
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| match (why, &family) {
+                (WaitReason::State { dir, .. }, Some(f)) => {
+                    dir.file_name() != Some(std::ffi::OsStr::new(f))
+                }
+                (WaitReason::State { .. }, None) => false,
+                _ => true,
+            });
+            r.slot_ended = slot_ended;
+        }
+    }
+
+    /// Runner NAME answered offer R: whether an attempt of its slot family ended while the offer was out.
+    fn slot_ended_meanwhile(st: &mut Core, name: &str, r: &JobRef) -> bool {
+        st.runners.get_mut(name).is_some_and(|rr| {
+            let at = rr.slot_ended.iter().position(|o| o == r);
+            at.is_some_and(|i| {
+                rr.slot_ended.swap_remove(i);
+                true
+            })
+        })
     }
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
@@ -781,6 +840,7 @@ impl Queue {
             }
             Frame::Admit { r, grant } => {
                 Self::busy_answered(st, runner);
+                Self::slot_ended_meanwhile(st, runner, &r);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
                     // backfill counts what the runner holds for it (its room), read when it is needed
                     if let Some(o) = st.on.get_mut(&r.job) {
@@ -801,16 +861,23 @@ impl Queue {
             Frame::Refuse { r, why, reason } => {
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
                 let job = r.job.clone();
+                // an admitted job that is given back let go of its slot, and no `finished` says so. Another refusal frees
+                // nothing: that job had no slot, and two refused jobs would free each other without end
+                if reason.as_ref().is_some_and(results::of_the_start) {
+                    Self::slot_may_end(st, runner, &job);
+                }
+                let slot_ended = Self::slot_ended_meanwhile(st, runner, &r);
                 // the runner started this job and found a check that no pull can know (its threads, slot family, island or
                 // an output folder are in use, its lock or its disk say no, or its admission had no place for the job):
-                // nothing is given to it for this job until an attempt finishes there, a newer state that has more room,
-                // a core more free, or (a full admission) another answer: no state frame follows these refusals, and a
-                // job again at once is a loop at the speed of the link (the concurrency audit, C3; proof run ipf12: one job
-                // many times a second, each refused, "waited 0 s"). The refusals that never end by themselves or end with
+                // nothing is given to it for this job until an attempt finishes there (for a slot: one of its family), a newer
+                // state that has more room, a core more free, or (a full admission) another answer: no state frame follows
+                // these refusals, and a job again at once is a loop at the speed of the link (the concurrency audit, C3;
+                // proof run ipf12: one job many times a second, each refused, "waited 0 s"). The refusals that never end by themselves or end with
                 // the machine's own state have a hold of their own, below
                 if let Some(held) = &reason
                     && !state_refusal(held)
                     && !results::of_the_start(held)
+                    && !(slot_ended && matches!(held, WaitReason::State { .. }))
                     && current
                     && !is_canary(&job)
                     && let Some(state) = st.state_of(runner)
@@ -919,8 +986,10 @@ impl Queue {
                     if !filling {
                         r.pull = None;
                     } else if opens {
-                        // a runner that fills again may take what it refused for threads or other busy reasons
-                        r.busy_held.clear();
+                        // a runner that fills again may take what it refused for threads or other busy reasons; the
+                        // checkout slots that jobs read are the same as before
+                        r.busy_held
+                            .retain(|_, why| matches!(why, WaitReason::State { .. }));
                     }
                     // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
                     // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
@@ -1156,9 +1225,11 @@ impl Queue {
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
                 let mut steps = super::kinds::Steps::begin("finished");
-                // a job ended there: what it refused for its threads, slot family, island, output folders or
-                // while its disk guard freed space (the job's end is an event that guard passes run on) is given again
+                // a job ended there: what it refused for its threads, island, output folders or while its disk guard
+                // freed space (the job's end is an event that guard passes run on) is given again, and what it refused
+                // for the checkout slots of this job's family
                 Self::busy_may_end(st, runner);
+                Self::slot_may_end(st, runner, &job);
                 steps.step("held jobs ended");
                 self.end_redaction(st, runner, &r);
                 steps.step("redaction ended");

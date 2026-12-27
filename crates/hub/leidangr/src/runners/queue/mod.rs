@@ -786,9 +786,14 @@ struct Remote {
     restarting: bool,
     /// The jobs it refused after it started one for a reason that no pull can know (its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
-    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
-    /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]). A
+    /// refusal for the checkout slots of a family ends with an attempt of that family or a new link only
+    /// ([`Queue::slot_may_end`]). Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency
+    /// audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
+    /// The offers that it has not answered and during which an attempt of their slot family ended there: a refusal for the
+    /// slots that answers one of them was judged before that end, and holds nothing.
+    slot_ended: Vec<JobRef>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
@@ -2068,6 +2073,7 @@ impl Queue {
                 held: vec![],
                 needed_told: None,
                 busy_held: BTreeMap::new(),
+                slot_ended: Vec::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,
                 ceiling_mib: None,
