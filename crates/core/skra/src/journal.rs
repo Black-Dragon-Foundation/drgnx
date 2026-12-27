@@ -377,7 +377,10 @@ impl Journal {
                         Record::Saving { seqs, .. } | Record::Saved { seqs, .. } => {
                             merge_seqs(&mut next, &seqs);
                         }
-                        Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+                        Record::Base { .. }
+                        | Record::Snapshot(_)
+                        | Record::Seal(_)
+                        | Record::End => {}
                     }
                 }
             }
