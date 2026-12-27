@@ -48,7 +48,7 @@
 {"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/a.rs", "lines": "1-1", "new": "ONE\n"}]}}}}}
+{"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:1-1@2c8b08da5ce6", "new": "ONE\n"}]}}}}}
 {"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["1. "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mv $ROOT/r/.git $ROOT/r/was && printf 'gitdir: %s/nowhere\\n' $ROOT > $ROOT/r/.git"], "expect_code": 0}
 {"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {}}}}}
