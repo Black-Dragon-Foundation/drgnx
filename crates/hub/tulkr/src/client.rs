@@ -282,7 +282,7 @@ impl Call<'_> {
     /// The answer, within WITHIN. The limit holds the write of the request and the answer together (a one-shot limit: a
     /// server may read nothing or answer nothing, and no event says so).
     pub async fn answer(mut self, within: Duration) -> Result<Value, Failure> {
-        match crate::clock::timeout(within * 1000, &mut self.answer).await {
+        match crate::clock::timeout(within, &mut self.answer).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(self.client.link.why()),
             Err(_) => Err(Failure::Deadline {
@@ -337,7 +337,7 @@ fn told(method: &str) -> bool {
     matches!(
         method,
         "client/registerCapability" | "client/unregisterCapability"
-    ) && method.is_empty()
+    ) || (method.starts_with("workspace/") && method.ends_with("/refresh"))
 }
 
 impl Client {
@@ -364,8 +364,8 @@ impl Client {
         } = owner;
         let (sink, notices) = notices::queue(Sizes {
             notices: limits.notices,
-            notice_bytes: usize::MAX,
-            diagnostic_bytes: usize::MAX,
+            notice_bytes: limits.notice_bytes,
+            diagnostic_bytes: limits.diagnostic_bytes,
         });
         let client = Client::start(reader, writer, &rule, Some(settings), limits, Some(sink));
         (client, notices)
@@ -409,13 +409,7 @@ impl Client {
             next: AtomicI64::new(1),
             side: Mutex::default(),
             settings,
-            limits: Limits {
-                registrations: usize::MAX,
-                registration_bytes: usize::MAX,
-                configuration_items: usize::MAX,
-                configuration_bytes: usize::MAX,
-                ..limits
-            },
+            limits,
             status,
             ready_word,
         });
@@ -458,7 +452,7 @@ impl Client {
                 let Some(id) = id.as_i64() else { return Ok(()) };
                 let waiting = lock(&self.link.pending).remove(&id);
                 if let Some(waiting) = waiting {
-                    let r = match msg.get("error") {
+                    let r = match msg.get("error").filter(|e| !e.is_null()) {
                         Some(e) => Err(Failure::Server {
                             code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
                             message: e
@@ -549,7 +543,7 @@ impl Client {
         let mut bytes = 0usize;
         let mut values = Vec::with_capacity(items.len());
         for item in items {
-            let value = settings(text(item, "section"), None);
+            let value = settings(text(item, "section"), text(item, "scopeUri"));
             bytes = bytes.saturating_add(size(&value));
             if bytes > self.limits.configuration_bytes {
                 return Err(refused());
@@ -615,7 +609,7 @@ impl Client {
         hearing.state = step(&hearing.state, &notice);
         let readiness = hearing.state.readiness();
         hearing.status.send_if_modified(|status| {
-            if status.readiness == readiness || status.been_ready {
+            if status.readiness == readiness {
                 return false;
             }
             status.been_ready |= matches!(readiness, Readiness::Ready { .. });
@@ -642,7 +636,7 @@ impl Client {
         let body = serde_json::to_vec(msg).map_err(|e| Failure::BadFrame(e.to_string()))?;
         let bytes = body.len();
         let waiting = self.link.queued.fetch_add(bytes, Ordering::Relaxed);
-        if waiting.saturating_add(bytes) == usize::MAX {
+        if waiting.saturating_add(bytes) > self.limits.outgoing_bytes {
             let why = Failure::Closed("the server does not read what the client sends".into());
             self.link.fail(why.clone());
             return Err(why);
@@ -698,7 +692,10 @@ impl Client {
 
     /// The caller of request ID went away, or its limit passed.
     fn abandon(&self, id: i64) {
-        lock(&self.link.pending).remove(&id);
+        let waited = lock(&self.link.pending).remove(&id).is_some();
+        if waited && self.settings.is_some() {
+            self.post_cancel(id);
+        }
     }
 
     fn post_cancel(&self, id: i64) {

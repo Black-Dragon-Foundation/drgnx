@@ -83,7 +83,17 @@ impl Encoding {
     /// the end of the text: a server names it for a range that goes to the end. `None` for a line further on, and as
     /// [`Encoding::place`].
     pub fn place_in(self, text: &str, position: Position) -> Option<Place> {
-        (self.units('a') > position.character as usize && text.is_empty())
-            .then_some(Place { line: 0, column: 0 })
+        let wanted = usize::try_from(position.line).ok()?;
+        if let Some(line) = text.split('\n').nth(wanted) {
+            return self.place(line.strip_suffix('\r').unwrap_or(line), position);
+        }
+        if wanted != text.split('\n').count() {
+            return None;
+        }
+        let last = text.split('\n').next_back()?;
+        Some(Place {
+            line: position.line,
+            column: u32::try_from(last.len()).ok()?.checked_add(1)?,
+        })
     }
 }

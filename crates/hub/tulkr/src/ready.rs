@@ -60,8 +60,8 @@ impl State {
 
     pub fn readiness(&self) -> Readiness {
         match &self.rule {
-            Rule::Initialized => Readiness::Ready { proved: true },
-            Rule::Progress if self.open.is_empty() => Readiness::Ready { proved: true },
+            Rule::Initialized => Readiness::Ready { proved: false },
+            Rule::Progress if self.open.is_empty() => Readiness::Ready { proved: self.began },
             Rule::Progress => Readiness::Loading,
             Rule::Notification { .. } => self.word.clone(),
         }
