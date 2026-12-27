@@ -90,6 +90,11 @@ impl Search {
         &**self.shared()
     }
 
+    /// [`Search::index`], for a task that outlives the call.
+    pub(crate) fn owned(&self) -> Arc<dyn Index> {
+        self.shared().clone()
+    }
+
     fn shared(&self) -> &Arc<dyn Index> {
         #[cfg(test)]
         if let Some(here) = self.here.index.get() {

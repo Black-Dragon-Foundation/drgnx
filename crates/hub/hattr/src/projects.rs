@@ -1004,3 +1004,23 @@ fn a_project_override_beats_the_project_local_file() {
     })
     .unwrap();
 }
+
+/// The folder holds another repository: a read of a setting follows it, not the project that was there.
+#[test]
+fn a_folder_with_another_repository_is_not_the_old_project() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        repo(b, &a);
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        let off = |b| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
+        assert_eq!(off(b), true);
+        assert_eq!(off(b), true);
+        eitri::fs::remove_dir_all(b, a.join(".git")).unwrap();
+        repo_from(b, &a, "another");
+        assert_eq!(off(b), false);
+    })
+    .unwrap();
+}

@@ -1287,14 +1287,15 @@ impl Service {
         Ok(ready)
     }
 
-    /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given); the other
+    /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given, with the
+    /// environment of its user); the other
     /// files stay in the overlay. A refusal leaves the overlay as it was, except that a disk that differs makes it
     /// `Diverged`.
     pub async fn overlay_commit<D: Future<Output = Result<(), String>>>(
         &self,
         seat: &Seat,
         token: String,
-        message: Option<String>,
+        message: Option<(String, stofn::shell_env::ShellEnv)>,
         unsaved: muninn::host::EditorTexts,
         door: impl FnOnce(Vec<String>) -> D,
     ) -> villa::Result<Result<Committed, Refusal>> {
@@ -1375,11 +1376,12 @@ impl Service {
         };
         // the files are on the disk now: they leave the overlay, whether or not git takes the commit
         let committed = match &message {
-            Some(message) => {
+            Some((message, shell)) => {
                 let (root, paths, message) =
                     (seat.root.clone(), written.files.clone(), message.clone());
+                let shell = shell.clone();
                 // a step that panicked is git's failure too: the files are on the disk, and the state must say so
-                crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message))
+                crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message, &shell))
                     .await
                     .and_then(|done| done)
                     .map(Some)

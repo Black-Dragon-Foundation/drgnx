@@ -41,7 +41,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     let r = repo(b, tmp.path(), "app");
     let none = run::git(b,
         &r,
-        As::User,
+        user(b),
         &["commit", "-q", "-F", "-"],
         Some(b"nothing"),
         Some(LOCAL),
@@ -55,7 +55,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     );
     run::git(b,
         &r,
-        As::User,
+        user(b),
         &["commit", "-q", "-F", "-"],
         Some("subject\n\nbody".as_bytes()),
         Some(LOCAL),
@@ -147,7 +147,7 @@ fn commit_answers_the_sha_of_the_commit_it_made() {
             "root": r.to_string_lossy(), "message": "edit a", "all": true
         }))
         .unwrap();
-        let done = commit_quiet(&r, &p).await.unwrap();
+        let done = commit_quiet(&no_login(), &r, &p).await.unwrap();
         let at = r.clone();
         let head = crate::clock::blocking(move |b| {
             run::git(
@@ -165,4 +165,15 @@ fn commit_answers_the_sha_of_the_commit_it_made() {
         .unwrap();
         assert_eq!(done.sha, String::from_utf8_lossy(&head).trim());
     })
+}
+
+/// A shell environment with no login shell to read: git runs with the test's own environment.
+fn no_login() -> stofn::shell_env::ShellEnv {
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
+    shell
+}
+
+fn user(b: &saman::Blocking) -> As {
+    As::User(stofn::user_env::UserEnv::read(b, &no_login(), None))
 }

@@ -645,9 +645,10 @@ async fn commit(
             return Ok(refused(format!("nothing is written: {why}")));
         }
     }
+    let git_commit = message.map(|m| (m, f.shell_env().clone()));
     Ok(
         match svc
-            .overlay_commit(seat, token.to_owned(), message, unsaved, |files| {
+            .overlay_commit(seat, token.to_owned(), git_commit, unsaved, |files| {
                 super::door::paths(f, &seat.root, files)
             })
             .await?

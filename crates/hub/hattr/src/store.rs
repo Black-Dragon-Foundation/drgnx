@@ -716,6 +716,14 @@ impl Settings {
         Ok(id)
     }
 
+    /// The id of the served project that has FOLDER itself as a checkout, from the project table: no git. A read of a
+    /// setting is asked on each tool call of an agent, inside the hook's limit.
+    fn served_checkout(&self, b: &saman::Blocking, folder: &Path) -> Option<String> {
+        let real = eitri::fs::canonicalize(b, folder).ok()?;
+        let id = self.door.get()?.checkout_blocking(b, &real).ok()??;
+        saman::lock(&self.served).contains_key(&id).then_some(id)
+    }
+
     /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
     /// every level whose file sets it, the winner first (`ratatoskr settings get`). A key a repository may not set
     /// is not listed at `project`: the loader skips it. Blocking.
@@ -730,7 +738,12 @@ impl Settings {
                 "There is no setting `{key}`."
             )));
         }
-        let id = folder.map(|f| self.serve_folder(b, f)).transpose()?;
+        let id = folder
+            .map(|f| match self.served_checkout(b, f) {
+                Some(id) => Ok(id),
+                None => self.serve_folder(b, f),
+            })
+            .transpose()?;
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;

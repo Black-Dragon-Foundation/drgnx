@@ -1831,6 +1831,16 @@ pub struct OutlineAnswer {
     pub source: Option<TextSource>,
 }
 
+/// `search/list`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    /// False: no store's rows and bytes are counted (`files`, `chunks` and `bytes` are 0), for a caller that wants
+    /// the roots alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<bool>,
+}
+
 /// `search/why`: which layer and rule decide whether a file is indexed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1838,6 +1848,10 @@ pub struct WhyParams {
     pub root: AbsPath,
     /// Relative to ROOT, inside it.
     pub path: String,
+    /// Only whether the open index of ROOT's project has the file, read from its rows: `index` when it has, else
+    /// `ignored` (a project that is not open has none). No rule is read and no git runs: what a hook asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 /// What the rules do with a file.
@@ -2697,7 +2711,7 @@ fn of_the_search() -> Vec<Method> {
             doc: "merge a vector pack into the cache: only the keys a repo store here references (or all with keep_all); a model no source here can use is refused unless keep_all",
         ),
         method!(
-            "search/list", SearchList(Empty) -> ListAnswer,
+            "search/list", SearchList(ListParams) -> ListAnswer,
             size: Small,
             classes: [User], writes: false,
             doc: "every root this machine keeps an index of: its state, why it waits, its files, chunks and bytes",

@@ -1110,6 +1110,27 @@ impl Door {
         saman::apart(b, "project-holding", self.holding(dir))?
     }
 
+    /// The id of the project that the table holds with DIR itself among its checkouts: what [`identify`](Self::identify)
+    /// answered for it before. A read of the table alone, no git. For a caller that is not async (the
+    /// [`saman::Blocking`] token); DIR is a real path.
+    pub fn checkout_blocking(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<String>> {
+        let dir = dir.to_string_lossy().into_owned();
+        saman::apart(b, "project-checkout", async move {
+            self.db
+                .read(move |tx| {
+                    let (stored, _) = table(tx)?;
+                    let held = stored.iter().find(|(_, r)| r.checkouts.contains(&dir));
+                    Ok(held.map(|(_, r)| r.id.clone()))
+                })
+                .await
+                .map_err(coord)
+        })?
+    }
+
     /// Every live project with what is known of it.
     pub async fn projects(&self) -> villa::Result<Vec<Info>> {
         self.db

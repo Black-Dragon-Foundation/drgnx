@@ -682,6 +682,16 @@ fn an_edit_in_a_nested_worktree_is_refused_with_no_git_for_any_question() {
         };
         assert_eq!(held(1002, "src/retry.rs"), "index");
         assert_eq!(held(1003, "src/absent.rs"), "ignored");
+        // a file that only the worktree has is held by the worktree's view
+        let fresh = worktree.join("src/only_here.rs");
+        eitri::fs::write(b, &fresh, "fn only_here() {}\n").unwrap();
+        let mut id = 2000;
+        skuld::wait_until("the worktree's view holds its new file", 60, || {
+            id += 1;
+            let params = json!({"root": worktree, "path": "src/only_here.rs", "held": true});
+            let answer = call(&mut c, id, "search/why", params);
+            (answer["result"]["verdict"] == "index").then_some(())
+        });
         hub.end(b);
     })
     .unwrap();

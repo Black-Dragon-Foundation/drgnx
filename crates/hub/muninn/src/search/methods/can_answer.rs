@@ -8,7 +8,7 @@
 
 use super::denied::refuses;
 use super::opens::Opening;
-use super::{Host, Hub, project_id};
+use super::{Error, Host, Hub, internal, project_id};
 use crate::index::CanAnswer;
 use crate::search::checkout;
 use crate::search::manage::{UserState, user_state_of};
@@ -49,6 +49,17 @@ impl Hub {
             .await
             .ok()??;
         self.open_of_main(&main)
+    }
+
+    /// Whether the open index of ROOT's project has the file PATH (`search/why` with `held`), from its rows: no git
+    /// runs, and a project that is not open holds nothing.
+    pub(super) async fn holds(&self, root: &Path, path: &str) -> Result<bool, Error> {
+        let Some(project) = self.open_at(root).await else {
+            return Ok(false);
+        };
+        let found =
+            hrafn::held::held(project.store(), hrafn::View::Base, vec![path.to_owned()]).await;
+        Ok(found.map_err(internal)?.missing.is_empty())
     }
 
     /// The open project whose main checkout is MAIN, by its real path: from the open projects, no store is read.

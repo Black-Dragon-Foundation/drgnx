@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use stofn::caller::Caller;
+use stofn::shell_env::ShellEnv;
+use stofn::user_env::UserEnv;
 
 /// The remote commands running, by id, and the front they report to.
 #[derive(Default)]
@@ -82,14 +84,24 @@ async fn git_quiet(
     .map_err(|e| failed(e.message().to_owned()))
 }
 
+/// The environment of one user command: the login shell of SHELL is read once for it.
+async fn user_env(shell: &ShellEnv) -> Result<UserEnv, Error> {
+    let shell = shell.clone();
+    crate::clock::blocking(move |b| UserEnv::read(b, &shell, None))
+        .await
+        .map_err(|e| failed(e.to_string()))
+}
+
 /// Run the user's git ARGS in ROOT on a blocking thread (STDIN, DEADLINE).
 async fn user_git(
+    shell: &ShellEnv,
     root: PathBuf,
     args: Vec<String>,
     stdin: Option<Vec<u8>>,
     deadline: Duration,
 ) -> Result<Vec<u8>, Error> {
-    git_quiet(&root, As::User, args, stdin, deadline).await
+    let env = user_env(shell).await?;
+    git_quiet(&root, As::User(env), args, stdin, deadline).await
 }
 
 fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
@@ -120,28 +132,36 @@ async fn has_head(root: &Path) -> bool {
 }
 
 /// `git/stage`.
-pub async fn stage(p: Paths) -> Result<bool, Error> {
+pub async fn stage(shell: &ShellEnv, p: Paths) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
-    user_git(root, with_paths(&["add", "-A"], &p.paths), None, LOCAL).await?;
+    user_git(
+        shell,
+        root,
+        with_paths(&["add", "-A"], &p.paths),
+        None,
+        LOCAL,
+    )
+    .await?;
     Ok(true)
 }
 
 /// `git/unstage`: `restore --staged`, or before the first commit `rm --cached`.
-pub async fn unstage(p: Paths) -> Result<bool, Error> {
+pub async fn unstage(shell: &ShellEnv, p: Paths) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let head: &[&str] = if has_head(&root).await {
         &["restore", "--staged"]
     } else {
         &["rm", "--cached", "-r", "-q"]
     };
-    user_git(root, with_paths(head, &p.paths), None, LOCAL).await?;
+    user_git(shell, root, with_paths(head, &p.paths), None, LOCAL).await?;
     Ok(true)
 }
 
 /// `git/discard`: the unstaged changes of tracked paths, back to the index's text.
-pub async fn discard(p: Paths) -> Result<bool, Error> {
+pub async fn discard(shell: &ShellEnv, p: Paths) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     user_git(
+        shell,
         root,
         with_paths(&["restore", "--worktree"], &p.paths),
         None,
@@ -152,14 +172,17 @@ pub async fn discard(p: Paths) -> Result<bool, Error> {
 }
 
 /// `git/commit`.
-pub async fn commit(p: Commit) -> Result<Committed, Error> {
+pub async fn commit(shell: &ShellEnv, p: Commit) -> Result<Committed, Error> {
     let root = repo_root(p.root.as_str()).await?;
-    commit_quiet(&root, &p).await
+    commit_quiet(shell, &root, &p).await
 }
 
-async fn commit_quiet(root: &Path, p: &Commit) -> Result<Committed, Error> {
+async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Committed, Error> {
+    // one command of the user, so one read for both of its git calls
+    let env = user_env(shell).await?;
     if p.all {
-        git_quiet(root, As::User, vec!["add".into(), "-A".into()], None, LOCAL).await?;
+        let add = vec!["add".into(), "-A".into()];
+        git_quiet(root, As::User(env.clone()), add, None, LOCAL).await?;
     }
     let mut args: Vec<String> = vec!["commit".into(), "-q".into()];
     if p.amend {
@@ -172,7 +195,7 @@ async fn commit_quiet(root: &Path, p: &Commit) -> Result<Committed, Error> {
     if stdin.is_some() {
         args.extend(["-F".into(), "-".into()]);
     }
-    git_quiet(root, As::User, args, stdin, run::COMMIT).await?;
+    git_quiet(root, As::User(env), args, stdin, run::COMMIT).await?;
     let sha = git_quiet(
         root,
         As::Reader,
@@ -187,10 +210,10 @@ async fn commit_quiet(root: &Path, p: &Commit) -> Result<Committed, Error> {
 }
 
 /// `git/undo-commit`.
-pub async fn undo_commit(p: Root) -> Result<bool, Error> {
+pub async fn undo_commit(shell: &ShellEnv, p: Root) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let args = ["reset", "--soft", "HEAD~1"].map(String::from).to_vec();
-    user_git(root, args, None, LOCAL).await?;
+    user_git(shell, root, args, None, LOCAL).await?;
     Ok(true)
 }
 
@@ -220,6 +243,7 @@ pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Err
         return Err(invalid("root", "the hub is starting"));
     };
     let (conn, op) = (c.conn_id, p.op);
+    let shell = f.shell_env().clone();
     let root2 = root.clone();
     let event = move |f: &dyn Host, state: &str, error: Option<String>| {
         let e = RemoteEvent {
@@ -249,10 +273,12 @@ pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Err
                 ]]
             }
         };
+        let env = UserEnv::read(b, &shell, Some(&cancel));
         let mut result: Result<Vec<u8>, GitError> = Ok(Vec::new());
         for s in steps {
             let args: Vec<&str> = s.iter().map(String::as_str).collect();
-            result = run::git(b, &root2, As::User, &args, None, None, Some(&cancel));
+            let who = As::User(env.clone());
+            result = run::git(b, &root2, who, &args, None, None, Some(&cancel));
             if result.is_err() {
                 break;
             }
@@ -351,7 +377,7 @@ pub async fn branches(p: BranchesParams) -> Result<Branches, Error> {
 }
 
 /// `git/checkout`: a new branch (CREATE), a remote one as a local branch tracking it, else the branch.
-pub async fn checkout(p: Checkout) -> Result<bool, Error> {
+pub async fn checkout(shell: &ShellEnv, p: Checkout) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let branch = p.branch.clone();
     let r = root.clone();
@@ -380,15 +406,16 @@ pub async fn checkout(p: Checkout) -> Result<bool, Error> {
     } else {
         vec!["switch".into(), p.branch]
     };
-    user_git(root, args, None, LOCAL).await?;
+    user_git(shell, root, args, None, LOCAL).await?;
     Ok(true)
 }
 
 /// `git/delete-branch`.
-pub async fn delete_branch(p: DeleteBranch) -> Result<bool, Error> {
+pub async fn delete_branch(shell: &ShellEnv, p: DeleteBranch) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let flag = if p.force { "-D" } else { "-d" };
     user_git(
+        shell,
         root,
         vec!["branch".into(), flag.into(), p.branch],
         None,
@@ -399,12 +426,12 @@ pub async fn delete_branch(p: DeleteBranch) -> Result<bool, Error> {
 }
 
 /// `git/stash`.
-pub async fn stash(p: Stash) -> Result<bool, Error> {
+pub async fn stash(shell: &ShellEnv, p: Stash) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let args: Vec<String> = match p.op {
         StashOp::Push => vec!["stash".into(), "push".into(), "--include-untracked".into()],
         StashOp::Pop => vec!["stash".into(), "pop".into()],
     };
-    user_git(root, args, None, LOCAL).await?;
+    user_git(shell, root, args, None, LOCAL).await?;
     Ok(true)
 }

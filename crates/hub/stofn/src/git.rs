@@ -9,6 +9,7 @@
 //!   prompt is never shown (`GIT_TERMINAL_PROMPT=0`, no terminal). `draugr::git`'s overrides would skip the hooks,
 //!   which the user's commit must not.
 
+use crate::user_env::UserEnv;
 use draugr::git::{GitCall, Place, command, git_program};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -87,8 +88,8 @@ impl AsFd for Stop {
 pub enum As {
     /// The trusted read-only git.
     Reader,
-    /// The user's own command.
-    User,
+    /// The user's own command, with the environment read for it ([`UserEnv`]).
+    User(UserEnv),
 }
 
 /// GIT ARGS in ROOT, run AS, with STDIN, stopped at DEADLINE (none: until it ends) or once CANCEL is set (with its
@@ -115,8 +116,10 @@ pub fn git(
                 command(&call).map_err(|e| villa::Error::refused(format!("{e:?}")))?;
             cmd.args(argv).envs(env).env("GIT_OPTIONAL_LOCKS", "0");
         }
-        As::User => {
-            cmd.args(USER_OVERRIDES)
+        As::User(env) => {
+            cmd.env_clear()
+                .envs(env.vars().iter().map(|(k, v)| (k, v)))
+                .args(USER_OVERRIDES)
                 .args(args)
                 .env("GIT_TERMINAL_PROMPT", "0");
         }

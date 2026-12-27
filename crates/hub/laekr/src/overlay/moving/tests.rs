@@ -262,3 +262,22 @@ fn a_moved_item_goes_before_the_inline_test_module() {
         format!("pub fn other() {{}}\n\npub fn helper() {{}}\n\n{tests}")
     );
 }
+
+/// A test module under `cfg(all(test, …))` is one too.
+#[test]
+fn a_moved_item_goes_before_a_test_module_of_one_platform() {
+    let tests = "#[cfg(all(test, unix))]\nmod tests {\n    #[test]\n    fn row() {}\n}\n";
+    let b = format!("pub fn other() {{}}\n\n{tests}");
+    let (got, _) = run(
+        &[
+            ("src/a.rs", "pub fn helper() {}\n"),
+            ("src/b.rs", b.as_str()),
+        ],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["src/b.rs"],
+        format!("pub fn other() {{}}\n\npub fn helper() {{}}\n\n{tests}")
+    );
+}

@@ -103,3 +103,76 @@ fn a_linked_git_folder_and_a_redirected_tree_are_not_known() {
     })
     .unwrap();
 }
+
+/// A `.git` entry is written by whoever writes the folder: one that the repository does not point back to is no
+/// checkout of it.
+#[test]
+fn a_git_entry_that_nothing_points_back_to_is_not_known() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let main = dir.join("main");
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        git(b, &main, &["init", "-q"]);
+        git(b, &main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(b, &main, &["worktree", "add", "-q", "--detach", "../w"]);
+        let folder = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            at
+        };
+        let points = |name: &str, to: PathBuf| {
+            let at = folder(name);
+            let pointer = format!("gitdir: {}\n", to.display());
+            eitri::fs::write(b, at.join(".git"), pointer).unwrap();
+            at
+        };
+        let common = main.join(".git");
+        let at_common = points("at-common", common.clone());
+        assert_eq!(place(b, &at_common), None);
+        // the same folder reached through a link
+        eitri::fs::symlink(b, &at_common, dir.join("link")).unwrap();
+        assert_eq!(place(b, &dir.join("link/a.rs")), None);
+        // `.git` itself is a link to the repository's folder
+        let linked = folder("linked");
+        eitri::fs::symlink(b, &common, linked.join(".git")).unwrap();
+        assert_eq!(place(b, &linked), None);
+        assert_eq!(place(b, &points("at-w", common.join("worktrees/w"))), None);
+        // git's own `--separate-git-dir` writes nothing that points back: git is asked about it
+        let apart = folder("apart");
+        let kept = format!("--separate-git-dir={}", dir.join("apart.git").display());
+        git(b, &apart, &["init", "-q", kept.as_str()]);
+        assert_eq!(place(b, &apart.join("a.rs")), None);
+    })
+    .unwrap();
+}
+
+/// A config that these reads cannot follow as git does may move the tree: the checkout is not known.
+#[test]
+fn a_config_that_cannot_be_read_with_certainty_is_not_known() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        for (name, more) in [
+            ("include", &b"[include]\n\tpath = elsewhere\n"[..]),
+            (
+                "include-if",
+                b"[includeIf \"gitdir:/x/\"]\n\tpath = elsewhere\n",
+            ),
+            ("one-line", b"[core] worktree = /elsewhere\n"),
+            ("continued", b"[core]\n\tworktree = /else\\\nwhere\n"),
+            ("not-utf8", b"[user]\n\tname = \xff\n"),
+        ] {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            git(b, &at, &["init", "-q"]);
+            assert!(place(b, &at).is_some(), "{name}");
+            let config = at.join(".git/config");
+            let mut text = eitri::fs::read_to_string(b, &config).unwrap().into_bytes();
+            text.extend_from_slice(more);
+            eitri::fs::write(b, &config, text).unwrap();
+            assert_eq!(place(b, &at), None, "{name}");
+        }
+    })
+    .unwrap();
+}

@@ -289,7 +289,7 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .overlay_commit(
                 &s,
                 v.token,
-                Some("message".to_owned()),
+                Some(("message".to_owned(), no_login())),
                 Default::default(),
                 allow,
             )
@@ -737,3 +737,47 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
 
 mod review;
 mod states;
+
+/// A shell environment with no login shell to read: git runs with the test's own environment.
+fn no_login() -> stofn::shell_env::ShellEnv {
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
+    shell
+}
+
+/// A git commit needs the user's environment: when the login shell cannot be read, nothing is written at all.
+#[test]
+fn a_commit_with_a_message_writes_nothing_when_the_login_shell_is_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let message = Some(("message".to_owned(), no_login()));
+        let refused = svc
+            .overlay_commit(&s, v.token, message, Default::default(), allow)
+            .await
+            .unwrap()
+            .unwrap_err();
+        match &refused {
+            Refusal::Denied(why) => assert!(why.contains("login shell"), "{why}"),
+            other => panic!("not refused before the write: {other:?}"),
+        }
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some("fn a() {}\n"));
+        assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
+    });
+}

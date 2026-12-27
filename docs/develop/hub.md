@@ -137,6 +137,15 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   by its main checkout, with no identify. Whether a project inside the agent's folder is indexed comes from the open
   projects (`Index::indexed`), with no store read; a search that cannot say it, and a checkout that the files do not show
   (a `.git` that is a link, a `core.worktree`), give "no", and the hook allows.
+- **Each other question of a hook is as cheap.** A hook asks several things before one tool call, each within 100 ms.
+  - `search/why {held: true}` reads the rows of the open index: no rule, no git. A project that is not open holds
+    nothing.
+  - `search/list {counts: false}` gives the roots and counts no store's rows or bytes.
+  - `settings/get` for a folder that the project table holds as a checkout, of a served project, identifies nothing
+    (`Door::checkout_blocking`). Identify runs five git processes, one of them a walk of the history.
+  - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
+    `Index::can_answer` does.
+  A ratatoskr test counts the git processes of a whole `pre-edit` call: none.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -3711,7 +3720,7 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
 `drgnx search list|status|pause|resume|stop|delete` are the terminal's clients.
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
-  `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
+  `code/`, open or not. With `counts: false`, `files`, `chunks` and `bytes` are 0 and nothing is counted. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
   root waits for: `user`, `battery`, `load`, `disk-floor`, `engine` or `no-embedder` (no source, none that answers its probe,
   such as a built-in model not downloaded, or one that failed). `engine` is the case where the `embed` chain names the
   local engine and it waits (on battery with `search.battery-gpu` at `pause`, no usable GPU, not installed): its

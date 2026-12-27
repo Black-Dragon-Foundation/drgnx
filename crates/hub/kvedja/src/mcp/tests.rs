@@ -1335,3 +1335,64 @@ fn a_nested_worktree_is_judged_without_reading_the_stores() {
     })
     .unwrap();
 }
+
+/// A folder whose `.git` names a project's git folder reads nothing for an agent of that project; a repository that
+/// git's files do not show whole (its `.git` is a link) is judged by git.
+#[test]
+fn a_forged_git_file_is_refused_and_git_is_asked_where_the_files_do_not_say() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        let repo = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            git(&at, &["init", "-q"]);
+            git(&at, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            git(
+                &at,
+                &["worktree", "add", "-q", "--detach", &format!("../{name}-w")],
+            );
+            at
+        };
+        let ctx = |root: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(root.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": []}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let judged = |root: &std::path::Path, given: &std::path::Path| {
+            let ctx = ctx(root);
+            exec.block_on(super::checkout_of_worktree(&ctx, &given.to_string_lossy()))
+                .ok()
+        };
+        let main = repo("p");
+        for (name, to) in [("x", ".git"), ("y", ".git/worktrees/p-w")] {
+            let forged = dir.join(name);
+            eitri::fs::create_dir_all(b, &forged).unwrap();
+            let pointer = format!("gitdir: {}\n", main.join(to).display());
+            eitri::fs::write(b, forged.join(".git"), pointer).unwrap();
+            assert_eq!(judged(&main, &forged), None, "{name}");
+            let link = dir.join(format!("{name}-link"));
+            eitri::fs::symlink(b, &forged, &link).unwrap();
+            assert_eq!(judged(&main, &link), None, "{name}");
+        }
+        let odd = repo("odd");
+        eitri::fs::rename(b, odd.join(".git"), dir.join("odd.git")).unwrap();
+        eitri::fs::symlink(b, dir.join("odd.git"), odd.join(".git")).unwrap();
+        let tree = dir.join("odd-w");
+        assert_eq!(judged(&odd, &tree), Some(tree.clone()));
+    })
+    .unwrap();
+}

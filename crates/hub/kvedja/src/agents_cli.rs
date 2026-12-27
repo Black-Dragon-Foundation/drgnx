@@ -653,7 +653,7 @@ fn mirrors_late(
     let may_be_one = file.as_ref().is_some_and(|f| {
         f.extension().is_some_and(|x| x == "md")
             // no list of the served projects either: taken as served, since the refusal comes once
-            && roots(c.guard("search/list", json!({})))
+            && roots(c.guard("search/list", json!({"counts": false})))
                 .is_none_or(|roots| roots.iter().any(|r| f.starts_with(r)))
     });
     let fired = |rule: &str, out| Done {
@@ -1238,7 +1238,7 @@ fn context(
     })
 }
 
-/// The files of FILES that Hrafn does not hold, by its own answer (`search/why`: the verdict `ignored`). A folder is
+/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`). A folder is
 /// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
 /// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(
@@ -1258,7 +1258,7 @@ fn unheld_of(
         if eitri::fs::is_dir(b, f) {
             continue;
         }
-        let params = json!({"root": root, "path": rel});
+        let params = json!({"root": root, "path": rel, "held": true});
         match c.call("search/why", params, HOOK_SLICE) {
             Ok(v) if v["verdict"] == "ignored" => out.push(f.clone()),
             Ok(_) => {}
@@ -1271,7 +1271,7 @@ fn unheld_of(
 
 /// The roots the hub serves (`search/list`).
 fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let list = c.call("search/list", json!({}), HOOK_SLICE)?;
+    let list = c.call("search/list", json!({"counts": false}), HOOK_SLICE)?;
     Ok(roots(Ok(list)).unwrap_or_default())
 }
 
