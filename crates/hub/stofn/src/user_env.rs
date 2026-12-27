@@ -19,7 +19,16 @@ pub const WITHIN: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct UserEnv {
     vars: Vec<(OsString, OsString)>,
-    unread: Option<String>,
+    unread: Option<NotRead>,
+}
+
+/// Why the login shell's variables are not there.
+#[derive(Clone)]
+enum NotRead {
+    /// The shell ran and ended without saying them: it cannot be asked (another kind of shell).
+    Ended(String),
+    /// It did not start, or did not answer: it may say them another time.
+    Failed(String),
 }
 
 impl UserEnv {
@@ -54,7 +63,27 @@ impl UserEnv {
 
     /// Why the login shell's variables were not read; none when they were.
     pub fn unread(&self) -> Option<&str> {
-        self.unread.as_deref()
+        self.unread
+            .as_ref()
+            .map(|(NotRead::Ended(why) | NotRead::Failed(why))| why.as_str())
+    }
+
+    /// Why a commit is not to be made with these: the shell that can be asked was not heard.
+    pub fn refusal(&self) -> Option<&str> {
+        match &self.unread {
+            Some(NotRead::Failed(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// What the answer of a commit says when the shell cannot be asked and git ran all the same.
+    pub fn notice(&self) -> Option<String> {
+        match &self.unread {
+            Some(NotRead::Ended(why)) => Some(format!(
+                "the login shell's variables were not read ({why}): git ran with drgnx's own"
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -148,12 +177,12 @@ fn login_vars(
     shell: &ShellEnv,
     cancel: Option<&Stop>,
     within: Duration,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String)>, NotRead> {
     let program = shell
         .var_os("SHELL")
         .filter(|s| !s.is_empty())
         .or_else(passwd_shell)
-        .ok_or("no login shell is set")?;
+        .ok_or_else(|| NotRead::Failed("no login shell is set".to_owned()))?;
     // `env -0`: a value can have a line break
     let script = format!("printf '\\0%s\\0' {MARK}; /usr/bin/env -0; printf '%s\\0' {MARK}");
     let mut cmd = Command::new(&program);
@@ -167,7 +196,7 @@ fn login_vars(
     let end = Deadline::after(Instant::now(), within);
     let mut child = cmd
         .spawn(b, Io::Null, Io::Pipe, Io::Null)
-        .map_err(|e| format!("the login shell did not start ({e})"))?;
+        .map_err(|e| NotRead::Failed(format!("the login shell did not start ({e})")))?;
     let pid = i32::try_from(child.id()).unwrap_or(0);
     let said = child
         .stdout
@@ -187,11 +216,11 @@ fn login_vars(
         unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
     let status = child.wait();
-    match said? {
+    match said.map_err(NotRead::Failed)? {
         Some(vars) => Ok(vars),
         None => Err(match status {
-            Ok(status) => format!("the login shell ended without them ({status})"),
-            Err(e) => format!("the login shell was not waited for ({e})"),
+            Ok(status) => NotRead::Ended(format!("the login shell ended without them ({status})")),
+            Err(e) => NotRead::Failed(format!("the login shell was not waited for ({e})")),
         }),
     }
 }

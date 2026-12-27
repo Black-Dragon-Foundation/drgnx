@@ -358,6 +358,8 @@ fn listed_worktree(b: &saman::Blocking, pinned: &Path, given: &Path) -> Option<P
             // a main checkout is the pinned repository's own, never another folder that names its git folder
             it.top == want && it.common == ours.common && (it.main != want || it.main == ours.main)
         }
+        // a bare repository has no `.git` of its own: its worktrees name it, wherever they are
+        (Some(it), None) if it.common == pinned => it.top == want,
         (it, ours) => {
             let unsure = |found: bool, at: &Path| !found && in_repository(b, at);
             (unsure(it.is_some(), &want) || unsure(ours.is_some(), &pinned))
@@ -394,11 +396,17 @@ fn nested_worktree(b: &saman::Blocking, home: &Path, given: &Path) -> Option<(Pa
     let home = eitri::fs::canonicalize(b, home).ok()?;
     let main = match place(b, &want) {
         Some(found) => (found.top == want).then_some(found.main)?,
-        None if in_repository(b, &want) => {
-            let main = git_worktrees(b, &want).into_iter().next()?;
-            git_worktrees(b, &main).contains(&want).then_some(main)?
+        // the files do not say: the folder's `.git` entry claims a repository, and git is asked in that one only, and
+        // only when it lies inside HOME; never in the folder that is judged
+        None => {
+            let (_, common) = stofn::gitdirs::git_dirs(b, &want)?;
+            let main = match common.parent() {
+                Some(main) if common.ends_with(".git") => main.to_path_buf(),
+                _ => common,
+            };
+            let main = eitri::fs::canonicalize(b, main).ok()?;
+            (main.starts_with(&home) && git_worktrees(b, &main).contains(&want)).then_some(main)?
         }
-        None => return None,
     };
     main.starts_with(home).then_some((main, want))
 }

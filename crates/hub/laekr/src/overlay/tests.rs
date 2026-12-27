@@ -214,7 +214,13 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None, held(Default::default()), allow)
+            .overlay_commit(
+                &s,
+                v.token.clone(),
+                None,
+                answered(Default::default()),
+                allow,
+            )
             .await
             .unwrap()
             .unwrap_err();
@@ -246,7 +252,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None, held(Default::default()), allow)
+            .overlay_commit(&s, v.token, None, answered(Default::default()), allow)
             .await
             .unwrap()
             .unwrap();
@@ -290,7 +296,7 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
                 &s,
                 v.token,
                 Some(("message".to_owned(), plain_login(d.path()).await)),
-                held(Default::default()),
+                answered(Default::default()),
                 allow,
             )
             .await
@@ -419,7 +425,7 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
             .unwrap();
         assert_eq!(v.unsaved, ["a.rs"]);
         let out = svc
-            .overlay_commit(&s, v.token, None, held(typed), allow)
+            .overlay_commit(&s, v.token, None, answered(typed), allow)
             .await
             .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
@@ -466,7 +472,7 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .to_string();
         assert!(e.contains("a commit of this overlay is running"), "{e}");
         let again = svc
-            .overlay_commit(&s, v.token, None, held(Default::default()), allow)
+            .overlay_commit(&s, v.token, None, answered(Default::default()), allow)
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));
@@ -494,9 +500,15 @@ async fn check_of(svc: &Service, s: &Seat, paths: &[&str]) -> Verdict {
 }
 
 async fn commit_of(svc: &Service, s: &Seat, token: &str) -> Result<Committed, Refusal> {
-    svc.overlay_commit(s, token.to_owned(), None, held(Default::default()), allow)
-        .await
-        .unwrap()
+    svc.overlay_commit(
+        s,
+        token.to_owned(),
+        None,
+        answered(Default::default()),
+        allow,
+    )
+    .await
+    .unwrap()
 }
 
 async fn held(svc: &Service, s: &Seat) -> Vec<String> {
@@ -584,7 +596,7 @@ fn a_commit_of_a_part_that_writes_nothing_leaves_the_overlay_open() {
             unknown: Vec::new(),
         };
         let out = svc
-            .overlay_commit(&s, v.token, None, held(typed), allow)
+            .overlay_commit(&s, v.token, None, answered(typed), allow)
             .await
             .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
@@ -746,7 +758,7 @@ fn no_login() -> stofn::shell_env::ShellEnv {
 }
 
 /// The unsaved texts of the editor, as the hub answers for them.
-fn held(
+fn answered(
     texts: muninn::host::EditorTexts,
 ) -> std::future::Ready<villa::Result<muninn::host::EditorTexts>> {
     std::future::ready(Ok(texts))
@@ -798,7 +810,7 @@ fn a_commit_with_a_message_writes_nothing_when_the_login_shell_is_not_read() {
             .unwrap();
         let message = Some(("message".to_owned(), no_login()));
         let refused = svc
-            .overlay_commit(&s, v.token, message, held(Default::default()), allow)
+            .overlay_commit(&s, v.token, message, answered(Default::default()), allow)
             .await
             .unwrap()
             .unwrap_err();
@@ -899,7 +911,7 @@ fn a_shell_that_cannot_be_asked_commits_and_says_so() {
             .unwrap();
         let message = Some(("message".to_owned(), login(d.path(), "exit 0").await));
         let done = svc
-            .overlay_commit(&s, v.token, message, held(Default::default()), allow)
+            .overlay_commit(&s, v.token, message, answered(Default::default()), allow)
             .await
             .unwrap()
             .unwrap();

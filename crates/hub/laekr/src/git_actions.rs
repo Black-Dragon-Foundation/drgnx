@@ -180,6 +180,12 @@ pub async fn commit(shell: &ShellEnv, p: Commit) -> Result<Committed, Error> {
 async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Committed, Error> {
     // one command of the user, so one read for both of its git calls
     let env = user_env(shell).await?;
+    if let Some(why) = env.refusal() {
+        return Err(failed(format!(
+            "nothing is committed: the login shell's variables were not read ({why}): repair the shell's startup files"
+        )));
+    }
+    let notice = env.notice();
     if p.all {
         let add = vec!["add".into(), "-A".into()];
         git_quiet(root, As::User(env.clone()), add, None, LOCAL).await?;
@@ -206,6 +212,7 @@ async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Commi
     .await?;
     Ok(Committed {
         sha: String::from_utf8_lossy(&sha).trim().to_owned(),
+        notice,
     })
 }
 

@@ -712,12 +712,12 @@ fn a_session_start_opens_the_project_of_its_folder() {
             c.hello(b, &socket);
             (hub, c)
         };
-        let (mut hub, mut c) = start(b);
+        let (hub, mut c) = start(b);
         c.import_builtin(800);
         indexed(b, &hub, &mut c, &proj);
         hub.end(b);
 
-        let (mut hub, mut c) = start(b);
+        let (hub, mut c) = start(b);
         let before = listed(&mut c, 1, json!({"counts": false}));
         assert!(before.iter().all(|r| r["open"] == false), "{before:?}");
         let input = json!({"session_id": "s-open", "source": "startup", "cwd": proj});

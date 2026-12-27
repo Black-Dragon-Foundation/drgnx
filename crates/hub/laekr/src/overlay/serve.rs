@@ -664,6 +664,7 @@ async fn commit(
                     GitDone::NotAsked => String::new(),
                     other => format!("; {other}"),
                 };
+                let notice = done.notice.map(|n| format!(". {n}")).unwrap_or_default();
                 let stayed = if done.stayed.is_empty() {
                     String::new()
                 } else {
@@ -673,7 +674,7 @@ async fn commit(
                     )
                 };
                 ok(format!(
-                    "committed {} files: {}{git}{stayed}",
+                    "committed {} files: {}{git}{stayed}{notice}",
                     done.files.len(),
                     done.files.join(", ")
                 ))

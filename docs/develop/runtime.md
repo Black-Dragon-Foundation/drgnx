@@ -113,8 +113,9 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   fails, git runs with the hub's environment and a git error says why. Two things that `env/set` keeps out reach the
   user's git: the shell's `SSH_AUTH_SOCK`, and its `GIT_CONFIG_COUNT` group, whole or not at all (git stops every
   command at half a group). What a startup file leaves in the shell's group is killed after the read; an agent that
-  detaches itself is not reached. A `tx commit` with a message reads the shell before it writes, and writes nothing
-  when the read fails.
+  detaches itself is not reached. Both commits (`tx commit` with a message, `git/commit`) read the shell before they
+  change anything: a shell that did not start or did not answer refuses them, one that ended without its variables lets
+  them run and puts a notice in the answer. `tx commit` asks for the editor's unsaved text after that read.
 - **The editor's background jobs** (grammars, mermaid, the browser, local AI servers, onboarding installs) are the hub's
   `exec/*` jobs; a server that stays up for days starts with `no_timebox`
   ([hub.md](hub.md#jobs-exec)).

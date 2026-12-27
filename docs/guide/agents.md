@@ -126,7 +126,8 @@ search itself judges: the project is open, its pass has ended, and the grammar o
 A search or an edit is refused only for a file that the open index has (`search/why` with `held`). After a start of the
 hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project that has an
 index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a project is
-open, its files are read and edited natively.
+open, its files are read and edited natively. Until the view of a worktree is ready, a file that only the worktree has
+is read and edited natively too.
 
 The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
 next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a

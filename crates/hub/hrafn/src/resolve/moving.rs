@@ -99,20 +99,38 @@ fn whole(p: &Parsed, item: Node<'_>) -> std::ops::Range<usize> {
     from..to
 }
 
-/// Where the first inline `#[cfg(test)]` module of the file starts, with its attributes. A moved item goes before it:
-/// clippy refuses an item after one (`items_after_test_module`), and not after a `mod tests;`.
+/// Where the first inline test module of the file starts, with its attributes. A moved item goes before it: clippy
+/// refuses an item after one (`items_after_test_module`), and not after a `mod tests;`.
 fn tests_start(p: &Parsed) -> Option<usize> {
     top(p)
         .into_iter()
         .filter(|n| n.kind() == "mod_item" && n.child_by_field_name("body").is_some())
-        .find_map(|n| {
-            let from = whole(p, n).start;
-            let attributes = &p.text[from..n.start_byte()];
-            ["#[cfg(test)]", "#[cfg(all(test,", "#[cfg(all(test)"]
-                .iter()
-                .any(|a| attributes.contains(a))
-                .then_some(from)
+        .find(|n| {
+            std::iter::successors(n.prev_sibling(), Node::prev_sibling)
+                .take_while(|s| s.kind() == "attribute_item" || s.kind().ends_with("comment"))
+                .filter_map(|s| s.named_child(0))
+                .any(|a| {
+                    a.named_child(0).is_some_and(|name| p.src(name) == "cfg")
+                        && a.child_by_field_name("arguments")
+                            .is_some_and(|c| asks_for_test(p, c))
+                })
         })
+        .map(|n| whole(p, n).start)
+}
+
+/// Whether the condition CONDITION holds `test` other than under `not`.
+fn asks_for_test(p: &Parsed, condition: Node<'_>) -> bool {
+    let mut at = condition.walk();
+    let mut before = "";
+    for part in condition.children(&mut at) {
+        match part.kind() {
+            "identifier" if p.src(part) == "test" => return true,
+            "token_tree" if before != "not" && asks_for_test(p, part) => return true,
+            _ => {}
+        }
+        before = p.src(part);
+    }
+    false
 }
 
 /// The names that stand in ITEM, but for a field or a method after a `.`, and for the part of a path after its `::`.

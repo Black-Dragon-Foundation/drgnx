@@ -146,7 +146,8 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   - `search/list {counts: false}` gives the roots and counts no store's rows or bytes.
   - `settings/get` identifies a folder with git once. After that it compares the `.git` entry that the folder is under
     (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
-    Identify runs five git processes, one of them a walk of the history.
+    Identify runs five git processes, one of them a walk of the history. An answer that git had no part in (`git_error`)
+    is not kept.
   - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
     `Index::can_answer` does.
   A ratatoskr test counts the git processes of a whole `pre-edit` call: none.

@@ -306,6 +306,9 @@ stays with its texts.
 
 Before a git command of yours (stage, commit, push, and the like), drgnx reads the variables of your login shell, so
 that your hooks and filters find the programs they need, with your agent socket (`SSH_AUTH_SOCK`) and your
-`GIT_CONFIG_COUNT` variables. When it cannot read them, git runs without them, and a failed command says so. A
-`tx commit` with a message is refused then, before any file is written. A program that a startup file leaves running
+`GIT_CONFIG_COUNT` variables. When it cannot read them, git runs without them, and a failed command says so. A commit
+(`tx commit` with a message, or the editor's) is stricter. When your shell does not start or does not answer in time,
+the commit is refused before anything is written. When your shell ends without giving its variables (`tcsh`, or a
+startup file that runs another shell), it cannot be asked: the commit is made with drgnx's own variables, and the answer
+says so. A program that a startup file leaves running
 is ended after the read; a program that detaches itself, as `ssh-agent` does, stays.
