@@ -182,7 +182,7 @@ pub(crate) async fn base_repo(fx: &Fx) -> PathBuf {
 
 impl Live {
     pub(crate) async fn new() -> Live {
-        let fx = Fx::open().await;
+        let fx = Fx::open_with_lists().await;
         fx.front
             .in_process_jobs
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -801,4 +801,46 @@ fn manager_is_told() {
         assert!(told[0].contains(&l.sid), "{}", told[0]);
         l.fx.front.end_now().await;
     })
+}
+
+/// A patch that returns after a `git switch` in a terminal is recorded on the branch that `HEAD` names.
+#[test]
+fn a_returned_patch_goes_to_the_branch_that_head_names() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use leidangr::exec::ReturnedHistory as _;
+        let fx = Fx::open().await;
+        let wt = base_repo(&fx).await;
+        streams_on(&fx).await;
+        let svc = laekr::streams::service_of(&fx.front).unwrap();
+        svc.open_project(&wt, "main").await.unwrap();
+        git_on(&wt, &["switch", "-q", "-c", "other"]).await;
+        let history = crate::exec::Histories {
+            tools: fx.front.tool_hub.clone(),
+        };
+        let at = wt.clone();
+        let recorded = crate::clock::blocking(move |b| {
+            let writes = [("a.txt".to_string(), Some(b"patched\n".to_vec()))];
+            history.record(b, &at, &writes, None, "r1", 0.0).is_ok()
+        })
+        .await
+        .unwrap();
+        assert!(recorded);
+        let at = wt.clone();
+        let texts = svc
+            .call(move |b, st| -> villa::Result<Vec<Option<Vec<u8>>>> {
+                let mut out = Vec::new();
+                for name in ["other", "main"] {
+                    let branch = laekr::streams::sessions::repo_branch(b, &at, name);
+                    let s = st.trunk(&branch)?;
+                    out.push(st.text(b, s, Path::new("a.txt"))?);
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(texts[0].as_deref(), Some(b"patched\n".as_slice()));
+        assert_ne!(texts[1].as_deref(), Some(b"patched\n".as_slice()));
+        fx.front.end_now().await;
+    });
 }

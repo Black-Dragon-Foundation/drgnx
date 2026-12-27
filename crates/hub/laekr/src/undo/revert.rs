@@ -394,6 +394,17 @@ struct FromStreams {
     after_step: i64,
 }
 
+/// Whether the user is asked about a file before a revert writes it: the streams fail (`None`), or they have it and
+/// cannot say that its change is the agent's alone, or their text is not the disk's (typing that is in no file, or a
+/// change that they have not seen).  Line ends are not a difference: the streams hold LF.
+fn asks(entry: Option<Option<&crate::streams::revert::Kept>>, disk: Option<&str>) -> bool {
+    match entry {
+        None => true,
+        Some(None) => false,
+        Some(Some(k)) => k.unsure || disk.unwrap_or_default().replace("\r\n", "\n") != k.now,
+    }
+}
+
 /// The plan's paths: every path the checkpoint and the files now differ in, each the agent's alone (restored), the
 /// user's too and mergeable (merged), or the user's where the edits meet (an overlap).  A text file whose history
 /// holds the text now takes the history's keep mine: its records name the agent's operations, so the user's edit made
@@ -467,7 +478,14 @@ fn classify(
     let kept = history
         .as_ref()
         .map(|h| crate::streams::revert::kept(b2, &h.svc, &plan.sid, h.after_step))
-        .unwrap_or_default();
+        .transpose()
+        .map(Option::unwrap_or_default);
+    if let Err(e) = &kept {
+        tracing::warn!(
+            sid = plan.sid,
+            "the streams cannot say whose the changes are: {e}"
+        );
+    }
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
         if !super::tree::restorable(&c.path, &[]) {
@@ -485,11 +503,9 @@ fn classify(
         let based = |k: &crate::streams::revert::Kept| {
             !(k.after.is_empty() && theirs.as_deref().is_some_and(|t| !t.is_empty()))
         };
-        // changes that are possibly not only the agent's are never taken back without the user
-        if regular(c.from_mode)
-            && regular(c.to_mode)
-            && kept.get(&prefix.join(&c.path)).is_some_and(|k| k.unsure)
-        {
+        // where the streams cannot say that the change is the agent's alone, the user decides
+        let entry = kept.as_ref().ok().map(|k| k.get(&prefix.join(&c.path)));
+        if asks(entry, text(Some(&now), &p).as_deref()) {
             cards.push(w::RevertOverlap {
                 path: p.clone(),
                 users: text(Some(&now), &p),
@@ -500,7 +516,7 @@ fn classify(
         }
         if regular(c.from_mode)
             && regular(c.to_mode)
-            && let Some(k) = kept.get(&prefix.join(&c.path))
+            && let Some(Some(k)) = entry
             && based(k)
             && text(Some(&now), &p).as_deref() == Some(k.now.as_str())
         {
@@ -1277,6 +1293,9 @@ pub async fn finish_pending(f: &dyn Host) {
         }
     }
 }
+
+#[cfg(test)]
+mod keep_tests;
 
 #[cfg(test)]
 mod hold_tests {

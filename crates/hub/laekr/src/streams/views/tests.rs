@@ -326,6 +326,7 @@ fn keep_mine_in_one_project_gives_no_text_of_another() {
         let svc = f.svc.clone();
         let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a2", 1))
             .await
+            .unwrap()
             .unwrap();
         let file = kept.get(Path::new("b.txt")).expect("the file of the step");
         assert_eq!(
@@ -341,8 +342,10 @@ fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
     run(async {
         let f = fx().await;
         let root = beside(&f, "main").await;
-        let hunks = on(&f.svc, |b, st| {
-            let main = crate::streams::repo_branch_in(st, "main");
+        let there = root.clone();
+        let hunks = on(&f.svc, move |b, st| {
+            // each repository has its own trunk: the hunks are of the one beside
+            let main = crate::streams::sessions::repo_branch(b, &there, "main");
             hunks_of(b, st, &main, None, Some("a2"))
         })
         .await
@@ -393,4 +396,82 @@ fn a_take_in_one_project_gives_no_text_of_another() {
         let err = got.expect_err("no branch `side` in this project");
         assert!(err.message.contains("no such branch"), "{root:?}: {err:?}");
     })
+}
+
+/// git ignores the file, so the tree before the call cannot say what it held: the file is not removed and made again,
+/// and a hunk's revert asks.
+#[test]
+fn a_hunk_revert_of_an_ignored_file_asks() {
+    run(async {
+        let f = fx().await;
+        let checkpoints = tempfile::tempdir().unwrap();
+        let (svc, root) = (f.svc.clone(), f.root.clone());
+        let at = checkpoints.path().to_path_buf();
+        crate::clock::blocking(move |b| {
+            eitri::fs::write(b, root.join(".gitignore"), "x.log\n").unwrap();
+            let tree = super::super::Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            let landed = Landing::landed();
+            tree.on_agent_write(b, "x.log", b"one\n", "a3", of_a3("1"), &landed)
+                .unwrap();
+            eitri::fs::write(b, root.join("x.log"), "one\n").unwrap();
+            let start = einherjar::history::Start {
+                mark: tree.mark(b, &of_a3("2")).unwrap(),
+                tree: crate::snapshot::write_tree_before(b, &at, &root, "a3").unwrap(),
+                checkpoints: at,
+                before_run: true,
+            };
+            eitri::fs::write(b, root.join("x.log"), "one\ntwo\n").unwrap();
+            let named = ["x.log".to_string()];
+            let step = einherjar::history::StepClaim {
+                named: &named,
+                plain_git: false,
+                sid: "a3",
+                cause: of_a3("2"),
+                end: 0.0,
+                start: Some(&start),
+            };
+            tree.claim(b, step).unwrap();
+        })
+        .await
+        .unwrap();
+        let hunks = on(&f.svc, |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunks_of(b, st, &main, None, Some("a3"))
+        })
+        .await
+        .unwrap();
+        let hunk = hunks.last().expect("the hunk of the claim");
+        let (op, index) = (
+            usize::try_from(hunk.op).unwrap(),
+            usize::try_from(hunk.index).unwrap(),
+        );
+        let root = f.root.clone();
+        let done = on(&f.svc, move |b, st| {
+            let at = HunkAt {
+                op,
+                rel: Path::new("x.log"),
+                index,
+            };
+            let main = crate::streams::sessions::repo_branch(b, &root, "main");
+            let top = bru::Top::of(b, &root);
+            revert_in(b, st, &top, &root.join("journals"), &main, at)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(done, Outcome::Conflict(_)), "it must ask");
+        let text = eitri::fs::read_to_string_async(f.root.join("x.log"))
+            .await
+            .unwrap();
+        assert_eq!(text, "one\ntwo\n");
+    })
+}
+
+fn of_a3(step: &str) -> Cause {
+    Cause {
+        session: Some("a3".into()),
+        step: Some(step.into()),
+        ..Cause::default()
+    }
 }
