@@ -6,45 +6,71 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use mimir::Fail;
+use norn::deny::SharedDeny;
 use norn::kept::KeptOut;
 
 use super::Coord;
 
-tokio::task_local! {
-    static ANSWER: OnceLock<Arc<KeptOut>>;
+/// The judge of one call, with the list that it judges with: the door and its generation.
+struct Judge {
+    kept: Arc<KeptOut>,
+    list: Option<(SharedDeny, u64)>,
 }
 
-async fn judge(coord: &Coord) -> Result<Arc<KeptOut>, Fail> {
+tokio::task_local! {
+    static ANSWER: OnceLock<Judge>;
+}
+
+async fn judge(coord: &Coord) -> Result<Judge, Fail> {
     // the graph store and its list are wired at the hub's start, before a tool is served; with no store there are no
     // records to read either
     let Some(graph) = coord.graph() else {
-        return Ok(Arc::new(KeptOut::nothing()));
+        return Ok(Judge {
+            kept: Arc::new(KeptOut::nothing()),
+            list: None,
+        });
     };
-    norn::kept::kept_out(coord.db(), &graph.deny)
+    let generation = *graph.deny.changes().borrow();
+    let kept = norn::kept::kept_out(coord.db(), &graph.deny)
         .await
-        .map(Arc::new)
-        .map_err(|e| Fail::failed(format!("the deny list could not be asked: {e}")))
+        .map_err(|e| Fail::failed(format!("the deny list could not be asked: {e}")))?;
+    Ok(Judge {
+        kept: Arc::new(kept),
+        list: Some((graph.deny.clone(), generation)),
+    })
 }
 
 /// What is kept out of the answer in the making: judged once for the call, at the first record that it reads.
 pub(crate) async fn of_answer(coord: &Coord) -> Result<Arc<KeptOut>, Fail> {
-    if let Ok(Some(kept)) = ANSWER.try_with(|cell| cell.get().cloned()) {
+    if let Ok(Some(kept)) = ANSWER.try_with(|cell| cell.get().map(|j| j.kept.clone())) {
         return Ok(kept);
     }
-    let kept = judge(coord).await?;
+    let judge = judge(coord).await?;
+    let kept = judge.kept.clone();
     // outside a [`judged`] call there is nothing to remember it in
     Ok(ANSWER
-        .try_with(|cell| cell.get_or_init(|| kept.clone()).clone())
+        .try_with(|cell| cell.get_or_init(|| judge).kept.clone())
         .unwrap_or(kept))
 }
 
-/// CALL's result, with the line that says how many records its answer lacks (none when it lacks none).
-pub(crate) async fn judged<T>(call: impl Future<Output = T>) -> (T, Option<String>) {
+/// CALL's result, with the line that says how many records its answer lacks (none when it lacks none). The list is
+/// asked again before the answer leaves: under another list the answer does not leave.
+pub(crate) async fn judged<T>(call: impl Future<Output = T>) -> Result<(T, Option<String>), Fail> {
     ANSWER
         .scope(OnceLock::new(), async {
             let out = call.await;
-            let note = ANSWER.with(|cell| cell.get().and_then(|k| k.note()));
-            (out, note)
+            let note = ANSWER.with(|cell| cell.get().and_then(|j| j.kept.note()));
+            if let Some((deny, generation)) =
+                ANSWER.with(|cell| cell.get().and_then(|j| j.list.clone()))
+            {
+                deny.look().await;
+                if *deny.changes().borrow() != generation {
+                    return Err(Fail::retry(
+                        "the deny list changed while this answer was made: ask again",
+                    ));
+                }
+            }
+            Ok((out, note))
         })
         .await
 }

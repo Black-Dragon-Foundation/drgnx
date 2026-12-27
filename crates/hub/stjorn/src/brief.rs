@@ -624,10 +624,47 @@ pub async fn build(
     })
 }
 
-/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one; `None`
-/// when the graph cannot say (the runner then keeps its own prompt).
-pub async fn for_dispatch(front: &dyn Host, task: &str, sid: Option<&str>) -> Option<String> {
-    build(front, task, sid, true).await.ok().map(|b| b.text)
+/// Which of the records IDS must not go into an agent's prompt now: all of them when the list cannot be asked.
+pub async fn held(front: &dyn Host, ids: Vec<String>) -> std::collections::BTreeSet<String> {
+    match front.tools().graph() {
+        Some(g) => norn::kept::held_of(&front.writer().db, &g.deny, ids).await,
+        None => ids.into_iter().collect(),
+    }
+}
+
+/// Whether one of the files PATHS (a relative one lies under ROOT) must not go into an agent's prompt now.
+pub async fn held_files(front: &dyn Host, root: Option<String>, paths: Vec<String>) -> bool {
+    match front.tools().graph() {
+        Some(g) => norn::kept::held_paths(&g.deny, root, paths).await,
+        None => !paths.is_empty(),
+    }
+}
+
+/// The record of TASK.
+pub fn record_of_task(task: &str) -> String {
+    format!("task:{}", bare(task))
+}
+
+/// Why no agent is given TASK; none when one may be.
+pub async fn task_held(front: &dyn Host, task: &str) -> Option<&'static str> {
+    (!held(front, vec![record_of_task(task)]).await.is_empty())
+        .then_some("the deny list keeps this task from agents, or it cannot be asked")
+}
+
+/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one; or why
+/// there is none. No caller sends a text of its own in its place.
+pub async fn for_dispatch(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+) -> villa::Result<String> {
+    if let Some(why) = task_held(front, task).await {
+        return Err(villa::Error::refused(why));
+    }
+    build(front, task, sid, true)
+        .await
+        .map(|b| b.text)
+        .map_err(|e| villa::Error::internal(e.message))
 }
 
 pub async fn build_method(f: &dyn Host, _: &Caller, p: ByTask) -> Result<Brief, Error> {

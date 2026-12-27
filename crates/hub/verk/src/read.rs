@@ -110,7 +110,34 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
         })
         .await
         .map_err(err)?;
-    let mut out: Vec<MessageOut> = rows.into_iter().map(MessageOut::from).collect();
+    let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
+    let about = coord
+        .db()
+        .read(move |c| {
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(record) = norn::write::notices::about(c, id)? {
+                    out.push((id, record));
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(err)?;
+    let kept = super::kept::of_answer(coord).await?;
+    kept.judge(about.iter().map(|(_, record)| record.clone()).collect())
+        .await
+        .map_err(err)?;
+    let held: Vec<i64> = about
+        .iter()
+        .filter(|(_, record)| kept.keeps(record))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut out: Vec<MessageOut> = rows
+        .into_iter()
+        .filter(|m| !held.contains(&m.id))
+        .map(MessageOut::from)
+        .collect();
     // an outside manager's wake: what changed since its last look, from the hub, once (made now, no timer)
     if let Some(text) = coord.hub().inbox_digest(&sid).await {
         out.push(MessageOut {

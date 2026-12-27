@@ -552,7 +552,10 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
     }
     let sid = who.id().expect("an outside identity").to_owned();
     let brief = stjorn::brief::for_dispatch(&*w.f, &ids.task, None).await;
-    out.push(("prompt: task brief".into(), brief.unwrap_or_default()));
+    out.push((
+        "prompt: task brief".into(),
+        brief.unwrap_or_else(|why| why.to_string()),
+    ));
     for (name, op, args) in [
         ("prompt: session brief", "brief", json!({"task": ids.task})),
         (

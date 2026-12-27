@@ -90,6 +90,14 @@ impl KeptOut {
         }
     }
 
+    /// Whether a read that has as many rows as its answer takes may stop. In a pass of [`KeptOut::read`] that has asked
+    /// about records, it goes on until it has asked about as many as are judged: each pass takes a larger step, so a
+    /// long row of kept-out records costs few passes.
+    pub fn may_stop(&self) -> bool {
+        let asked = saman::lock(&self.asked).len();
+        asked == 0 || asked >= saman::lock(&self.known).len()
+    }
+
     /// Judge the records IDS, which an answer is about to carry: [`KeptOut::keeps`] then answers for them.
     pub async fn judge(&self, ids: Vec<String>) -> Result<(), CoordError> {
         let Some((db, list)) = &self.judge else {
@@ -397,6 +405,42 @@ pub fn kept_by(db: &CoordDb, list: Arc<DenyList>) -> KeptOut {
 pub async fn kept_out(db: &CoordDb, deny: &SharedDeny) -> Result<KeptOut, CoordError> {
     let list = deny.look().await.door();
     Ok(kept_by(db, list))
+}
+
+/// Whether one of the files PATHS (a relative one lies under ROOT) must not go to an agent now.
+pub async fn held_paths(deny: &SharedDeny, root: Option<String>, paths: Vec<String>) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let list = deny.look().await.door();
+    saman::blocking::FS
+        .run("files-kept-out", move |b| {
+            paths
+                .iter()
+                .any(|p| match under(Path::new(p), root.as_deref()) {
+                    Tied::NoRoot => true,
+                    Tied::At(at) => crate::privacy::path_denied(b, &list, &at),
+                })
+        })
+        .await
+        .unwrap_or(true)
+}
+
+/// Which of the records IDS must not go to an agent now, by id. A list that cannot be asked keeps out all of them.
+pub async fn held_of(db: &CoordDb, deny: &SharedDeny, ids: Vec<String>) -> BTreeSet<String> {
+    let kept = match kept_out(db, deny).await {
+        Ok(kept) => kept,
+        Err(_) => return ids.into_iter().collect(),
+    };
+    if kept.judge(ids.clone()).await.is_err() {
+        return ids.into_iter().collect();
+    }
+    ids.into_iter().filter(|id| kept.keeps(id)).collect()
+}
+
+/// [`held_of`] one record.
+pub async fn held(db: &CoordDb, deny: &SharedDeny, id: &str) -> bool {
+    !held_of(db, deny, vec![id.to_owned()]).await.is_empty()
 }
 
 #[cfg(test)]

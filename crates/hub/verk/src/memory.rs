@@ -3,6 +3,8 @@
 //! their mirror. The writer's class comes from its identity, never from an argument: an agent's write is checked by the
 //! self-contained rule and cannot make a rule without the user's words (see [`norn::write::memory`]).
 
+use std::sync::{Arc, Mutex};
+
 use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use runstav::registry::Class;
@@ -95,6 +97,9 @@ impl CoordTool for MemoryWrite {
                     Anchor::parse(t).ok_or_else(|| Fail::args(format!("not an anchor: {t:?}")))
                 })
                 .collect::<Result<_, _>>()?;
+            // the memory that a refusal would quote: judged before it is said
+            let near = Arc::new(Mutex::new(None));
+            let found = near.clone();
             let w = coord
                 .db()
                 .write(who.tx_meta("mcp:memory_write"), move |tx| {
@@ -123,10 +128,9 @@ impl CoordTool for MemoryWrite {
                         && mem::find(tx.sql(), &f.scope, &f.name)?.is_none()
                         && let Some(like) = mem::near(tx.sql(), &f)?
                     {
-                        return Err(norn::store::CoordError::Refused(format!(
-                            "a memory like this one exists: {} ({}). Write under that name to update it, or set new=true to keep both",
-                            like.fields.name, like.fields.description
-                        )));
+                        *saman::lock(&found) =
+                            Some((like.id, like.fields.name, like.fields.description));
+                        return Err(norn::store::CoordError::Refused(LIKE_ANOTHER.into()));
                     }
                     Ok(mem::write(
                         tx,
@@ -135,13 +139,30 @@ impl CoordTool for MemoryWrite {
                         &caller,
                     )?)
                 })
-                .await
-                .map_err(crate::fail::of_coord)?;
+                .await;
+            let like = saman::lock(&near).take();
+            if let Some((id, name, description)) = like {
+                let kept = super::kept::of_answer(coord).await?;
+                kept.judge(vec![id.clone()])
+                    .await
+                    .map_err(crate::fail::of_coord)?;
+                let which = if kept.keeps(&id) {
+                    "that the deny list keeps from agents".to_owned()
+                } else {
+                    format!(": {name} ({description}). Write under that name to update it")
+                };
+                return Err(Fail::refused(format!(
+                    "{LIKE_ANOTHER} {which}, or set new=true to keep both"
+                )));
+            }
+            let w = w.map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": w.id, "created": w.created}).to_string())
         })
     }
 }
+
+const LIKE_ANOTHER: &str = "a memory like this one exists";
 
 /// `memory_forget`'s arguments.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -171,6 +192,28 @@ impl CoordTool for MemoryForget {
         Box::pin(async move {
             who.me()?;
             let scope = scope_of(a.scope.as_deref())?;
+            // a memory that is kept out is not an agent's to change
+            let (id, name, at) = (a.id.clone(), a.name.clone(), scope.clone());
+            let target = coord
+                .db()
+                .read(move |c| {
+                    Ok(match (&id, &name) {
+                        (Some(id), _) => Some(id.clone()),
+                        (None, Some(n)) => mem::find(c, &at, n)?.map(|m| m.id),
+                        _ => None,
+                    })
+                })
+                .await
+                .map_err(crate::fail::of_coord)?;
+            if let Some(target) = target {
+                let kept = super::kept::of_answer(coord).await?;
+                kept.judge(vec![target.clone()])
+                    .await
+                    .map_err(crate::fail::of_coord)?;
+                if kept.keeps(&target) {
+                    return Err(Fail::refused("this memory is not open to an agent"));
+                }
+            }
             let state = coord
                 .db()
                 .write(who.tx_meta("mcp:memory_forget"), move |tx| {

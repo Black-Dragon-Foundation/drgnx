@@ -575,6 +575,15 @@ async fn send(
     text: &str,
 ) -> Option<String> {
     let r = record_of(&f.writer().db, record).await.ok()?;
+    // the text quotes the record's title and the thread
+    let ids = vec![record.to_owned(), root.to_owned()];
+    let held = match f.tools().graph() {
+        Some(g) => norn::kept::held_of(&f.writer().db, &g.deny, ids).await,
+        None => ids.into_iter().collect(),
+    };
+    if !held.is_empty() {
+        return None;
+    }
     let file = r.file.clone()?;
     let edits = newest_writes(f, &file).await;
     let planned = planned(f, &file).await;

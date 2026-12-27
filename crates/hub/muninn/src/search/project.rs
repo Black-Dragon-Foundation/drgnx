@@ -1166,9 +1166,11 @@ impl Project {
         }
     }
 
-    /// A look at the user's files has an answer again, and no other list: tier 2 goes on when it waited for that.
+    /// A look at the user's files has an answer again, and no other list: both tiers go on when they waited for that.
     pub fn list_answers(&self) {
         self.inner.wake.notify_one();
+        // tier 1's too: a pass that a slow look held (`StoreError::Held`) runs now
+        self.inner.arrived.send_modify(|n| *n += 1);
     }
 
     /// The state's own deletions freed disk space (a cache swept, a tree dropped, an index deleted): tier 2 looks at the

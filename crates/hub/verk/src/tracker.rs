@@ -175,7 +175,10 @@ impl<T: RichTool> Tool<Ctx> for Rich<T> {
                 Err(text) => return ToolResult::Err(text),
             };
             let (done, note) =
-                super::kept::judged(run_checked(&self.0, &ctx.0, &ctx.1, args)).await;
+                match super::kept::judged(run_checked(&self.0, &ctx.0, &ctx.1, args)).await {
+                    Ok(out) => out,
+                    Err(moved) => return ToolResult::Err(moved),
+                };
             match done {
                 Ok(mut a) => {
                     if let Some(note) = note {
@@ -686,7 +689,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                     if let Some(e) = entity::by_n(c, n)? {
                         rows.extend(look.view(&e, detail)?);
                     }
-                    if rows.len() > LIST_MAX {
+                    if rows.len() > LIST_MAX && kept.may_stop() {
                         break;
                     }
                 }
@@ -952,7 +955,7 @@ fn find(
         if seen_rows > offset {
             rows.push(v);
         }
-        if seen_rows >= wanted {
+        if seen_rows >= wanted && kept.may_stop() {
             break;
         }
     }
@@ -1259,10 +1262,16 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
         return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
     // a task that is kept out is not worked on: the answer of a change quotes it
-    if let Some(id) = &a.id {
+    let named: Vec<String> = [&a.id, &a.src, &a.dst, &a.parent]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if !named.is_empty() {
         let kept = super::kept::of_answer(coord).await?;
-        kept.judge(vec![id.clone()]).await.map_err(err)?;
-        if kept.keeps(id) {
+        kept.judge(named.clone()).await.map_err(err)?;
+        // every one is asked, so that each is counted
+        if named.iter().filter(|id| kept.keeps(id)).count() > 0 {
             return Err(Fail::refused("this task is not open to an agent"));
         }
     }
@@ -1477,7 +1486,7 @@ impl Tool<Ctx> for Brief {
             match self.inner.call(ctx, args).await {
                 ToolResult::Ok { text, .. } => {
                     match super::kept::judged(brief(&ctx.0, &ctx.1, self.tasks)).await {
-                        (Ok((mut second, brief)), note) => {
+                        Ok((Ok((mut second, brief)), note)) => {
                             if let Some(note) = note {
                                 second = format!("{second}\n{note}");
                             }
@@ -1488,7 +1497,7 @@ impl Tool<Ctx> for Brief {
                                 meta: None,
                             }
                         }
-                        (Err(_), _) => ToolResult::Ok {
+                        Ok((Err(_), _)) | Err(_) => ToolResult::Ok {
                             text,
                             structured: None,
                         },

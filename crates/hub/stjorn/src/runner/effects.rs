@@ -317,7 +317,7 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         &scope_key,
     )?;
     let scope = scope_of(f, c).await?;
-    if c.class == Class::Agent {
+    let kept = if c.class == Class::Agent {
         let deny = f
             .tools()
             .graph()
@@ -330,7 +330,10 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         if kept.keeps(&id) {
             return Err(invalid(kept.note().unwrap_or_default()));
         }
-    }
+        Some(kept)
+    } else {
+        None
+    };
     let mut view = f
         .writer()
         .db
@@ -343,6 +346,12 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         })
         .await
         .map_err(fail)?;
+    if let Some(kept) = &kept {
+        kept.judge(view.tasks.iter().map(|t| t.id.clone()).collect())
+            .await
+            .map_err(fail)?;
+        view.tasks.retain(|t| !kept.keeps(&t.id));
+    }
     // a task is named by its number in the plan, which is unique
     let (tasks, info) = page_vec(
         std::mem::take(&mut view.tasks),

@@ -541,6 +541,8 @@ async fn refresh_files(
             })
             .await?
     };
+    // the files that are not cut now ([`StoreError::Held`]), each with why: the pass goes on with the others
+    let mut held: Vec<(String, String)> = Vec::new();
     // the files whose bytes read now are not the ones their listing hashed: written since, so left for the next pass
     let mut moved: Vec<String> = Vec::new();
     // L's bytes, when the listing hashed these (none: written since it listed them)
@@ -576,7 +578,11 @@ async fn refresh_files(
                 .next()
                 .unwrap_or_else(|| Err(io::Error::other("a batch read gave fewer files")));
             match got.map(|b| take(l, b)) {
-                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
+                Ok(Some(bytes)) => match built(l, &bytes).await {
+                    Ok(b) => pending.push(Pending::Built(b)),
+                    Err(StoreError::Held(why)) => held.push((l.path.clone(), why)),
+                    Err(e) => return Err(e),
+                },
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
@@ -636,7 +642,11 @@ async fn refresh_files(
             let read_again = read_all(read, again.iter().map(|l| l.path.clone()).collect()).await?;
             for (l, got) in again.into_iter().zip(read_again) {
                 match got.map(|b| take(l, b)) {
-                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
+                    Ok(Some(bytes)) => match built(l, &bytes).await {
+                        Ok(b) => pending.push(Pending::Built(b)),
+                        Err(StoreError::Held(why)) => held.push((l.path.clone(), why)),
+                        Err(e) => return Err(e),
+                    },
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));
@@ -649,6 +659,15 @@ async fn refresh_files(
             }
         }
     }
+    // a held file stays dirty, and the pass stays unended (`Building`): the next event runs it again
+    let marks: Vec<Change> = held
+        .iter()
+        .map(|(p, _)| Change::Dirty {
+            path: p.clone(),
+            cause: dirty.get(p).copied().unwrap_or(pass.cause),
+            at: pass.at,
+        })
+        .collect();
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {
@@ -683,7 +702,7 @@ async fn refresh_files(
         at: pass.at,
         mark: pass.mark,
     });
-    if rebuild {
+    if rebuild && held.is_empty() {
         last.push(Change::PathKeys(None));
         for (k, v) in [
             (META_CHUNKER, CHUNKER_VERSION.to_string()),
@@ -696,14 +715,23 @@ async fn refresh_files(
             });
         }
     }
-    if let Some(h) = head {
+    if let Some(h) = head.filter(|_| held.is_empty()) {
         last.push(Change::Meta {
             key: META_BUILT_FROM.to_string(),
             value: h,
         });
     }
-    last.push(Change::EndPass(p));
+    if held.is_empty() {
+        last.push(Change::EndPass(p));
+    }
+    last.extend(marks);
     store.apply(last).await?.outcomes()?;
+    if let Some((path, why)) = held.first() {
+        return Err(StoreError::Held(format!(
+            "{} file(s), the first {path}: {why}",
+            held.len()
+        )));
+    }
     for cache in caches {
         let n: i64 = store
             .attach_cache(cache.path(), |c| {

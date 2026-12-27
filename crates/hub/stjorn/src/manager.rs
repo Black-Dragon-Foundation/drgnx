@@ -291,21 +291,29 @@ pub fn digest(
         lines.push(format!("{what} {id}: {title} {status}").trim().to_owned());
     }
     let mut st = conn.prepare(
-        "select c.id, coalesce(c.kind, ''), coalesce(c.title, ''), c.state from card c \
+        "select c.id, coalesce(c.kind, ''), coalesce(c.title, ''), c.state, c.task from card c \
          join tx t on t.id = c.tx where c.tx > ?1 and c.tx <= ?2 \
          and coalesce(t.session, '') not like '%' || ?3 || '%' order by c.tx limit 30",
     )?;
     let rows = st.query_map((since_tx, upto, skip), |r| {
-        Ok(format!(
-            "card {}: {} {} ({})",
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?
+        Ok((
+            format!(
+                "card {}: {} {} ({})",
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?
+            ),
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for r in rows {
-        lines.push(r?);
+        let (line, task) = r?;
+        // a card's title quotes its task
+        if task.is_some_and(|t| kept.keeps(&crate::brief::record_of_task(&t))) {
+            continue;
+        }
+        lines.push(line);
     }
     lines.extend(ends.iter().cloned());
     Ok((fit(lines), upto))
@@ -513,7 +521,7 @@ pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
 async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> String {
     let brief = crate::brief::for_dispatch(f, task, Some(sid))
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|why| format!("There is no brief: {why}."));
     format!(
         "[drgnx task {task}] You were rotated past your rule pack's context share: you are a fresh session in the \
          same worktree, and your earlier work is in its commits and files. Read git log and git status before you go \
@@ -554,17 +562,24 @@ async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
                  and coalesce(json_extract(data, '$.author'), '') like '%' || ?1 order by n desc limit 10",
             )?;
             let rows = q.query_map([s], |r| {
-                Ok(format!(
-                    "{}: {} ({})",
-                    r.get::<_, String>(0)?,
+                let id = r.get::<_, String>(0)?;
+                let line = format!(
+                    "{id}: {} ({})",
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?
-                ))
+                );
+                Ok((id, line))
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await
         .unwrap_or_default();
+    let held = crate::brief::held(f, decisions.iter().map(|(id, _)| id.clone()).collect()).await;
+    let decisions = decisions
+        .into_iter()
+        .filter(|(id, _)| !held.contains(id))
+        .map(|(_, line)| line)
+        .collect();
     (kids, decisions)
 }
 
@@ -1376,6 +1391,11 @@ async fn agent_start(
         .await
         .map_err(|e| villa::Error::invalid(format!("no worktree: {}", e.stderr)))?;
     let task = a.task.as_ref().map(|t| t.to_string());
+    if let Some(t) = &task
+        && let Some(why) = crate::brief::task_held(f, t).await
+    {
+        return Err(villa::Error::invalid(why));
+    }
     // 5. what it may do, recorded before it starts: its launch and first tool call are already under it
     let wsid = session::new_sid()
         .map_err(|e| e.message)
@@ -1446,7 +1466,7 @@ async fn agent_start(
     if let Some(t) = &task {
         let body = crate::brief::for_dispatch(f, t, Some(&wsid))
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|why| format!("There is no brief: {why}."));
         let prompt = format!(
             "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
              own). Commit your work and report when done."

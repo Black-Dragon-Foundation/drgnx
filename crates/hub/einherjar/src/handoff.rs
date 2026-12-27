@@ -158,7 +158,7 @@ pub async fn gather(
     up_to: Option<i64>,
 ) -> Facts {
     let brief = match task {
-        Some(t) => crate::brief::for_dispatch(front, t, Some(sid)).await,
+        Some(t) => crate::brief::for_dispatch(front, t, Some(sid)).await.ok(),
         None => None,
     };
     let (s, t) = (sid.to_owned(), task.map(str::to_owned));

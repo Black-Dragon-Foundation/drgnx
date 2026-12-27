@@ -135,7 +135,10 @@ impl<T: CoordTool> Tool<Ctx> for Guarded<T> {
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             let (done, note) =
-                super::kept::judged(guarded_call(&self.0, &ctx.0, &ctx.1, args)).await;
+                match super::kept::judged(guarded_call(&self.0, &ctx.0, &ctx.1, args)).await {
+                    Ok(out) => out,
+                    Err(moved) => return ToolResult::Err(moved),
+                };
             match done {
                 Ok(mut text) => {
                     if let Some(note) = note {

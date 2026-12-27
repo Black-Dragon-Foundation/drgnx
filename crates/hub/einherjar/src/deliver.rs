@@ -64,7 +64,24 @@ async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>)>
         })
         .await
         .ok()??;
-    (!got.2.is_empty()).then(|| (got.0, got.1, notice_changes(got.2)))
+    if got.2.is_empty() {
+        return None;
+    }
+    // the agent is behind whatever it may read: the notice stays, without the lines that the list keeps out
+    let ids: Vec<String> = got.2.iter().map(|d| format!("decision:{}", d.n)).collect();
+    let held = match s.front() {
+        Some(f) => match f.tools().graph() {
+            Some(g) => norn::kept::held_of(&s.coord().db, &g.deny, ids).await,
+            None => ids.into_iter().collect(),
+        },
+        None => ids.into_iter().collect(),
+    };
+    let shown = got
+        .2
+        .into_iter()
+        .filter(|d| !held.contains(&format!("decision:{}", d.n)))
+        .collect();
+    Some((got.0, got.1, notice_changes(shown)))
 }
 
 /// The freshness gate: a job's agent asks to edit, delete, move or run something while it is behind the decision log.
@@ -109,6 +126,20 @@ fn hub_caller() -> Caller {
     }
 }
 
+/// Whether message ID is a notice about a record that must not go to an agent now.
+async fn notice_held(front: &dyn Host, id: i64) -> bool {
+    let about = front
+        .writer()
+        .db
+        .read(move |c| Ok(norn::write::notices::about(c, id)?))
+        .await;
+    match (about, front.tools().graph()) {
+        (Ok(None), _) => false,
+        (Ok(Some(record)), Some(g)) => norn::kept::held(&front.writer().db, &g.deny, &record).await,
+        _ => true,
+    }
+}
+
 /// One pass: each queued message to its recipient session when that is free, then the decision-log notice to each
 /// free job agent that is behind it (once per version, in TOLD).
 pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
@@ -140,6 +171,9 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
             continue;
         };
         if !s.is_free() {
+            continue;
+        }
+        if notice_held(front, m.id).await {
             continue;
         }
         let origin = match m.sender.as_deref() {
