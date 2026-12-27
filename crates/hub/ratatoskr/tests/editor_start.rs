@@ -130,10 +130,10 @@ fn wait_keeps_the_terminal_until_the_editor_ends() {
 fn a_scene_stays_in_the_foreground() {
     saman::entry(|b| {
         let (d, program, _) = fake(b, "");
-        eitri::fs::write(b, d.path().join("scene"), "echo \"$0 $@\"\nexit 5\n").unwrap();
+        eitri::fs::write(b, d.path().join("scene"), "echo \"$0 $#\"\nexit 5\n").unwrap();
         let (code, out, err) = run(b, d.path(), &program, &["scene"]);
         assert_eq!(code, Some(5), "{out}\n{err}");
-        assert_eq!(out, "scene\n", "{err}");
+        assert_eq!(out, "scene 0\n", "{err}");
     })
     .unwrap();
 }
