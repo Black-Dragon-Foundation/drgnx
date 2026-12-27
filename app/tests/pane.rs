@@ -9,18 +9,10 @@ use std::path::{Path, PathBuf};
 
 /// Waits (one bound) until the table has an answer for PATH, each message handled and drawn as the run loop does it,
 /// then draws.
-pub(crate) async fn read_done(b: &saman::Blocking, app: &mut App, path: &Path) {
-    stund::timeout(std::time::Duration::from_secs(10), async {
-        while matches!(app.pane_state(path), None | Some("loading")) {
-            woken(app).await;
-            let (changed, _) = app.poll_hub_told(b).unwrap();
-            if changed != Changed::Nothing {
-                common::draw(app, b, 1);
-            }
-        }
-    })
-    .await
-    .expect("the file was never read");
+pub(crate) fn read_done(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, path: &Path) {
+    until_app(b, rt, app, |app| {
+        !matches!(app.pane_state(path), None | Some("loading"))
+    });
     common::draw(app, b, 1);
 }
 
@@ -72,7 +64,7 @@ fn a_file_that_the_editor_is_started_with_opens_in_a_tab_and_shows_its_text(b) {
     let dir = tempfile::tempdir().unwrap();
     let text = b"fn main() {\n    let x = 1;\n}\n";
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", text, false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     assert_eq!(app.pane_state(&file), Some("ready"));
     // the empty place after the last newline is not a line
     assert_eq!(app.window_rows(1), ["fn main() {", "    let x = 1;", "}"]);
@@ -83,10 +75,10 @@ fn a_file_that_cannot_be_read_says_why(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("gone.rs", b"x", true));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     assert_eq!(app.pane_state(&file), Some("failed"));
     assert!(app.window_rows(1).is_empty());
-    assert!(app.window_text(1).contains("No such file"), "{}", app.window_text(1));
+    assert!(app.window_text(1).contains("The file is not there."), "{}", app.window_text(1));
     (stub, app, rt)
 }
 
@@ -94,7 +86,7 @@ fn a_file_that_is_not_text_says_so_and_shows_no_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.bin", b"a\0b", false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     assert_eq!(app.pane_state(&file), Some("failed"));
     assert!(app.window_rows(1).is_empty());
     assert!(app.window_text(1).contains("This file is not text."), "{}", app.window_text(1));
@@ -107,7 +99,7 @@ fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
     let text: String = (0..200).map(|i| format!("    let x{i} = {i};\n")).collect();
     let (stub, mut app, file) =
         started(b, &rt, dir.path(), ("long.rs", text.as_bytes(), false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     let said = app.window_text(1);
     for word in ["Ln 1, Col 1", "Spaces 4", "UTF-8", "LF", "Rust"] {
         assert!(said.contains(word), "no {word}: {said}");
@@ -137,7 +129,7 @@ fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     common::click(&mut app, b, 1, (700.0, 300.0));
     common::draw(&mut app, b, 1);
     common::type_keys(&mut app, b, 1, "xy");
@@ -154,7 +146,7 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
     let (stub, mut app, file) =
         started(b, &rt, dir.path(), ("long.txt", text.as_bytes(), false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     let ask = |app: &mut App| {
         let ev = lykill::KeyEvent {
             ctrl: true,
@@ -188,13 +180,11 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     (stub, app, rt)
 }
 
-fn a_click_in_the_text_draws_on_a_thread_with_no_runtime(b) {
+fn a_click_in_the_text_puts_the_focus_in_the_view(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
-    rt.drive(read_done(b, &mut app, &file));
-    // as the run loop does it: the thread that draws is in no runtime
-    assert!(saman::Handle::current().is_err(), "this thread has a runtime");
+    read_done(b, &rt, &mut app, &file);
     common::click(&mut app, b, 1, (700.0, 300.0));
     common::draw(&mut app, b, 1);
     assert!(app.view_has_focus(1), "the click did not reach the view");
@@ -205,14 +195,14 @@ fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     eitri::fs::write(b, &file, "two\n").unwrap();
-    rt.block_on(rows_are(b, &mut app, &["two"]));
+    rows_are(b, &rt, &mut app, &["two"]);
     eitri::fs::remove_file(b, &file).unwrap();
-    rt.block_on(said(b, &mut app, "The file was deleted. The last text stays."));
+    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
     assert_eq!(app.window_rows(1), ["two"]);
     eitri::fs::write(b, &file, "three\n").unwrap();
-    rt.block_on(rows_are(b, &mut app, &["three"]));
+    rows_are(b, &rt, &mut app, &["three"]);
     (stub, app, rt)
 }
 
@@ -221,36 +211,101 @@ fn a_file_cut_short_under_the_view_is_read_again_with_a_notice(b) {
     let dir = tempfile::tempdir().unwrap();
     let text = "line\n".repeat(20_000);
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", text.as_bytes(), false));
-    rt.block_on(read_done(b, &mut app, &file));
+    read_done(b, &rt, &mut app, &file);
     eitri::fs::write_in_place(b, &file, b"short\n").unwrap();
-    rt.block_on(rows_are(b, &mut app, &["short"]));
+    rows_are(b, &rt, &mut app, &["short"]);
     assert!(app.window_text(1).contains("The file is shorter now."), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_link_to_a_file_opens_and_its_tab_keeps_its_own_name(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("real.txt", b"behind\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let link = file.with_file_name("link.txt");
+    eitri::fs::symlink(b, &file, &link).unwrap();
+    app.pin_file_tab(1, &link).unwrap();
+    read_done(b, &rt, &mut app, &link);
+    assert_eq!(app.pane_state(&link), Some("ready"), "{}", app.window_text(1));
+    assert_eq!(app.window_rows(1), ["behind"]);
+    assert!(app.window_text(1).contains("link.txt"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn links_that_go_in_a_circle_say_so(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let (one, two) = (file.with_file_name("one"), file.with_file_name("two"));
+    eitri::fs::symlink(b, &two, &one).unwrap();
+    eitri::fs::symlink(b, &one, &two).unwrap();
+    app.pin_file_tab(1, &one).unwrap();
+    read_done(b, &rt, &mut app, &one);
+    assert!(
+        app.window_text(1).contains("The path has too many levels of links."),
+        "{}",
+        app.window_text(1)
+    );
+    (stub, app, rt)
+}
+
+fn the_65th_file_opens_as_the_first_one_does(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("0.txt", b"0\n", false));
+    read_done(b, &rt, &mut app, &file);
+    for i in 1..=65 {
+        let next = file.with_file_name(format!("{i}.txt"));
+        eitri::fs::write(b, &next, format!("{i}\n")).unwrap();
+        app.pin_file_tab(1, &next).unwrap();
+        read_done(b, &rt, &mut app, &next);
+        assert_eq!(app.pane_state(&next), Some("ready"), "file {i}");
+    }
+    assert_eq!(app.window_rows(1), ["65"]);
     (stub, app, rt)
 }
 
 }
 
 /// Turn the app until its window's rows are WANT.
-async fn rows_are(b: &saman::Blocking, app: &mut App, want: &[&str]) {
-    until_app(b, app, |app| app.window_rows(1) == want).await;
+fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
+    until_app(b, rt, app, |app| app.window_rows(1) == want);
 }
 
 /// Turn the app until its window says TEXT.
-async fn said(b: &saman::Blocking, app: &mut App, text: &str) {
-    until_app(b, app, |app| app.window_text(1).contains(text)).await;
+fn said(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
+    until_app(b, rt, app, |app| app.window_text(1).contains(text));
 }
 
-/// Turn the app at each of its wakes until DONE says so, for ten seconds at most.
-async fn until_app(b: &saman::Blocking, app: &mut App, done: impl Fn(&mut App) -> bool) {
-    stund::timeout(std::time::Duration::from_secs(10), async {
-        while !done(app) {
-            woken(app).await;
-            let (changed, _) = app.poll_hub_told(b).unwrap();
-            if changed != Changed::Nothing {
-                common::draw(app, b, 1);
-            }
+/// Turn the app at each of its wakes until DONE says so, ten seconds for each wake at most. It draws as the run loop
+/// does: on a thread that is in no runtime.
+fn until_app(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    done: impl Fn(&mut App) -> bool,
+) {
+    let begun = stund::Instant::now();
+    while !done(app) {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(10),
+            "the change never showed: {}",
+            app.window_text(1)
+        );
+        rt.drive(stund::timeout(
+            std::time::Duration::from_secs(10),
+            woken(app),
+        ))
+        .expect("no wake came");
+        let (changed, _) = app.poll_hub_told(b).unwrap();
+        if changed != Changed::Nothing {
+            assert!(
+                saman::Handle::current().is_err(),
+                "this thread has a runtime"
+            );
+            common::draw(app, b, 1);
         }
-    })
-    .await
-    .expect("the change never showed");
+    }
 }

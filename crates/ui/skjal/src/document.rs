@@ -337,10 +337,18 @@ impl Document {
         Ok(Document::of_file(path, buffer, ro, Some(base)))
     }
 
-    /// Opens the file at the absolute path `path` to be read only: mapped, with no journal and no hash of its text (no
-    /// edit is ever made, so nothing needs the text the edits would stand on).
-    pub fn view_file(b: &saman::Blocking, path: &Path) -> villa::Result<Document> {
-        let buffer = Buffer::open_mapped(b, path)?;
+    /// A read-only document of the file `path` whose text is `bytes`, read into memory by the caller: no file stays
+    /// open and no mapping is held, so a change on the disk cannot touch it. It has no journal and no hash of its text
+    /// (no edit is ever made).
+    pub fn view_bytes(path: &Path, bytes: &[u8]) -> Document {
+        let buffer = Buffer::from_bytes(bytes);
+        Document::of_file(path, buffer, Some(ReadOnlyWhy::Mapped), None)
+    }
+
+    /// The document of the file `path`, read only and mapped from `real` (`path` with its links followed): for a file
+    /// that is too large to read into memory.
+    pub fn view_file(b: &saman::Blocking, path: &Path, real: &Path) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped(b, real)?;
         buffer.rope().check()?;
         Ok(Document::of_file(
             path,
@@ -350,10 +358,15 @@ impl Document {
         ))
     }
 
-    /// The start of the file at `path`, read only, with `rows` lines indexed: what a huge file shows while
-    /// [`Document::view_file`] still indexes it.
-    pub fn view_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Document> {
-        let buffer = Buffer::open_mapped_head(b, path, rows)?;
+    /// The start of the file at `path` (mapped from `real`), read only, with `rows` lines indexed: what a huge file
+    /// shows while [`Document::view_file`] still indexes it.
+    pub fn view_head(
+        b: &saman::Blocking,
+        path: &Path,
+        real: &Path,
+        rows: u32,
+    ) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped_head(b, real, rows)?;
         buffer.rope().check()?;
         Ok(Document::of_file(
             path,
@@ -365,8 +378,7 @@ impl Document {
 
     /// A read-only document that is the file PATH with the text TEXT: nothing is read (a made-up state of a picture).
     pub fn made(path: &Path, text: &str) -> Document {
-        let buffer = Buffer::from_bytes(text.as_bytes());
-        Document::of_file(path, buffer, Some(ReadOnlyWhy::Mapped), None)
+        Document::view_bytes(path, text.as_bytes())
     }
 
     /// The document of the file PATH whose text is BUFFER.

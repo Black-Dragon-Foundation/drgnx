@@ -282,3 +282,23 @@ impl Displays {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Waker};
+
+    /// The thread that draws has no runtime: the sleep of its clock must be polled there without one.
+    #[test]
+    fn the_sleep_of_a_ui_clock_is_polled_on_a_thread_with_no_runtime() {
+        let pool = saman::Executor::new(1).expect("a pool");
+        let clock = UiClock(pool.handle());
+        let mut sleep = stund::Provider::sleep(&clock, Duration::from_secs(3600));
+        assert!(
+            saman::Handle::current().is_err(),
+            "this thread has a runtime"
+        );
+        let cx = &mut Context::from_waker(Waker::noop());
+        assert!(sleep.as_mut().poll(cx).is_pending());
+    }
+}

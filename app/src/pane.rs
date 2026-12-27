@@ -10,6 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,8 +32,12 @@ const NOT_A_FILE: &str = "The editor cannot show this tab yet.";
 /// How much of a file is looked at to tell whether it is text.
 const SNIFF: usize = 8 * 1024;
 
-/// A file above this size shows its start while the rest is indexed.
+/// A file of at most this size is read into memory. A larger one is mapped, and shows its start while the rest is
+/// indexed.
 const HUGE: u64 = 64 * 1024 * 1024;
+
+/// How much of a file is read at a time: a read stops between two parts when its tab is closed.
+const PART: usize = 1024 * 1024;
 
 /// How many lines the start of a huge file has.
 const HEAD_ROWS: u32 = 2_000;
@@ -154,19 +159,62 @@ fn reason(err: &villa::Error) -> String {
     }
 }
 
-/// The file at PATH, read only. A file that is not text is refused with the reason.
-fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<skjal::Document> {
-    text_only(skjal::Document::view_file(b, path)?)
-}
-
-/// DOC when it is text, by its first bytes.
-fn text_only(doc: skjal::Document) -> villa::Result<skjal::Document> {
-    let buf = doc.buffer();
-    let head = buf.rope().bytes_in(0..buf.len_bytes().min(SNIFF))?;
-    if head.contains(&0) {
+/// What a file is made of: it is refused when its first bytes say that it is not text.
+fn text_only(head: &[u8]) -> villa::Result<()> {
+    if head[..head.len().min(SNIFF)].contains(&0) {
         return Err(villa::Error::invalid("This file is not text."));
     }
-    Ok(doc)
+    Ok(())
+}
+
+/// The bytes of FILE after HEAD, at most LIMIT bytes in all; `None` when the file holds more. STOP ends the read.
+fn read_to_limit(
+    file: &mut std::fs::File,
+    mut head: Vec<u8>,
+    limit: u64,
+    stop: &saman::Cancel,
+) -> villa::Result<Option<Vec<u8>>> {
+    let mut part = vec![0; PART];
+    loop {
+        if stop.is_cancelled() {
+            return Err(villa::Error::unavailable("The tab was closed."));
+        }
+        if head.len() as u64 > limit {
+            return Ok(None);
+        }
+        match file.read(&mut part) {
+            Ok(0) => return Ok(Some(head)),
+            Ok(n) => head.extend_from_slice(&part[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Reads the file at PATH, whose links are followed: the document of a file of at most HUGE bytes holds its text, one
+/// of a larger file is mapped. ANSWER_HEAD takes the start of a large file, when FIRST asks for it.
+fn read_file(
+    b: &saman::Blocking,
+    path: &Path,
+    huge: u64,
+    first: bool,
+    stop: &saman::Cancel,
+    answer_head: impl FnOnce(skjal::Document),
+) -> villa::Result<skjal::Document> {
+    let real = eitri::fs::canonicalize(b, path)?;
+    let mut file = eitri::open_read(b, &real)?;
+    let mut head = Vec::with_capacity(SNIFF);
+    std::io::Read::take(&mut file, SNIFF as u64).read_to_end(&mut head)?;
+    text_only(&head)?;
+    if file.metadata()?.len() <= huge
+        && let Some(bytes) = read_to_limit(&mut file, head, huge, stop)?
+    {
+        return Ok(skjal::Document::view_bytes(path, &bytes));
+    }
+    if first && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS) {
+        answer_head(start);
+    }
+    skjal::Document::view_file(b, path, &real)
 }
 
 /// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
@@ -339,6 +387,12 @@ impl App {
             }
             None => Ok(Changed::Nothing),
         }
+    }
+
+    /// The file PATH shows in a tab of its own in window OS: for a test, which clicks no Explorer row.
+    #[doc(hidden)]
+    pub fn pin_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<Changed> {
+        self.open_tab(os, path, smidja::How::Pin)
     }
 
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
@@ -549,13 +603,12 @@ impl App {
                 saman::delivered(tx.send(read), "a file that was read");
                 post.send(Msg::Pane);
             };
-            if first && eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > HUGE) {
-                let head = skjal::Document::view_head(b, &at, HEAD_ROWS).and_then(text_only);
-                if head.is_ok() {
-                    answer(head, true, std::mem::take(&mut made));
-                }
+            let doc = read_file(b, &at, huge, first, &stop, |start| {
+                answer(Ok(start), true, std::mem::take(&mut made));
+            });
+            if !stop.is_cancelled() {
+                answer(doc, false, made);
             }
-            answer(read_file(b, &at), false, made);
         });
         match started {
             Ok(thread) => drop(thread),

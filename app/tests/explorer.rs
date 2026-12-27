@@ -861,10 +861,10 @@ fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b)
     eitri::fs::write(b, &one, "one").unwrap();
     eitri::fs::write(b, &two, "two").unwrap();
     click_row(b, &mut app, "one.rs");
-    rt.block_on(read_done(b, &mut app, &one));
+    read_done(b, &rt, &mut app, &one);
     assert_eq!(app.window_rows(1), ["one"]);
     click_row(b, &mut app, "two.rs");
-    rt.block_on(read_done(b, &mut app, &two));
+    read_done(b, &rt, &mut app, &two);
     assert_eq!(app.window_rows(1), ["two"]);
     assert_eq!(app.pane_state(&one), None, "the first file is still held");
     (stub, app, rt)
@@ -878,11 +878,11 @@ fn a_kept_tab_is_not_replaced_by_the_next_preview(b) {
     eitri::fs::write(b, &one, "one").unwrap();
     eitri::fs::write(b, &two, "two").unwrap();
     click_row(b, &mut app, "one.rs");
-    rt.block_on(read_done(b, &mut app, &one));
+    read_done(b, &rt, &mut app, &one);
     app.run_id(b, 1, "view.keep", Value::Null);
     common::draw(&mut app, b, 1);
     click_row(b, &mut app, "two.rs");
-    rt.block_on(read_done(b, &mut app, &two));
+    read_done(b, &rt, &mut app, &two);
     assert_eq!(app.pane_state(&one), Some("ready"), "the kept tab is gone");
     assert_eq!(app.window_rows(1), ["two"]);
     (stub, app, rt)
@@ -895,7 +895,7 @@ fn the_row_of_the_file_that_shows_is_the_marked_one(b) {
     let two = root.join("two.rs");
     eitri::fs::write(b, &two, "two").unwrap();
     app.run_id(b, 1, "file.open", serde_json::json!({ "path": two }));
-    rt.block_on(read_done(b, &mut app, &two));
+    read_done(b, &rt, &mut app, &two);
     common::draw(&mut app, b, 1);
     assert_eq!(app.selected_explorer_row(1).as_deref(), Some("two.rs"));
     (stub, app, rt)

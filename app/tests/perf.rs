@@ -39,7 +39,7 @@ fn resident(b: &saman::Blocking) -> u64 {
 }
 
 /// An editor over the project DIR, drawn once, with a window of SIZE.
-fn editor(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, size: (u32, u32)) -> (Wire, App) {
+fn editor(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, size: (i32, i32)) -> (Wire, App) {
     let stub = Wire::start(rt);
     stub.hold("explorer/list");
     let mut app = app_at(b, rt, dir, stub.socket());
