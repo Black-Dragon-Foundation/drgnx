@@ -339,6 +339,8 @@ impl App {
                 index,
                 needs_you: attention,
                 cursor: file.cursor,
+                errors: self.counts.0,
+                warnings: self.counts.1,
                 indent: file.indent,
                 encoding: file.encoding,
                 eol: file.eol,
@@ -623,6 +625,14 @@ impl App {
         };
         let docs = self.docs.documents();
         docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The status bar counts ERRORS and WARNINGS: a made state of a picture or of a test.
+    #[doc(hidden)]
+    pub fn made_counts(&mut self, errors: u64, warnings: u64) {
+        self.counts = (errors, warnings);
+        self.sync_chrome();
+        self.all_dirty();
     }
 
     /// The titles of the tabs that are crossed out, as their file was deleted (a test reads them).

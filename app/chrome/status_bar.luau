@@ -28,10 +28,10 @@ ui.present("StatusBar", function(ui, s)
       end)
     end)
     seg(ui, { drop = 8 }, function(ui)
-      -- a count of zero is grey; the key of the switch is which counts are not zero
-      ui.switch(function() return (s.errors > 0 and "e" or "") .. (s.warnings > 0 and "w" or "") end, function(ui)
-        local errors = s.errors > 0 and "error" or "subtle"
-        local warnings = s.warnings > 0 and "warn" or "subtle"
+      -- a count of zero is grey. The key of the switch says which counts are not zero: a build reads the key, never a field
+      ui.switch(function() return "-" .. (s.errors > 0 and "e" or "") .. (s.warnings > 0 and "w" or "") end, function(ui, key)
+        local errors = key:find("e", 1, true) and "error" or "subtle"
+        local warnings = key:find("w", 1, true) and "warn" or "subtle"
         ui.row({ gap = 5, center = true }, function(ui)
           ui.icon("circle-x", { width = 14, height = 14, colour = errors })
           ui.text(function() return tostring(s.errors) end, { style = "small", colour = errors })

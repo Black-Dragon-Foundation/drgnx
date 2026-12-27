@@ -134,8 +134,13 @@ fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
     common::draw(&mut app, b, 1);
     common::type_keys(&mut app, b, 1, "xy");
     common::draw(&mut app, b, 1);
-    let said = app.window_text(1);
-    assert_eq!(said.matches("This file is read only").count(), 1, "{said}");
+    // a notice is in the notices' own document, not in the window's: the store is read. Two keys make one notice
+    let said = app.notices().window(0, 50).entries;
+    let read_only = said
+        .iter()
+        .filter(|e| e.notice.title == "This file is read only")
+        .count();
+    assert_eq!(read_only, 1, "{said:?}");
     assert_eq!(app.window_rows(1), ["fn a() {}"]);
     (stub, app, rt)
 }
@@ -198,10 +203,10 @@ fn a_deleted_file_is_crossed_out_in_its_tab_until_it_is_back(b) {
     read_done(b, &rt, &mut app, &file);
     assert!(app.crossed_out_tabs().is_empty());
     eitri::fs::remove_file(b, &file).unwrap();
-    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    said(b, &rt, &mut app, "was deleted. The editor shows the last text that it read.");
     assert_eq!(app.crossed_out_tabs(), ["a.txt"]);
     let entries = app.notices().window(0, 50).entries;
-    let about = entries.iter().find(|e| e.notice.title == "a.txt").expect("a notice");
+    let about = entries.iter().find(|e| e.notice.title == "a.txt was deleted").expect("a notice");
     assert_eq!(about.notice.level, tidindi::Level::Warning);
     eitri::fs::write(b, &file, "two\n").unwrap();
     rows_are(b, &rt, &mut app, &["two"]);
@@ -215,8 +220,9 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
     read_done(b, &rt, &mut app, &file);
     eitri::fs::remove_file(b, &file).unwrap();
-    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
-    let editor = *app.cards(1).last().expect("the editor card");
+    said(b, &rt, &mut app, "was deleted. The editor shows the last text that it read.");
+    // the cards are the Explorer's, the editor's and the agents'
+    let editor = *app.cards(1).get(1).expect("the editor card");
     let boxes = app.notice_boxes(1);
     let card = boxes.iter().find(|x| x.kind == "card").expect("the notice's card").rect;
     let right = card.x.0 + card.w.0;
@@ -239,7 +245,7 @@ fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     eitri::fs::write(b, &file, "two\n").unwrap();
     rows_are(b, &rt, &mut app, &["two"]);
     eitri::fs::remove_file(b, &file).unwrap();
-    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    said(b, &rt, &mut app, "was deleted. The editor shows the last text that it read.");
     assert_eq!(app.window_rows(1), ["two"]);
     eitri::fs::write(b, &file, "three\n").unwrap();
     rows_are(b, &rt, &mut app, &["three"]);
@@ -254,7 +260,7 @@ fn a_file_cut_short_under_the_view_is_read_again_with_a_notice(b) {
     read_done(b, &rt, &mut app, &file);
     eitri::fs::write_in_place(b, &file, b"short\n").unwrap();
     rows_are(b, &rt, &mut app, &["short"]);
-    assert!(app.window_text(1).contains("The file is shorter now."), "{}", app.window_text(1));
+    said(b, &rt, &mut app, "The file is shorter now.");
     (stub, app, rt)
 }
 
@@ -313,7 +319,7 @@ fn a_reload_that_fails_keeps_the_last_text(b) {
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"good\n", false));
     read_done(b, &rt, &mut app, &file);
     eitri::fs::write(b, &file, b"a\0b".as_slice()).unwrap();
-    said(b, &rt, &mut app, "This file is not text. The last text stays.");
+    said(b, &rt, &mut app, "This file is not text. The editor shows the last text that it read.");
     assert_eq!(app.window_rows(1), ["good"]);
     assert_eq!(app.pane_state(&file), Some("ready"));
     eitri::fs::write(b, &file, "better\n").unwrap();
@@ -333,7 +339,7 @@ fn a_folder_that_is_removed_and_made_again_is_watched_again(b) {
     app.pin_file_tab(1, &inner).unwrap();
     read_done(b, &rt, &mut app, &inner);
     eitri::fs::remove_dir_all(b, &sub).unwrap();
-    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    said(b, &rt, &mut app, "was deleted. The editor shows the last text that it read.");
     eitri::fs::create_dir(b, &sub).unwrap();
     eitri::fs::write(b, &inner, "second\n").unwrap();
     rows_are(b, &rt, &mut app, &["second"]);
@@ -420,11 +426,13 @@ fn a_large_file_shows_its_start_and_then_its_whole(b) {
     eitri::fs::write(b, &big, &text).unwrap();
     app.pin_file_tab(1, &big).unwrap();
     read_done(b, &rt, &mut app, &big);
+    // the start of the file shows before its whole: a line past the start is there when the whole is
+    until_app(b, &rt, &mut app, |app| !app.is_reading(&big));
+    common::draw(&mut app, b, 1);
     app.run_id(b, 1, "view.goto-line", serde_json::json!({ "line": 5000 }));
-    until_app(b, &rt, &mut app, |app| {
-        common::draw(app, b, 1);
-        app.window_rows(1).contains(&"line 4999".to_owned())
-    });
+    common::draw(&mut app, b, 1);
+    let rows = app.window_rows(1);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
     (stub, app, rt)
 }
 
@@ -490,7 +498,7 @@ fn said(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
                 .window(0, 50)
                 .entries
                 .iter()
-                .any(|e| e.notice.text.contains(text))
+                .any(|e| format!("{}. {}", e.notice.title, e.notice.text).contains(text))
     });
 }
 

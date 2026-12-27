@@ -26,7 +26,7 @@ use std::process::ExitCode;
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 54] = [
+pub const SCENES: [(&str, &str); 55] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -59,6 +59,7 @@ pub const SCENES: [(&str, &str); 54] = [
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
+    ("file-counts-dark", "dark"),
     ("file-closed-dark", "dark"),
     ("file-closed-light", "light"),
     ("file-closed-hc", "high-contrast"),
@@ -319,6 +320,14 @@ pub fn render(
     // a layer whose picture did not change commits none: every layer is drawn again, so that the picture holds them all
     app.docs.documents().repaint(WINDOW);
     let commits = app.scene_frame(b, WINDOW, &theme)?;
+    // a part of the chrome that failed while it was built has left something out of the picture
+    let problems = app.docs.take_problems();
+    if !problems.is_empty() {
+        return Err(villa::Error::internal(format!(
+            "The scene {name} has a part that was not built: {}",
+            problems.join("; ")
+        )));
+    }
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
     backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
@@ -342,6 +351,8 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        // the notices' words: a document of their own, over the window's
+        "notices": app.notice_boxes(WINDOW).into_iter().map(|x| x.text).collect::<Vec<_>>(),
         // the palette's words: it is a document of its own, over the window's
         "palette": app.palette_text(WINDOW),
         // the rows of text that the views drew

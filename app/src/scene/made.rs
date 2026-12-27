@@ -41,6 +41,9 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if let Some(state) = file_state(name) {
         show_state(app, state)?;
     }
+    if name.starts_with("file-counts") {
+        app.made_counts(3, 12);
+    }
     app.sync_chrome();
     Ok(())
 }

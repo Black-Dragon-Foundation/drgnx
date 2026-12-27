@@ -136,12 +136,11 @@ fn the_scenes_of_a_files_states_show_them() {
                 "file-unreadable-light",
                 "You do not have permission to read this file.",
             ),
-            (
-                "file-deleted-hc",
-                "The file was deleted. The last text stays.",
-            ),
+            ("file-deleted-hc", "lib.rs was deleted"),
         ] {
-            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            let facts = render(b, name, 1, None).unwrap().facts;
+            // a notice is a document of its own, over the window's
+            let text = format!("{} {}", facts["text"], facts["notices"]);
             assert!(text.contains(said), "{name}: {text}");
         }
         let empty = render(b, "file-empty-dark", 1, None).unwrap();

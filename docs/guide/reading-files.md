@@ -33,7 +33,7 @@ The arrow keys scroll the file. They do not move the cursor.
 | "This file is not text." | the file has bytes that are not text |
 | "You do not have permission to read this file." | the system refuses the read |
 | "The file is not there." | the path has no file |
-| "The file was deleted. The last text stays." | the file was deleted while its tab showed it |
+| "NAME was deleted. The editor shows the last text that it read." | the file was deleted while its tab showed it |
 | "The file is shorter now. It was read again." | a different program cut the file |
 | an empty row with the number 1 | the file is empty |
 | an empty pane for a moment | the editor reads the file |

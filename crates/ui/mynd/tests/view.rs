@@ -935,10 +935,11 @@ fn the_cursor_is_2_by_17_and_the_current_line_and_the_bar_take_the_whole_width()
         docs.set_user_writer(ME);
         docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
             .expect("the cursor");
-        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // the cursor changes the content layer; the focus draws the caret in the layer over it, so it does not
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
         let b = view_block(&docs, i);
         assert!(docs.set_focus(1, b), "a view does not take the focus");
-        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let caret = docs.caret(b).expect("a focused view shows a caret");
         assert_eq!((caret.y.0, caret.w.0, caret.h.0), (1.0, 2.0, 17.0));
         let lh = line_h(b2, &w);
@@ -976,6 +977,9 @@ fn a_text_that_is_read_again_keeps_the_line_at_the_top_and_the_cursor() {
         let mut w = win("dark");
         let mut docs = Documents::new();
         let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
+            .expect("the cursor");
         assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
         // three lines more above the one at the top
         let longer = format!("new\nnew\nnew\n{}", lines(100));

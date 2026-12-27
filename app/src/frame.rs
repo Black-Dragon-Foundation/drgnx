@@ -143,6 +143,9 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
+    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
+    /// state does ([`App::made_counts`]).
+    pub(crate) counts: (u64, u64),
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -354,6 +357,7 @@ impl App {
             held,
             hub_state,
             rows,
+            counts: (0, 0),
             workbench,
             chrome,
             views: models::view::Views::default(),

@@ -34,7 +34,7 @@ ui.present("NoticeRow", function(ui, n)
         ui.text(function() return n.text end, { style = "subtle", colour = "subtle", wrap = true })
       end)
       ui.icon_button("x", "Dismiss", "notices.dismiss", n,
-                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14 })
+                     { width = 24, height = 24, flat = true, colour = "subtle", glyph = 14 })
     end)
   end)
 end)

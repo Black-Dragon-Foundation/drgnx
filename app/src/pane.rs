@@ -66,6 +66,9 @@ tafl::model! {
 /// The mark of a tab whose file was deleted while it showed its text.
 pub(crate) const GONE: &str = "deleted";
 
+/// What a notice says when the pane shows a text that is older than the file.
+const SHOWS_LAST: &str = "The editor shows the last text that it read.";
+
 const LOADING: u64 = 0;
 const READY: u64 = 1;
 const FAILED: u64 = 2;
@@ -472,8 +475,8 @@ impl App {
     }
 
     fn say_deleted(&mut self, path: &Path) {
-        let text = "The file was deleted. The last text stays.".to_owned();
-        self.post_about(path, "deleted", Level::Warning, Some(text));
+        let text = SHOWS_LAST.to_owned();
+        self.post_about(path, "deleted", Level::Warning, "was deleted", Some(text));
     }
 
     /// The tabs of files say what their file is: its icon, and that it was deleted. The one writer of both.
@@ -593,6 +596,15 @@ impl App {
                 .map(|_| ())
         })
         .map_err(|r| villa::Error::refused(r.to_string()))
+    }
+
+    /// Whether a read of the file PATH runs: a huge file shows its start while its whole is still read.
+    #[doc(hidden)]
+    pub fn is_reading(&self, path: &Path) -> bool {
+        self.panes
+            .files
+            .get(path)
+            .is_some_and(|f| f.reading.is_some())
     }
 
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
@@ -850,7 +862,7 @@ impl App {
         file.reading = None;
         let why = format!("The file could not be read: {e}");
         if matches!(file.shows, Shows::Text(_)) {
-            self.file_notice(path, "failed", Some(format!("{why} The last text stays.")));
+            self.not_read(path, &why);
         } else {
             file.shows = Shows::Why(why);
         }
@@ -995,7 +1007,7 @@ impl App {
                 if !again && !self.try_again(&path) {
                     let why = "The file changes too fast to be read.".to_owned();
                     match old {
-                        Some(_) => self.file_notice(&path, "failed", Some(why)),
+                        Some(_) => self.not_read(&path, &why),
                         None => self.set_file(&path, Shows::Why(why), false),
                     }
                 } else {
@@ -1012,8 +1024,7 @@ impl App {
             }
             // a reload that fails keeps the text that shows
             Err(e) if old.is_some() => {
-                let text = format!("{} The last text stays.", reason(&e));
-                self.file_notice(&path, "failed", Some(text));
+                self.not_read(&path, &reason(&e));
             }
             Err(e) => self.set_file(&path, Shows::Why(reason(&e)), false),
         }
@@ -1066,18 +1077,31 @@ impl App {
 
     /// Say TEXT about the file PATH under the word ABOUT, or take that notice away when TEXT is none.
     fn file_notice(&mut self, path: &Path, about: &str, text: Option<String>) {
-        self.post_about(path, about, Level::Info, text);
+        self.post_about(path, about, Level::Info, "", text);
     }
 
-    /// [`App::file_notice`] at LEVEL.
-    fn post_about(&mut self, path: &Path, about: &str, level: Level, text: Option<String>) {
+    /// A later read of the file PATH, whose text shows, failed for the reason WHY.
+    fn not_read(&mut self, path: &Path, why: &str) {
+        let text = format!("{why} {SHOWS_LAST}");
+        self.post_about(path, "failed", Level::Info, "could not be read", Some(text));
+    }
+
+    /// [`App::file_notice`] at LEVEL; the title is the file's name, then WHAT happened to it.
+    fn post_about(
+        &mut self,
+        path: &Path,
+        about: &str,
+        level: Level,
+        what: &str,
+        text: Option<String>,
+    ) {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         self.notices.post(Notice {
             source: "view".into(),
             level,
-            title: name,
+            title: format!("{name} {what}").trim_end().to_owned(),
             clear: text.is_none(),
             text: text.unwrap_or_default(),
             key: Some(DedupTag(format!("{about}:{}", path.display()))),

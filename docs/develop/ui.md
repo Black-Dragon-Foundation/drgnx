@@ -80,6 +80,8 @@ The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `un
 `loading`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
 below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card.
+A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
+errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line.

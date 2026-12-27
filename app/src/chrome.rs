@@ -506,15 +506,20 @@ impl ChromeDocs {
         }
     }
 
-    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
-    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
-    /// name, so no control is ever nameless.
-    pub fn report_problems(&mut self) {
+    /// The problems of the builds since the last call, of the shipped parts and of the user's.
+    pub(crate) fn take_problems(&mut self) -> Vec<String> {
         let mut all = self.builtin.take_problems();
         if let Some(u) = &self.user {
             all.extend(u.take_problems());
         }
-        for p in all {
+        all
+    }
+
+    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
+    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
+    /// name, so no control is ever nameless.
+    pub fn report_problems(&mut self) {
+        for p in self.take_problems() {
             self.say(
                 &DedupTag(format!("chrome:build:{p}")),
                 Level::Warning,

@@ -18,7 +18,7 @@ local function tab(ui, t, on)
   local icon = ui.field(t, "icon")
   ui.row(opts, function(ui)
     if on and icon ~= "" then
-      ui.icon(icon, { width = 14, height = 14, colour = "subtle" })
+      ui.icon(icon, { width = 14, height = 14, colour = "fg" })
     end
     ui.text(function() return t.title end, { style = style, colour = on and "fg" or "muted", struck = gone })
     if ui.field(t, "dirty") then
