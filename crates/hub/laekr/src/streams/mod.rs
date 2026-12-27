@@ -168,6 +168,12 @@ pub struct Service {
 }
 
 impl Service {
+    /// STUB of the red commit (does nothing): a changed file above `max` bytes gets no anchor.
+    pub fn set_anchor_limit(&self, _max: u64) {}
+
+    /// STUB of the red commit (does nothing): why a file is on the deny list; the intake does not read such a file.
+    pub fn set_denied(&self, _why: fn(&Path) -> Option<String>) {}
+
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
         Service::open_on(b, dir, bus, &urdr::disk::Disks::default())

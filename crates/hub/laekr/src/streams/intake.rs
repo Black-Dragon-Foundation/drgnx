@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, Op, StreamId, TaskId};
+use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, StreamId, TaskId};
 use spor::{Cause, Store, TakeFrom, Taken};
 
 use super::{Quarantined, Service};
@@ -83,18 +83,6 @@ type Placed = (Vec<Event>, Vec<(u32, u64)>);
 /// The first event number that is not exact in JSON.
 const SEQ_LIMIT: u64 = 1 << 53;
 
-/// The text that an event holds, for the quarantine.
-fn text_in(op: &Op) -> String {
-    match op {
-        Op::Insert { text, .. } | Op::Delete { text, .. } => text.clone(),
-        Op::Create { path, .. } => path.display().to_string(),
-        Op::Rename { from, to } => format!("{} -> {}", from.display(), to.display()),
-        Op::Remove { .. } | Op::Conflict { .. } | Op::Resolve { .. } | Op::Redact { .. } => {
-            String::new()
-        }
-    }
-}
-
 /// Takes the events that cannot be taken out of a journal's events and into `bad`: a number of [`SEQ_LIMIT`] or more, an id
 /// that another event has, and each later one that stands on such an event (its parent, or, with no parent, the new file
 /// that did not land). `known`: the journal's rows of the quarantine, whose events later ones may stand on too.
@@ -121,7 +109,7 @@ fn set_aside(
     let mut aside: BTreeSet<EventId> = known
         .iter()
         .filter_map(|k| match &k.why {
-            BadWhy::Clash { id, .. } => Some(*id),
+            BadWhy::Clash { event } => Some(event.id),
             _ => None,
         })
         .collect();
@@ -133,10 +121,7 @@ fn set_aside(
             BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
         } else if clashed.contains(&i) || stands {
             aside.insert(ev.id);
-            BadWhy::Clash {
-                id: ev.id,
-                text: text_in(&ev.op),
-            }
+            BadWhy::Clash { event: ev.clone() }
         } else {
             kept.0.push(ev);
             kept.1.push((segment, offset));

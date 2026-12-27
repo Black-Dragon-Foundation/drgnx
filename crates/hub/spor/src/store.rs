@@ -119,6 +119,28 @@ pub enum Crash {
     MidApply,
     /// A write has put its first event in the active segment and has not synced or committed.
     InWrite,
+    /// STUB of the red commit (never checked): the intake has committed the disk writer's events and not the editor's.
+    AfterDiskTake,
+    /// STUB of the red commit (never checked): the intake has committed the editor's events of one journal.
+    AfterEditorTake,
+}
+
+/// STUB of the red commit: a row of `journal_base`, one for each `Base` record that the intake took. `anchor` is the
+/// version that the typed events after it stand on; none: the document's text is not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalBase {
+    pub segment: u32,
+    pub offset: u64,
+    pub hash: [u8; 32],
+    pub stream: StreamId,
+    pub anchor: Option<Version>,
+}
+
+/// STUB of the red commit: a row of `on_disk`, a version of a document whose text is known to have been on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDisk {
+    pub hash: [u8; 32],
+    pub version: Version,
 }
 
 /// The store of streams.
@@ -1266,6 +1288,16 @@ impl Store {
     }
 
     /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
+    pub fn journal_bases(&self, _root: &Path, _doc: DocId) -> villa::Result<Vec<JournalBase>> {
+        // STUB of the red commit: there is no table
+        Ok(Vec::new())
+    }
+
+    pub fn on_disk(&self, _stream: StreamId, _doc: DocId) -> villa::Result<Vec<OnDisk>> {
+        // STUB of the red commit: there is no table
+        Ok(Vec::new())
+    }
+
     pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
         let mut st = self
             .owned

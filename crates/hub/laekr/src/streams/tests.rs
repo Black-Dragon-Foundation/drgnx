@@ -2,6 +2,8 @@
 //! a task, the edit tools and the worktrees. Nothing here mocks a part of the hub: the store, the journals and the files
 //! are real; only the hub's own task graph is a stand-in (`Hooks::declared`).
 
+mod anchor;
+
 use super::*;
 use forseti::disk::DiskSource;
 use runstav::methods::streams::{EditParams, SettingSetParams, StreamRef};
@@ -1481,7 +1483,7 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
                     text: "beside".into(),
                 },
             );
-            journal_events(b, &root, 1, &[clash, after, beside]);
+            journal_events(b, &root, 1, &[clash.clone(), after.clone(), beside]);
             svc.intake_once().await.unwrap();
             assert_eq!(
                 text_in(&svc, trunk, "a.txt").await.as_deref(),
@@ -1491,11 +1493,25 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
                 .await
                 .into_iter()
                 .filter_map(|r| match r.why {
-                    skra::BadWhy::Clash { text, .. } => Some(text),
+                    skra::BadWhy::Clash { event } => match event.op {
+                        Op::Insert { text, .. } => Some(text),
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect();
             assert_eq!(held, ["clashed", " after"]);
+            // the rows keep the journal's events whole: their parents, their place and their kind, also the one that only
+            // stands on the clashed one
+            let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { event } => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(whole, [clash.clone(), after.clone()]);
             let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
             assert!(
                 told.iter()

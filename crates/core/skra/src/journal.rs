@@ -523,9 +523,14 @@ pub enum BadWhy {
     /// A `Base` record says that the file's text changed under the editor, and the store's text of the document holds or
     /// gets events that were not made on it: the store's text is not to be read.
     Diverged,
-    /// An event under an id that another event has, or a later one of its journal that stands on it: its id and its text,
+    /// An event under an id that another event has, or a later one of its journal that stands on it: the whole event,
     /// which is nowhere else in the hub.
-    Clash { id: EventId, text: String },
+    ///
+    /// STUB of the red commit: the store keeps only the id and the text, and reads back an insert at position 0.
+    Clash { event: Event },
+    /// STUB of the red commit (nothing makes it): an event whose `Base` has no version in the store, or one that names such
+    /// an event. It does not go into the stream; the row keeps the whole event.
+    Unanchored { event: Event },
 }
 
 /// What a restart finds: the events the file does not hold, and each writer's next event number.

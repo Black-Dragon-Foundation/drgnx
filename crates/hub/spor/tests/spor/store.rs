@@ -315,6 +315,56 @@ fn a_journal_that_clashes_keeps_its_place_and_the_user_is_told() {
     .unwrap();
 }
 
+/// A clash is set aside and the hub starts again: the kept event is complete, with its parents, its place and its kind.
+#[test]
+fn a_clash_keeps_the_whole_event_across_a_restart() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let journal = d.path().join("journal");
+        let (doc, clash);
+        {
+            let mut st = open(b, d.path(), &bus());
+            let s = st.trunk("main").expect("a trunk");
+            let w = editor(&mut st, "a");
+            let (made, evs) = Author::new(w).create("a.txt", "hello");
+            take(b, &mut st, s, &evs);
+            doc = made;
+            // the number of the insert again, as a delete in the middle
+            let mut other = evs[1].clone();
+            other.op = skra::Op::Delete {
+                doc,
+                pos: 1,
+                len: 2,
+                text: "el".to_owned(),
+            };
+            clash = other;
+            let (_, good) = Author::new(editor(&mut st, "b")).create("b.txt", "x");
+            let from = TakeFrom::JournalChecked {
+                root: journal.clone(),
+                doc,
+                upto: JournalPos {
+                    segment: 0,
+                    offset: 99,
+                },
+                bad: vec![skra::BadRecord {
+                    segment: 0,
+                    offset: 42,
+                    why: skra::BadWhy::Clash {
+                        event: clash.clone(),
+                    },
+                }],
+            };
+            st.take(b, s, &good, &Cause::default(), from)
+                .expect("a take");
+        }
+        let st = open(b, d.path(), &bus());
+        let kept = st.quarantined(&journal, doc).expect("the rows");
+        assert_eq!(kept.len(), 1, "one row: {kept:?}");
+        assert_eq!(kept[0].why, skra::BadWhy::Clash { event: clash });
+    })
+    .unwrap();
+}
+
 /// A number that a writer drew early and that reaches a fork late (the journal of one document is taken after the journal
 /// of another) is below numbers that the trunk has folded, and was never in the trunk. A merge takes it.
 #[test]

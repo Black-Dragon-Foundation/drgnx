@@ -39,12 +39,45 @@ pub struct TakeWrite {
     pub quarantined: Vec<BadRecord>,
 }
 
+/// The text of an event, as a quarantine row holds it.
+fn text_in(op: &skra::Op) -> String {
+    use skra::Op;
+    match op {
+        Op::Insert { text, .. } | Op::Delete { text, .. } => text.clone(),
+        Op::Create { path, .. } => path.display().to_string(),
+        Op::Rename { from, to } => format!("{} -> {}", from.display(), to.display()),
+        Op::Remove { .. } | Op::Conflict { .. } | Op::Resolve { .. } | Op::Redact { .. } => {
+            String::new()
+        }
+    }
+}
+
+/// STUB of the red commit: the event of a row's `writer:seq:text`, as an insert at position 0 with no parent.
+fn kept(rest: &str) -> Option<skra::Event> {
+    let mut parts = rest.splitn(3, ':');
+    let id = format!("{}:{}", parts.next()?, parts.next()?);
+    Some(skra::Event {
+        id: parse_id(&id)?,
+        parents: skra::Version::default(),
+        task: None,
+        time_ms: 0,
+        op: skra::Op::Insert {
+            doc: skra::DocId(0),
+            pos: 0,
+            text: parts.next()?.to_owned(),
+        },
+    })
+}
+
 /// A skipped record's reason, as the `quarantine` table holds it.
 pub(crate) fn why_text(why: &BadWhy) -> String {
     match why {
         BadWhy::Undecodable(m) => format!("undecodable:{m}"),
         BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
-        BadWhy::Clash { id, text } => format!("clash:{}:{text}", id_str(id)),
+        BadWhy::Clash { event } => format!("clash:{}:{}", id_str(&event.id), text_in(&event.op)),
+        BadWhy::Unanchored { event } => {
+            format!("unanchored:{}:{}", id_str(&event.id), text_in(&event.op))
+        }
         BadWhy::Diverged => DIVERGED.to_owned(),
     }
 }
@@ -58,14 +91,8 @@ pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
         ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
         ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
         ("diverged", _) => Some(BadWhy::Diverged),
-        ("clash", rest) => {
-            let mut parts = rest.splitn(3, ':');
-            let id = format!("{}:{}", parts.next()?, parts.next()?);
-            Some(BadWhy::Clash {
-                id: parse_id(&id)?,
-                text: parts.next()?.to_owned(),
-            })
-        }
+        ("clash", rest) => kept(rest).map(|event| BadWhy::Clash { event }),
+        ("unanchored", rest) => kept(rest).map(|event| BadWhy::Unanchored { event }),
         _ => None,
     }
 }
