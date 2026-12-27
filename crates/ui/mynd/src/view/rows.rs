@@ -12,7 +12,9 @@ use mot::Token;
 use skjal::{Docs, View};
 use skra::WriterId;
 use skuggsja::highlight::{Highlighter, segments};
-use skuggsja::{DisplayCfg, DisplayMap, Highlights, NoHighlights, Window, layout_visible};
+use skuggsja::{
+    DisplayCfg, DisplayMap, Highlights, LONG_LINE, NoHighlights, Window, layout_visible,
+};
 use stafr::Role;
 use tafl::AnyObj;
 use vefr::Buffer;
@@ -286,7 +288,7 @@ impl Emit<'_> {
         let whole = r;
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
         // a long line stops before it, bar or not
-        let total = (buf.lines() - usize::from(ends_in_newline(buf))).max(1) as u64;
+        let total = (buf.lines() - usize::from(skuggsja::ends_with_newline(buf))).max(1) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         let bar = if numbers {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
@@ -356,7 +358,12 @@ impl Emit<'_> {
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
         let top = map.row_of_line(view.scroll.top_line);
-        let y_of = |row: u64| r.y + (row as i64 - top as i64) as i32 * lh;
+        // a row very far from the top is far out of the view: its place is clamped, not wrapped round
+        let y_of = |row: u64| {
+            let down = (row as i64 - top as i64).saturating_mul(i64::from(lh));
+            let far = i64::from(i32::MAX / 2);
+            r.y + down.clamp(-far, far) as i32
+        };
         let shown = |row: u64| {
             let y = y_of(row);
             y + lh > r.y && y < r.y + r.h
@@ -689,7 +696,8 @@ impl Emit<'_> {
                 let Some(chars) = buf.line_chars(line) else {
                     break;
                 };
-                let text = buf.slice(chars);
+                // the map's bar ends at its own width: the start of a long line is enough
+                let text = buf.slice(chars.start..chars.start + chars.len().min(LONG_LINE));
                 let body = text.trim_start();
                 if body.is_empty() {
                     continue;
@@ -804,12 +812,6 @@ fn sync_map(
         _ => map.clear_inlay(),
     }
     Ok(())
-}
-
-/// Whether the text ends with a newline: the empty place after it is not a line.
-fn ends_in_newline(buf: &Buffer) -> bool {
-    let len = buf.len_chars();
-    len > 0 && buf.slice(len - 1..len) == "\n"
 }
 
 /// R (device px) in logical px at EFF.

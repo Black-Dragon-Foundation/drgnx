@@ -265,3 +265,22 @@ fn a_map_older_than_its_buffer_refuses_to_lay_out() {
     })
     .unwrap();
 }
+
+/// A place in a very long line is found with a copy of the part that shows, not of the line.
+#[test]
+fn a_place_in_a_long_line_copies_no_whole_line() {
+    let text = "x".repeat(1_000_000);
+    let buf = Buffer::from_bytes(text.as_bytes());
+    let view = View::new(DocId(1));
+    let map = DisplayMap::new(&buf, &view, cfg()).expect("a map");
+    assert_eq!(map.to_display(&buf, 10), DisplayPoint { row: 0, col: 10 });
+    assert_eq!(
+        map.to_display(&buf, 999_999),
+        DisplayPoint {
+            row: 0,
+            col: 999_999
+        }
+    );
+    assert_eq!(map.to_buffer(&buf, DisplayPoint { row: 0, col: 80 }), 80);
+    assert!(map.copied() < 10_000, "{} chars", map.copied());
+}

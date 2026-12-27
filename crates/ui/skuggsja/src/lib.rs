@@ -19,4 +19,5 @@ pub mod wrap;
 pub use layout::{Highlights, NoHighlights, Visible, Window, layout_visible};
 pub use lines::{
     DisplayCfg, DisplayLine, DisplayMap, DisplayPoint, FoldSummary, LONG_LINE, SLICE_MARGIN,
+    ends_with_newline,
 };
