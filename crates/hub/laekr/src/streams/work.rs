@@ -9,6 +9,7 @@
 //!   commit's file.
 //! - All reads run on the store's thread, through [`super::Service::call`].
 
+use spor::RepoBranch;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -51,12 +52,16 @@ fn counts(old: &str, new: &str) -> (u32, u32) {
 }
 
 /// The streams a read of `branch` looks at: its trunk and the open forks of its tasks, the trunk first.
-pub(crate) fn streams_of(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
+pub(crate) fn streams_of(st: &mut Store, branch: &RepoBranch) -> villa::Result<Vec<StreamId>> {
     candidates(st, branch)
 }
 
 /// The paths of every file the streams of `branch` hold.
-pub fn paths_of(b: &saman::Blocking, st: &mut Store, branch: &str) -> villa::Result<Vec<String>> {
+pub fn paths_of(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &RepoBranch,
+) -> villa::Result<Vec<String>> {
     let mut out = std::collections::BTreeSet::new();
     for s in streams_of(st, branch)? {
         for p in st.paths(b, s)?.into_keys() {
@@ -70,7 +75,7 @@ pub fn paths_of(b: &saman::Blocking, st: &mut Store, branch: &str) -> villa::Res
 fn own_texts(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
 ) -> villa::Result<BTreeMap<String, (String, String)>> {
     let user = user_writer(st)?;
@@ -104,7 +109,7 @@ fn own_texts(
 pub fn own_edits(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
     in_base: &dyn Fn(&str) -> bool,
 ) -> villa::Result<Vec<Edit>> {
@@ -137,7 +142,7 @@ fn unified(rel: &str, old: &str, new: &str) -> String {
 pub fn own_diff(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
     rel: &str,
 ) -> villa::Result<String> {
@@ -151,7 +156,7 @@ pub fn own_diff(
 pub fn branch_edits(
     b2: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     base_text: &dyn Fn(&str) -> Option<String>,
 ) -> villa::Result<Vec<Edit>> {
     // a fork of a task that holds the file has the newer text: the later stream wins
@@ -190,7 +195,7 @@ pub fn branch_edits(
 pub fn file_at(
     b2: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
     rel: &str,
     seq: u64,
@@ -226,7 +231,12 @@ pub fn file_at(
 
 /// Whether `branch`'s streams hold text that is not session `sid`'s: the user's typing, another session's writes, never the
 /// disk's text before the session's first write.
-pub fn shared(b: &saman::Blocking, st: &mut Store, branch: &str, sid: &str) -> villa::Result<bool> {
+pub fn shared(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &RepoBranch,
+    sid: &str,
+) -> villa::Result<bool> {
     for s in streams_of(st, branch)? {
         for t in st.takes(b, s)? {
             if t.cause.session.as_deref() == Some(sid) {
@@ -249,7 +259,7 @@ pub fn shared(b: &saman::Blocking, st: &mut Store, branch: &str, sid: &str) -> v
 pub fn newest_write(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &str,
     sid: &str,
 ) -> villa::Result<Option<i64>> {
@@ -291,7 +301,7 @@ fn author_key(author: Option<&serde_json::Value>) -> String {
 pub fn buffer_of(
     b2: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &str,
 ) -> villa::Result<Option<Buffer>> {
     let s = st.trunk(branch)?;

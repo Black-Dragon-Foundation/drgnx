@@ -58,6 +58,11 @@ The engine pushes dirty marks and pulls on demand (the Reactively colouring algo
   `wire::resync`: the first resync is sent, the next waits 1 s, later ones 4 s, one at a time (`wire::resynced` when the
   reset came). The third resync in 10 s trips the breaker (`Resync::Broken`) until `wire::forget` (the hub started over).
 
+- `Engine::sources(cell)` lists what a cell read the last time it ran, in the order it read it: each source is a state,
+  a formula, a clock, a collection, or a model object with the names of the fields read. It is the edges that carry a
+  change, so what it says is the graph that drew the value. A formula that never ran has none: pull it first.
+  `mynd::Documents::why` walks it (`ui.why`).
+
 ## Resources and reactions
 
 - `Engine::resource(s, key, loader)` is a cell of `Load<T>`. A pull runs the key formula; a new key (or

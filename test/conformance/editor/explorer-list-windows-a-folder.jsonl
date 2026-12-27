@@ -1,0 +1,17 @@
+{"scenario": "editor/explorer-list-windows-a-folder", "requires": ["v1"], "doc": "explorer/list answers one folder's entries as plain values: folders first, then names in natural order (file2 before file10), the version-control folders left out, and a window of them (offset, limit) with the total. A folder that does not exist, and a file, are invalid-params at `dir` with the reason in words; a limit of 0 is invalid-params at `limit`; an empty folder answers no entries and a total of 0."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/ex/lib $ROOT/ex/.git $ROOT/empty && cd $ROOT/ex && echo x > file10 && echo x > file2 && echo x > a.txt"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "explorer/list", "params": {"dir": "$ROOT/ex"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"entries": [{"name": "lib", "folder": true}, {"name": "a.txt", "folder": false}, {"name": "file2", "folder": false}, {"name": "file10", "folder": false}], "total": 4}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/ex", "offset": 1, "limit": 2}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"entries": [{"name": "a.txt", "folder": false}, {"name": "file2", "folder": false}], "total": 4}}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "explorer/list", "params": {"dir": "$ROOT/empty"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"entries": [], "total": 0}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "explorer/list", "params": {"dir": "$ROOT/none"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "error": {"code": "invalid-params", "message": "no such folder", "path": "dir"}}}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "explorer/list", "params": {"dir": "$ROOT/ex/a.txt"}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "error": {"code": "invalid-params", "message": "not a folder", "path": "dir"}}}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "explorer/list", "params": {"dir": "$ROOT/ex", "limit": 0}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "error": {"code": "invalid-params", "message": "$string", "path": "limit"}}}

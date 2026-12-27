@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{File, at, engine, files, frame, win};
 use kvardi::{Lp, Px, Scale};
-use mynd::{Anchor, Args, BlockId, Documents, LpRect, Size};
+use mynd::{Anchor, Args, BlockId, Documents, LpRect, Size, Wheel};
 use tafl::{InstanceKey, Origin, Splice};
 
 fn slab(e: &mut tafl::Engine) -> tafl::SlabId {
@@ -104,6 +104,175 @@ fn widths_flow_down_heights_flow_up() {
             Some(Lp(40.0)),
             "the row's height"
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_when_in_a_row_lays_its_blocks_along_the_row() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("row", move |ui, _| {
+            let got = Rc::new(Cell::new([None::<BlockId>; 3]));
+            let inner = got.clone();
+            let first = ui.row(|ui| {
+                let inner = inner.clone();
+                ui.when(
+                    |_| true,
+                    move |ui| {
+                        let a = ui.label("a").id();
+                        let b = ui.label("b").id();
+                        inner.set([None, Some(a), Some(b)]);
+                    },
+                );
+            });
+            let first = first.id();
+            out.set([Some(first), got.get()[1], got.get()[2]]);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "row", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let boxes = docs.boxes(docs.root(i).expect("a root"));
+        let at_text = |t: &str| {
+            boxes
+                .iter()
+                .find(|x| x.text == t)
+                .map(|x| x.rect)
+                .expect("placed")
+        };
+        let (a, b) = (at_text("a"), at_text("b"));
+        assert_eq!(a.y, b.y, "one line");
+        assert!(b.x.0 >= a.x.0 + a.w.0, "side by side: {a:?} {b:?}");
+    })
+    .unwrap();
+}
+
+/// The boxes of a document that shows BUILD's blocks, by their texts.
+fn rects(build: impl Fn(&mut mynd::Ui) + 'static) -> std::collections::HashMap<String, LpRect> {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            build(ui);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.boxes(docs.root(i).expect("a root"))
+            .into_iter()
+            .map(|x| (x.text, x.rect))
+            .collect()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_when_in_a_column_takes_the_gap_of_the_column() {
+    let at = rects(|ui| {
+        ui.column(|ui| {
+            ui.label("a").height(Lp(20.0));
+            ui.when(
+                |_| true,
+                |ui| {
+                    ui.label("b").height(Lp(20.0));
+                    ui.label("c").height(Lp(20.0));
+                },
+            );
+        })
+        .gap(Lp(8.0));
+    });
+    assert_eq!(
+        (at["a"].y, at["b"].y, at["c"].y),
+        (Lp(0.0), Lp(28.0), Lp(56.0))
+    );
+}
+
+#[test]
+fn a_fill_inside_a_when_takes_the_room_of_the_row() {
+    let at = rects(|ui| {
+        ui.row(|ui| {
+            ui.when(
+                |_| true,
+                |ui| {
+                    ui.label("long").width(Size::Fill(1.0));
+                    ui.label("end").width(Lp(20.0));
+                },
+            );
+        })
+        .width(Lp(200.0))
+        .gap(Lp(8.0));
+    });
+    assert_eq!((at["long"].w, at["end"].x), (Lp(172.0), Lp(180.0)));
+}
+
+#[test]
+fn each_in_a_row_lays_its_items_along_the_row_with_its_gap() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 2);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            ui.row(|ui| {
+                ui.each(l, |ui, _| {
+                    ui.label("item").width(Lp(30.0));
+                });
+            })
+            .gap(Lp(8.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let xs: Vec<f32> = docs
+            .boxes(docs.root(i).expect("a root"))
+            .iter()
+            .filter(|x| x.text == "item")
+            .map(|x| x.rect.x.0)
+            .collect();
+        assert_eq!(xs, [0.0, 38.0]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_cut_text_gives_up_width_so_the_row_holds_it() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("cut", move |ui, _| {
+            ui.row(|ui| {
+                ui.label("a name far too long for a row of one hundred and twenty")
+                    .cut();
+                ui.spacer();
+                ui.label("M").width(Lp(20.0));
+            })
+            .width(Lp(120.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "cut", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let boxes = docs.boxes(docs.root(i).expect("a root"));
+        let mark = boxes.iter().find(|x| x.text == "M").expect("the mark");
+        let name = boxes
+            .iter()
+            .find(|x| x.text.starts_with("a name"))
+            .expect("the name");
+        assert!(name.rect.x.0 + name.rect.w.0 <= mark.rect.x.0);
+        assert!(mark.rect.x.0 + mark.rect.w.0 <= 120.0, "the mark stays in");
     })
     .unwrap();
 }
@@ -362,6 +531,67 @@ fn the_measure_cache_keys_on_version_width_and_scale() {
             docs.counters().measures > m0,
             "a new scale was not measured"
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_column_with_centre_puts_its_blocks_in_the_middle() {
+    let at = rects(|ui| {
+        ui.column(|ui| {
+            ui.label("a").height(Lp(20.0)).width(Lp(100.0));
+            ui.label("b").height(Lp(20.0)).width(Lp(60.0));
+        })
+        .width(Lp(400.0))
+        .height(Lp(100.0))
+        .centre();
+    });
+    assert_eq!(
+        (at["a"].x, at["a"].y, at["b"].x, at["b"].y),
+        (Lp(150.0), Lp(30.0), Lp(170.0), Lp(50.0))
+    );
+}
+
+#[test]
+fn a_wheel_at_the_end_of_a_list_moves_nothing() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 1000);
+        let mut docs = Documents::new();
+        list_doc(&mut docs, None);
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let at = (Lp(10.0), Lp(10.0));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.wheel(&mut e, 1, at, Wheel::Px(1.0e7)), "to the end");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(!docs.wheel(&mut e, 1, at, Wheel::Px(100.0)), "past the end");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_given_no_height_does_not_move_under_the_wheel() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 40);
+        let mut docs = Documents::new();
+        docs.register("whole", |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.text(move |r| f.name(r).to_string());
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "whole", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let at = (Lp(10.0), Lp(10.0));
+        assert!(!docs.wheel(&mut e, 1, at, Wheel::Px(100.0)));
     })
     .unwrap();
 }

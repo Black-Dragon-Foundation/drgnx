@@ -1,0 +1,1676 @@
+//! Where typed text lands: the intake gives the events that stand on a `Base` the version of the text that the file had,
+//! or keeps them out of the stream. Over real journals, a real file and the real store.
+//!
+//! Each test asks what a reader gets (a text, or "not known"), which events the stream has (writer and parents) and what
+//! the quarantine holds.
+
+use super::*;
+use crate::streams::Hooks;
+use crate::streams::Sessions;
+use crate::streams::door::tool_writer;
+use crate::streams::edit::{By, take_disk, whole_text_events};
+use einherjar::history::{EditHistory, Landing};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use skra::BadWhy;
+use spor::{Cause, TakeFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A project with one file, the hub's service and a clock for the events.
+struct Proj {
+    d: Arc<tempfile::TempDir>,
+    /// The project's folder.
+    dir: PathBuf,
+    svc: Arc<Service>,
+    trunk: StreamId,
+    root: PathBuf,
+    clock: u64,
+    /// What the last intake failed with. A read then gives it in place of a text: the user got no right text.
+    failed: Option<String>,
+}
+
+/// One run of an editor on the file: its writer, its buffer and the last event it typed since its `Base`.
+#[derive(Clone)]
+struct Run {
+    w: WriterId,
+    seq: u64,
+    parent: Option<EventId>,
+    text: String,
+    /// Typed since the last save: a restart replays it.
+    dirty: bool,
+    /// Another wrote the file since this run read it: it was told, and does not type or save until it restarts.
+    stale: bool,
+}
+
+fn hash(t: &str) -> [u8; 32] {
+    skra::content_hash(t.as_bytes())
+}
+
+/// `dir` as its own repository, so that no folder above or below it shares its trunk.
+fn repository(b: &saman::Blocking, dir: &Path) {
+    let git = dir.join(".git");
+    eitri::fs::create_dir_all(b, &git).unwrap();
+    eitri::fs::write(b, git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+async fn proj(text: &str, b: &saman::Blocking) -> Proj {
+    let d = tempfile::tempdir().unwrap();
+    let svc = service(d.path()).await;
+    repository(b, d.path());
+    let trunk = trunk_of(&svc, d.path()).await;
+    let root = journal_root(&svc, d.path());
+    let p = Proj {
+        dir: d.path().to_path_buf(),
+        d: Arc::new(d),
+        svc: Arc::new(svc),
+        trunk,
+        root,
+        clock: 1000,
+        failed: None,
+    };
+    p.write(b, text);
+    p
+}
+
+impl Proj {
+    fn file(&self) -> PathBuf {
+        self.dir.join("a.txt")
+    }
+
+    fn doc(&self) -> DocId {
+        skra::doc_id_of(&self.file())
+    }
+
+    fn write(&self, b: &saman::Blocking, text: &str) {
+        eitri::fs::write(b, self.file(), text).unwrap();
+    }
+
+    fn disk(&self, b: &saman::Blocking) -> String {
+        eitri::fs::read_to_string(b, self.file()).unwrap()
+    }
+
+    fn journal(&self, b: &saman::Blocking) -> Journal {
+        Journal::open(b, &self.root, self.doc()).unwrap()
+    }
+
+    fn id(run: &Run, seq: u64) -> EventId {
+        EventId { writer: run.w, seq }
+    }
+
+    /// A new run with writer number `n` opens the file: its `Base` is in the journal.
+    fn open(&self, b: &saman::Blocking, n: u8) -> Run {
+        let text = self.disk(b);
+        let j = self.journal(b);
+        j.base(b, self.doc(), hash(&text), Some(&self.file()))
+            .unwrap();
+        j.sync(b).unwrap();
+        Run {
+            w: run_writer(n),
+            seq: 0,
+            parent: None,
+            dirty: false,
+            stale: false,
+            text,
+        }
+    }
+
+    /// Types `s` at the end of the run's buffer; the event.
+    fn type_text(&mut self, b: &saman::Blocking, run: &mut Run, s: &str) -> Event {
+        self.clock += 10;
+        let ev = Event {
+            id: Proj::id(run, run.seq),
+            parents: Version::of(run.parent.into_iter().collect()),
+            task: None,
+            time_ms: self.clock,
+            op: Op::Insert {
+                doc: self.doc(),
+                pos: run.text.chars().count(),
+                text: s.into(),
+            },
+        };
+        journal_events(b, &self.root, self.doc().0, std::slice::from_ref(&ev));
+        run.seq += 1;
+        run.parent = Some(ev.id);
+        run.dirty = true;
+        run.text.push_str(s);
+        ev
+    }
+
+    /// The run saves its buffer over the file.
+    fn save(&self, b: &saman::Blocking, run: &mut Run) {
+        let seqs = vec![(run.w, run.seq)];
+        let j = self.journal(b);
+        j.saving(self.doc(), run.parent, hash(&run.text), seqs.clone())
+            .unwrap()
+            .sync(b)
+            .unwrap();
+        self.write(b, &run.text);
+        j.mark_saved(b, self.doc(), run.parent, seqs).unwrap();
+        j.sync(b).unwrap();
+        run.dirty = false;
+    }
+
+    async fn intake(&mut self) {
+        self.failed = self.svc.intake_once().await.err().map(|e| e.to_string());
+    }
+
+    async fn events(&self) -> Vec<Event> {
+        let s = self.trunk;
+        self.svc
+            .call(move |b, st| st.events(b, s, None, &Version::default()))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn event(&self, id: EventId) -> Event {
+        let all = self.events().await;
+        all.iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("the stream has no event {id:?}: {all:?}"))
+            .clone()
+    }
+
+    /// The text events of the disk writer.
+    async fn disk_events(&self) -> Vec<Event> {
+        let mut out = Vec::new();
+        for e in self.events().await {
+            let by_disk = spec_of(&self.svc, e.id.writer)
+                .await
+                .is_some_and(|w| crate::streams::sessions::is_disk_base(&w));
+            if by_disk && matches!(e.op, Op::Insert { .. } | Op::Delete { .. }) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    async fn read(&self) -> Result<Option<String>, String> {
+        if let Some(e) = &self.failed {
+            return Err(format!("the intake failed: {e}"));
+        }
+        read_of(&self.svc, self.trunk, "a.txt")
+            .await
+            .map(|t| t.map(|t| String::from_utf8(t).unwrap()))
+    }
+
+    async fn rows(&self) -> Vec<skra::BadRecord> {
+        quarantined_of(&self.svc, &self.root, self.doc().0).await
+    }
+
+    async fn bases(&self) -> Vec<spor::JournalBase> {
+        let (root, doc) = (self.root.clone(), self.doc());
+        self.svc
+            .call(move |_b, st| st.journal_bases(&root, doc))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn on_disk(&self) -> Vec<spor::OnDisk> {
+        let (s, doc) = (self.trunk, self.doc());
+        self.svc
+            .call(move |_b, st| st.on_disk(s, doc))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn crash_next(&self, at: spor::Crash) {
+        self.svc
+            .call(move |_b, st| st.inject_crash(Some(at)))
+            .await
+            .unwrap();
+    }
+}
+
+fn after(e: &Event) -> Version {
+    Version::of(vec![e.id])
+}
+
+/// Runs an async test body with the thread's blocking token.
+macro_rules! case {
+    ($name:ident, $b:ident, $body:block) => {
+        #[test]
+        fn $name() {
+            saman::entry(|$b| run(async { $body })).unwrap();
+        }
+    };
+}
+
+case!(typed_events_stand_on_the_file_they_were_typed_on, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let x = p.type_text(b, &mut r, "x");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
+    let disk = p.disk_events().await;
+    assert_eq!(disk.len(), 1, "the file's text is in the stream: {disk:?}");
+    assert_eq!(p.event(x.id).await.parents, after(&disk[0]));
+    let bases = p.bases().await;
+    assert_eq!(bases.len(), 1, "{bases:?}");
+    assert_eq!(bases[0].anchor, Some(after(&disk[0])));
+});
+
+case!(a_save_makes_a_version_known_to_be_on_disk, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let x = p.type_text(b, &mut r, "x");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
+    let rows = p.on_disk().await;
+    let want = spor::OnDisk {
+        hash: hash("v0\nx"),
+        version: after(&x),
+    };
+    assert!(rows.contains(&want), "{rows:?}");
+});
+
+case!(an_outside_change_comes_in_as_one_disk_event, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.save(b, &mut r);
+    p.intake().await;
+    let before = p.disk_events().await.len();
+    p.write(b, "v0\n1two\n");
+    let mut r = p.open(b, 8);
+    let three = p.type_text(b, &mut r, "3");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1two\n3".to_owned())));
+    let disk = p.disk_events().await;
+    // one change of lines: a delete and an insert, the first on the saved version
+    let change = &disk[before..];
+    assert!(!change.is_empty(), "{disk:?}");
+    assert_eq!(
+        change[0].parents,
+        after(&one),
+        "on the saved version: {disk:?}"
+    );
+    let last = change.last().unwrap();
+    assert_eq!(p.event(three.id).await.parents, after(last));
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+case!(ten_rounds_of_a_formatter_leave_no_mark, b, {
+    let mut p = proj("v0\n", b).await;
+    for i in 0..10u8 {
+        let mut r = p.open(b, 10 + i);
+        p.type_text(b, &mut r, "t");
+        p.save(b, &mut r);
+        p.intake().await;
+        let formatted = format!("{}f{i}\n", p.disk(b));
+        p.write(b, &formatted);
+        p.open(b, 30 + i);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some(formatted)), "round {i}");
+    }
+    let bases = p.bases().await;
+    assert!(
+        !bases.is_empty() && bases.iter().all(|b| b.anchor.is_some()),
+        "{bases:?}"
+    );
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+case!(normal_work_with_a_formatter_leaves_no_mark, b, {
+    let mut p = proj("v0\n", b).await;
+    for i in 0..10u8 {
+        let mut r = p.open(b, 10 + i);
+        p.type_text(b, &mut r, "t");
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some(p.disk(b))), "typed, round {i}");
+        let formatted = p.disk(b).replace('t', "T");
+        p.write(b, &formatted);
+        let mut r = p.open(b, 30 + i);
+        p.type_text(b, &mut r, "u");
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some(p.disk(b))), "formatted, round {i}");
+    }
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+/// Saves `v1` and then `v2` with the run; the two events.
+async fn two_saves(p: &mut Proj, b: &saman::Blocking, clocks: (u64, u64)) -> (Event, Event) {
+    let mut r = p.open(b, 7);
+    p.clock = clocks.0;
+    let one = p.type_text(b, &mut r, "1");
+    p.save(b, &mut r);
+    p.clock = clocks.1;
+    let two = p.type_text(b, &mut r, "2");
+    p.save(b, &mut r);
+    p.intake().await;
+    (one, two)
+}
+
+/// The file goes back to the text of the first save, and a new run types: that is an outside change on the last version.
+async fn back_to_the_first_save(clocks: (u64, u64), b: &saman::Blocking) {
+    let mut p = proj("v0\n", b).await;
+    let (one, two) = two_saves(&mut p, b, clocks).await;
+    p.write(b, "v0\n1");
+    let mut r = p.open(b, 8);
+    let z = p.type_text(b, &mut r, "z");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1z".to_owned())));
+    let disk = p.disk_events().await;
+    assert!(
+        disk.iter().any(|e| e.parents == after(&two)),
+        "on the last saved version: {disk:?}"
+    );
+    let parents = p.event(z.id).await.parents;
+    assert_eq!(parents, after(disk.last().unwrap()));
+    assert_ne!(parents, after(&one), "not an anchor at the old version");
+}
+
+case!(the_file_back_at_an_old_text_is_an_outside_change, b, {
+    back_to_the_first_save((2000, 3000), b).await;
+});
+
+// The clock goes back between the two saves: the order inside one journal is certain, so the second save is the last.
+// (Two journals of one document are not written here: a document has one journal folder.)
+case!(a_clock_that_goes_back_does_not_change_the_last_save, b, {
+    back_to_the_first_save((2000, 1000), b).await;
+});
+
+case!(an_old_version_is_the_anchor_when_the_file_moved_on, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let a = p.type_text(b, &mut r, "a");
+    p.save(b, &mut r);
+    p.intake().await;
+    let mut r = p.open(b, 8);
+    let first = p.type_text(b, &mut r, "b");
+    p.save(b, &mut r);
+    p.type_text(b, &mut r, "c");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nabc".to_owned())));
+    assert_eq!(p.event(first.id).await.parents, after(&a));
+    let disk = p.disk_events().await;
+    assert_eq!(disk.len(), 1, "no disk event but the first text: {disk:?}");
+});
+
+case!(typed_offline_and_saved_before_the_hub_had_the_base, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    let disk = p.disk_events().await;
+    assert_eq!(disk.len(), 1, "the text before the typing: {disk:?}");
+    assert!(
+        matches!(&disk[0].op, Op::Insert { text, .. } if text == "v0\n"),
+        "{disk:?}"
+    );
+    assert_eq!(p.event(one.id).await.parents, after(&disk[0]));
+});
+
+/// Two events are typed, the file changes outside, and only then the hub takes the journal.
+async fn typed_on_a_text_the_hub_never_saw(b: &saman::Blocking) -> (Proj, Event, Event) {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    let two = p.type_text(b, &mut r, "2");
+    p.write(b, "other\n");
+    p.intake().await;
+    (p, one, two)
+}
+
+case!(no_text_for_the_hash_keeps_the_events_out, b, {
+    let (p, one, two) = typed_on_a_text_the_hub_never_saw(b).await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+    let ids: Vec<EventId> = p.events().await.iter().map(|e| e.id).collect();
+    assert!(!ids.contains(&one.id) && !ids.contains(&two.id), "{ids:?}");
+    let kept: Vec<Event> = p
+        .rows()
+        .await
+        .into_iter()
+        .filter_map(|r| match r.why {
+            skra::BadWhy::Unanchored { event } => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept, [one, two], "each with its full text");
+});
+
+case!(a_claim_keeps_typing_that_is_in_no_file, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.intake().await;
+    p.session("A\nv0\n", true).await.unwrap();
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.contains('A') && t.contains('1')),
+        "{got:?}"
+    );
+});
+
+case!(
+    an_outside_change_before_an_agents_write_is_not_the_agents,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.open(b, 7);
+        p.intake().await;
+        p.write(b, "v0\nX\n");
+        p.session("v0\nX\nA\n", false).await.unwrap();
+        let inserted = |events: &[Event], c: char| {
+            events
+                .iter()
+                .any(|e| matches!(&e.op, Op::Insert { text, .. } if text.contains(c)))
+        };
+        let disk = p.disk_events().await;
+        assert!(inserted(&disk, 'X'), "{disk:?}");
+        assert!(!inserted(&disk, 'A'), "{disk:?}");
+        assert_eq!(p.read().await, Ok(Some("v0\nX\nA\n".to_owned())));
+    }
+);
+
+case!(a_later_open_of_the_file_does_not_end_the_mark, b, {
+    let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    p.open(b, 8);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+case!(a_claim_leaves_out_a_file_whose_text_is_not_known, b, {
+    let (p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    let before = p.events().await.len();
+    p.session("by the agent\n", true).await.unwrap();
+    assert_eq!(p.events().await.len(), before);
+});
+
+case!(a_write_to_a_file_whose_text_is_not_known_says_so, b, {
+    let (p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    let before = p.events().await.len();
+    p.session("by the agent\n", false).await.unwrap();
+    assert_eq!(p.events().await.len(), before);
+    assert_eq!(p.disk(b), "by the agent\n");
+    let told = p.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+    assert!(
+        format!("{told:?}").contains("is in the file, and not in the history"),
+        "{told:?}"
+    );
+});
+
+impl Proj {
+    /// The hub takes the file as it is now, as the disk's change.
+    async fn takes_the_file(&self, b: &saman::Blocking) {
+        let (s, root, text) = (self.trunk, self.dir.clone(), self.disk(b));
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, crate::streams::sessions::DISK_BASE, &root).unwrap();
+                let path = Path::new("a.txt");
+                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default()).unwrap();
+            })
+            .await
+            .unwrap();
+    }
+}
+
+// a save is the user's word on what the file is: a change outside that the save wrote over is not in the newest text
+case!(a_save_over_an_outside_change_that_the_hub_took, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.intake().await;
+    p.write(b, "v0\nX\n");
+    p.takes_the_file(b).await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n".to_owned())));
+    // a later save does not bring it back
+    p.type_text(b, &mut r, "2\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n2\n".to_owned())));
+});
+
+// typing that a new `Base` set aside is not in the newest text once the next run saved
+case!(a_save_after_typing_that_was_set_aside, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "U\n");
+    p.intake().await;
+    p.write(b, "w\n");
+    let mut next = p.open(b, 8);
+    p.intake().await;
+    assert!(p.read().await.is_err(), "the typing is left out");
+    p.type_text(b, &mut next, "3\n");
+    p.save(b, &mut next);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("w\n3\n".to_owned())));
+
+    // and typing that is left out after that save is marked again
+    p.type_text(b, &mut next, "4\n");
+    p.intake().await;
+    p.write(b, "y\n");
+    p.open(b, 9);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+// a save whose text the hub cannot make of its events: the text is not known
+case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    r.text.push_str("and text of no event\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let ran = crate::proc::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status(b)
+        .unwrap();
+    assert!(ran.success(), "git {args:?}");
+}
+
+// a session in a subfolder names files from its folder; the stream and git name them from the top, which has a file of
+// the same name
+case!(
+    a_session_in_a_subfolder_writes_the_files_of_its_folder,
+    b,
+    {
+        let p = proj("top\n", b).await;
+        let sub = p.dir.join("sub");
+        eitri::fs::create_dir_all(b, &sub).unwrap();
+        eitri::fs::write(b, sub.join("a.txt"), "sub\n").unwrap();
+        eitri::fs::write(b, sub.join("c.txt"), "see\n").unwrap();
+        git_in(b, &p.dir, &["init", "-q", "-b", "main"]);
+        git_in(b, &p.dir, &["add", "."]);
+        git_in(b, &p.dir, &["commit", "-q", "-m", "base"]);
+        let (svc, at) = (p.svc.clone(), sub.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &at)
+                .expect("a session in a subfolder has a history");
+            eitri::fs::write(b, at.join("a.txt"), "sub, named\n").unwrap();
+            let named = ["a.txt".to_string()];
+            tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+                .unwrap();
+            // a shell step names none: git's paths are from the top
+            eitri::fs::write(b, at.join("c.txt"), "see, by the shell\n").unwrap();
+            tree.claim(b, &[], true, "a1", Cause::default(), 0.0)
+                .unwrap();
+            let file = at.join("a.txt");
+            let landing = Landing::new(move |b| {
+                eitri::fs::write(b, file, "sub, written\n")
+                    .map_err(|e| villa::Error::io(e.to_string()))
+            });
+            tree.on_agent_write(
+                b,
+                "a.txt",
+                b"sub, written\n",
+                "a1",
+                Cause::default(),
+                &landing,
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        let text = |path: &'static str| {
+            let (svc, s) = (p.svc.clone(), p.trunk);
+            async move {
+                let t = read_of(&svc, s, path).await.unwrap();
+                t.map(|t| String::from_utf8(t).unwrap())
+            }
+        };
+        assert_eq!(text("sub/a.txt").await, Some("sub, written\n".to_owned()));
+        assert_eq!(
+            text("sub/c.txt").await,
+            Some("see, by the shell\n".to_owned())
+        );
+        assert!(!p.has("a.txt").await, "the file at the top is not touched");
+        assert!(!p.has("sub/sub/c.txt").await);
+    }
+);
+
+case!(the_next_save_ends_the_mark, b, {
+    let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "marked first: {got:?}"
+    );
+    let mut r = p.open(b, 8);
+    p.type_text(b, &mut r, "3");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("other\n3".to_owned())));
+});
+
+case!(a_second_run_stands_beside_the_first, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut first = p.open(b, 7);
+    let one = p.type_text(b, &mut first, "1");
+    let mut second = p.open(b, 8);
+    let two = p.type_text(b, &mut second, "2");
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.starts_with("v0\n") && t.contains('1') && t.contains('2')),
+        "{got:?}"
+    );
+    let disk = p.disk_events().await;
+    assert_eq!(disk.len(), 1, "{disk:?}");
+    assert_eq!(p.event(one.id).await.parents, after(&disk[0]));
+    assert_eq!(p.event(two.id).await.parents, after(&disk[0]));
+});
+
+case!(an_agent_edit_stays, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    p.svc
+        .edit_as(&ext(), edit_new(p.trunk, "a.txt", "v0\n1A"))
+        .await
+        .unwrap();
+    let mut r = p.open(b, 8);
+    let two = p.type_text(b, &mut r, "2");
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.contains('A') && t.contains('2')),
+        "{got:?}"
+    );
+    assert_eq!(p.event(two.id).await.parents, after(&one));
+});
+
+// A pass that stops for one document is not an error of the intake: what it did is seen in the stream.
+case!(a_take_again_after_a_crash_adds_nothing, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.crash_next(spor::Crash::AfterDiskTake).await;
+    p.intake().await;
+    let ids: Vec<EventId> = p.events().await.iter().map(|e| e.id).collect();
+    assert!(
+        !ids.contains(&one.id),
+        "stopped after the disk take: {ids:?}"
+    );
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    p.type_text(b, &mut r, "2");
+    p.crash_next(spor::Crash::AfterEditorTake).await;
+    p.intake().await;
+    let parents = p.event(one.id).await.parents;
+    let again = p.svc.intake_once().await.unwrap();
+    assert_eq!(again.added, 0, "{again:?}");
+    assert_eq!(p.disk_events().await.len(), 1);
+    assert_eq!(p.event(one.id).await.parents, parents);
+    assert_eq!(p.read().await, Ok(Some("v0\n12".to_owned())));
+});
+
+case!(a_large_changed_file_gets_no_anchor_and_says_why, b, {
+    let mut p = proj("v0\n", b).await;
+    p.svc.set_anchor_limit(16);
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.save(b, &mut r);
+    p.intake().await;
+    let before = p.disk_events().await.len();
+    p.write(b, &"x".repeat(100));
+    let mut r = p.open(b, 8);
+    p.type_text(b, &mut r, "2");
+    p.intake().await;
+    let got = p.read().await;
+    assert!(matches!(&got, Err(why) if why.contains("limit")), "{got:?}");
+    assert_eq!(p.disk_events().await.len(), before);
+});
+
+case!(a_denied_file_is_not_read, b, {
+    let mut p = proj("v0\n", b).await;
+    p.svc.set_hooks(Hooks {
+        refusals: Arc::new(|paths: Vec<PathBuf>| {
+            Ok(paths
+                .iter()
+                .map(|p| {
+                    p.ends_with("a.txt")
+                        .then(|| "it is on the deny list".to_owned())
+                })
+                .collect())
+        }),
+        ..Hooks::default()
+    });
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.intake().await;
+    let got = p.read().await;
+    assert!(matches!(&got, Err(why) if why.contains("deny")), "{got:?}");
+    assert_eq!(p.disk_events().await, Vec::new());
+});
+
+case!(the_editor_gets_its_events_back_once, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    let back = p.event(one.id).await;
+    assert_eq!(
+        back.parents.0.len(),
+        1,
+        "with the parent the hub found: {back:?}"
+    );
+    let count = p.events().await.len();
+    let again = p.svc.intake_once().await.unwrap();
+    assert_eq!(again.added, 0, "{again:?}");
+    assert_eq!(p.events().await.len(), count);
+    assert_eq!(p.event(one.id).await, back);
+});
+
+/// Run 7 types, the file changes outside before the hub takes the journal, and run 7 saves over it.
+async fn saved_over_an_unknown_text(b: &saman::Blocking) -> (Proj, Run) {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.type_text(b, &mut r, "2");
+    p.write(b, "other\n");
+    p.intake().await;
+    assert!(p.read().await.is_err(), "marked first");
+    p.save(b, &mut r);
+    p.intake().await;
+    (p, r)
+}
+
+case!(
+    a_save_of_the_run_whose_text_is_not_known_ends_the_mark,
+    b,
+    {
+        let (p, _) = saved_over_an_unknown_text(b).await;
+        assert_eq!(p.read().await, Ok(Some("v0\n12".to_owned())));
+    }
+);
+
+case!(typing_after_that_save_stands_on_its_text, b, {
+    let (mut p, mut r) = saved_over_an_unknown_text(b).await;
+    p.type_text(b, &mut r, "3");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n123".to_owned())));
+});
+
+case!(
+    a_save_that_did_not_reach_the_file_is_no_version_on_disk,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let mut r = p.open(b, 7);
+        let one = p.type_text(b, &mut r, "1");
+        let j = p.journal(b);
+        j.saving(p.doc(), r.parent, hash(&r.text), vec![(r.w, r.seq)])
+            .unwrap()
+            .sync(b)
+            .unwrap();
+        p.intake().await;
+        let rows = p.on_disk().await;
+        assert!(
+            rows.iter().all(|row| row.version != after(&one)),
+            "{rows:?}"
+        );
+    }
+);
+
+case!(
+    a_list_with_a_problem_holds_the_journal_until_it_is_right,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let broken = Arc::new(AtomicBool::new(true));
+        let told = broken.clone();
+        p.svc.set_hooks(Hooks {
+            refusals: Arc::new(move |paths: Vec<PathBuf>| {
+                if told.load(Ordering::SeqCst) {
+                    Err(villa::Error::unavailable("the list is broken"))
+                } else {
+                    Ok(vec![None; paths.len()])
+                }
+            }),
+            ..Hooks::default()
+        });
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "1");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("the list is broken")),
+            "{got:?}"
+        );
+        assert_eq!(p.events().await, Vec::new(), "nothing is placed");
+        assert_eq!(p.rows().await, Vec::new(), "and nothing is set aside");
+        broken.store(false, Ordering::SeqCst);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    }
+);
+
+// ---- one document for one path ----
+
+impl Proj {
+    /// A tool changes `path` in the trunk (none: it removes it); the file on disk stays. The path's document after it.
+    async fn tool(&self, path: &'static str, text: Option<&'static str>) -> Option<DocId> {
+        self.tool_from(self.dir.clone(), path, text).await
+    }
+
+    /// [`Proj::tool`], by a tool that writes in the folder `root`.
+    async fn tool_from(
+        &self,
+        root: PathBuf,
+        path: &'static str,
+        text: Option<&'static str>,
+    ) -> Option<DocId> {
+        let s = self.trunk;
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, "test", &root).unwrap();
+                let evs =
+                    whole_text_events(b, st, s, By(w, None), Path::new(path), text, None).unwrap();
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+                st.paths(b, s).unwrap().get(Path::new(path)).copied()
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The stream renames the document at `from` to `to`.
+    async fn rename(&self, from: &'static str, to: impl Into<PathBuf>) {
+        let (s, root, to) = (self.trunk, self.dir.clone(), to.into());
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, "rename", &root).unwrap();
+                let ev = Event {
+                    id: EventId {
+                        writer: w,
+                        seq: st.next_seq(w).unwrap(),
+                    },
+                    parents: Version::of(st.path_parents(b, s).unwrap()),
+                    task: None,
+                    time_ms: 0,
+                    op: Op::Rename {
+                        from: from.into(),
+                        to,
+                    },
+                };
+                st.take(b, s, &[ev], &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The document of a typed event in the stream.
+    async fn doc_of(&self, id: EventId) -> DocId {
+        match self.event(id).await.op {
+            Op::Insert { doc, .. } => doc,
+            op => panic!("not an insert: {op:?}"),
+        }
+    }
+}
+
+case!(typing_in_a_file_that_a_tool_made_is_of_its_document, b, {
+    let mut p = proj("v0\n", b).await;
+    let made = p.tool("a.txt", Some("v0\n")).await.unwrap();
+    assert_ne!(made, p.doc(), "the tool's id is another");
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    assert_eq!(p.doc_of(one.id).await, made);
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+case!(a_removed_document_at_the_path_does_not_count, b, {
+    let mut p = proj("v0\n", b).await;
+    let gone = p.tool("a.txt", Some("old\n")).await.unwrap();
+    p.tool("a.txt", None).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    let doc = p.doc_of(one.id).await;
+    assert_eq!(doc, p.doc());
+    assert_ne!(doc, gone);
+});
+
+case!(a_new_file_at_the_old_path_gets_no_open_typing, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    p.rename("a.txt", "b.txt").await;
+    let new = p.tool("a.txt", Some("new\n")).await.unwrap();
+    let two = p.type_text(b, &mut r, "2");
+    p.intake().await;
+    assert_eq!(p.doc_of(two.id).await, p.doc_of(one.id).await);
+    assert_ne!(p.doc_of(two.id).await, new);
+    assert_eq!(p.read().await, Ok(Some("new\n".to_owned())));
+});
+
+// a file that was removed and is made again with the text that it had: typing in it stands in a file that is there
+case!(a_file_made_again_with_the_same_text_is_a_file, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    p.tool("a.txt", None).await;
+    assert!(!p.has("a.txt").await, "the stream removed it");
+    p.write(b, "v0\n1\n");
+    let mut again = p.open(b, 8);
+    let two = p.type_text(b, &mut again, "2\n");
+    p.intake().await;
+    assert_eq!(p.doc_of(two.id).await, p.doc());
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n2\n".to_owned())));
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+case!(a_crash_after_the_choice_gives_the_same_document, b, {
+    let mut p = proj("v0\n", b).await;
+    let made = p.tool("a.txt", Some("v0\n")).await.unwrap();
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.crash_next(spor::Crash::AfterBase).await;
+    p.intake().await;
+    // the row alone decides from now on
+    p.rename("a.txt", "b.txt").await;
+    p.intake().await;
+    assert_eq!(p.doc_of(one.id).await, made);
+});
+
+/// The user types in a new file that is not on disk.
+fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {
+    eitri::fs::remove_file(b, p.file()).unwrap();
+    let j = p.journal(b);
+    j.base(b, p.doc(), hash(""), Some(&p.file())).unwrap();
+    j.sync(b).unwrap();
+    let mut r = Run {
+        w: run_writer(7),
+        seq: 0,
+        parent: None,
+        text: String::new(),
+        dirty: false,
+        stale: false,
+    };
+    p.type_text(b, &mut r, "u")
+}
+
+case!(
+    a_tool_file_made_after_typing_in_a_new_file_mixes_nothing,
+    b,
+    {
+        let mut p = proj("", b).await;
+        let typed = typed_in_a_new_file(b, &mut p);
+        p.intake().await;
+        let made = p.tool("a.txt", Some("tool\n")).await.unwrap();
+        assert_ne!(made, p.doc());
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("tool\n".to_owned())));
+        let rows = p.rows().await;
+        assert!(
+            rows.iter()
+                .any(|k| matches!(&k.why, BadWhy::Unanchored { event } if event.id == typed.id)),
+            "the typing is kept: {rows:?}"
+        );
+    }
+);
+
+case!(
+    a_tool_file_made_before_the_intake_of_that_typing_mixes_nothing,
+    b,
+    {
+        let mut p = proj("", b).await;
+        let typed = typed_in_a_new_file(b, &mut p);
+        p.tool("a.txt", Some("tool\n")).await;
+        p.intake().await;
+        // the editor holds a text that the hub does not have: no reader gets the tool's as the whole truth
+        let got = p.read().await;
+        assert!(got.is_err(), "{got:?}");
+        let rows = p.rows().await;
+        assert!(
+            rows.iter()
+                .any(|k| matches!(&k.why, BadWhy::Unanchored { event } if event.id == typed.id)),
+            "the typing is kept: {rows:?}"
+        );
+        assert!(p.events().await.iter().all(|e| e.id != typed.id));
+    }
+);
+
+/// A journal of an installed version has no `Base`, and here its event has no parent and fits no text: the hub keeps it
+/// in the quarantine, and the journal goes on.
+async fn an_old_event_that_fits_no_text(b: &saman::Blocking) -> (Proj, EventId, Event) {
+    let mut p = proj("v0\n", b).await;
+    let old = Event {
+        id: EventId {
+            writer: run_writer(9),
+            seq: 0,
+        },
+        parents: Version::default(),
+        task: None,
+        time_ms: 1,
+        op: Op::Insert {
+            doc: p.doc(),
+            pos: 3,
+            text: "o".into(),
+        },
+    };
+    journal_events(b, &p.root, p.doc().0, std::slice::from_ref(&old));
+    p.intake().await;
+    let mut r = p.open(b, 7);
+    let new = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    (p, old.id, new)
+}
+
+case!(
+    an_old_event_that_fits_no_text_leaves_the_text_readable,
+    b,
+    {
+        let (p, _, _) = an_old_event_that_fits_no_text(b).await;
+        let got = p.read().await;
+        assert!(
+            matches!(&got, Ok(Some(_))) || matches!(&got, Err(why) if why.contains("not known")),
+            "{got:?}"
+        );
+    }
+);
+
+case!(
+    an_old_event_that_fits_no_text_does_not_stop_its_journal,
+    b,
+    {
+        let (p, old, new) = an_old_event_that_fits_no_text(b).await;
+        let (events, rows) = (p.events().await, p.rows().await);
+        let held = |id: EventId| {
+            events.iter().any(|e| e.id == id)
+            || rows.iter().any(|k| {
+                matches!(&k.why, BadWhy::Unanchored { event } | BadWhy::Clash { event } if event.id == id)
+            })
+        };
+        assert!(
+            held(new.id),
+            "the later typing arrived: {events:?} {rows:?}"
+        );
+        assert!(held(old), "the old event is kept: {events:?} {rows:?}");
+    }
+);
+
+// ---- the model ----
+//
+// Two projects on one branch name, each with `a.txt`, over one service. Each typed, outside or agent piece is one
+// character that no other piece has, so a merge cannot split it and "which pieces are in the text" is a set.
+//
+// After each intake, for each project:
+// 1. no piece is in the text twice;
+// 2. each typed piece is in an event of the project's streams or in a row of its quarantine;
+// 3. a text with no mark is the text of the disk, with the typing that a window really has (and what an agent put in the
+//    stream only);
+// 4. the intake changes no answer of a project that nothing was done in;
+// and at the end:
+// 5. a mark has an end by a save.
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Type(usize),
+    Save(usize),
+    /// The run types between the save's intent and its file.
+    SaveLate(usize),
+    /// The process ends after the file and before the `Saved` record.
+    SaveCut(usize),
+    Restart(usize),
+    NewRun,
+    Outside,
+    OutsideBack(usize),
+    /// The file and its document are removed and made again.
+    Remade,
+    /// The file and its document are renamed, and a new file is made at the old path.
+    Renamed,
+    /// The checkout goes to another branch.
+    Branch,
+    /// An agent changes the stream only.
+    AgentEdit,
+    /// A session writes the file and the hub records it.
+    SessionWrite,
+    /// A session writes the file and claims it.
+    Claim,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    On(usize, Act),
+    /// An intake; true: it is stopped after the disk take first.
+    Intake(bool),
+    Clock(i64),
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        6 => (0..3usize).prop_map(Act::Type),
+        3 => (0..3usize).prop_map(Act::Save),
+        1 => (0..3usize).prop_map(Act::SaveLate),
+        1 => (0..3usize).prop_map(Act::SaveCut),
+        2 => (0..3usize).prop_map(Act::Restart),
+        1 => Just(Act::NewRun),
+        2 => Just(Act::Outside),
+        1 => (0..4usize).prop_map(Act::OutsideBack),
+        1 => Just(Act::Remade),
+        1 => Just(Act::Renamed),
+        1 => Just(Act::Branch),
+        1 => Just(Act::AgentEdit),
+        1 => Just(Act::SessionWrite),
+        1 => Just(Act::Claim),
+    ]
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        8 => ((0..2usize), act()).prop_map(|(p, a)| Step::On(p, a)),
+        3 => any::<bool>().prop_map(Step::Intake),
+        1 => (-3000..3000i64).prop_map(Step::Clock),
+    ]
+}
+
+/// What the model knows of one project.
+struct Model {
+    p: Proj,
+    runs: Vec<Run>,
+    /// The text of the file as the hub was last told it: a `Base`, a save, a session's write.
+    known: String,
+    /// The typed pieces that are in no saved file yet.
+    unsaved: String,
+    /// The pieces that agents put in the stream only.
+    agent: String,
+    /// Every typed piece: none may be lost.
+    typed: String,
+    /// The file changed while typing was not saved: "not known" is a right answer until a save.
+    conflict: bool,
+    /// Texts that a save left on the disk.
+    saved: Vec<String>,
+    /// Each trunk the project had.
+    trunks: Vec<StreamId>,
+    /// Nothing was typed or told since the checkout went to this branch: its trunk may have no document.
+    fresh_branch: bool,
+    /// Something was done in the project since the last check.
+    touched: bool,
+}
+
+/// The numbers that pieces, writers and branches are made from, one row for both projects.
+struct Numbers {
+    piece: u32,
+    writer: u8,
+    branch: u32,
+}
+
+impl Numbers {
+    fn piece(&mut self) -> String {
+        self.piece += 1;
+        char::from_u32(0x4e00 + self.piece).unwrap().to_string()
+    }
+}
+
+fn set_of(parts: &[&str]) -> std::collections::BTreeSet<char> {
+    parts.iter().flat_map(|p| p.chars()).collect()
+}
+
+impl Model {
+    fn new(p: Proj) -> Model {
+        let trunk = p.trunk;
+        Model {
+            p,
+            runs: Vec::new(),
+            known: String::new(),
+            unsaved: String::new(),
+            agent: String::new(),
+            typed: String::new(),
+            conflict: false,
+            saved: vec![String::new()],
+            trunks: vec![trunk],
+            fresh_branch: false,
+            touched: true,
+        }
+    }
+
+    /// Another wrote the file: each run but `writer` was told.
+    fn stale_others(&mut self, writer: Option<usize>) {
+        for (i, r) in self.runs.iter_mut().enumerate() {
+            if Some(i) != writer {
+                r.stale = true;
+            }
+        }
+    }
+
+    /// The file is another document from now on: what no save wrote belongs to the old one.
+    fn another_file(&mut self, text: &str) {
+        self.conflict |= !self.unsaved.is_empty();
+        self.unsaved.clear();
+        self.agent.clear();
+        self.known = text.to_owned();
+        self.stale_others(None);
+    }
+
+    fn open_run(&mut self, b: &saman::Blocking, n: &mut Numbers) -> Run {
+        let file = self.p.disk(b);
+        // a `Base` with another text: the typing of before is in no window
+        if file != self.known && !self.unsaved.is_empty() {
+            self.conflict = true;
+            self.unsaved.clear();
+        }
+        self.known = file;
+        n.writer += 1;
+        self.p.open(b, n.writer)
+    }
+
+    fn type_in(&mut self, b: &saman::Blocking, i: usize, n: &mut Numbers) {
+        let c = n.piece();
+        let mut r = self.runs[i].clone();
+        self.p.type_text(b, &mut r, &c);
+        self.runs[i] = r;
+        self.unsaved.push_str(&c);
+        self.typed.push_str(&c);
+        self.fresh_branch = false;
+    }
+
+    /// The file holds `text`, which run `i` wrote.
+    fn wrote(&mut self, i: usize, text: &str) {
+        self.unsaved.retain(|c| !text.contains(c));
+        self.known = text.to_owned();
+        self.saved.push(text.to_owned());
+        self.stale_others(Some(i));
+        self.fresh_branch = false;
+    }
+
+    /// A session writes the file and tells the hub: at the write, or (`claim`) later.
+    async fn session(&mut self, b: &saman::Blocking, n: &mut Numbers, claim: bool) {
+        let text = format!("{}{}", self.p.disk(b), n.piece());
+        let told = self.p.session(&text, claim).await;
+        self.stale_others(None);
+        if told.is_ok() {
+            self.conflict |= !self.unsaved.is_empty();
+            self.known = text;
+            self.fresh_branch = false;
+        }
+    }
+
+    async fn act(&mut self, b: &saman::Blocking, a: Act, n: &mut Numbers) {
+        self.touched = true;
+        match a {
+            Act::Type(i) => {
+                let i = i % self.runs.len();
+                // a run that was told of an outside change does not type on
+                if !self.runs[i].stale {
+                    self.type_in(b, i, n);
+                }
+            }
+            Act::Save(i) => {
+                let i = i % self.runs.len();
+                if !self.runs[i].stale {
+                    let mut r = self.runs[i].clone();
+                    self.p.save(b, &mut r);
+                    let text = r.text.clone();
+                    self.runs[i] = r;
+                    self.wrote(i, &text);
+                }
+            }
+            Act::SaveLate(i) | Act::SaveCut(i) => {
+                let i = i % self.runs.len();
+                if self.runs[i].stale {
+                    return;
+                }
+                let r = self.runs[i].clone();
+                let (upto, text, seqs) = (r.parent, r.text.clone(), vec![(r.w, r.seq)]);
+                let j = self.p.journal(b);
+                j.saving(self.p.doc(), upto, hash(&text), seqs.clone())
+                    .unwrap()
+                    .sync(b)
+                    .unwrap();
+                if matches!(a, Act::SaveLate(_)) {
+                    self.type_in(b, i, n);
+                    self.p.write(b, &text);
+                    j.mark_saved(b, self.p.doc(), upto, seqs).unwrap();
+                    j.sync(b).unwrap();
+                    self.wrote(i, &text);
+                } else {
+                    self.p.write(b, &text);
+                    self.wrote(i, &text);
+                    self.runs[i] = self.open_run(b, n);
+                }
+            }
+            Act::Restart(i) => {
+                let i = i % self.runs.len();
+                if self.runs[i].dirty && !self.runs[i].stale {
+                    // the restart replays: the buffer and the chain stay, the writer is new
+                    n.writer += 1;
+                    self.runs[i].w = run_writer(n.writer);
+                    self.runs[i].seq = 0;
+                } else {
+                    self.runs[i] = self.open_run(b, n);
+                }
+            }
+            Act::NewRun => {
+                if self.runs.len() < 3 {
+                    let r = self.open_run(b, n);
+                    self.runs.push(r);
+                }
+            }
+            Act::Outside => {
+                let now = format!("{}{}", self.p.disk(b), n.piece());
+                self.p.write(b, &now);
+                self.stale_others(None);
+            }
+            Act::OutsideBack(k) => {
+                let now = self.saved[k % self.saved.len()].clone();
+                if now != self.p.disk(b) {
+                    self.p.write(b, &now);
+                    self.stale_others(None);
+                }
+            }
+            Act::Remade => {
+                let new = n.piece();
+                self.p.tool("a.txt", None).await;
+                self.p.write(b, &new);
+                self.p.tool_text(&new).await;
+                self.another_file(&new);
+            }
+            Act::Renamed => {
+                let new = n.piece();
+                let to = format!("{}.txt", n.piece());
+                if self.p.has("a.txt").await {
+                    self.p.rename("a.txt", to).await;
+                }
+                self.p.write(b, &new);
+                self.p.tool_text(&new).await;
+                self.another_file(&new);
+            }
+            Act::Branch => {
+                n.branch += 1;
+                let name = format!("b{}", n.branch);
+                let head = self.p.dir.join(".git/HEAD");
+                eitri::fs::write(b, head, format!("ref: refs/heads/{name}\n")).unwrap();
+                let opened = self.p.svc.open_project(&self.p.dir, &name).await;
+                self.p.trunk = opened.unwrap().0;
+                self.trunks.push(self.p.trunk);
+                self.agent.clear();
+                self.known = self.p.disk(b);
+                self.fresh_branch = true;
+            }
+            Act::AgentEdit => {
+                if let Ok(Some(seen)) = self.p.read().await {
+                    let c = n.piece();
+                    let edit = edit_new(self.p.trunk, "a.txt", &format!("{seen}{c}"));
+                    let before = self.p.disk(b);
+                    if self.p.svc.edit_as(&ext(), edit).await.is_ok() {
+                        if self.p.disk(b) == before {
+                            self.agent.push_str(&c);
+                        } else {
+                            self.known = self.p.disk(b);
+                            self.stale_others(None);
+                        }
+                    }
+                }
+            }
+            Act::SessionWrite => self.session(b, n, false).await,
+            Act::Claim => self.session(b, n, true).await,
+        }
+    }
+
+    /// The invariants 1 to 3.
+    async fn check(&self, b: &saman::Blocking) -> Result<(), String> {
+        let file = self.p.disk(b);
+        let may_not_know = self.conflict || file != self.known;
+        match self.p.read().await {
+            Err(why) if may_not_know && why.contains("not known") => {}
+            Err(why) => return Err(format!("no text, with no reason for it: {why}")),
+            Ok(None) if self.fresh_branch => {}
+            Ok(None) => return Err("the stream has no document".to_owned()),
+            Ok(Some(text)) => {
+                let have = set_of(&[&text]);
+                if have.len() != text.chars().count() {
+                    return Err(format!("a piece is in the text twice: {text:?}"));
+                }
+                // a file that the hub was not told of yet may be behind the disk
+                let want = set_of(&[&self.known, &self.unsaved, &self.agent]);
+                if file == self.known && have != want {
+                    return Err(format!(
+                        "a text with no mark that no window has: {text:?}, file {file:?}, unsaved {:?}, agent {:?}",
+                        self.unsaved, self.agent
+                    ));
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for s in &self.trunks {
+            let s = *s;
+            events.extend(
+                self.p
+                    .svc
+                    .call(move |b, st| st.events(b, s, None, &Version::default()))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let rows = self.p.rows().await;
+        let quarantined = rows.iter().filter_map(|r| match &r.why {
+            BadWhy::Unanchored { event } | BadWhy::Clash { event } => Some(event),
+            _ => None,
+        });
+        let mut held = String::new();
+        for e in events.iter().chain(quarantined) {
+            if let Op::Insert { text, .. } | Op::Delete { text, .. } = &e.op {
+                held.push_str(text);
+            }
+        }
+        match self.typed.chars().find(|c| !held.contains(*c)) {
+            Some(c) => Err(format!("the typed piece {c:?} is lost")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Proj {
+    /// Another project on the same service and the same branch name, with a file at the same path.
+    async fn beside(&self, b: &saman::Blocking, name: &str) -> Proj {
+        let dir = self.dir.join(name);
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        repository(b, &dir);
+        let trunk = trunk_of(&self.svc, &dir).await;
+        let p = Proj {
+            d: self.d.clone(),
+            root: journal_root(&self.svc, &dir),
+            dir,
+            svc: self.svc.clone(),
+            trunk,
+            clock: self.clock,
+            failed: None,
+        };
+        p.write(b, "");
+        p
+    }
+
+    /// A session makes `a.txt` be `text`: by a shell command that the step's claim takes, or by its write tool, whose
+    /// rename lands as the editor's sessions land it.
+    async fn session(&self, text: &str, claim: bool) -> villa::Result<()> {
+        let (svc, dir, t) = (self.svc.clone(), self.dir.clone(), text.to_owned());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .expect("a checkout the editor opened");
+            let file = dir.join("a.txt");
+            if claim {
+                eitri::fs::write(b, file, &t).unwrap();
+                let named = ["a.txt".to_string()];
+                tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+            } else {
+                let bytes = t.clone().into_bytes();
+                let landing = Landing::new(move |b| {
+                    eitri::fs::write(b, file, &bytes).map_err(|e| villa::Error::io(e.to_string()))
+                });
+                tree.on_agent_write(b, "a.txt", t.as_bytes(), "a1", Cause::default(), &landing)
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn has(&self, path: &'static str) -> bool {
+        let s = self.trunk;
+        self.svc
+            .call(move |b, st| st.paths(b, s).unwrap().contains_key(Path::new(path)))
+            .await
+            .unwrap()
+    }
+
+    /// A tool makes the stream's `a.txt` be `text`.
+    async fn tool_text(&self, text: &str) {
+        let (s, root, text) = (self.trunk, self.dir.clone(), text.to_owned());
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, "test", &root).unwrap();
+                let (by, path) = (By(w, None), Path::new("a.txt"));
+                let evs = whole_text_events(b, st, s, by, path, Some(&text), None).unwrap();
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+    }
+}
+
+async fn model(steps: &[Step], b: &saman::Blocking) -> Result<(), String> {
+    let first = proj("", b).await;
+    let second = first.beside(b, "second").await;
+    let mut n = Numbers {
+        piece: 0,
+        writer: 0,
+        branch: 0,
+    };
+    let mut both = [Model::new(first), Model::new(second)];
+    for m in &mut both {
+        let run = m.open_run(b, &mut n);
+        m.runs.push(run);
+    }
+    let end = [Step::Intake(false)];
+    for (at, step) in steps.iter().chain(&end).enumerate() {
+        match *step {
+            Step::On(p, a) => both[p].act(b, a, &mut n).await,
+            Step::Clock(d) => {
+                for m in &mut both {
+                    m.p.clock = m.p.clock.saturating_add_signed(d);
+                }
+            }
+            Step::Intake(crash) => {
+                let mut before = Vec::new();
+                for m in &both {
+                    before.push(if m.touched {
+                        None
+                    } else {
+                        Some(m.p.read().await)
+                    });
+                }
+                if crash {
+                    both[0].p.crash_next(spor::Crash::AfterDiskTake).await;
+                    let _stopped = both[0].p.svc.intake_once().await;
+                }
+                // one service: one intake takes the journals of both
+                let failed = both[0]
+                    .p
+                    .svc
+                    .intake_once()
+                    .await
+                    .err()
+                    .map(|e| e.to_string());
+                for (i, (m, before)) in both.iter_mut().zip(before).enumerate() {
+                    m.p.failed = failed.clone();
+                    // the hub may have found no text for the typing of a file that changed
+                    m.conflict |= !m.unsaved.is_empty() && m.p.disk(b) != m.known;
+                    let of = |e| format!("project {i} after step {at} of {steps:?}: {e}");
+                    if let Some(before) = before {
+                        let now = m.p.read().await;
+                        if now != before {
+                            return Err(of(format!(
+                                "the other project changed this answer: {before:?} to {now:?}"
+                            )));
+                        }
+                    }
+                    m.check(b).await.map_err(of)?;
+                    m.touched = false;
+                }
+            }
+        }
+    }
+    // a mark has an end by a save
+    for (i, m) in both.iter_mut().enumerate() {
+        m.runs.clear();
+        let run = m.open_run(b, &mut n);
+        m.runs.push(run);
+        m.type_in(b, 0, &mut n);
+        let mut r = m.runs[0].clone();
+        m.p.save(b, &mut r);
+        m.p.intake().await;
+        match m.p.read().await {
+            Ok(Some(_)) => {}
+            got => {
+                return Err(format!(
+                    "project {i} after a save at the end of {steps:?}: {got:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Work in two projects in any order: see the invariants above. A failure names the seed and the smallest steps.
+#[test]
+fn any_order_of_work_gives_a_right_text_or_none() {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).unwrap();
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: 48,
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &seed),
+    );
+    let steps = proptest::collection::vec(step(), 1..18);
+    runner
+        .run(&steps, |steps| {
+            saman::entry(|b| run(model(&steps, b)))
+                .map_err(|e| TestCaseError::fail(e.to_string()))?
+                .map_err(TestCaseError::fail)
+        })
+        .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
+}

@@ -42,6 +42,8 @@ pub struct EditorHeld {
     pub texts: Vec<HeldText>,
     /// [`super::EditorTexts::unplaced`].
     pub unplaced: Vec<u64>,
+    /// [`super::EditorTexts::unknown`].
+    pub unknown: Vec<(String, String)>,
 }
 
 /// [`told`] on a blocking thread, for a hub that answers on its runtime: a hash takes a time that grows with the text.

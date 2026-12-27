@@ -2,6 +2,8 @@
 //! a task, the edit tools and the worktrees. Nothing here mocks a part of the hub: the store, the journals and the files
 //! are real; only the hub's own task graph is a stand-in (`Hooks::declared`).
 
+mod anchor;
+
 use super::*;
 use forseti::disk::DiskSource;
 use runstav::methods::streams::{EditParams, SettingSetParams, StreamRef};
@@ -46,7 +48,7 @@ async fn person(svc: &Service, name: &str) -> WriterId {
     let spec = WriterSpec {
         kind: WriterKind::Person,
         name: name.into(),
-        machine: "m1".into(),
+        machine: "editor".into(),
     };
     svc.call(move |_b, st| st.writer(spec))
         .await
@@ -119,6 +121,20 @@ impl Editor {
         }
     }
 
+    /// A save of the journal's text, whose bytes have the hash `hash`.
+    fn save(&mut self, b: &saman::Blocking, hash: [u8; 32]) {
+        let seqs = vec![(self.w, self.seq)];
+        self.journal
+            .saving(self.doc, self.last, hash, seqs.clone())
+            .unwrap()
+            .sync(b)
+            .unwrap();
+        self.journal
+            .mark_saved(b, self.doc, self.last, seqs)
+            .unwrap();
+        self.journal.sync(b).unwrap();
+    }
+
     /// Types `text` at the end.
     fn type_text(&mut self, b: &saman::Blocking, text: &str) {
         self.push(
@@ -144,42 +160,6 @@ async fn editor_writer(svc: &Service) -> WriterId {
         .await
         .unwrap()
         .unwrap()
-}
-
-/// The journal answer gives the editor the next number of its writer in the trunk: what the editor's one counter for the
-/// writer starts above (spec 4.7.1), so a restart or a second document never draws a number the stream holds.
-#[test]
-fn the_journal_answer_names_the_next_number_of_the_editors_writer() {
-    saman::entry(|b| {
-        run(async {
-            let d = tempfile::tempdir().unwrap();
-            let svc = service(d.path()).await;
-            trunk_of(&svc, d.path()).await;
-            let root = journal_root(&svc, d.path());
-            let w = editor_writer(&svc).await;
-            let ask = || runstav::methods::streams::JournalParams {
-                root: d.path().display().to_string(),
-                paths: Vec::new(),
-                limit: None,
-                cursor: None,
-            };
-            assert_eq!(
-                svc.journal(ask()).await.unwrap().next_seq,
-                0,
-                "nothing taken yet"
-            );
-            let mut e = Editor::new(b, &root, w, 1, "a.txt", None);
-            e.type_text(b, "hello\n");
-            e.type_text(b, "again\n");
-            svc.intake_once().await.unwrap();
-            assert_eq!(
-                svc.journal(ask()).await.unwrap().next_seq,
-                e.seq,
-                "one above the highest number the stream holds for the writer"
-            );
-        })
-    })
-    .unwrap();
 }
 
 /// A record that is whole but is no record does not stop intake: it is skipped and told, the position moves on, and the
@@ -475,6 +455,8 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
             );
             h.svc.intake_once().await.unwrap();
             assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+            let marked = is_marked(&h.svc, &h.root, 2).await;
+            assert!(marked, "the text is not known");
         })
     })
     .unwrap();
@@ -556,6 +538,7 @@ fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
         declared: Arc::new(|t| (t.0 == 7).then(|| vec!["src/*.rs".to_string()])),
         note: Arc::new(move |v| saman::lock(&notes).push(v.clone())),
         quarantined: Arc::new(|_| {}),
+        ..Hooks::default()
     }
 }
 
@@ -564,6 +547,13 @@ fn ext() -> Agent {
         sid: "ext:claude:1-abcdef".into(),
         root: None,
     }
+}
+
+/// The key of the test's one project on `main`.
+async fn main_of(svc: &Service) -> spor::RepoBranch {
+    svc.call(|_b, st| crate::streams::repo_branch_in(st, "main"))
+        .await
+        .unwrap()
 }
 
 async fn trunk_of(svc: &Service, project: &Path) -> StreamId {
@@ -577,11 +567,20 @@ fn a_task_gets_one_stream_forked_from_trunk() {
         let d = tempfile::tempdir().unwrap();
         let svc = service(d.path()).await;
         let trunk = trunk_of(&svc, d.path()).await;
-        let a = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
-        let b = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let a = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
+        let b = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         assert_eq!(a, b, "one stream for one task");
         assert_ne!(a, trunk, "a task's stream is not the trunk");
-        let other = svc.stream_for(Some(TaskId(8)), "main").await.unwrap();
+        let other = svc
+            .stream_for(Some(TaskId(8)), &main_of(&svc).await)
+            .await
+            .unwrap();
         assert_ne!(other, a, "another task has its own");
         let parent = svc
             .call(move |_b, st| st.stream(a).map(|s| s.parent))
@@ -599,7 +598,7 @@ fn edits_without_a_task_go_to_trunk() {
             let d = tempfile::tempdir().unwrap();
             let svc = service(d.path()).await;
             let trunk = trunk_of(&svc, d.path()).await;
-            let s = svc.stream_for(None, "main").await.unwrap();
+            let s = svc.stream_for(None, &main_of(&svc).await).await.unwrap();
             assert_eq!(s, trunk);
             // the editor's journal events with no task are the trunk's
             let root = journal_root(&svc, d.path());
@@ -805,7 +804,10 @@ fn an_edit_tool_event_names_the_agent() {
         let notes = Arc::default();
         svc.set_hooks(task7_hooks(notes));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let done = svc
             .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
             .await
@@ -840,7 +842,10 @@ fn an_undo_of_an_agent_has_each_folder_it_wrote_in() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         for (root, path) in [("/p1", "src/a.rs"), ("/p2", "src/b.rs")] {
             let who = Agent {
                 root: Some(root.into()),
@@ -870,7 +875,10 @@ fn an_edit_tool_outside_declared_paths_is_refused() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let r = svc.edit_as(&ext(), edit_new(s, "docs/x.md", "x\n")).await;
         assert!(r.is_err(), "a path outside the plan's files is refused");
         let e = r.unwrap_err();
@@ -889,7 +897,10 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
         let notes = Arc::default();
         svc.set_hooks(task7_hooks(Arc::clone(&notes)));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let made = svc
             .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
             .await
@@ -938,7 +949,10 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         assert!(wt.starts_with(svc.dir()), "{}", wt.display());
         eitri::fs::create_dir_all_async(wt.join("src"))
@@ -983,7 +997,10 @@ fn the_temporary_file_of_a_write_is_left_in_an_agents_worktree() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         let temp = PathBuf::from(".drgnx-pair-4242-0");
         eitri::fs::write_async(wt.join(&temp), "fn b() {}\n")
@@ -1029,7 +1046,10 @@ async fn source(d: &Path) -> (Arc<Service>, Arc<StreamsSource>, StreamId) {
     let svc = Arc::new(service(d).await);
     svc.set_hooks(task7_hooks(Arc::default()));
     trunk_of(&svc, d).await;
-    let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+    let s = svc
+        .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+        .await
+        .unwrap();
     svc.edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
         .await
         .unwrap();
@@ -1225,6 +1245,546 @@ fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
             let got = svc.unsaved_texts(d.path()).await.unwrap();
             assert!(got.texts.is_empty(), "{:?}", got.texts);
             assert_eq!(got.unplaced, [doc.0]);
+        })
+    })
+    .unwrap();
+}
+
+/// One agent writes a different file in each of two tasks' forks of one trunk, and both forks are merged: the trunk has
+/// both texts. Each fork numbered the agent's events from the trunk's top, so the second merge dropped them as events the
+/// trunk had.
+#[test]
+fn two_forks_of_one_writer_both_reach_the_trunk() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(Hooks {
+            declared: Arc::new(|_| Some(vec!["src/*.rs".to_string()])),
+            note: Arc::new(|_| {}),
+            quarantined: Arc::new(|_| {}),
+            ..Hooks::default()
+        });
+        let trunk = trunk_of(&svc, d.path()).await;
+        let mut forks = Vec::new();
+        for task in [7, 8] {
+            let p =
+                serde_json::json!({ "from": trunk.0, "task": task, "req": format!("fork-{task}") });
+            let view = svc
+                .fork("user", serde_json::from_value(p).unwrap())
+                .await
+                .unwrap();
+            forks.push(StreamId(view.id));
+        }
+        svc.edit_as(&ext(), edit_new(forks[0], "src/a.rs", "fn a() {}\n"))
+            .await
+            .unwrap();
+        svc.edit_as(&ext(), edit_new(forks[1], "src/b.rs", "fn b() {}\n"))
+            .await
+            .unwrap();
+        for (n, fork) in forks.iter().enumerate() {
+            let p =
+                serde_json::json!({ "into": trunk.0, "from": fork.0, "req": format!("merge-{n}") });
+            svc.merge("user", serde_json::from_value(p).unwrap())
+                .await
+                .unwrap();
+        }
+        let (a, b) = svc
+            .call(move |b, st| -> villa::Result<_> {
+                Ok((
+                    st.text(b, trunk, Path::new("src/a.rs"))?,
+                    st.text(b, trunk, Path::new("src/b.rs"))?,
+                ))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.as_deref(), Some("fn a() {}\n".as_bytes()));
+        assert_eq!(b.as_deref(), Some("fn b() {}\n".as_bytes()));
+    })
+}
+
+/// Each editor run writes as its own writer. The user's undo takes back the last change in the stream's order, of
+/// whichever run made it, and the hub writes the inverse as a writer of its own that writes no new text.
+#[test]
+fn the_users_undo_covers_every_editor_writer_and_is_written_by_the_hub() {
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let first = editor_writer(&svc).await;
+            let second = svc
+                .call(|_b, st| {
+                    st.writer(WriterSpec {
+                        kind: WriterKind::Person,
+                        name: "a second run".into(),
+                        machine: "editor".into(),
+                    })
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            let mut a = Editor::new(b2, &root, first, 1, "a.txt", None);
+            a.type_text(b2, "one\n");
+            svc.intake_once().await.unwrap();
+            let mut z = Editor::new(b2, &root, second, 2, "b.txt", None);
+            z.type_text(b2, "two\n");
+            svc.intake_once().await.unwrap();
+            for (req, a_text, b_text) in [("u1", "one\n", ""), ("u2", "", "")] {
+                let p = serde_json::json!({"stream": trunk.0, "req": req});
+                let undone = svc
+                    .undo("user", serde_json::from_value(p).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(undone.events, 1, "{req}");
+                let (a_now, b_now) = svc
+                    .call(move |b, st| -> villa::Result<_> {
+                        Ok((
+                            st.text(b, trunk, Path::new("a.txt"))?,
+                            st.text(b, trunk, Path::new("b.txt"))?,
+                        ))
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(a_now.as_deref(), Some(a_text.as_bytes()), "{req}");
+                assert_eq!(b_now.as_deref(), Some(b_text.as_bytes()), "{req}");
+            }
+            let last = events_of(&svc, trunk).await.pop().unwrap();
+            let spec = svc
+                .call(move |_b, st| st.writer_of(last.id.writer))
+                .await
+                .unwrap()
+                .expect("a registered writer");
+            assert_eq!(spec.kind, WriterKind::Hub, "{spec:?}");
+        })
+    })
+    .unwrap();
+}
+
+/// A writer that an editor run made for itself: no one has registered it.
+fn run_writer(n: u8) -> WriterId {
+    WriterId([n; 16])
+}
+
+/// A create of journal `doc` at `path` and one insert of `text`, by `w`.
+fn typed(w: WriterId, doc: u64, path: &str, text: &str) -> [Event; 2] {
+    [
+        event(w, 0, &[], create(doc, path)),
+        event(
+            w,
+            1,
+            &[],
+            Op::Insert {
+                doc: DocId(doc),
+                pos: 0,
+                text: text.into(),
+            },
+        ),
+    ]
+}
+
+async fn spec_of(svc: &Service, w: WriterId) -> Option<WriterSpec> {
+    svc.call(move |_b, st| st.writer_of(w)).await.unwrap()
+}
+
+async fn text_in(svc: &Service, s: StreamId, path: &'static str) -> Option<String> {
+    svc.call(move |b, st| st.text(b, s, Path::new(path)))
+        .await
+        .unwrap()
+        .unwrap()
+        .map(|t| String::from_utf8(t).unwrap())
+}
+
+/// An editor run makes its writer with no hub: the intake registers it with the first events it takes, as an editor's.
+#[test]
+fn a_run_that_was_offline_is_taken_later_under_its_own_writer() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            journal_events(b, &root, 1, &typed(w, 1, "a.txt", "offline"));
+            assert_eq!(spec_of(&svc, w).await, None);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("offline")
+            );
+            let spec = spec_of(&svc, w).await.expect("registered");
+            assert_eq!(spec.kind, WriterKind::Person);
+            assert_eq!(spec.machine, "editor");
+            assert_eq!(spec.name, "07".repeat(16));
+        })
+    })
+    .unwrap();
+}
+
+/// Two runs, one after the other, in one document's journal: each numbers from 0 as its own writer.
+#[test]
+fn two_runs_write_in_one_journal() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let first = typed(run_writer(7), 1, "a.txt", "one ");
+            journal_events(b, &root, 1, &first);
+            svc.intake_once().await.unwrap();
+            let next = event(
+                run_writer(8),
+                0,
+                &[first[1].id],
+                Op::Insert {
+                    doc: DocId(1),
+                    pos: 4,
+                    text: "two".into(),
+                },
+            );
+            journal_events(b, &root, 1, &[next]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("one two")
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// A journal writes as an editor only: one that names an agent's writer is not taken, keeps its file, and the user is told.
+#[test]
+fn a_journal_that_names_an_agents_writer_is_refused() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let agent = svc
+                .call(|_b, st| crate::streams::edit::agent_writer(st, &ext()))
+                .await
+                .unwrap()
+                .unwrap();
+            journal_events(b, &root, 1, &typed(agent, 1, "a.txt", "not mine"));
+            svc.intake_once().await.unwrap();
+            assert_eq!(count_events(&svc, trunk).await, 0);
+            assert_eq!(
+                spec_of(&svc, agent).await.unwrap().kind,
+                WriterKind::Outside
+            );
+            let (kept, _) = Journal::read_from(b, &root, DocId(1), Default::default()).unwrap();
+            assert_eq!(kept.len(), 2, "the journal keeps the text");
+            let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.kind == "notice" && e.payload.contains("writer")),
+                "{told:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// A journal with no whole event that reads makes no writer.
+#[test]
+fn a_damaged_first_event_registers_no_writer() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            journal_events(b, &root, 1, &[]);
+            append_bad_frame(b, &root, 1);
+            let before = svc
+                .call(|_b, st| st.writers_of(WriterKind::Person, "editor"))
+                .await
+                .unwrap()
+                .unwrap();
+            svc.intake_once().await.unwrap();
+            let after = svc
+                .call(|_b, st| st.writers_of(WriterKind::Person, "editor"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(after, before);
+        })
+    })
+    .unwrap();
+}
+
+/// What one editor run types on its own clashed event, also through a second event, stands on that event and not on the
+/// one that the stream has under the id: all of it is set aside.
+#[test]
+fn typing_of_the_same_writer_on_a_clashed_event_is_set_aside_with_it() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            let good = typed(w, 1, "a.txt", "good ");
+            journal_events(b, &root, 1, &good);
+            svc.intake_once().await.unwrap();
+            let insert = |seq: u64, parent: EventId, pos: usize, text: &str| {
+                event(
+                    w,
+                    seq,
+                    &[parent],
+                    Op::Insert {
+                        doc: DocId(1),
+                        pos,
+                        text: text.into(),
+                    },
+                )
+            };
+            let clash = insert(1, good[1].id, 5, "clashed");
+            let after = insert(2, clash.id, 12, " after");
+            let later = insert(3, after.id, 18, " later");
+            journal_events(b, &root, 1, &[clash.clone(), after.clone(), later.clone()]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("good ")
+            );
+            let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { event } => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(whole, [clash, after, later]);
+        })
+    })
+    .unwrap();
+}
+
+/// A clash does not stop a journal for ever: the event and what stands on it are in the quarantine with their text, the
+/// user is told, and an edit that does not stand on it is taken. Nothing typed is in neither place.
+#[test]
+fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            let good = typed(w, 1, "a.txt", "good ");
+            journal_events(b, &root, 1, &good);
+            svc.intake_once().await.unwrap();
+            let insert = |seq: u64, parent: EventId, pos: usize, text: &str| {
+                event(
+                    w,
+                    seq,
+                    &[parent],
+                    Op::Insert {
+                        doc: DocId(1),
+                        pos,
+                        text: text.into(),
+                    },
+                )
+            };
+            // the number of the first insert again, with another text, and typing on top of it
+            let clash = insert(1, good[1].id, 5, "clashed");
+            let after = insert(2, clash.id, 12, " after");
+            let beside = event(
+                run_writer(8),
+                0,
+                &[good[1].id],
+                Op::Insert {
+                    doc: DocId(1),
+                    pos: 5,
+                    text: "beside".into(),
+                },
+            );
+            journal_events(b, &root, 1, &[clash.clone(), after.clone(), beside]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("good beside")
+            );
+            let held: Vec<String> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { event } => match event.op {
+                        Op::Insert { text, .. } => Some(text),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(held, ["clashed", " after"]);
+            // the rows keep the journal's events whole: their parents, their place and their kind, also the one that only
+            // stands on the clashed one
+            let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { event } => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(whole, [clash.clone(), after.clone()]);
+            assert!(is_marked(&svc, &root, 1).await, "the text is not known");
+            let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.kind == "notice" && e.payload.contains("quarantine:")),
+                "{told:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// A number that JSON does not hold exactly is set aside, not taken.
+#[test]
+fn a_journal_number_of_2_to_the_53_is_quarantined() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            journal_events(
+                b,
+                &root,
+                1,
+                &[event(run_writer(7), 1 << 53, &[], create(1, "a.txt"))],
+            );
+            svc.intake_once().await.unwrap();
+            assert_eq!(count_events(&svc, trunk).await, 0);
+            assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1);
+        })
+    })
+    .unwrap();
+}
+
+/// What a reader gets of `path` in stream `s`: the text, or why there is none.
+async fn is_marked(svc: &Service, root: &Path, doc: u64) -> bool {
+    let root = root.to_path_buf();
+    svc.call(move |_b, st| st.marked(&root, DocId(doc)))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn read_of(
+    svc: &Service,
+    s: StreamId,
+    path: &'static str,
+) -> Result<Option<Vec<u8>>, String> {
+    svc.call(move |b, st| st.text(b, s, Path::new(path)).map_err(|e| e.to_string()))
+        .await
+        .unwrap()
+}
+
+/// A new file's `Create` is in no text: a `Base` after it sets no typing aside.
+#[test]
+fn a_create_before_the_first_base_is_no_typing() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut e = Editor::new(b, &root, w, 2, "b.txt", None);
+            let file = d.path().join("b.txt");
+            eitri::fs::write(b, &file, "x\n").unwrap();
+            let hash = skra::content_hash(b"x\n");
+            e.journal.base(b, e.doc, hash, Some(&file)).unwrap();
+            e.type_text(b, "one ");
+            svc.intake_once().await.unwrap();
+            let got = read_of(&svc, trunk, "b.txt").await;
+            assert!(matches!(&got, Ok(Some(_))), "{got:?}");
+        })
+    })
+    .unwrap();
+}
+
+/// The journal says that the text the editor types on is not the text of its file before (a `Base` of another text): the
+/// stream's text of that document would be a wrong one, so no reader gets it.
+#[test]
+fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let hash = |t: &str| skra::content_hash(t.as_bytes());
+            let mut aside = Editor::new(b, &root, w, 1, "a.txt", None);
+            aside.type_text(b, "typed ");
+            let other = person(&svc, "second window").await;
+            let mut clean = Editor::new(b, &root, other, 2, "b.txt", None);
+            clean.journal.base(b, clean.doc, hash(""), None).unwrap();
+            clean.type_text(b, "one ");
+            clean.save(b, hash("one "));
+            // the same text again: the file did not change between the two runs
+            clean
+                .journal
+                .base(b, clean.doc, hash("one "), None)
+                .unwrap();
+            clean.type_text(b, "two ");
+            clean.save(b, hash("one two "));
+            svc.intake_once().await.unwrap();
+            for p in ["a.txt", "b.txt"] {
+                assert!(read_of(&svc, trunk, p).await.unwrap().is_some(), "{p}");
+            }
+            // unsaved typing, then the file was found changed
+            aside
+                .journal
+                .base(b, aside.doc, hash("changed"), None)
+                .unwrap();
+            aside.journal.sync(b).unwrap();
+            // a saved document whose file changed, then more typing on it
+            clean
+                .journal
+                .base(b, clean.doc, hash("formatted"), None)
+                .unwrap();
+            clean.journal.sync(b).unwrap();
+            svc.intake_once().await.unwrap();
+            assert!(
+                read_of(&svc, trunk, "b.txt").await.is_ok(),
+                "nothing is typed on the new text yet"
+            );
+            clean.type_text(b, "three");
+            svc.intake_once().await.unwrap();
+            for p in ["a.txt", "b.txt"] {
+                let why = read_of(&svc, trunk, p).await.unwrap_err();
+                assert!(why.contains("not known") && why.contains(p), "{why}");
+                assert!(
+                    svc.edit_as(&ext(), edit_new(trunk, p, "over it\n"))
+                        .await
+                        .is_err(),
+                    "an agent's edit would be against a wrong text: {p}"
+                );
+            }
+            // the others answer, and the marked ones are named with why
+            let mut more = Editor::new(b, &root, w, 3, "c.txt", None);
+            more.type_text(b, "third");
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["c.txt"]);
+            let marked: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(marked, ["a.txt", "b.txt"]);
+            assert!(
+                got.unknown.iter().all(|(_, why)| why.contains("changed")),
+                "{:?}",
+                got.unknown
+            );
         })
     })
     .unwrap();

@@ -1920,6 +1920,12 @@ impl Runner {
         false
     }
 
+    /// test-hooks (the hub's `__test_hold_fsync`): the disks of the job store; none while the queue is closed.
+    #[cfg(feature = "test-hooks")]
+    pub fn disks(&self) -> Option<urdr::disk::Disks> {
+        Some(self.inner.get()?.hooks.disks.clone())
+    }
+
     /// test-hooks: returns once a merge gate has found a run in a tree with no result yet (at once if one already
     /// has): a start held here answers only after the gates wait for it, as a slow machine's does, whatever the load.
     #[cfg(feature = "test-hooks")]

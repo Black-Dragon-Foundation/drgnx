@@ -203,6 +203,7 @@ mod admission;
 mod backlog;
 mod cleanup_pass;
 mod copies;
+mod disk_minutes;
 #[cfg(target_os = "linux")]
 mod disk_owners;
 mod disk_pass;

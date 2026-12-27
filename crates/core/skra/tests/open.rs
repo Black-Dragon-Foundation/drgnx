@@ -38,6 +38,35 @@ fn dir(b: &saman::Blocking, sb: &raun::Sandbox, name: &str) -> std::path::PathBu
 }
 
 #[test]
+fn a_segment_opened_again_holds_the_frames_an_earlier_handle_queued() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let d = dir(b, &sb, "queued");
+        let first = Segment::open(b, &d, "a.seg").expect("open");
+        // large, and behind it nothing asks for a flush: its bytes are still queued when the file is opened again
+        first
+            .append(&Record::Event(insert(0, &"x".repeat(4 << 20))))
+            .expect("append");
+        let end = first.next_offset();
+        drop(first);
+        let again = Segment::open(b, &d, "a.seg").expect("open again");
+        assert_eq!(again.next_offset(), end, "no offset is handed out twice");
+        again
+            .append(&Record::Event(insert(1, "y")))
+            .expect("append");
+        again.sync(b).expect("sync");
+        let read: Vec<u64> = Segment::reader(b, &d, "a.seg", 0)
+            .map(|item| match item.expect("a record").1 {
+                Record::Event(ev) => ev.id.seq,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(read, [0, 1]);
+    })
+    .expect("an entry");
+}
+
+#[test]
 fn open_replays_at_most_127_events() {
     saman::entry(|b| {
         for n in [0u64, 1, 127, 128, 129, 255, 256, 1_000] {

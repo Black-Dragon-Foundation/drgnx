@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, Folder, at, engine, file, files, folder, frame, win};
+use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, win};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
@@ -222,6 +222,58 @@ fn tab_order_is_document_order() {
     .unwrap();
 }
 
+/// An overlay keeps the pointer and Tab inside it, and gives back the focus it took when it closes.
+#[test]
+fn an_overlay_keeps_tab_and_pointer_and_gives_the_focus_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
+        let out = ids.clone();
+        let mut docs = Documents::new();
+        docs.register("under", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[0] = Some(ui.input(a).label("Under").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let out = ids.clone();
+        docs.register("over", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[1] = Some(ui.input(a).label("Over").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let under = docs
+            .open(&mut e, "under", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let taken = docs.focused(1);
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(100.0, 50.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, over]);
+        let [_, inner] = ids.get();
+        for _ in 0..2 {
+            docs.key(b2, &mut e, 1, key(Named::Tab));
+            assert_eq!(docs.focused(1), inner, "Tab stays in the overlay");
+        }
+        // a point of the window that only the document under covers: nothing is there while the overlay is open
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_none());
+        docs.close(&mut e, over);
+        assert_eq!(docs.focused(1), taken, "the focus comes back");
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_some());
+    })
+    .unwrap();
+}
 /// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
 #[test]
 fn focus_is_file_selects_a_binding() {
@@ -518,6 +570,346 @@ fn a_group_shares_one_selection() {
         assert_eq!(docs.selection(&mut e, b), Some(objs[2].key()));
         docs.select(b, objs[7].key());
         assert_eq!(docs.selection(&mut e, a), Some(objs[7].key()));
+    })
+    .unwrap();
+}
+
+/// The rectangles of the quads filled with FILL, and of the rings in RING, in a frame's content layer.
+fn marks(
+    commits: &[glitnir::layer::LayerCommit],
+    fill: u32,
+    ring: u32,
+) -> (Vec<glitnir::geom::Rect>, Vec<glitnir::geom::Rect>) {
+    let prims = content_prims(commits);
+    let quads = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Quad { rect, fill: f, .. } if *f == fill => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let rings = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Ring { rect, argb, .. } if *argb == ring => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    (quads, rings)
+}
+
+#[test]
+fn the_selected_row_of_a_list_has_a_surface_and_the_focus_ring_only_while_the_list_has_the_focus() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        docs.select(b, objs[2].key());
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let quiet = w.theme.colour(mot::Token::SelQuiet).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: the row has the quiet surface and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, quiet, focus);
+        assert_eq!(q.len(), 1, "the selected row has no quiet surface: {q:?}");
+        assert!(r.is_empty(), "a ring without the focus: {r:?}");
+        // the list has the focus: the selection surface and the ring, on the same row
+        assert!(docs.set_focus(1, b));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the selected row has no surface: {q:?}");
+        assert_eq!(r, q, "the ring is not on the selected row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_default() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let (mut docs, calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<(BlockId, BlockId)>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                let input = ui.input(q).group("pal").id();
+                let list = ui
+                    .list(l, |ui, f| {
+                        ui.show(f);
+                    })
+                    .group("pal")
+                    .max_rows(10)
+                    .id();
+                out.set(Some((input, list)));
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (input, list) = blocks.get().expect("the blocks");
+        assert!(docs.set_focus(1, input));
+        // the focus stays in the field; Down and Up move the list's selection
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[2].key()));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Up)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        assert_eq!(docs.focused(1), Some(input), "the focus left the field");
+        // Enter runs the selected row's default command on its object
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Enter)), Handled::Yes);
+        let seen: Vec<(String, Vec<AnyObj>)> = calls.borrow().clone();
+        assert_eq!(seen, vec![("file.open".to_string(), vec![objs[2].erase()])]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_that_has_the_focus_with_no_selection_shows_its_first_row_selected_and_a_focused_field_has_the_ring()
+ {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _objs) = files(&mut e, 10);
+        let (mut docs, _calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<BlockId>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                out.set(Some(ui.input(q).group("pal").id()));
+                ui.list(l, |ui, f| {
+                    ui.show(f);
+                })
+                .group("pal")
+                .max_rows(10);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: no selected row and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert!(
+            q.is_empty() && r.is_empty(),
+            "marks without the focus: {q:?} {r:?}"
+        );
+        // the field has the focus, and nothing is selected: the first row is, as Enter would run it, and the field has its ring
+        assert!(docs.set_focus(1, blocks.get().expect("the field")));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the first row has no selection surface: {q:?}");
+        assert_eq!(r.len(), 2, "the row's ring and the field's ring: {r:?}");
+        assert!(r.contains(&q[0]), "the ring is not on the first row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_it_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None)
+                .autofocus();
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let first = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        assert_eq!(first(&docs), None);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs).as_deref(), Some("x.other"));
+        // Tab moves it; a later frame leaves it where it went
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let moved = first(&docs);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs), moved);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_press_row_has_the_focus_ring_and_enter_names_its_command() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(marks(&c, sel, focus).1.is_empty(), "a ring with no focus");
+        assert_eq!(docs.focus_press(1), None);
+        // Tab walks onto the first row: it is the one a key runs
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(
+            (q.len(), r.len()),
+            (1, 1),
+            "the focused row has no ring: {q:?} {r:?}"
+        );
+        assert_eq!(
+            docs.focus_press(1).map(|(id, arg)| (id.to_string(), arg)),
+            Some(("x.open".to_string(), None))
+        );
+        // the next Tab: the other row
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        assert_eq!(
+            docs.focus_press(1).map(|(id, _)| id.to_string()),
+            Some("x.other".to_string())
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_arrow_from_a_row_that_has_the_focus_moves_the_lists_one_selection() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        // Tab stands on the third row
+        let row = docs
+            .item_block(list, objs[2].key())
+            .expect("the row is built");
+        let stop = docs.find(row, "show").first().copied().unwrap_or(row);
+        assert!(
+            docs.set_focus(1, row) || docs.set_focus(1, stop),
+            "no row takes the focus"
+        );
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[3].key()));
+        assert_eq!(
+            docs.focused(1),
+            Some(list),
+            "one current row: the list has the focus"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_first_down_moves_on_from_the_row_that_is_drawn_as_selected() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        assert!(docs.set_focus(1, list));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_plain_field_has_a_caret_and_a_ring() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let field = Rc::new(Cell::new(None::<BlockId>));
+        let out = field.clone();
+        docs.register("one", move |ui, _| {
+            let q = ui.state("q", "abc".to_owned());
+            out.set(Some(ui.input(q).plain().id()));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let marks_of = |c: &[glitnir::prim::Prim]| {
+            let carets = c
+                .iter()
+                .filter(|p| {
+                    matches!(p, glitnir::prim::Prim::Quad { rect, .. } if rect.w <= 2 && rect.h >= 10)
+                })
+                .count();
+            let rings = c
+                .iter()
+                .filter(|p| matches!(p, glitnir::prim::Prim::Ring { argb, .. } if *argb == focus))
+                .count();
+            (carets, rings)
+        };
+        let before = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&before), (0, 0), "no focus, no caret");
+        assert!(docs.set_focus(1, field.get().expect("the field")));
+        let after = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&after), (1, 1), "{after:?}");
     })
     .unwrap();
 }

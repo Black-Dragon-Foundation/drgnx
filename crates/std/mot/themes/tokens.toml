@@ -42,6 +42,21 @@ kind = "colour"
 doc = "the selected row in an unfocused view"
 
 [[token]]
+name = "sel-quiet-ring"
+kind = "colour"
+doc = "the 1 px ring of the selected row in an unfocused view; clear where the tint alone says it"
+
+[[token]]
+name = "faded"
+kind = "colour"
+doc = "the text and icons of a dimmed row (a folder that is gone, an ignored file): weaker than a normal row, at least 4.5:1 on every surface and selection; high contrast does not dim and does not use it"
+
+[[token]]
+name = "control"
+kind = "colour"
+doc = "the surface of a default button, a chip and other quiet controls (not a selection)"
+
+[[token]]
 name = "current-line"
 kind = "colour"
 doc = "the editor's current line"

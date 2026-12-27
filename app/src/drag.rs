@@ -20,7 +20,7 @@ pub(crate) struct Active {
 
 impl App {
     /// The pointer's px in the window's units, as the documents' logical px.
-    fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
+    pub(crate) fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
         let k = self.pointer_per_lp(os);
         (Lp(at.0 / k), Lp(at.1 / k))
     }
@@ -87,7 +87,7 @@ impl App {
         Over { group, tab, zone }
     }
 
-    /// Where the cards of window OS are, in pointer px (the left and right docks by their header's object).
+    /// Where the cards of window OS are, in pointer px: a dock's card says which region it is (its tag).
     fn card_rects(&mut self, os: u64) -> Cards {
         let k = self.pointer_per_lp(os);
         let size = self.windows.get(&os).map_or((0, 0), |w| w.size);
@@ -102,24 +102,20 @@ impl App {
             return out;
         };
         let snap = self.workbench.snapshot(&mut self.engine);
-        let (left, right) = (
-            self.chrome.left().obj().erase(),
-            self.chrome.right().obj().erase(),
-        );
         let px = |v: Lp| (v.0 * k).round() as i32;
         for card in docs.find(root, "card") {
             let Some(p) = docs.placed(card) else { continue };
-            let Some(shown) = docs.children(card).into_iter().find_map(|c| docs.object(c)) else {
-                continue;
-            };
-            let id = if let Some(g) = shown.downcast::<Group>().and_then(|g| snap.group_id(g)) {
-                CardId::Group(GroupId(g))
-            } else if shown == left {
-                CardId::Region(Region::Left)
-            } else if shown == right {
-                CardId::Region(Region::Right)
-            } else {
-                continue;
+            let group = docs
+                .children(card)
+                .into_iter()
+                .find_map(|c| docs.object(c))
+                .and_then(|o| o.downcast::<Group>())
+                .and_then(|g| snap.group_id(g));
+            let id = match (docs.tag(card), group) {
+                (Some("left"), _) => CardId::Region(Region::Left),
+                (Some("right"), _) => CardId::Region(Region::Right),
+                (_, Some(g)) => CardId::Group(GroupId(g)),
+                _ => continue,
             };
             out.cards.push(Card {
                 key: id,
@@ -137,6 +133,10 @@ impl App {
     /// The primary button went down at AT in window OS: a press on a tab or a divider may become a drag.
     pub fn pointer_press(&mut self, os: u64, at: (f32, f32)) {
         self.active_drag = None;
+        // the palette lies over the window: nothing under it is dragged
+        if self.palette.at == Some(os) {
+            return;
+        }
         let Some(&w) = self.wins.get(&os) else { return };
         let over = self.over(os, at);
         let cards = self.card_rects(os);
@@ -150,8 +150,17 @@ impl App {
 
     /// The pointer moved to AT: a live divider resize applies at once (one per call).
     pub fn pointer_move(&mut self, os: u64, at: (f32, f32)) -> Changed {
+        // the hover link: the markup pane decorates the line of the block under the pointer (`App::hover_link`)
+        self.hover = self.hover_site(os, at);
+        // the row or button under the pointer gets the hover surface
+        let (x, y) = self.lp_at(os, at);
+        let hovered = if self.docs.documents().hover(os, Some((x, y))) {
+            self.dirty(os)
+        } else {
+            Changed::Nothing
+        };
         let Some(mut a) = self.active_drag.take() else {
-            return Changed::Nothing;
+            return hovered;
         };
         if a.os != os {
             self.active_drag = Some(a);
@@ -208,7 +217,7 @@ impl App {
             }
         });
         match done {
-            Ok(()) => Changed::Redraw,
+            Ok(()) => self.all_dirty(),
             Err(r) => {
                 tracing::debug!("a drop was refused: {r}");
                 Changed::Nothing

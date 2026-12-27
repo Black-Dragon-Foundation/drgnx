@@ -134,18 +134,23 @@ async fn branch_fork(
 ) -> Result<String, Error> {
     let svc = streams(f)?;
     let source = svc
-        .branch_at(src)
+        .repo_branch_at(src)
         .await
         .ok_or_else(|| invalid("session", format!("{} follows no branch", src.display())))?;
     svc.open_project(dst, new_branch)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    let (s2, sid, seq, nb) = (source.clone(), t.sid.clone(), t.seq, new_branch.to_owned());
+    // the new checkout is a worktree of the source's repository
+    let nb = spor::RepoBranch {
+        repo: source.repo.clone(),
+        name: new_branch.to_owned(),
+    };
+    let (s2, sid, seq) = (source.clone(), t.sid.clone(), t.seq);
     svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    Ok(source)
+    Ok(source.name)
 }
 
 /// `history/fork`: the tree, the branch and the conversation, in that order; a conversation that cannot start takes
@@ -256,10 +261,10 @@ pub async fn drop_fork(f: &dyn Host, c: &Caller, p: w::ForkDropParams) -> Result
     Ok(w::Done { ok: true })
 }
 
-/// `history/compare`: in whichever project's history holds both branches.
+/// `history/compare`: two branches of the repository that the request's checkout is in.
 pub async fn compare(f: &dyn Host, c: &Caller, p: w::CompareParams) -> Result<w::Compared, Error> {
     user_only(c)?;
-    let scope = format!("history/compare|{}|{}", p.a, p.b);
+    let scope = format!("history/compare|{}|{}|{}", p.worktree, p.a, p.b);
     let page = runstav::page::Page::resolve(
         p.limit,
         p.cursor.as_ref(),
@@ -268,18 +273,12 @@ pub async fn compare(f: &dyn Host, c: &Caller, p: w::CompareParams) -> Result<w:
         &scope,
     )?;
     let svc = streams(f)?;
-    let (a, b2) = (p.a.clone(), p.b.clone());
-    let found = svc
-        .call(move |b, st| crate::streams::branches::compare(b, st, &a, &b2))
+    let (root, a, b2) = (PathBuf::from(&p.worktree), p.a.clone(), p.b.clone());
+    let whole = svc
+        .call(move |b, st| crate::streams::branches::compare(b, st, &root, &a, &b2))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let Some(whole) = found else {
-        return Err(invalid(
-            "a",
-            format!("no branch has a history of both {} and {}", p.a, p.b),
-        ));
-    };
     // a page is a number of hunks, over all the files; each page groups its hunks by file again
     let rows: Vec<(String, w::ComparedHunk)> = whole
         .files
@@ -288,6 +287,7 @@ pub async fn compare(f: &dyn Host, c: &Caller, p: w::CompareParams) -> Result<w:
         .collect();
     let (rows, info) = runstav::page::page_offset(rows, &page, &scope)?;
     Ok(w::Compared {
+        unknown: whole.unknown,
         files: runstav::page::group_runs(rows)
             .into_iter()
             .map(|(path, hunks)| w::ComparedFile { path, hunks })
@@ -347,29 +347,35 @@ pub async fn take(f: &dyn Host, c: &Caller, p: w::TakeParams) -> Result<w::Taken
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let (written, skipped) = blocking(move |b| {
+    let (written, skipped, taken) = blocking(move |b| {
+        let top = taken.top.dir();
         let dir =
-            eitri::fs::open(b, &root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
+            eitri::fs::open(b, top).map_err(|e| internal(format!("{}: {e}", top.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
-        for (rel, text) in taken.files {
-            let mode = mode_of(b, dir.as_fd(), &rel).unwrap_or(0o644);
-            match eitri::write_regular(b, dir.as_fd(), Path::new(&rel), text.as_bytes(), mode) {
-                Ok(()) => written.push(rel),
+        for (rel, text) in &taken.files {
+            let mode = mode_of(b, dir.as_fd(), rel).unwrap_or(0o644);
+            match eitri::write_regular(b, dir.as_fd(), Path::new(rel), text.as_bytes(), mode) {
+                Ok(()) => written.push(rel.clone()),
                 Err(e) => skipped.push(w::RevertSkipped {
-                    path: rel,
+                    path: rel.clone(),
                     reason: e.to_string(),
                 }),
             }
         }
-        Ok((written, skipped))
+        Ok((written, skipped, taken))
     })
     .await?;
+    let (op, done) = (taken.op, written.clone());
+    svc.call(move |_b, st| crate::streams::branches::taken_written(st, &taken, &done))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(store)?;
     f.broadcast(
         "history/applied",
-        json!({"op": taken.op, "paths": written, "worktree": p.worktree}),
+        json!({"op": op, "paths": written, "worktree": p.worktree}),
     );
     Ok(w::Taken {
-        op: taken.op,
+        op,
         written_total: written.len() as u64,
         written,
         skipped_total: skipped.len() as u64,
@@ -534,7 +540,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
     .await?;
     skipped.extend(left);
     let branch = svc
-        .branch_at(&cwd)
+        .repo_branch_at(&cwd)
         .await
         .ok_or_else(|| internal(format!("{} follows no branch", cwd.display())))?;
     let redone =

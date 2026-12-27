@@ -279,14 +279,14 @@ fn a_scale_change_mid_frame_drops_the_stale_frame() {
     saman::entry(|b| {
         let mut app = App::new(b).unwrap();
         app.add_window(W, (1024, 768), 120);
-        assert_eq!(app.step(configure(1)).unwrap(), Changed::Redraw);
+        assert!(app.step(configure(1)).unwrap().redraws());
         let frame = app.commit(b).unwrap();
         assert!(!frame.is_stale(app.displays().generation(W)));
         // the compositor changes the scale while that frame is on its way
-        assert_eq!(
+        assert!(
             app.step(rec(W, ShellEvent::Scale(ScaleEv { scale120: 180 })))
-                .unwrap(),
-            Changed::Redraw
+                .unwrap()
+                .redraws()
         );
         assert!(
             frame.is_stale(app.displays().generation(W)),
@@ -310,7 +310,7 @@ fn a_zoom_setting_change_applies_at_once() {
             .set_override(b, SETTING, json!(1.5), None, "test")
             .unwrap();
         let before = app.displays().generation(W);
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         assert_eq!(app.displays().scale(W).unwrap().app, 1.5);
         assert_eq!(
             app.displays().generation(W),
@@ -345,7 +345,7 @@ fn the_zoom_commands_change_the_levels_and_the_setting() {
         assert_eq!(app.displays().scale(W).unwrap().pane, 1.1);
         app.command(b, W, "zoom.window-out").unwrap();
         assert_eq!(app.displays().scale(W).unwrap().window, 0.9);
-        assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+        assert!(app.command(b, W, "zoom.app-in").unwrap().redraws());
         assert_eq!(app.displays().scale(W).unwrap().app, 1.1);
         let z: f64 = app.settings().get(SETTING).unwrap();
         assert!((z - 1.1).abs() < 1e-6, "{z}");

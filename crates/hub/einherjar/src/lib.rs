@@ -321,14 +321,7 @@ impl Hub {
     /// is idle, else queued (or steered, where the profile's mode says); a session with no process is resumed for it.
     /// It never cancels a turn.
     pub fn prompt(&self, id: &str, text: Out, origin: Origin) -> Result<(), Error> {
-        let (text, facts) = text.into_parts();
-        let item = queue::Queued {
-            text,
-            origin,
-            steer: false,
-            key: None,
-            facts,
-        };
+        let item = queue::Queued::new(text, origin);
         self.find_cell(id)?.prompt(item, false).map(drop)
     }
 
@@ -347,18 +340,12 @@ impl Hub {
         &self,
         front: &dyn Host,
         id: &str,
-        text: String,
+        out: Out,
         key: String,
     ) -> Result<(), Error> {
         let cell = self.cell(front, id).await?;
         let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
-        let item = queue::Queued {
-            text,
-            origin: Origin::Hub,
-            steer: false,
-            key: Some(key),
-            facts: Default::default(),
-        };
+        let item = queue::Queued::new(out, Origin::Hub).keyed(Some(key));
         let ev = session::life::Event::Wake {
             job: job.clone(),
             item,

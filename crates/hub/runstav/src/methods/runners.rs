@@ -1549,6 +1549,25 @@ pub struct History {
     pub lines: Vec<HistoryLine>,
 }
 
+/// `jobs/disk`'s params: how many days back.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskLearnedParams {
+    /// 1 to 30; 30 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 30))]
+    pub days: Option<u32>,
+}
+
+/// `jobs/disk`'s answer: the report, a line of plain words each, machine after machine.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DiskLearned {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<String>,
+}
+
 /// `jobs/peaks`'s params: one job's memory peaks, or every job's, biggest first, a page at a time; only those over
 /// `over_mib`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -2269,6 +2288,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User, Agent], writes: false, served_by: Runners,
             doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",
+        ),
+        method!(
+            "jobs/disk", JobsDisk(DiskLearnedParams) -> DiskLearned,
+            size: Small,
+            classes: [User, Agent], writes: false, served_by: Runners,
+            doc: "what the recorded runs of the last days say of each machine's disk: how many disk-heavy jobs help each other at one time, how often such a limit would have let a job wait, and the same jobs again with other limits. It only records: no job waits for it",
         ),
         method!(
             "jobs/peaks", JobsPeaks(PeaksParams) -> Peaks,

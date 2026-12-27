@@ -1,0 +1,12 @@
+{"scenario": "editor/an-answer-to-an-agents-ui-call-is-checked", "requires": ["v1", "test-hooks"], "doc": "The editor's answer to an agent's ui-call (ui/answered) has one shape: ok with a result, or not ok with an error text. An answer that is ok with no result, or not ok with no error, is invalid-params, and an answer to a call that nobody waits for is false (the call timed out, or the request is unknown)."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "ui/answered", "params": {"req": 99, "ok": true, "result": {"panes": []}}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": false}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "ui/answered", "params": {"req": 99, "ok": false, "error": "not granted"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": false}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "ui/answered", "params": {"req": 99, "ok": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "error": {"code": "invalid-params", "message": "$string", "path": "result"}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "ui/answered", "params": {"req": 99, "ok": false}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "error": {"code": "invalid-params", "message": "$string", "path": "error"}}}

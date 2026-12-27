@@ -11,6 +11,7 @@
 //! - All reads and the one write (a hunk's revert) run on the store's thread, through [`Service::call`].
 //!   User only.
 
+use spor::RepoBranch;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::os::fd::AsFd;
@@ -45,24 +46,22 @@ async fn on<T: Send + 'static>(
 }
 
 /// The service, the checkout's folder and the branch it follows (the checkout's `HEAD` is read on a blocking thread).
-async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
+async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, RepoBranch), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
-    let branch = match svc.opened_branch(&root) {
-        Some(branch) => Some(branch),
-        None => {
-            let at = root.clone();
-            crate::clock::blocking(move |b| super::sessions::head_branch(b, &at))
-                .await
-                .map_err(wire)?
-        }
-    }
-    .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
+    let branch = svc
+        .branch_at(&root)
+        .await
+        .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
+    let at = root.clone();
+    let branch = crate::clock::blocking(move |b| super::sessions::repo_branch(b, &at, &branch))
+        .await
+        .map_err(wire)?;
     Ok((svc, root, branch))
 }
 
 /// The trunk of `branch` and the open forks of tasks made from it, the trunk first.
-pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
+pub(super) fn candidates(st: &mut Store, branch: &RepoBranch) -> villa::Result<Vec<StreamId>> {
     let trunk = st.trunk(branch)?;
     let mut out = vec![trunk];
     for s in st.streams()? {
@@ -77,7 +76,7 @@ pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<Stre
 pub(super) fn view_stream(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: Option<&str>,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -99,7 +98,7 @@ pub(super) fn view_stream(
 fn stream_with_take(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     op: usize,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -115,7 +114,7 @@ fn stream_with_take(
 fn stream_with_path(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &Path,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -132,6 +131,8 @@ fn author(st: &Store, w: WriterId) -> Option<Value> {
     let spec = st.writer_of(w)?;
     Some(match spec.kind {
         WriterKind::Person => json!({"kind": "user"}),
+        // what the hub writes for the user's undo
+        WriterKind::Hub if spec.name == "user" => json!({"kind": "user"}),
         WriterKind::Agent => json!({"kind": "agent", "session": spec.name}),
         WriterKind::Outside if spec.name.starts_with("ext:") => {
             json!({"kind": "agent", "session": spec.name})
@@ -285,7 +286,7 @@ fn hunks_since(
     st: &mut Store,
     s: StreamId,
     since: usize,
-) -> villa::Result<Vec<w::FileHunks>> {
+) -> villa::Result<(Vec<w::FileHunks>, Vec<String>)> {
     // a place inside a take is the end of that take: a take is one record, never half of one
     let mut since = since;
     for t in st.takes(b, s)? {
@@ -294,8 +295,12 @@ fn hunks_since(
         }
     }
     let (then, now) = (st.version_at(b, s, since)?, st.stream_version(b, s)?);
-    let mut files = Vec::new();
+    let (mut files, mut unknown) = (Vec::new(), Vec::new());
     for (path, doc) in st.paths(b, s)? {
+        if st.not_known(doc)? {
+            unknown.push(path.to_string_lossy().into_owned());
+            continue;
+        }
         let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
         let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
         if before == after {
@@ -314,7 +319,7 @@ fn hunks_since(
                 .collect(),
         });
     }
-    Ok(files)
+    Ok((files, unknown))
 }
 
 /// `history/hunks`: the stream a trunk's git branch names, or `stream:<id>`.
@@ -324,7 +329,7 @@ pub async fn hunks(
     p: w::BranchHunksParams,
 ) -> Result<w::BranchHunks, Error> {
     user_only(c)?;
-    let scope = format!("history/hunks|{}|{}", p.branch, p.since);
+    let scope = format!("history/hunks|{}|{}|{}", p.worktree, p.branch, p.since);
     let page = Page::resolve(
         p.limit,
         p.cursor.as_ref(),
@@ -334,26 +339,15 @@ pub async fn hunks(
     )?;
     let svc = service(f)?.clone();
     let since = usize::try_from(p.since).map_err(|_| invalid("since", "a negative record"))?;
-    let name = p.branch.clone();
-    let files = on(&svc, move |b, st| {
-        let found = match name.strip_prefix("stream:").map(str::parse::<u64>) {
-            Some(Ok(id)) => st
-                .streams()?
-                .into_iter()
-                .find(|s| s.id.0 == id)
-                .map(|s| s.id),
-            _ => st
-                .streams()?
-                .into_iter()
-                .find(|s| s.branch.as_deref() == Some(name.as_str()))
-                .map(|s| s.id),
+    let (root, name) = (PathBuf::from(&p.worktree), p.branch.clone());
+    let (files, unknown) = on(&svc, move |b, st| {
+        let s = match name.strip_prefix("stream:").map(str::parse::<u64>) {
+            Some(Ok(id)) => st.stream(skra::StreamId(id))?.id,
+            _ => super::branches::named(b, st, &root, &name)?,
         };
-        found.map(|s| hunks_since(b, st, s, since)).transpose()
+        hunks_since(b, st, s, since)
     })
     .await?;
-    let Some(files) = files else {
-        return Err(invalid("branch", format!("no stream holds {}", p.branch)));
-    };
     // a page is a number of hunks, over all the files; each page groups its hunks by file again
     let rows: Vec<(String, w::LineHunk)> = files
         .into_iter()
@@ -361,6 +355,7 @@ pub async fn hunks(
         .collect();
     let (rows, info) = page_offset(rows, &page, &scope)?;
     Ok(w::BranchHunks {
+        unknown,
         files: group_runs(rows)
             .into_iter()
             .map(|(path, hunks)| w::FileHunks { path, hunks })
@@ -392,7 +387,7 @@ fn undone_by(
 pub fn hunks_of(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     op: Option<i64>,
     session: Option<&str>,
 ) -> villa::Result<Vec<w::OpHunk>> {
@@ -494,7 +489,7 @@ fn line_start(text: &str, line: usize) -> Option<usize> {
 fn hunk_at(
     b2: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &Path,
     line: usize,
 ) -> villa::Result<Option<(i64, usize)>> {
@@ -680,9 +675,9 @@ struct HunkAt<'a> {
 fn revert_in(
     b: &saman::Blocking,
     st: &mut Store,
-    root: &Path,
+    top: &bru::Top,
     journals: &Path,
-    branch: &str,
+    branch: &RepoBranch,
     h: HunkAt<'_>,
 ) -> villa::Result<Outcome> {
     let HunkAt { op, rel, index } = h;
@@ -713,7 +708,7 @@ fn revert_in(
             reverted: h.deleted,
         }));
     }
-    let dir = eitri::fs::open(b, root)?;
+    let dir = eitri::fs::open(b, top.dir())?;
     let now = st.text(b, s, rel)?.unwrap_or_default();
     let disk = eitri::read_regular(b, dir.as_fd(), rel, 64 << 20).ok();
     // the disk is not the stream's text: an editor that has the file open holds unsaved text (it has a journal of the
@@ -744,6 +739,10 @@ fn revert_in(
         .map_or(0o644, |m| perm_bits(m.st_mode));
     eitri::write_regular(b, dir.as_fd(), rel, &after, mode)
         .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
+    if let Ok(text) = std::str::from_utf8(&after) {
+        let by = super::edit::By(user, None);
+        super::edit::take_disk(b, st, s, rel, Some(text), by, &Cause::default())?;
+    }
     Ok(Outcome::Applied(n(at)))
 }
 
@@ -776,10 +775,11 @@ pub async fn revert_hunk(
     };
     let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
     let out = on(&svc, move |b, st| {
+        let top = bru::Top::of(b, &r2);
         revert_in(
             b,
             st,
-            &r2,
+            &top,
             &journals,
             &branch,
             HunkAt {
@@ -881,7 +881,7 @@ fn agent_lines(
 /// The trunk's text of `rel` and the lines agents wrote in it.
 async fn held(
     svc: &Service,
-    branch: String,
+    branch: RepoBranch,
     rel: PathBuf,
 ) -> Result<Option<(String, Vec<w::AgentLines>)>, Error> {
     on(svc, move |b, st| {

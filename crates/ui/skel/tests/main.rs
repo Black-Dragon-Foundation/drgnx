@@ -17,6 +17,8 @@ mod child;
 mod csd;
 #[cfg(feature = "wayland")]
 mod cursor;
+#[cfg(target_os = "linux")]
+mod dialog;
 #[cfg(feature = "wayland")]
 mod dnd;
 #[cfg(feature = "wayland")]

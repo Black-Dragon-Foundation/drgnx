@@ -117,6 +117,8 @@ pub struct Front {
     pub debug: crate::debug::wire::Hub,
     /// The open notebooks and their kernels ([`crate::notebook::rpc`]).
     pub notebooks: crate::notebook::rpc::Hub,
+    /// The folders each connection watches for the Explorer ([`crate::explorer`]).
+    pub explorer: crate::explorer::Dirs,
     /// Test hooks (`--test-ignore-shutdown`): `shutdown` is answered and ignored, so `stop` reaches its signal.
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
@@ -295,6 +297,7 @@ impl Front {
             groups: crate::orch::groups::Listed::default(),
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
+            explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
@@ -519,6 +522,7 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
+        self.explorer.gone(conn);
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
@@ -1205,6 +1209,22 @@ impl Front {
                     .collect();
                 Ok(json!(self.editors.explained(p.req, rows)))
             }
+            // the agent API of the UI: the editor's answer to an agent's ui-call (kall::editors)
+            Params::UiAnswered(p) => {
+                let answer = if p.ok {
+                    Ok(p.result
+                        .map_or(Value::Null, |o| Value::Object(o.into_inner())))
+                } else {
+                    Err(p.error.unwrap_or_default())
+                };
+                Ok(json!(self.editors.ui_answered(s.conn, p.req, answer)))
+            }
+            // the Explorer's listing of one folder, with its watch (crate::explorer::list)
+            Params::ExplorerList(p) => arm!(
+                crate::explorer::list(self, &caller, p)
+                    .await
+                    .map(|r| json!(r))
+            ),
             // the pair door: the editor's answers to pair-apply, pair-reconcile and pair-read (crate::pair::door)
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),
             Params::PairReadAnswer(p) => Ok(json!(self.pair.read_answer(s.conn, p))),
@@ -1369,6 +1389,7 @@ impl Front {
             | Params::JobsTestsSubscribe(_)
             | Params::JobsTestsUnsubscribe(_)
             | Params::JobsHistory(_)
+            | Params::JobsDisk(_)
             | Params::JobsPeaks(_)
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)

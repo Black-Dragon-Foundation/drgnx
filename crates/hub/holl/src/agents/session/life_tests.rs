@@ -436,8 +436,18 @@ fn two_wakes_after_a_restart_launch_one_agent() {
             "a restart launches no closed session"
         );
         let (a, b) = tokio::join!(
-            agents.wake(&fx.front, &sid, "[job a done]".into(), "wake:a".into()),
-            agents.wake(&fx.front, &sid, "[job b done]".into(), "wake:b".into())
+            agents.wake(
+                &fx.front,
+                &sid,
+                fylgja::queue::Out::relayed("[job a done]".into()),
+                "wake:a".into()
+            ),
+            agents.wake(
+                &fx.front,
+                &sid,
+                fylgja::queue::Out::relayed("[job b done]".into()),
+                "wake:b".into()
+            )
         );
         assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
         until_said(&fx, "job b done").await;

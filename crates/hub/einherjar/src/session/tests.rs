@@ -1079,13 +1079,7 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
     st.turn_step(
         &mut row,
         TurnEvent::Send {
-            item: Queued {
-                text: "go".into(),
-                origin: Origin::User,
-                steer: false,
-                key: None,
-                facts: Default::default(),
-            },
+            item: Queued::new(Out::user("go".into()), Origin::User),
             steer_mode: false,
             if_free: false,
         },

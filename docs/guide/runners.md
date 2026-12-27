@@ -424,6 +424,24 @@ as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JO
 biggest first, by command and the unit it worked on (the first path on its command line), for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
 
+## What the disk can do
+
+Jobs that read and write much help each other only up to a number; one more then makes all of them slower. Each runner
+measures, minute by minute, how long its jobs waited for the disk. `drgnx jobs disk [--days N]` shows for each machine what
+these figures say: how many such jobs work well together, how often a limit would have let a job wait, and how long the
+same jobs would have taken with other limits.
+
+It also shows how often the rule that pauses a job at a full disk would start to hold: today's rule (15 windows of 2 s in a row)
+and, for comparison only, 12 of the last 15 windows. The second rule is not in use. A start is not a pause: the rule can hold
+and find no job to pause.
+
+**It only records: no job waits because of it.** The figures need seven days with enough load within the last 30 days. A
+day counts when five or more such jobs started beside three or more others and all of them have their figures; the days
+need not follow each other. Until
+then the report says TOO LITTLE and how many days there are. It also says on how many measured minutes the figures
+stand, how many runs lack their figures and why, and which were paused by hand and count in no figure. A restart of the hub,
+or a sleep of its machine, takes the figures of the jobs that run at that time, so such a day may not count.
+
 ## Projects
 
 A runner takes only jobs of a **registered project**. You register a repository once (`drgnx jobs project add

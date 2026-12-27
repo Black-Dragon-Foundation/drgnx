@@ -8,7 +8,8 @@
 //!   never;
 //! - `job_check`: an ended check older than its days, unless its end is still to be told (a pending `check-ended`); an
 //!   open check never;
-//! - `disk_evictions`: older than its days, then the oldest past its rows.
+//! - `disk_evictions`: older than its days, then the oldest past its rows;
+//! - `rq_disk`, the other history of the disks: by the same days and rows.
 //!
 //! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`). `graph_event` grows by up to millions of
 //! rows a day, so its prune is many short transactions, which the queue's owner sends one after the other at the same time
@@ -50,6 +51,7 @@ pub struct Pruned {
     pub req: usize,
     pub job_checks: usize,
     pub disk_evictions: usize,
+    pub disk_runs: usize,
 }
 
 const DAY: u64 = 24 * 3600;
@@ -95,11 +97,21 @@ pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::E
          (select rowid from disk_evictions order by at desc, rowid desc limit -1 offset ?1)",
         [i64::try_from(b.disk_evictions_rows).unwrap_or(i64::MAX)],
     )?;
+    let mut disk_runs = c.execute(
+        "delete from rq_disk where started < ?1",
+        [before(b.disk_evictions_days) as i64],
+    )?;
+    disk_runs += c.execute(
+        "delete from rq_disk where rowid in \
+         (select rowid from rq_disk order by started desc, rowid desc limit -1 offset ?1)",
+        [i64::try_from(b.disk_evictions_rows).unwrap_or(i64::MAX)],
+    )?;
     Ok(Pruned {
         outbox: urdr::outbox::prune_all(c, before(b.outbox_days))?,
         req: urdr::req::prune_all(c, before(b.req_days))?,
         job_checks,
         disk_evictions,
+        disk_runs,
     })
 }
 
@@ -116,6 +128,7 @@ impl Store {
                 req = p.req,
                 job_checks = p.job_checks,
                 disk_evictions = p.disk_evictions,
+                disk_runs = p.disk_runs,
                 "runners: the job store's retention ran"
             );
             Ok(())
@@ -184,6 +197,37 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(ids, ["r2", "r3", "r4"], "the oldest go first");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn disk_runs_retention_by_age_and_by_rows() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let c = db(b, d.path());
+            for (job, at) in [
+                ("ancient", NOW - 40 * DAY),
+                ("r0", NOW - 2),
+                ("r1", NOW - 1),
+            ] {
+                c.execute(
+                    "insert into rq_disk(job, attempt, machine, priority, started, disk_job) \
+                     values (?1, 1, 'm', 3, ?2, 1)",
+                    (job, at as i64),
+                )
+                .unwrap();
+            }
+            let bounds = Bounds {
+                disk_evictions_rows: 1,
+                ..Bounds::default()
+            };
+            let p = run(&c, &bounds, NOW).unwrap();
+            assert_eq!(p.disk_runs, 2, "one by age, one by the row bound");
+            let left: String = c
+                .query_row("select job from rq_disk", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, "r1");
         })
         .unwrap();
     }

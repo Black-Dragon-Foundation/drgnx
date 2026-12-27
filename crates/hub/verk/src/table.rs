@@ -529,6 +529,14 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::Bound,
         "always a card; the deny-list is refused outright",
     ),
+    op(
+        "ui_call",
+        "work",
+        "ui_call",
+        CORE,
+        Writes::Bound,
+        "read and run the editor's UI",
+    ),
     write_verb(
         "task_write",
         "task_create",

@@ -118,6 +118,7 @@ pub use kvedja::embed_serve;
 pub use muninn::embed_direct;
 pub use muninn::eval_cli;
 pub mod exec;
+pub mod explorer;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
@@ -202,6 +203,7 @@ pub use stjorn::supervisor;
 #[cfg(test)]
 mod laekr_tests;
 pub mod term;
+pub mod ui_agent;
 pub use kvedja::update;
 pub use starf::timeline;
 pub mod version;

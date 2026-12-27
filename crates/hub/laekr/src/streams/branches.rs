@@ -10,42 +10,48 @@
 //!   overwritten.
 //! - All reads and writes run on the store's thread, through [`super::Service::call`].
 
+use bru::Top;
+use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use runstav::methods::history as w;
-use skra::StreamId;
+use skra::{DocId, StreamId, Version};
 use spor::{Cause, Store, TakeFrom};
 
-use super::edit::whole_text_events;
+use super::edit::{By, whole_text_events};
 use super::revert::user_writer;
 use super::sessions::DISK_BASE;
 use super::views::{spans_of, view_stream};
 use crate::git_actions::views::head_hunks;
 
 /// The trunk of `branch`, when the store has one.
-fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
+fn trunk_of(st: &mut Store, branch: &RepoBranch) -> villa::Result<Option<StreamId>> {
     Ok(st
         .streams()?
         .into_iter()
-        .find(|s| s.branch.as_deref() == Some(branch))
+        .find(|s| {
+            s.branch.as_deref() == Some(branch.name.as_str())
+                && s.repo.as_ref() == Some(&branch.repo)
+        })
         .map(|s| s.id))
 }
 
+/// The texts of the files of a stream, and the files whose text the store does not know.
+type Texts = (BTreeMap<PathBuf, String>, BTreeSet<PathBuf>);
+
 /// The text of every file of stream `s`.
-fn texts_of(
-    b2: &saman::Blocking,
-    st: &mut Store,
-    s: StreamId,
-) -> villa::Result<BTreeMap<PathBuf, String>> {
-    let mut out = BTreeMap::new();
-    for path in st.paths(b2, s)?.into_keys() {
-        if let Some(b) = st.text(b2, s, &path)? {
+fn texts_of(b2: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Texts> {
+    let (mut out, mut unknown) = (BTreeMap::new(), BTreeSet::new());
+    for (path, doc) in st.paths(b2, s)? {
+        if st.not_known(doc)? {
+            unknown.insert(path);
+        } else if let Some(b) = st.text(b2, s, &path)? {
             out.insert(path, String::from_utf8_lossy(&b).into_owned());
         }
     }
-    Ok(out)
+    Ok((out, unknown))
 }
 
 /// Where each line of `text` starts, in characters, and the end: `lines + 1` offsets.
@@ -103,18 +109,34 @@ fn places(ours: &str, theirs: &str) -> Vec<Place> {
         .collect()
 }
 
-/// The ways the trunks of `a` and `b` differ, file by file; none when either branch has no stream.
+/// The trunk of branch `name` of the repository that `root` is in.
+pub(super) fn named(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    root: &Path,
+    name: &str,
+) -> villa::Result<StreamId> {
+    trunk_of(st, &super::sessions::repo_branch(b2, root, name))?
+        .ok_or_else(|| villa::Error::invalid(format!("no such branch: {name}")))
+}
+
+/// The ways the trunks of branches `a` and `b` of the repository of `root` differ, file by file.
 pub(crate) fn compare(
     b2: &saman::Blocking,
     st: &mut Store,
+    root: &Path,
     a: &str,
     b: &str,
-) -> villa::Result<Option<w::Compared>> {
-    let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
-        return Ok(None);
-    };
-    let (ta, tb) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
-    let paths: BTreeSet<&PathBuf> = ta.keys().chain(tb.keys()).collect();
+) -> villa::Result<w::Compared> {
+    let (sa, sb) = (named(b2, st, root, a)?, named(b2, st, root, b)?);
+    let ((ta, ua), (tb, ub)) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
+    let unknown: BTreeSet<&PathBuf> = ua.iter().chain(&ub).collect();
+    // a file that one side cannot tell is compared with nothing: that would show it as deleted
+    let paths: BTreeSet<&PathBuf> = ta
+        .keys()
+        .chain(tb.keys())
+        .filter(|p| !unknown.contains(p))
+        .collect();
     let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
     let mut files = Vec::new();
     for path in paths {
@@ -152,11 +174,15 @@ pub(crate) fn compare(
             hunks,
         });
     }
-    Ok(Some(w::Compared {
+    Ok(w::Compared {
+        unknown: unknown
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
         files,
         next: None,
         remaining: None,
-    }))
+    })
 }
 
 /// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s
@@ -164,10 +190,10 @@ pub(crate) fn compare(
 pub(crate) fn seed_fork(
     b: &saman::Blocking,
     st: &mut Store,
-    source_branch: &str,
+    source_branch: &RepoBranch,
     sid: &str,
     seq: i64,
-    new_branch: &str,
+    new_branch: &RepoBranch,
 ) -> villa::Result<usize> {
     let s = view_stream(b, st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
@@ -193,11 +219,19 @@ pub(crate) fn seed_fork(
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
+        // the user asked for this: a refusal that says what to do, not a fault
+        if st.not_known(doc)? {
+            return Err(villa::Error::refused(format!(
+                "{}: the hub does not know the editor's text of this file, so no branch starts from it yet. Save the \
+                 file in the editor, or choose in the strip above it, then start again.",
+                path.display()
+            )));
+        }
         let text: String = st.doc_at(b, s, doc, &version)?.text.into_iter().collect();
         if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
         }
-        let evs = whole_text_events(b, st, dst, disk, None, &path, Some(&text))?;
+        let evs = whole_text_events(b, st, dst, By(disk, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
             seeded += 1;
@@ -210,17 +244,22 @@ pub(crate) fn seed_fork(
 pub(crate) struct Taken {
     /// The list index of the first take made in the trunk of the target branch.
     pub op: i64,
+    /// The checkout that `files` are of.
+    pub top: Top,
     pub files: Vec<(String, String)>,
+    /// The stream of the target branch, and for each path of `files` the version that has its text there.
+    pub to: StreamId,
+    pub versions: BTreeMap<String, (DocId, Version)>,
 }
 
 /// The file `rel` under `root` as text; none where it is gone.
-fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Option<String>> {
-    let dir = eitri::fs::open(b2, root)?;
+fn on_disk(b2: &saman::Blocking, top: &Top, rel: &Path) -> villa::Result<Option<String>> {
+    let dir = eitri::fs::open(b2, top.dir())?;
     match eitri::read_regular(b2, dir.as_fd(), rel, 64 << 20) {
         Ok(b) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| villa::Error::refused(format!("{} is no text file here", rel.display()))),
-        Err(_) if !eitri::fs::present(b2, root.join(rel)) => Ok(None),
+        Err(_) if !eitri::fs::present(b2, top.join(rel)) => Ok(None),
         Err(e) => Err(villa::Error::refused(format!("{}: {e}", rel.display()))),
     }
 }
@@ -237,12 +276,26 @@ pub(crate) fn take(
     hunks: &[w::TakeHunk],
     key: &str,
 ) -> villa::Result<Taken> {
-    let (Some(sf), Some(st_to)) = (trunk_of(st, from)?, trunk_of(st, to)?) else {
+    let branch_of = |name: &str| super::sessions::repo_branch(b2, root, name);
+    let (Some(sf), Some(st_to)) = (
+        trunk_of(st, &branch_of(from))?,
+        trunk_of(st, &branch_of(to))?,
+    ) else {
         return Err(villa::Error::invalid(format!(
             "no history holds both {from} and {to}"
         )));
     };
-    let (ours, theirs) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
+    let ((ours, ua), (theirs, ub)) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
+    if let Some(h) = hunks
+        .iter()
+        .find(|h| ua.contains(Path::new(&h.path)) || ub.contains(Path::new(&h.path)))
+    {
+        return Err(villa::Error::refused(format!(
+            "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the strip \
+             above it, then take again.",
+            h.path
+        )));
+    }
     // the replacements of each file, by the offsets in the target's text
     let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
     for h in hunks {
@@ -269,9 +322,10 @@ pub(crate) fn take(
             .push((p.ours.0, p.ours.1, p.theirs_text));
     }
     // the user's work is never overwritten: each file on disk is what its stream holds
+    let top = Top::of(b2, root);
     for path in by.keys() {
         let held = ours.get(path).cloned();
-        let disk = on_disk(b2, root, path)?;
+        let disk = on_disk(b2, &top, path)?;
         if disk.unwrap_or_default() != held.unwrap_or_default() {
             return Err(villa::Error::refused(format!(
                 "stale: {} on disk differs from its history: save it, then compare again",
@@ -286,6 +340,7 @@ pub(crate) fn take(
     };
     let first = st.list_len(b2, st_to)?;
     let mut files = Vec::new();
+    let mut versions = BTreeMap::new();
     for (path, mut reps) in by {
         let mut chars: Vec<char> = ours
             .get(&path)
@@ -299,17 +354,46 @@ pub(crate) fn take(
             chars.splice(a..b, text.chars());
         }
         let text: String = chars.into_iter().collect();
-        let evs = whole_text_events(b2, st, st_to, user, None, &path, Some(&text))?;
+        let evs = whole_text_events(b2, st, st_to, By(user, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
         }
-        files.push((path.to_string_lossy().into_owned(), text));
+        let rel = path.to_string_lossy().into_owned();
+        if let Some(doc) = st.paths(b2, st_to)?.get(&path).copied() {
+            let v = st.stream_version(b2, st_to)?;
+            let version = Version::of(st.doc_at_any(b2, st_to, doc, &v)?.parents);
+            versions.insert(rel.clone(), (doc, version));
+        }
+        files.push((rel, text));
     }
     Ok(Taken {
         op: i64::try_from(first)
             .map_err(|_| villa::Error::internal("a stream list is longer than i64"))?,
+        top,
         files,
+        to: st_to,
+        versions,
     })
+}
+
+/// The files of `taken` whose paths are in `written` are on disk now, as the take left them.
+pub(crate) fn taken_written(
+    st: &mut Store,
+    taken: &Taken,
+    written: &[String],
+) -> villa::Result<()> {
+    for (rel, text) in &taken.files {
+        if written.contains(rel)
+            && let Some((doc, version)) = taken.versions.get(rel)
+        {
+            let row = spor::OnDisk {
+                hash: skra::content_hash(text.as_bytes()),
+                version: version.clone(),
+            };
+            st.put_on_disk(taken.to, *doc, &row)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

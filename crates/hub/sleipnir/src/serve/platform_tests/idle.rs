@@ -515,6 +515,7 @@ fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
             above: None,
             disk_windows: 0,
             disk_work: Default::default(),
+            disk_window: None,
             pause: None,
         });
         assert!(

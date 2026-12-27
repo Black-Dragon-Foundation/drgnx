@@ -132,9 +132,20 @@ fn the_look_has_each_jobs_count_or_says_that_there_is_none() {
             probe.slice_dir("t-a.slice").join("io.stat"),
             "8:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
         );
+        write(
+            probe.slice_dir("t-a.slice").join(crate::linux::psi::CGROUP_IO),
+            "some avg10=0.00 avg60=0.00 avg300=0.00 total=70\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=30\n",
+        );
+        write(
+            d.path().join("sys/fs/cgroup/io.stat"),
+            "8:0 rbytes=500 wbytes=2500 rios=2 wios=3 dbytes=0 dios=0\n",
+        );
         let jobs = ["a", "b"].map(|j| (j.to_string(), format!("t-{j}.slice")));
         let read = probe.pressure_read(b, "t-work.slice", &jobs).unwrap();
         assert_eq!(read.jobs["a"].io_bytes, Some(1000));
+        assert_eq!(read.jobs["a"].io_written, 900);
+        assert_eq!(read.jobs["a"].io_full_us, 30, "all its processes waited");
+        assert_eq!(read.machine_io_bytes, Some(3000), "with every program's");
         assert_eq!(read.jobs["b"].io_bytes, None);
     })
     .unwrap();

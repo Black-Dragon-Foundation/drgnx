@@ -1,5 +1,6 @@
 schema = 1
 name = "high-contrast"
+rings = "current"
 
 # a colour is #rrggbb or #rrggbbaa; a metric is a length in logical px (the approved look: docs/specs/drgnx/the-look)
 [tokens]
@@ -11,7 +12,10 @@ raised = "#0b0b0b"
 overlay = "#0b0b0b"
 hover = "#1a1a1a"
 sel = "#1f3a7a"
-sel-quiet = "#1a1a1a"
+sel-quiet = "#2a3350"
+sel-quiet-ring = "#c9ccd3"
+faded = "#bfc2ca"
+control = "#1a1a1a"
 current-line = "#0d0d0d"
 fg = "#ffffff"
 muted = "#d6d8de"

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use kvardi::Lp;
 use mynd::lua::{Lua, Trust, Watch};
-use mynd::{Args, Documents, InstanceId, List, LpRect, Obj, Placement};
+use mynd::{Args, Documents, InstanceId, List, LpRect, Markup, Obj, Placement, Subject};
 use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
@@ -30,7 +30,7 @@ use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 7] = [
+pub const PARTS: [(&str, &str); 10] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
@@ -38,6 +38,9 @@ pub const PARTS: [(&str, &str); 7] = [
     ("status_bar", include_str!("../chrome/status_bar.luau")),
     ("dock_header", include_str!("../chrome/dock_header.luau")),
     ("notices", include_str!("../chrome/notices.luau")),
+    ("index", include_str!("../chrome/index.luau")),
+    ("welcome", include_str!("../chrome/welcome.luau")),
+    ("palette", include_str!("../chrome/palette.luau")),
 ];
 
 /// The width of the notices' stack (logical px) and the room each toast takes.
@@ -56,10 +59,21 @@ pub enum Mode {
     Overrides(PathBuf),
 }
 
+/// What "show markup" opens.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MarkupSource {
+    /// A Luau file.
+    File(PathBuf),
+    /// Rust code: nothing to open.
+    Rust(Subject),
+}
+
 /// What one OS window has open.
 struct Open {
     window: InstanceId,
     notices: InstanceId,
+    /// The palette, while it is open over the window (the top document).
+    palette: Option<InstanceId>,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -110,6 +124,12 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<Slot>();
     docs.expose::<WindowView>();
     docs.expose::<NoticeRow>();
+    docs.expose::<crate::index::Controls>();
+    docs.expose::<crate::start::Start>();
+    docs.expose::<crate::start::Recent>();
+    docs.expose::<crate::palette::Palette>();
+    docs.expose::<crate::palette::Command>();
+    docs.expose::<crate::palette::Entry>();
 }
 
 /// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
@@ -160,6 +180,7 @@ impl ChromeDocs {
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         let titles = command_titles()?;
+        docs.set_command_titles(titles.clone());
         builtin.set_command_titles(titles.clone());
         for (part, src) in PARTS {
             builtin.load_source(e, &mut docs, &source_name(part), src)?;
@@ -197,6 +218,22 @@ impl ChromeDocs {
     /// The documents, read only.
     pub fn docs(&self) -> &Documents {
         &self.docs
+    }
+
+    /// The part NAME on ARGS on its own, in a pane of SIZE (logical px) that no window shows: a view that no host embeds
+    /// yet, and what a test reads the text of.
+    pub fn open_part(
+        &mut self,
+        e: &mut Engine,
+        name: &str,
+        args: Args,
+        size: (f32, f32),
+    ) -> villa::Result<InstanceId> {
+        let at = Placement {
+            window: 0,
+            rect: whole(size),
+        };
+        self.docs.open(e, name, args, at)
     }
 
     /// The override of PART's file, when the mode has a folder.
@@ -434,6 +471,36 @@ impl ChromeDocs {
         Ok(aside)
     }
 
+    /// Where "show markup" of document NAME opens: the Luau file that defines it (the override when there is one), or
+    /// Rust code. A part the app ships has a reference copy in `<chrome folder>/shipped/<part>.luau`, written afresh by
+    /// each call, so it is never an old one; the copy is no override (the folder's loader reads only the folder itself).
+    pub fn markup_source(&self, b: &saman::Blocking, name: &str) -> villa::Result<MarkupSource> {
+        let mut luas: Vec<&Lua> = self.user.iter().collect();
+        luas.push(&self.builtin);
+        match self.docs.markup_of_document(name, &luas) {
+            Markup::Rust { subject } => Ok(MarkupSource::Rust(subject)),
+            Markup::Luau { module, .. } => {
+                let Some((part, src)) = PARTS.iter().find(|(p, _)| source_name(p) == module) else {
+                    return Ok(MarkupSource::File(module));
+                };
+                let dir = self.dir.as_ref().ok_or_else(|| {
+                    villa::Error::unavailable(
+                        "The editor runs with its default chrome: there is no folder for the source it ships.",
+                    )
+                })?;
+                let copy = dir.join("shipped").join(format!("{part}.luau"));
+                if let Some(parent) = copy.parent() {
+                    eitri::fs::create_dir_all(b, parent).map_err(|e| {
+                        villa::Error::io("The shipped source's folder could not be made.")
+                            .with_source(e)
+                    })?;
+                }
+                eitri::replace_file(b, &copy, src.as_bytes())?;
+                Ok(MarkupSource::File(copy))
+            }
+        }
+    }
+
     /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
     /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
     /// name, so no control is ever nameless.
@@ -499,26 +566,105 @@ impl ChromeDocs {
                 rect: stack(size, 0),
             },
         )?;
-        self.open.insert(w, Open { window, notices });
+        self.open.insert(
+            w,
+            Open {
+                window,
+                notices,
+                palette: None,
+            },
+        );
         Ok(())
+    }
+
+    /// The palette document opens over window W on PALETTE (size: the window's, logical px). A palette that is open stays.
+    pub fn open_palette(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        palette: Obj<crate::palette::Palette>,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        if self.open.get(&w).is_none_or(|o| o.palette.is_some()) {
+            return Ok(());
+        }
+        let i = self.docs.open(
+            e,
+            "palette",
+            Args::new().with_obj(palette),
+            Placement {
+                window: w,
+                rect: palette_rect(size),
+            },
+        )?;
+        self.docs.open_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.palette = Some(i);
+        }
+        Ok(())
+    }
+
+    /// DOC opens over the whole of window W, on top of its chrome, in the palette's place: a scene's page.
+    pub(crate) fn open_page(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let i = self.docs.open(
+            e,
+            doc,
+            Args::new(),
+            Placement {
+                window: w,
+                rect: whole(size),
+            },
+        )?;
+        // the page takes the window's own slot, so `place` gives it the whole window
+        if let Some(o) = self.open.get_mut(&w) {
+            let old = std::mem::replace(&mut o.window, i);
+            self.docs.close(e, old);
+        }
+        Ok(())
+    }
+
+    /// The palette over window W closes.
+    pub fn close_palette(&mut self, e: &mut Engine, w: u64) {
+        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.palette.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The palette document of window W, while it is open.
+    pub fn palette_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).and_then(|o| o.palette)
     }
 
     /// Window W is SIZE now, with TOASTS toasts showing.
     pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not) = (o.window, o.notices);
-        for (i, rect) in [(win, whole(size)), (not, stack(size, toasts))] {
+        let (win, not, pal) = (o.window, o.notices, o.palette);
+        let mut places = vec![(win, whole(size)), (not, stack(size, toasts))];
+        if let Some(p) = pal {
+            places.push((p, palette_rect(size)));
+        }
+        for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
                 tracing::warn!("window {w}'s chrome is not placed: {err}");
             }
         }
     }
 
-    /// The instances of window W, bottom first: its `window` and its notices.
+    /// The instances of window W, bottom first: its `window`, its notices and the palette (on top, while it is open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
-            .map(|o| vec![o.window, o.notices])
+            .map(|o| {
+                let mut v = vec![o.window, o.notices];
+                v.extend(o.palette);
+                v
+            })
             .unwrap_or_default()
     }
 
@@ -532,6 +678,9 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
+            if let Some(p) = o.palette {
+                self.docs.close(e, p);
+            }
         }
     }
 
@@ -565,6 +714,17 @@ impl ChromeDocs {
 /// The window's whole area: the `window` document fills it.
 fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
+}
+
+/// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.
+fn palette_rect(size: (f32, f32)) -> LpRect {
+    let w = 640.0_f32.min(size.0);
+    LpRect::new(
+        Lp(((size.0 - w) / 2.0).max(0.0)),
+        Lp(64.0),
+        Lp(w),
+        Lp(360.0_f32.min((size.1 - 64.0).max(0.0))),
+    )
 }
 
 /// The notices' stack at the window's top right, as tall as N toasts (no toast: no area, so it takes no click).

@@ -34,6 +34,15 @@ async fn fx() -> Fx {
     let (main, fork) = (dir.path().join("main"), dir.path().join("fork"));
     eitri::fs::create_dir_all_async(&main).await.unwrap();
     eitri::fs::create_dir_all_async(&fork).await.unwrap();
+    // `fork` is a worktree of the repository of `main`
+    let linked = main.join(".git/worktrees/fork");
+    eitri::fs::create_dir_all_async(&linked).await.unwrap();
+    eitri::fs::write_async(linked.join("commondir"), "../..\n")
+        .await
+        .unwrap();
+    eitri::fs::write_async(fork.join(".git"), format!("gitdir: {}\n", linked.display()))
+        .await
+        .unwrap();
     let at = dir.path().join("streams");
     let svc = Arc::new(
         crate::clock::blocking(move |b| {
@@ -91,7 +100,11 @@ impl Fx {
         self.write(&self.main, "s1", "b.txt", "one\ntwo\n", "2")
             .await;
         let seeded = self
-            .on(|b, st| seed_fork(b, st, "main", "s1", 1, "fork"))
+            .on(|b, st| {
+                let key = |st: &Store, name| crate::streams::repo_branch_in(st, name);
+                let (main, fork) = (key(st, "main"), key(st, "fork"));
+                seed_fork(b, st, &main, "s1", 1, &fork)
+            })
             .await;
         assert_eq!(seeded, 1, "the cut holds b.txt");
         eitri::fs::write_async(self.fork.join("b.txt"), "one\n")
@@ -110,9 +123,11 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         let f = fx().await;
         f.two().await;
         let c = f
-            .on(|b, st| compare(b, st, "main", "fork"))
-            .await
-            .expect("both branches have a stream");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "main", "fork")
+            })
+            .await;
         assert_eq!(c.files.len(), 1, "{c:?}");
         assert_eq!(c.files[0].path, "b.txt");
         let [h] = &c.files[0].hunks[..] else {
@@ -131,19 +146,24 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         assert_eq!(h.step.as_deref(), Some("1"));
         assert!(h.record.is_some(), "{h:?}");
         let back = f
-            .on(|b, st| compare(b, st, "fork", "main"))
-            .await
-            .expect("both");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "fork", "main")
+            })
+            .await;
         let h = &back.files[0].hunks[0];
         assert_eq!(h.theirs_text, "two\n");
         assert_eq!(h.author, Some(json!({"kind": "agent", "session": "s1"})));
         assert_eq!(h.step.as_deref(), Some("2"));
         // a branch with no stream is no branch to compare
-        assert!(
-            f.on(|b, st| compare(b, st, "main", "nowhere"))
-                .await
-                .is_none()
-        );
+        let root = f.main.clone();
+        let refused = f
+            .svc
+            .call(move |b, st| compare(b, st, &root, "main", "nowhere"))
+            .await
+            .unwrap()
+            .expect_err("no such branch");
+        assert!(refused.to_string().contains("no such branch"), "{refused}");
     })
 }
 
@@ -157,9 +177,14 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
         f.write(&f.main, "s1", "b.txt", "one\ntwo\n", "2").await;
         let seeded = f
             .on(|b, st| {
-                let one = seed_fork(b, st, "main", "s1", 1, "cut1")?;
-                let two = seed_fork(b, st, "main", "s1", 2, "cut2")?;
-                let none = seed_fork(b, st, "main", "s1", 0, "cut0")?;
+                let main = crate::streams::repo_branch_in(st, "main");
+                let cut = |name: &str| spor::RepoBranch {
+                    repo: main.repo.clone(),
+                    name: name.to_owned(),
+                };
+                let one = seed_fork(b, st, &main, "s1", 1, &cut("cut1"))?;
+                let two = seed_fork(b, st, &main, "s1", 2, &cut("cut2"))?;
+                let none = seed_fork(b, st, &main, "s1", 0, &cut("cut0"))?;
                 Ok((one, two, none))
             })
             .await;
@@ -168,7 +193,7 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
             .on(|b, st| {
                 let mut out = Vec::new();
                 for branch in ["cut1", "cut2", "cut0"] {
-                    let s = st.trunk(branch)?;
+                    let s = st.trunk(&crate::streams::repo_branch_in(st, branch))?;
                     out.push(
                         st.text(b, s, Path::new("b.txt"))?
                             .map(|t| String::from_utf8_lossy(&t).into_owned()),
@@ -187,9 +212,11 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
         );
         // no take of the session wrote the seeds: the compare of a branch with its seed has no author to name
         let c = f
-            .on(|b, st| compare(b, st, "cut2", "main"))
-            .await
-            .expect("both");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "cut2", "main")
+            })
+            .await;
         assert!(c.files.is_empty(), "{c:?}");
     })
 }
@@ -212,7 +239,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         let root = f.main.clone();
         let before = f
             .on(|b, st| {
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 st.list_len(b, s)
             })
             .await;
@@ -238,7 +265,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         assert!(stale.to_string().contains("stale"), "{stale}");
         let same = f
             .on(|b, st| {
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 st.list_len(b, s)
             })
             .await;
@@ -257,7 +284,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         assert_eq!(usize::try_from(taken.op).unwrap(), before);
         let (text, takes) = f
             .on(|b, st| {
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 let text = st.text(b, s, Path::new("b.txt"))?.unwrap_or_default();
                 Ok((String::from_utf8_lossy(&text).into_owned(), st.takes(b, s)?))
             })
@@ -267,4 +294,78 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         assert_eq!(last.index, before);
         assert_eq!(last.cause.step.as_deref(), Some("take:fork"));
     })
+}
+
+/// The row the intake writes when an editor's journal contradicts the store's text of a document.
+fn mark(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    path: &str,
+    root: &Path,
+) -> villa::Result<()> {
+    let doc = st.paths(b, s)?[Path::new(path)];
+    st.take(
+        b,
+        s,
+        &[],
+        &Cause::default(),
+        spor::TakeFrom::JournalChecked {
+            root: root.to_path_buf(),
+            doc,
+            upto: skra::JournalPos::default(),
+            bad: vec![skra::BadRecord {
+                segment: 0,
+                offset: 0,
+                why: skra::BadWhy::Diverged,
+            }],
+        },
+    )?;
+    Ok(())
+}
+
+/// A file whose text the hub does not know is named, never left out without a word and never given: compare answers for
+/// the other files, a take of them goes on, a take of that file is refused, and the files of the branch are written without
+/// it.
+#[test]
+fn a_file_whose_text_is_not_known_is_named_by_the_branch_operations() {
+    run(async {
+        let f = fx().await;
+        f.two().await;
+        f.write(&f.main, "s1", "a.txt", "alpha\n", "3").await;
+        let root = f.main.clone();
+        f.on(move |b, st| {
+            let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
+            mark(b, st, s, "b.txt", &root)
+        })
+        .await;
+        let c = f
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "main", "fork")
+            })
+            .await;
+        assert_eq!(c.unknown, ["b.txt"]);
+        let files: Vec<&str> = c.files.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(files, ["a.txt"]);
+        let to = f.fork.clone();
+        let refused = f
+            .svc
+            .call(move |b, st| take(b, st, &to, "main", "fork", &[hunk(4, 8)], "take:main"))
+            .await
+            .unwrap()
+            .err()
+            .expect("the take needs that very file");
+        assert!(refused.to_string().contains("b.txt"), "{refused}");
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().to_path_buf();
+        let written = f
+            .on(move |b, st| {
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
+                bru::materialise(b, st, s, &to)
+            })
+            .await;
+        assert_eq!(written.unknown, [PathBuf::from("b.txt")]);
+        assert_eq!(written.files, 1);
+    });
 }

@@ -147,6 +147,13 @@ impl Probe {
             .ok()
             .and_then(|t| parse_cpu_list(&t).ok())
             .map_or(0, |c| u32::try_from(c.len()).unwrap_or(u32::MAX)),
+            machine_io_bytes: eitri::read_string(
+                b,
+                &self.sys_root.join("fs/cgroup/io.stat"),
+                eitri::SMALL_FILE,
+            )
+            .ok()
+            .map(|t| io_stat(b, &t, &mut Devices::of(&self.sys_root)).sum()),
             jobs: Default::default(),
         };
         for (id, slice) in jobs {
@@ -161,6 +168,8 @@ impl Probe {
                         swap_mib: s.swap / (1024 * 1024),
                         mem_some_us: s.memory_pressure.some.total,
                         io_bytes: counted.then(|| s.io.sum()),
+                        io_written: s.io.written,
+                        io_full_us: total(&self.slice_dir(slice), psi::Kind::Io, true),
                     },
                 );
             }
@@ -575,6 +584,10 @@ pub struct JobRead {
     /// What it read from the disks and wrote to them so far ([`io_stat`]), bytes; none: its slice has no `io.stat` (the
     /// user's slice has no `io` controller).
     pub io_bytes: Option<u64>,
+    /// The part of [`Self::io_bytes`] that it wrote.
+    pub io_written: u64,
+    /// `total` of its slice's `io.pressure` `full`, µs: how long all its processes waited for the disk.
+    pub io_full_us: u64,
 }
 
 /// One look at the machine for the controller: the memory figures and the `total` counters of every pressure file it
@@ -601,6 +614,9 @@ pub struct PressureRead {
     /// The CPUs of the work slice's `cpuset.cpus.effective`: the cores our jobs may use, without a timing island's
     /// (L5 of the 2026-12-21 utilization audit). 0: the file can't be read.
     pub work_cpus: u32,
+    /// What the whole machine read from its disks and wrote to them so far (the root cgroup's `io.stat`, [`io_stat`]),
+    /// bytes; none: the file is not there.
+    pub machine_io_bytes: Option<u64>,
     pub jobs: std::collections::BTreeMap<String, JobRead>,
 }
 

@@ -1,6 +1,6 @@
 //! Task 13b: a stream's settings live in the stream, one row each, written by the one `transition`.
 
-use super::common::{Author, bus, open, take, writer};
+use super::common::{Author, bus, on, open, take, writer};
 use serde_json::json;
 use skra::TaskId;
 use spor::{CoarseWhy, MergeMode};
@@ -11,7 +11,7 @@ fn a_stream_setting_survives_a_hub_restart() {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let before = st.version().expect("a version");
         let v = st
             .set_setting(trunk, "editor.tab-width", &json!(2))
@@ -31,7 +31,7 @@ fn a_forked_stream_starts_with_its_parents_settings() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         st.set_setting(trunk, "editor.tab-width", &json!(8))
             .expect("a setting");
         let before = st.version().expect("a version");
@@ -60,7 +60,7 @@ fn a_stream_setting_reaches_the_hubs_merge_mode() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let wa = writer(&mut st, "a");
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("big.txt", &"0123456789abcde\n".repeat(64 * 1024));

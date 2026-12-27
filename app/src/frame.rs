@@ -46,12 +46,23 @@ pub const UNTITLED: &str = "drgnx";
 pub enum Changed {
     /// Nothing that shows.
     Nothing,
-    /// A window needs a new frame.
-    Redraw,
+    /// A window needs a new frame: it was marked ([`Marked`]).
+    Redraw(Marked),
     /// The last window closed, or the display went: the editor ends.
     Quit,
     /// A click on a window button: the run loop asks the shell ([`App::take_shell_acts`] has them).
     Shell,
+}
+
+/// The proof that a window was marked for a frame: only this module makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marked(());
+
+impl Changed {
+    /// Whether a window needs a new frame.
+    pub fn redraws(self) -> bool {
+        matches!(self, Changed::Redraw(_))
+    }
 }
 
 /// One window as the UI thread knows it.
@@ -111,9 +122,9 @@ pub struct App {
     /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
     recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
-    io: Background,
+    pub(crate) io: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
-    post: Post<Msg>,
+    pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
@@ -142,23 +153,55 @@ pub struct App {
     pub(crate) wins: BTreeMap<u64, smidja::WinId>,
     /// The documents of the windows: the Luau parts and the frame (docs/guide/customising.md).
     pub(crate) docs: ChromeDocs,
+    /// The agents that called the UI's agent API, in the order they first called: an agent's number is its place here
+    /// (what tafl writes as the origin of its commands).
+    pub(crate) agents: Vec<String>,
+    /// The Luau line that built the block under the pointer (the hover link of show markup), as the last pointer move
+    /// found it.
+    pub(crate) hover: Option<mynd::Site>,
     /// Window actions that wait for the run loop (it owns the shell): closed, minimised, maximised.
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
+    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
+    pub(crate) file_intents: Vec<crate::explorer::Intent>,
+    /// The open request of the desktop's file chooser ([`crate::chooser`]).
+    pub(crate) chooser: crate::chooser::Chooser,
+    /// The start page's models: [`crate::start::Welcome::sync`] writes them.
+    pub(crate) welcome: crate::start::Welcome,
+    /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
+    pub(crate) palette: crate::palette::Models,
+    /// Quick open's request and answer: [`crate::quick`] writes it.
+    pub(crate) quick: crate::quick::Quick,
+    /// Where the pointer is, per window: a wheel step says no place of its own.
+    pub(crate) pointer: BTreeMap<u64, (f32, f32)>,
+    /// The block the primary button went down on, and its window: a release elsewhere is no click.
+    pub(crate) pressed: Option<(u64, Option<mynd::BlockId>)>,
+    /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
+    /// writer, and the start page's line is made from it.
+    pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
+    /// The keymap the chords resolve through (the profile `vscode`).
+    pub(crate) keymap: lykill::Keymap,
+    /// The keys the step took and the run loop has not done yet.
+    pub(crate) keys_in: Vec<(u64, lykill::KeyEvent)>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
     pub(crate) lines: stafr::LineCache,
 }
 
-/// What a click on the window's own buttons asks of the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowAct {
     Close,
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
+    /// Put this text on the clipboard.
+    Copy(String),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -186,6 +229,31 @@ impl App {
             Recent::none(),
             None,
         )
+    }
+
+    /// [`App::new`] with a link to HUB, which POOL runs: the editor whose hub is not there, for a scene that must say the
+    /// same about the hub as the live window does.
+    pub fn with_hub(
+        b: &saman::Blocking,
+        hub: erindi::Hub,
+        pool: saman::Handle,
+    ) -> villa::Result<App> {
+        let notices = Arc::new(Notices::new());
+        let (inbox, post) = inbox::inbox()?;
+        let link = Link::new(hub, pool, post.clone());
+        App::with(
+            b,
+            Settings::in_memory(notices.clone())?,
+            notices,
+            (inbox, post),
+            Recent::none(),
+            Some(link),
+        )
+    }
+
+    /// The hub link's state now (none: the app has no link).
+    pub fn hub_state(&self) -> Option<erindi::State> {
+        self.link.as_ref().map(|l| l.hub().state())
     }
 
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
@@ -233,6 +301,15 @@ impl App {
         let io = Background::new(pool.clone(), notices.clone());
         let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
         let held = index::Held::new(&mut engine);
+        let mut welcome = crate::start::Welcome::new(&mut engine);
+        // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
+        let roots = recent.list(b).unwrap_or_else(|e| {
+            tracing::warn!("the recent projects were not read: {e}");
+            Vec::new()
+        });
+        // which folders are gone is looked at off the UI thread (`check_recent`); until then none is
+        let gone = vec![false; roots.len()];
+        welcome.set_recent(roots, gone);
         let hub_state = models::hub::Link::new(
             &mut engine,
             // an app with no link has no hub to wait for: its link is closed
@@ -248,10 +325,15 @@ impl App {
         let chrome = models::chrome::Chrome::new(&mut engine);
         // the shipped parts only, until the run loop gives the overrides' folder (`App::start_chrome`)
         let mut docs = ChromeDocs::new(b, &mut engine, Mode::Shipped, notices.clone())?;
+        // this run's own writer: its edits' numbers are no other process's
+        docs.documents()
+            .set_user_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
+        let palette = crate::palette::Models::new(&mut engine);
+        crate::workbench::install_documents(docs.documents(), &welcome, &palette);
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {
@@ -260,7 +342,11 @@ impl App {
                 }
             })
         });
-        Ok(App {
+        // a link that is ready already gets no message for it: the embedder is read now
+        if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
+            crate::embedder::read(l);
+        }
+        let mut app = App {
             engine,
             held,
             hub_state,
@@ -270,8 +356,22 @@ impl App {
             views: models::view::Views::default(),
             wins: BTreeMap::new(),
             docs,
+            agents: Vec::new(),
+            hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            explorer: None,
+            _explorer_watch: None,
+            file_intents: Vec::new(),
+            chooser: crate::chooser::Chooser::default(),
+            welcome,
+            palette,
+            quick: Default::default(),
+            pointer: BTreeMap::new(),
+            pressed: None,
+            embedder: None,
+            keymap: crate::keys::default_keymap(),
+            keys_in: Vec::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -293,7 +393,9 @@ impl App {
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
-        })
+        };
+        app.check_recent();
+        Ok(app)
     }
 
     /// The way the app asks the user a question (the UI's modal, or a headless one that answers the default).
@@ -365,13 +467,19 @@ impl App {
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
         self.io
             .run("app:recent", move |b| recent.remember(b, &root));
+        self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
             None => Index::none(),
         };
+        // the start page lists the root first (the file's own rule, [`crate::start::after`])
+        self.welcome
+            .remember(project.root(), crate::project::MAX_RECENT);
+        self.check_recent();
         self.project = Some(project);
+        self.open_explorer();
         self.sync_chrome();
         Ok(self.all_dirty())
     }
@@ -392,6 +500,12 @@ impl App {
                     villa::Error::not_found(format!("There is no recent project at {i}."))
                 })?;
                 self.open_path(b, root)
+            }
+            Open::Forget(root) => {
+                self.recent.forget(b, &root)?;
+                self.welcome.forget(&root);
+                self.sync_chrome();
+                Ok(self.all_dirty())
             }
         }
     }
@@ -439,7 +553,19 @@ impl App {
         if self.windows.is_empty() {
             Changed::Nothing
         } else {
-            Changed::Redraw
+            Changed::Redraw(Marked(()))
+        }
+    }
+
+    /// Window ID needs a frame. [`Changed::Redraw`] is made only where a window is marked, so it cannot say that one
+    /// draws again when none does.
+    pub(crate) fn dirty(&mut self, id: u64) -> Changed {
+        match self.windows.get_mut(&id) {
+            Some(w) => {
+                w.dirty = true;
+                Changed::Redraw(Marked(()))
+            }
+            None => Changed::Nothing,
         }
     }
 
@@ -465,6 +591,11 @@ impl App {
             hub: self.hub_state,
             index: self.held,
         }
+    }
+
+    /// The writer of the edits of this run.
+    pub fn writer(&mut self) -> skra::WriterId {
+        self.docs.documents().user_writer()
     }
 
     /// Open DOC as a text view in the app's documents.
@@ -522,6 +653,10 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Gone(told) => {
+                    self.welcome.set_gone(told);
+                    shown = true;
+                }
                 Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped
@@ -532,16 +667,49 @@ impl App {
                 }
                 Msg::Hub => {
                     if let Some(l) = &self.link {
-                        shown |= self.hub_state.set(&mut self.engine, l.hub().state());
+                        let state = l.hub().state();
+                        // the embedder is read each time the link becomes ready, and is not known while it is not
+                        if state.is_ready() {
+                            crate::embedder::read(l);
+                        } else if self.embedder.take().is_some() {
+                            shown = true;
+                        }
+                        shown |= self.hub_state.set(&mut self.engine, state);
                     }
+                    shown |= self.explorer_away();
+                    self.quick_hub();
+                }
+                Msg::Embedder(read) => {
+                    // the answer of a link that is down again is dropped: the line is only for a hub that answers
+                    let up = self
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| l.hub().state().is_ready());
+                    if up && self.embedder != **read {
+                        self.embedder = (**read).clone();
+                        shown = true;
+                    }
+                }
+                Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
+                Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
+                    shown |= self.explorer_told(m);
+                    // the files that quick open shows from the Explorer are these
+                    self.quick.listed();
+                    self.quick_sync();
+                }
+                Msg::Chosen(answer) => shown |= self.chosen(b, answer) != Changed::Nothing,
+                Msg::Created { window, path } => {
+                    let got = self.open_tab(*window, path, smidja::How::Pin);
+                    shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
+                        != Changed::Nothing;
                 }
             }
         }
         // the index's and the hub's state show in the status bar: its window draws again
         if shown {
             self.sync_chrome();
-            if self.all_dirty() == Changed::Redraw {
-                return Ok((Changed::Redraw, told));
+            if self.all_dirty().redraws() {
+                return Ok((Changed::Redraw(Marked(())), told));
             }
         }
         Ok((settings, told))
@@ -575,7 +743,7 @@ impl App {
             if let Some(w) = self.windows.get_mut(&c.window) {
                 trace(Trace::Scaled);
                 w.dirty = true;
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         out
@@ -625,12 +793,12 @@ impl App {
                 for w in self.windows.values_mut() {
                     w.dirty = true;
                 }
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one
         match self.theme.poll() {
-            Ok(true) if self.all_dirty() == Changed::Redraw => out = Changed::Redraw,
+            Ok(true) if self.all_dirty().redraws() => out = Changed::Redraw(Marked(())),
             Ok(_) => {}
             Err(e) => tracing::warn!("ui.theme: {e}"),
         }
@@ -670,6 +838,13 @@ impl App {
 
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        if self.pick_window() == Some(id) {
+            self.end_pick();
+        }
+        self.end_chooser(id);
+        if self.palette.at == Some(id) {
+            self.palette.at = None;
+        }
         self.windows.remove(&id);
         self.close_window_docs(id);
         if self.windows.is_empty() {
@@ -712,24 +887,62 @@ impl App {
                 }
                 true
             }
+            // the wheel says no place of its own: it is where the pointer came in until it moves
+            ShellEvent::PointerEnter(p) => {
+                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
+                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
             ShellEvent::PointerMotion(p) => {
+                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
                 let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
                 let at = (p.x as f32, p.y as f32);
+                self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
-                        None => self.click(ev.window, at),
+                        // a press on one block and a release on another is no click
+                        None => match self.pressed.take() {
+                            Some((os, on)) if os == ev.window && on != self.block_at(os, at) => {
+                                Changed::Nothing
+                            }
+                            _ => self.click(ev.window, at),
+                        },
+                    };
+                    // a drop asks for a file command too
+                    let got = match self.do_intents(ev.window) {
+                        Changed::Nothing => got,
+                        done => done,
                     };
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 false
+            }
+            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
+            // pointer (a list scrolls), so the hover surface goes until the pointer moves again
+            ShellEvent::Key(k) => {
+                w.dirty |= self.docs.documents().hover(ev.window, None);
+                if let Some(key) = lykill::KeyEvent::from_skel(&k) {
+                    self.queue_key(ev.window, key);
+                }
+                return Ok(scaled);
+            }
+            ShellEvent::Scroll(s) => {
+                let got = self.scroll(ev.window, &s);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::PointerLeave(_) => {
+                let gone = self.docs.documents().hover(ev.window, None);
+                w.dirty |= gone;
+                gone
             }
             ShellEvent::FrameDone(_) => {
                 w.in_flight = false;
@@ -751,11 +964,34 @@ impl App {
             // the workbench's window is the size of the OS window: its docks fold and unfold by the one rule
             self.resize_workbench(ev.window, size);
         }
-        Ok(if redraw || scaled == Changed::Redraw {
-            Changed::Redraw
+        Ok(if redraw || scaled.redraws() {
+            Changed::Redraw(Marked(()))
         } else {
             Changed::Nothing
         })
+    }
+
+    /// The block that a click at AT (window px) in window OS acts on.
+    fn block_at(&self, os: u64, at: (f32, f32)) -> Option<mynd::BlockId> {
+        self.docs.docs().acts_at(os, self.lp_at(os, at))
+    }
+
+    /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
+    fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
+        let Some(at) = self.pointer.get(&os).map(|p| self.lp_at(os, *p)) else {
+            return Changed::Nothing;
+        };
+        let by = if s.v120y != 0 {
+            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
+        } else {
+            mynd::Wheel::Px(s.dy as f32)
+        };
+        if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
+            return Changed::Nothing;
+        }
+        // what is under the pointer moved
+        self.docs.documents().hover(os, None);
+        self.dirty(os)
     }
 
     /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
@@ -776,6 +1012,12 @@ impl App {
             .map(|(&id, _)| id)
             .collect();
         ready.into_iter().find_map(|id| self.draw(b, id))
+    }
+
+    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
+    /// frame of it until then, whatever changed.
+    pub fn frame_in_flight(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.in_flight)
     }
 
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).

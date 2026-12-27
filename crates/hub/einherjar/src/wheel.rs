@@ -23,7 +23,7 @@
 //! [`TurnCore::take_wheel`]: super::session::turn_core::TurnCore::take_wheel
 //! [`TurnCore::give_wheel`]: super::session::turn_core::TurnCore::give_wheel
 
-use super::queue::{Origin, Queued};
+use super::queue::{Origin, Out, Queued};
 use runstav::methods::matrix::Role;
 
 /// What a take did.
@@ -139,13 +139,8 @@ pub fn give_text(diff: &str) -> Queued {
         };
         (text, "wheel:edits")
     };
-    Queued {
-        text,
-        origin: Origin::User,
-        steer: false,
-        key: Some(key.to_string()),
-        facts: Default::default(),
-    }
+    // the diff is the user's own changes
+    Queued::new(Out::user(text), Origin::User).keyed(Some(key.to_string()))
 }
 
 #[cfg(test)]
@@ -276,13 +271,7 @@ mod tests {
         fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Send(t) => self.feed(TurnEvent::Send {
-                    item: Queued {
-                        text: t.into(),
-                        origin: Origin::User,
-                        steer: false,
-                        key: None,
-                        facts: Default::default(),
-                    },
+                    item: Queued::new(Out::user(t.into()), Origin::User),
                     steer_mode: false,
                     if_free: false,
                 }),

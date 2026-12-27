@@ -6,7 +6,9 @@ use crate::common;
 
 use common::engine;
 use mynd::Documents;
-use skjal::Document;
+use std::os::unix::fs::PermissionsExt;
+
+use skjal::{Conflict, DocState, Document};
 use skra::{DocId, WriterId};
 use vefr::Edit;
 
@@ -73,6 +75,106 @@ fn file_save_writes_through_document_save_and_a_refusal_is_a_notice() {
             .expect("no file is a notice, not an error");
         docs.settle_saves(&notices);
         assert_eq!(notices.len(), 2, "a save with no file posted no notice");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_save_runs_saving_then_clean() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let registry = bod::Registry::linked().expect("the registry");
+        let notices = tidindi::Notices::new();
+        let mut docs = Documents::new();
+        let p = sb.home().join("s.txt");
+        eitri::replace_file(b, &p, b"hello\n").expect("write the file");
+        let d = Document::open_file(b, &p, false)
+            .expect("open the file")
+            .with_journal_root(sb.home().join("journal"));
+        let doc = docs.open_text(d);
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        let store = docs.store();
+        docs.edit(
+            b,
+            &mut e,
+            v,
+            ME,
+            Edit {
+                at: 0,
+                del: 0,
+                ins: "a".into(),
+            },
+        )
+        .expect("the edit");
+        let DocState::Dirty { since } = store.doc_state(doc).expect("the state") else {
+            panic!("an edit makes the document dirty");
+        };
+        mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
+        assert!(
+            matches!(
+                store.doc_state(doc).expect("the state"),
+                DocState::Saving { .. }
+            ),
+            "the save is running"
+        );
+        docs.settle_saves(&notices);
+        assert_eq!(
+            store.doc_state(doc).expect("the state"),
+            DocState::Clean { v: Some(since) },
+            "a saved document is clean at the event the save reached"
+        );
+        assert!(notices.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_failed_save_is_conflicted_and_posts_one_notice() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let registry = bod::Registry::linked().expect("the registry");
+        let notices = tidindi::Notices::new();
+        let mut docs = Documents::new();
+        // the file's folder takes no new file: the save's atomic write fails
+        let dir = sb.home().join("ro");
+        eitri::fs::create_dir_all(b, &dir).expect("the folder");
+        let p = dir.join("f.txt");
+        eitri::replace_file(b, &p, b"hello\n").expect("write the file");
+        let d = Document::open_file(b, &p, false)
+            .expect("open the file")
+            .with_journal_root(sb.home().join("journal"));
+        let doc = docs.open_text(d);
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        docs.edit(
+            b,
+            &mut e,
+            v,
+            ME,
+            Edit {
+                at: 0,
+                del: 0,
+                ins: "a".into(),
+            },
+        )
+        .expect("the edit");
+        eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o500))
+            .expect("the folder is read-only");
+        mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
+        docs.settle_saves(&notices);
+        eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700))
+            .expect("the folder opens again");
+        assert_eq!(notices.len(), 1, "a failed save posts one notice");
+        let state = docs.store().doc_state(doc).expect("the state");
+        assert!(
+            matches!(
+                state,
+                DocState::Conflicted {
+                    why: Conflict::SaveFailed { .. },
+                    since: Some(_)
+                }
+            ),
+            "a failed save is conflicted with its kind: {state:?}"
+        );
     })
     .unwrap();
 }

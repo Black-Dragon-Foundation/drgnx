@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use spor::WriterKind;
 
-use crate::common::{Ins, files, insert, person, put, remove, repo, store, text, tip, tree_files};
+use crate::common::{
+    Ins, files, insert, on, person, put, remove, repo, store, text, tip, tree_files,
+};
 
 fn p(s: &str) -> PathBuf {
     PathBuf::from(s)
@@ -17,7 +19,7 @@ fn ingest_dir_takes_the_given_cause() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         put(b, &mut st, s, ada, "a.rs", b"one\n", false);
         let root = dir.path().join("work");
         let w = bru::materialise(b, &mut st, s, &root).expect("a materialise");
@@ -49,7 +51,7 @@ fn ingest_formatter_then_snapshot_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         put(b, &mut st, s, ada, "a.rs", b"fn main(){\n  x()\n}\n", false);
         put(
             b,
@@ -110,7 +112,7 @@ fn ingest_pull_adds_each_change_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut st1 = store(b, &dir.path().join("store1"));
         let ada = person(&mut st1, "ada");
-        let s1 = st1.trunk("main").unwrap();
+        let s1 = st1.trunk(&on("main")).unwrap();
         let f1 = put(
             b,
             &mut st1,
@@ -139,7 +141,7 @@ fn ingest_pull_adds_each_change_once() {
         let c2 = bru::snapshot(b, &r, &mut st1, s1, Some(c1), "c2").unwrap();
 
         let mut st2 = store(b, &dir.path().join("store2"));
-        let s2 = st2.trunk("main").unwrap();
+        let s2 = st2.trunk(&on("main")).unwrap();
         let first = bru::ingest_commit(b, &mut st2, s2, &r, c1).unwrap();
         assert_eq!(first.files, 2);
         assert_eq!(first.events, 4, "two creates and two inserts");
@@ -170,7 +172,7 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         let doc = put(b, &mut st, s, ada, "c.txt", "caf\u{e9}\n".as_bytes(), false);
         put(b, &mut st, s, ada, "keep.txt", b"keep", false);
         let root = dir.path().join("work");
@@ -214,7 +216,7 @@ fn materialise_writes_only_changed_files() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         let a = put(b, &mut st, s, ada, "a.txt", b"aaa", false);
         put(b, &mut st, s, ada, "d/b.txt", b"bbb", false);
         let c = put(b, &mut st, s, ada, "c.txt", b"ccc", false);
@@ -261,7 +263,7 @@ fn materialise_twice_is_materialise_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         put(b, &mut st, s, ada, "a.txt", b"aaa", false);
         put(b, &mut st, s, ada, "bin.dat", b"\x00\xe9\xff", true);
         let root = dir.path().join("work");
@@ -285,7 +287,7 @@ fn ingest_during_typing_loses_no_keystroke() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         let base: String = (0..60).map(|k| format!("line {k:02}\n")).collect();
         let doc = put(b, &mut st, s, ada, "code.rs", base.as_bytes(), false);
         let root = dir.path().join("work");

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::common::{Author, bus, open, text_of, writer};
+use super::common::{Author, bus, on, open, text_of, writer};
 use proptest::prelude::*;
 use skra::{DocId, Event, EventId, StreamId, TaskId};
 use spor::{Cause, RevertEvent, RevertState, Store, TakeFrom, revert_next};
@@ -29,7 +29,7 @@ struct Scene {
 fn scene(b: &saman::Blocking) -> Scene {
     let dir = tempfile::tempdir().expect("a folder");
     let mut st = open(b, dir.path(), &bus());
-    let s = st.trunk("main").expect("a trunk");
+    let s = st.trunk(&on("main")).expect("a trunk");
     let (wa, wb) = (writer(&mut st, "ada"), writer(&mut st, "bot"));
     let (mut ada, mut bot) = (Author::new(wa), Author::new(wb));
     let (doc, evs) = ada.create("a.txt", "one\ntwo\n");
@@ -194,7 +194,7 @@ fn a_revert_row_walks_its_states_and_holds_patches_across_a_restart() {
         let b = bus();
         let (id, s) = {
             let mut st = open(b2, dir.path(), &b);
-            let s = st.trunk("main").expect("a trunk");
+            let s = st.trunk(&on("main")).expect("a trunk");
             let row = st
                 .revert_plan("a1", s, 4, "{\"files\":[]}")
                 .expect("a plan");
@@ -297,7 +297,7 @@ proptest! {
         let dir = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, dir.path(), &b);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let id = st.revert_plan("a1", s, 1, "{}").expect("a plan").id;
         let mut model = RevertState::Planned;
         for (ev, restart) in steps {

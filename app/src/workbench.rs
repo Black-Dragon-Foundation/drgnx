@@ -9,15 +9,23 @@
 use kvardi::Lp;
 use serde_json::{Value, json};
 use smidja::{
-    Decl, Draft, FocusTarget, GroupId, Origin, PanelDecl, Parts, Ref, Refusal, Region, TabId,
-    WinId, WinSize, WorkbenchRead,
+    Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
+    Region, TabId, WinId, WinSize, WorkbenchRead,
 };
+use std::path::Path;
 
+use crate::chooser::Purpose;
 use crate::chrome::Mode;
+use crate::explorer::Intent;
 use crate::frame::{App, Changed, UNTITLED, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
+
+/// What a file command says that the editor cannot do yet.
+fn not_yet() -> villa::Error {
+    villa::Error::unavailable("The editor cannot do this yet.")
+}
 
 /// The left dock's width at the start: the approved look's explorer (`docs/specs/drgnx/the-look/window-dark.html`).
 pub const LEFT_WIDTH: u32 = 248;
@@ -33,7 +41,8 @@ pub fn declarations() -> Vec<Decl> {
         Decl::Place {
             place: "files".into(),
             icon: "files".into(),
-            view: None,
+            // the Explorer: the document of that name is what the left dock shows (`ui.embed`)
+            view: Some("explorer".into()),
             sections: Vec::new(),
             home: None,
             foot: false,
@@ -79,7 +88,7 @@ bod::command! {
     title: "Show a tab",
     doc: "Make the tab that was clicked the active tab of its group, and focus its group. A click on a tab runs it.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "tab": "activate" })),
 }
 
@@ -88,7 +97,7 @@ bod::command! {
     title: "Close a tab",
     doc: "Close the tab that was clicked. A click on a tab's close button runs it.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "tab": "close" })),
 }
 
@@ -97,13 +106,25 @@ bod::command! {
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
     args: bod::ArgSpec::of(&[("part", "The chrome part's name.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let part = args["part"].as_str().ok_or_else(|| {
             villa::Error::invalid("chrome.reset needs a `part`, the name of a chrome part.")
         })?;
         Ok(json!({ "chrome": "reset", "part": part }))
     },
+}
+
+/// The documents the editor itself registers beside the chrome's shipped parts: every set of documents gets them, the
+/// first one and each one made again.
+pub(crate) fn install_documents(
+    docs: &mut mynd::Documents,
+    welcome: &crate::start::Welcome,
+    palette: &crate::palette::Models,
+) {
+    welcome.install(docs);
+    palette.install(docs);
+    crate::views::install_agents(docs);
 }
 
 impl App {
@@ -116,6 +137,8 @@ impl App {
         }
         self.docs =
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
+        self.install_explorer();
+        install_documents(self.docs.documents(), &self.welcome, &self.palette);
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -223,7 +246,31 @@ impl App {
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
         self.chrome.sync(&mut self.engine, parts);
+        // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
+        // never covers a document
+        let no_project = self.project.is_none()
+            && !self.wins.values().any(|w| {
+                draft
+                    .groups(*w)
+                    .iter()
+                    .any(|g| !draft.tabs_of(*g).is_empty())
+            });
+        // an app with no link has no hub to say anything of
+        let away = self
+            .link
+            .as_ref()
+            .map(|_| self.hub_state.words(&self.engine).away)
+            .unwrap_or_default();
+        let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
+        self.welcome
+            .sync(&mut self.engine, !no_project, &away, &gpu);
+        let (open, palette) = (
+            self.chord_of("file.open-folder"),
+            self.chord_of("palette.open"),
+        );
+        self.welcome.set_keys(&mut self.engine, &open, &palette);
         let objs = ChromeObjs {
+            start: self.welcome.start(),
             title: self.chrome.title().obj(),
             status: self.chrome.status().obj(),
             crumbs: self.chrome.crumbs().obj(),
@@ -231,7 +278,13 @@ impl App {
             right: self.chrome.right().obj(),
         };
         for (&os, &w) in &self.wins {
-            if let Some(spec) = spec_of(&draft, w) {
+            if let Some(mut spec) = spec_of(&draft, w) {
+                spec.left_gen = self.views.left_gen();
+                spec.welcome = no_project;
+                // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
+                if !self.docs.documents().has(&spec.left_view) {
+                    spec.left_view.clear();
+                }
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }
@@ -245,15 +298,8 @@ impl App {
             .as_ref()
             .map_or_else(|| UNTITLED.to_owned(), crate::project::Project::name);
         let attention = draft.attention().count;
-        let (hub, tone) = match self.hub_state.get(&self.engine) {
-            s if s.is_ready() => ("hub", "ok"),
-            erindi::State::Connecting { .. } | erindi::State::Handshake { .. } => {
-                ("hub connecting", "muted")
-            }
-            erindi::State::Backoff { .. } => ("hub reconnecting", "warn"),
-            erindi::State::GaveUp { .. } => ("hub down", "error"),
-            _ => ("no hub", "muted"),
-        };
+        let words = self.hub_state.words(&self.engine);
+        let (hub, tone) = (words.segment, words.tone);
         let index = self
             .held
             .get(&self.engine)
@@ -264,6 +310,7 @@ impl App {
                 project,
                 needs_you: attention,
                 maximised: self.windows.values().any(|w| w.maximised),
+                quick_open_key: self.chord_of("palette.quick-open"),
                 ..TitleRow::default()
             },
             status: StatusBar {
@@ -318,14 +365,63 @@ impl App {
         // the pointer is in the window's logical px; the documents lay out in zoomed ones
         let k = scale.output / scale.effective();
         let at = (Lp(at.0 * k), Lp(at.1 * k));
+        // the palette lies over the window: a click outside it closes it and runs nothing below
+        if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
+            return self.palette_close(os);
+        }
+        // a command waits for a file (the palette's choice): a click on a lit row gives it, the next `App::run_palette`
+        // runs it; any other click ends the pick. The window's own buttons work as always.
+        if self.docs.docs().picking().is_some() {
+            if let Some((cmd, arg)) = self.docs.docs().press_at(os, at)
+                && cmd.0.starts_with("window.")
+            {
+                return self.press(os, &cmd.0, arg);
+            }
+            for ev in [
+                mynd::PointerEv::Down {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+                mynd::PointerEv::Up {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+            ] {
+                self.docs.documents().pointer(&mut self.engine, ev);
+            }
+            // nothing lit was under the click
+            if self.docs.docs().picking().is_some() {
+                self.end_pick();
+            }
+            return self.all_dirty();
+        }
+        // the click sets the focus and the selection, then gives its command
+        let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
-            return Changed::Nothing;
+            return if moved {
+                self.all_dirty()
+            } else {
+                Changed::Nothing
+            };
         };
-        self.press(os, &format!("{cmd}"), arg)
+        match self.press(os, &format!("{cmd}"), arg) {
+            Changed::Nothing if moved => self.all_dirty(),
+            got => got,
+        }
     }
 
     /// The command ID of a click on object ARG in OS window OS.
     pub fn press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
+        let got = self.press_command(os, id, arg);
+        match self.do_intents(os) {
+            Changed::Nothing => got,
+            done => done,
+        }
+    }
+
+    fn press_command(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         match id {
             "tab.activate" | "tab.close" => {
                 let Some(t) = arg
@@ -344,7 +440,7 @@ impl App {
                     }
                 });
                 match done {
-                    Ok(()) => Changed::Redraw,
+                    Ok(()) => self.all_dirty(),
                     Err(r) => {
                         tracing::debug!("`{id}` was refused: {r}");
                         Changed::Nothing
@@ -357,10 +453,78 @@ impl App {
                 let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
                 self.shell_act(os, WindowAct::Maximise(on))
             }
-            _ => Changed::Nothing,
+            // the index's buttons: the same commands as the palette's
+            "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
+                match self.index_command(id) {
+                    Ok(_) => Changed::Nothing,
+                    Err(e) => self.command_failed(id, &e),
+                }
+            }
+            // the start page's rows and button
+            "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),
+            // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
+            "palette.run" | "palette.open-file" => self.palette_press(id, arg),
+            "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
+            "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
+            // with no project the Explorer is not made: the start page's own action takes it
+            "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
+            "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
+            // the Explorer's rows, head and cards
+            _ => self.explorer_press(os, id, arg),
         }
     }
 
+    /// What the file commands asked in this step is done now: a dialog is asked for, a file opens in its tab. What the
+    /// editor cannot do yet is a notice.
+    pub(crate) fn do_intents(&mut self, os: u64) -> Changed {
+        let mut out = Changed::Nothing;
+        for intent in self.take_file_intents() {
+            let (id, done) = match intent {
+                Intent::OpenFolder => (
+                    "file.open-folder",
+                    Ok(self.choose(os, Purpose::OpenFolder, None)),
+                ),
+                Intent::New(dir) => (
+                    "file.new",
+                    Ok(self.choose(os, Purpose::NewFile, Some(&dir))),
+                ),
+                Intent::Preview(p) => ("file.preview", self.open_tab(os, &p, How::Preview)),
+                Intent::Open(p) => ("file.open", self.open_tab(os, &p, How::Pin)),
+                Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
+                Intent::Rename(_) => ("file.rename", Err(not_yet())),
+                Intent::CopyPath(p) => (
+                    "file.copy-path",
+                    Ok(self.shell_act(os, WindowAct::Copy(p.display().to_string()))),
+                ),
+                Intent::Move { .. } => ("file.move", Err(not_yet())),
+            };
+            let got = done.unwrap_or_else(|e| self.command_failed(id, &e));
+            if got != Changed::Nothing {
+                out = got;
+            }
+        }
+        out
+    }
+
+    /// The file PATH shows in a tab of window OS (HOW: the preview tab, or one of its own).
+    pub(crate) fn open_tab(&mut self, os: u64, path: &Path, how: How) -> villa::Result<Changed> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| villa::Error::invalid("The path is not text."))?
+            .to_owned();
+        self.intent(os, |d, w| {
+            d.open(
+                w,
+                Ref::File { path, at: None },
+                how,
+                OpenOpts::default(),
+                Origin::User,
+            )
+            .map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        Ok(self.all_dirty())
+    }
     fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
         self.shell_acts.push((os, act));
         Changed::Shell
@@ -399,6 +563,24 @@ impl App {
             }
             None => String::new(),
         }
+    }
+
+    /// The boxes of the palette over window ID (a test reads them).
+    pub fn palette_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some(root) = self.docs.palette_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The placed blocks of window ID's `window` document, in document order (the last frame's).
+    pub fn window_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some(root) = self.docs.window_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
     }
 
     /// The cards on window ID in reading order, each with the rectangle it was placed at in the last frame (logical px of

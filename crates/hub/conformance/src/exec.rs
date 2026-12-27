@@ -66,6 +66,8 @@ fn in_time(what: &str) -> R {
 /// The editor the `journal` steps play: the one writer of its journals, so its numbers are its own.
 #[derive(Default)]
 struct Editor {
+    /// The writer this run of the editor made for itself: random, at its first edit.
+    writer: Option<skra::WriterId>,
     /// The number of the next event of the editor's writer.
     seq: u64,
     /// The last text event written for each document the hub has not given parents for yet.

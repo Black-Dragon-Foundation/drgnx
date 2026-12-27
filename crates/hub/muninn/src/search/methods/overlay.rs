@@ -218,7 +218,11 @@ impl Hub {
         root: &Path,
     ) -> villa::Result<EditorTexts> {
         let ask = self.held.ask(Asker::editor(p.id(), root));
-        let EditorHeld { texts, unplaced } = host.unsaved_texts(root, ask.known()).await?;
+        let EditorHeld {
+            texts,
+            unplaced,
+            unknown,
+        } = host.unsaved_texts(root, ask.known()).await?;
         let texts = ask.texts(texts, || !p.is_ending())?.into_iter();
         Ok(EditorTexts {
             // the editor holds texts only: a path without one is not of it
@@ -229,6 +233,7 @@ impl Hub {
                 })
                 .collect(),
             unplaced,
+            unknown,
         })
     }
 
@@ -263,7 +268,15 @@ impl Hub {
         let EditorTexts {
             texts: unsaved,
             unplaced,
+            unknown,
         } = editor.unwrap_or_default();
+        if !unknown.is_empty() {
+            let files = unknown.into_iter().map(|(path, _)| path).collect();
+            of.fresh.lags.push(hrafn::Lagging::with_files(
+                hrafn::LagWhy::TextNotKnown,
+                files,
+            ));
+        }
         of.fresh.unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         if overlay.is_empty() && unsaved.is_empty() {
             return Ok(Asides::default());

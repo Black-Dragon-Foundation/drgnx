@@ -17,7 +17,7 @@ use einherjar::session::life::{Publication, publication, status_of};
 use einherjar::session::turn_core::{
     HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent,
 };
-use fylgja::queue::{Origin, Queued};
+use fylgja::queue::{Origin, Out, Queued};
 use proptest::prelude::*;
 use runstav::methods::agents::SessionStatus;
 
@@ -241,13 +241,7 @@ fn held(holds: &Holds) -> Vec<Source> {
 }
 
 fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
-    Queued {
-        text: text.to_string(),
-        origin,
-        steer: false,
-        key,
-        facts: Default::default(),
-    }
+    Queued::new(Out::user(text.to_string()), origin).keyed(key)
 }
 
 /// The session, the hub around it, and what the invariants count.

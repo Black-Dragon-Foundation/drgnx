@@ -60,21 +60,24 @@ the segment being written. With no save point it removes nothing. A reader that 
 slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
 
 **Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
-store transaction (new seals, index, floors), and only then rename and remove files. `Log::load` finishes a crash anywhere
+store transaction (new seals, index, folded numbers), and only then rename and remove files. `Log::load` finishes a crash anywhere
 in between: it keeps the new files if the committed seals check over their events, and removes them if not. A redaction
 processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
 than 8 chars.
 
 `streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
-document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each
+document is taken and, for each
 path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
 parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
 editor does through this answer.
 
-The answer also gives `next_seq`: the user's writer's next event number in the trunk (0 when no branch is open). The
-editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
-document or a restart never draws a number the stream already has (the hub drops an event whose `(writer, seq)` it holds).
+**One writer for each editor run.** The editor makes its writer itself, with no hub: 16 random bytes, sent as 32 hex
+digits in text. It numbers from 0, with one counter for all files of the run, and a run that starts again makes a new
+writer. The intake registers a writer that it does not know (kind `person`, machine `editor`, the name is the id in hex)
+in the transaction of the first take that has a whole event of it; a damaged or empty journal makes no row. A journal that
+names a writer of another kind (an agent, a tool, the hub) is not taken: it keeps its file and place, and one notice
+tells the user. A run that only reads leaves nothing in the store.
 
 **Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
@@ -86,6 +89,24 @@ commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc
 on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A
 position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
 the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
+
+**One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It
+first compares the content. Another event under an id that the stream holds is an error that names the writer and the
+number: nothing of that batch is taken. The intake of a journal does not stop at it: the event goes to the quarantine
+(`BadWhy::Clash`, a row with its id and its text), and so does each later event of that journal that stands on it (it has
+it as a parent, or has no parent: the new file did not land); the others are taken, the position moves on, and the
+document's quarantine notice tells the user. The journal keeps the text too. A number of 2^53 or more, which JSON does not
+hold exactly, is set aside as well. An event that the store redacted is the
+same event as its original. Of an event that a compaction folded away only its number is left, so it cannot be
+compared and counts as the same.
+
+**Event numbers.** An id is `(writer, number)`, one in the whole store, because a merge takes events from one stream into
+another. So a writer has one top for all streams (`writer_top`): the take that uses a number raises it in its own
+transaction, and `Store::next_seq` reads it. A number that was given and not taken may stay unused; a number that was taken
+never comes again. A compaction writes the runs of numbers that it folded (`seq_folded`: stream, writer, first, last), so
+a number in a gap between them, which the writer used in another stream, is still taken. A stream also counts what the
+streams above it have folded. Schema step 6 starts each writer that is there at 2^40, far above its used numbers, and
+keeps an old floor as a run that is not exact.
 
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.
@@ -138,10 +159,17 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
 ## A stream's life (`spor::Store`)
 
 `spor::Store` is the one owner of the streams. A stream is a trunk or a fork of a task; its events are in segment files
-(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, the sequence floors and the index
-of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
+(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, each writer's top number, the folded
+numbers and the index of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
 effects (the outbox) and keeps the request key. The change goes on the bus after the commit.
 
+- **Trunk.** There is one trunk for each branch of each repository (`spor::RepoBranch`): the true path of the common git
+  folder, read from the files with no git process, or of a folder with no git its own path, with the branch name. So two
+  projects, or two clones, on `main` share nothing, and the worktrees of one repository do. A stream's paths are from the
+  top of the checkout (`bru::Top`), not from the folder the editor opened or a session runs in: a path from such a folder
+  is joined with the folder's prefix before it reaches a stream. A repository that is moved gets new trunks. A trunk made
+  before the key existed has no repository: it stays in the store, no request finds it, and no write to a disk takes a text
+  from it.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.
@@ -149,7 +177,14 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   the events it lacks before it answers.
 - **Merge.** `merge` joins a stream into another by its engine. A conflict is a line cluster of the base, ours and theirs
   (over `similar`); it is an `Op::Conflict` event of the hub writer until `resolve` keeps one side. Above
-  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
+  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so. A merge never leaves an event out without a word: it compares each event that both
+  streams have, and two events under one id (streams that an older drgnx wrote) refuse the merge, as does an event that
+  only an old floor covers. A stream is also not merged when a compaction folded an event of it, or of a stream above it, that the target
+  does not have: the merge would leave it behind.
+  Nothing changes on a refusal, and both texts stay readable.
+- **The user's undo** (`streams/undo`) takes back the last change of any of the editor's writers in the stream's order,
+  also of an earlier run or a second window; `undo_by` writes the inverse as a writer of kind `Hub` named `user`, which
+  writes no text that the document did not have. The history shows it as the user.
 - **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
   delete is inserted again from the event's `text`, from the end of the text to its start.
 - **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,
@@ -167,7 +202,9 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   `reverts_running` and goes on from `step`.
 - **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
   a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
-  event after the fold sees of a document.
+  event after the fold sees of a document. A fork that is
+  open, or has an open fork below it, is refused: a merge reads the events of its list and does not find what was folded
+  out of them.
 - **Redaction.** `redact` zeroes the text of one event in every event record that holds it (the later deletes' copies, the
   forks' logs) and replaces it in every snapshot; the touched batches are sealed again. The secret is read from a record
   that is still in a log.
@@ -186,7 +223,7 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
   writer's registry row; a session's writer is named by its session id.
 - `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
-  is a trunk's git branch or `stream:<id>`.
+  is a trunk's git branch in the repository of the request's `worktree`, or `stream:<id>`.
 - `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
   the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
 - `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
@@ -203,11 +240,14 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.
 - `history/fork`, `history/fork/drop`, `history/compare`, `history/take` (`streams::branches`): a fork's checkout is opened on
   its own branch, and that branch's trunk starts with the source's texts at the cut (the source's newest take of the session at
-  or before the step), written by the `disk` outside writer, so blame leaves them out. Compare is the text of each file in the
+  or before the step), written by the `disk` outside writer, so blame leaves them out. That writer
+  proves no folder, so the agent's door keeps these files from agents in the new branch: they lose the texts, and nothing
+  leaks. Compare is the text of each file in the
   trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
   branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
   first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
-  differs from the stream is refused as stale. Dropping a fork removes its tree and keeps its stream.
+  differs from the stream is refused as stale. A compare names a checkout and takes both branches from its repository.
+  Dropping a fork removes its tree and keeps its stream.
 - `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
   (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
   session's newest take at or before the step, else the base commit's file.
@@ -288,6 +328,12 @@ take is named by the list index of its first event.
   (`.drgnx-pair-*`) is no file of the project: claims and the watch of a worktree leave it out.
 - **A write made outside the hub** (the agent's own tools, a shell command, a hook's command) has no such step. The claim
   of the step it was made in takes it.
+- **The disk's version.** The store notes, for each document, the version whose text was on disk last (`on_disk`, written
+  in the same commit as the events: `Store::take_on_disk`). A change of a file (a session's write, a claim, a git merge or
+  discard, a runner's patch, a worktree) is the difference from that version (`Store::disk_base`), and not from the newest
+  text. So typing that is in no file stays beside the change. When the newest text is the file's text already, there is no
+  event. A writer of the disk writes the file and then takes it with its own writer. Before a session's write lands, the
+  file as it is is taken as `outside:disk`, so an outside change is not the agent's.
 - **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
   `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
 - **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the

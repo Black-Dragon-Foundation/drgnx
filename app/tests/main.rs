@@ -3,20 +3,31 @@
 //! runs each test in a process of its own; `.config/nextest.toml` puts the `first_frame` and `frame` tests in their
 //! groups by their module (docs/develop/testing.md, "One test program per crate").
 
+mod common;
+
+mod agent;
 mod chrome;
 mod chrome_overrides;
 mod displays;
+mod embedder;
+mod explorer;
 mod first_frame;
 mod folds;
 mod fonts;
 mod frame;
 mod index;
+mod keys;
 mod kwin;
+mod markup;
 mod models;
 mod no_c_abi;
+mod palette;
 mod pool_io;
 mod project;
+mod quick;
 mod raster;
 mod render;
 mod scene;
 mod settings;
+mod start;
+mod ui_scene_file;

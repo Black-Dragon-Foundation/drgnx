@@ -1126,14 +1126,17 @@ sets the hold of the hub's `urdr::disk::Disks` (the one value every store of the
 sync thread of those stores waits before its next checkpoint, as a held flush makes it wait. With `"ask": true` each
 open sync thread is asked for a checkpoint now, so each one waits in the hold at once. With neither key nothing changes.
 The answer is `{asked, held}`: the sync threads asked, and the ones that wait in the hold now. The hold belongs to the
-`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`).
+`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`). With
+`"service": "runners"` the hub sends the same params to the jobs service, and all is about the stores of that process:
+only it has `jobs.db` open.
 
-`tests/drill_fsync.rs` puts every sync thread in the hold, sees each one held, then asks: the control socket's `ping`
-and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status` and a settings write answer; the
-bridge's `hub op=status` answers; the control `status` says no stall and no degraded store. Its limits: the graph
-writer of `work.db` and the job store of `jobs.db` have no urdr sync thread yet (store batch 6 moves them onto the urdr
-store thread), so the drill holds their flush only from then on; the flushes of `eitri::sync` are outside every request
-and control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
+`tests/drill_fsync.rs` puts every sync thread of both processes in the hold, sees each one held, then asks: the control
+socket's `ping` and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status`, a settings write and
+the start of a job (a write of `jobs.db`) answer; the bridge's `hub op=status` answers; the control `status` says no stall
+and no degraded store. An answer that is not there at its bound leaves the evidence of that moment in the row's output:
+`/proc/pressure` of the CPU, the disk and memory, and the name, the state and the kernel's wait of each thread of the hub
+and of its services (`Hub::watched`). The limit of the drill: the flushes of `eitri::sync` are outside every request and
+control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
 
 ## The control socket
 
@@ -1477,9 +1480,10 @@ gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, 
 
 The hub has a second socket, `hub-HASH.ctl.sock` (mode 0600, in the private folder), served by one thread of its own
 (`hub-control`, `crates/hub/vaka/src/control/`). It uses `poll` and no runtime, so it answers while every worker of
-the main runtime is blocked. It takes at most 8 clients, one request line of at most 4 KiB each, and a client has 2 s to
-send its line. It checks the peer's uid. There is no `hello`. The table is the contract (`runstav::control`); the main
-socket never serves these methods, and the registry lists the main socket's methods only.
+the main runtime is blocked. It takes at most 8 clients, and one request line of at most 4 KiB from each. A client has 2 s
+to send its line; one that is late keeps its place until another client needs it, because a loaded machine can hold a
+command between its connect and its line. It checks the peer's uid. There is no `hello`. The table is the contract
+(`runstav::control`); the main socket never serves these methods, and the registry lists the main socket's methods only.
 
 The rows (six control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
 
@@ -2042,9 +2046,9 @@ budget chain; the forecast line the user saw is the editor's).
   repository the fork was made from, never git in the tree, then what is left with `remove_dir_all`, which follows no
   link), its history branch frozen. The branch is kept for compare and expires 90 days later as a frozen worktree does
   (`History::expire`); its git branch stays.
-- **`history/compare {a, b}`** (two branch names, from `Forked`): the hunks B has that A does not, per file, each
+- **`history/compare {worktree, a, b}`** (two branch names, from `Forked`, of the worktree's repository): the hunks B has that A does not, per file, each
   with who wrote B's text (the peer's author), the record and the session and step that record names
-  (`History::compare`), from whichever project's history holds both.
+  (`History::compare`). A branch that the repository has no history of is `no such branch`.
 - **`history/take {from, worktree, hunks}`**: whole hunks of branch FROM (a hunk's `theirs_start`/`theirs_end` from
   compare) into the worktree's branch as the user's new text, one `merge` record whose provenance is the source
   element ids (`History::take`; part of a hunk is refused and nothing changes), then the files written through
@@ -2287,6 +2291,7 @@ result is (`event(NAME).check`):
 | `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
+| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the editor connection that shows the session's entries (none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -3806,6 +3811,39 @@ and the ranking are `hrafn::rank`).
   A root whose Hrafn project is open is listed again when the project's watcher reports any change (a tap of
   `Project::tap`, taken without opening the project); any other root is listed again for each new view, so the keys
   typed in one Quick Open rank one listing and the next Quick Open sees the files as they are.
+
+### The Explorer's listing (`explorer/list`)
+
+One folder's entries as plain values, for the Explorer's models in the editor (`crates/hub/holl/src/explorer.rs`;
+the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
+row: the editor owns the open folders, the order it shows and its compact folders.
+
+- `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total}`. `entries` is the window
+  from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how
+  many entries the folder has, so a window knows what is past it. A folder that cannot be read is `invalid-params` at
+  `dir`, with the reason in words (`no such folder`, `not a folder`, `permission denied`) for the view to show in place;
+  an empty folder answers no entries and a `total` of 0.
+- **The entries.** Folders first, then names in natural, case-insensitive order (`file2` before `file10`); a link to a
+  folder is a folder. The names of `exclude` (at most 256, exact or globs with `*` and `?`) are left out and do not
+  count in `total`; without it: `.git`, `.hg`, `.svn`, `.DS_Store`, `__pycache__` and `.#*`.
+- **Git marks.** With `repo` (a folder that holds `dir`), each entry has `git` when git has something to say of it:
+  `ignored`, `untracked`, `added`, `renamed`, `modified`, `deleted` or `conflict`. A file has its own mark; a folder its
+  own when it is ignored or untracked, else the strongest mark of what is inside it; what an ignored or untracked folder
+  holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark. The status is
+  read now with the trusted, read-only git on a thread of the pool; when git cannot answer, the entries have no mark (the
+  listing is still the answer).
+- **Watching.** With `watch: true` the hub watches `dir` for this connection (`eitri::watch`, not recursive, so a
+  closed folder's changes send nothing) before it reads the folder, so a change made once the answer is read is never
+  missed. After a burst of changes (a name made, removed or renamed; a file's data does not count) is quiet for 30 ms,
+  or 100 ms after its first change, the hub publishes one change of the bus store `explorer`
+  (`{kind: "folders", dirs: [dir]}`, with the name the call gave; [the bus](bus.md)); an editor that follows the store
+  lists the folder again. Listing the folder again with `watch` false or left out ends its watch. A connection has one
+  thread and one watch per folder exactly while it watches a folder: the last one taken off, or the connection's end,
+  ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its restart; the editor
+  lists its open folders again when it connects.
+- **Ending a watch.** `watch: false` ends the watch of `dir` and does nothing else: the folder is not read, git does not
+  run, and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
+  wants the entries and no watch leaves `watch` out.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
@@ -5775,7 +5813,7 @@ the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with
-`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `OverCeiling` when the ceiling leaves the need (`StateFrame::ceiling_left_mib`; a `ceiling` frame is judged the same way, for the free memory need not change), `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk is writable again for `DiskReadOnly`, its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
+`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there (for `State`: see the next sentences), a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `OverCeiling` when the ceiling leaves the need (`StateFrame::ceiling_left_mib`; a `ceiling` frame is judged the same way, for the free memory need not change), `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk is writable again for `DiskReadOnly`, its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the checkout slots of a family (`State`) ends only when an attempt of the same `SlotFamily` is over on that runner, or with its `hello-ok` or link loss (`Queue::slot_may_end`): the end of another family's job, and a `state` that fills again, leave the slots in use, and the runner would refuse the job again. An attempt is over when it finished, when the runner gave it back (`refuse` for the result that it starts from), and when the hub ended it by its own bound (its wall maximum and one ask with no word, an offer with no word, a stopped attempt whose end never came). An attempt that ends while an offer of its family is out makes a `State` refusal of that offer old (`Remote::slot_ended`): it holds nothing, for no later end would tell of the free slot. More free disk can raise the number of slots with no end of a job; the hub does not hear of that, so a job waits at most until the next end in its family, which the wall maximum of the jobs that read the slots bounds. A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
 process started) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
 attempt is the same number (`runners::queue::tests::refused_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
@@ -5984,6 +6022,39 @@ images its attempts ran in. Every candidate's estimate reads the job's history o
 `forseti::pick_with` with what was learned and each candidate's warmth. After a restart `queue::kept` reads `rq_rows`
 and `rq_history` (oldest first) and `Queue::restore_kept` puts the rows back and learns again in the same order, so
 placement is what it was; with no history it is the static rule's.
+
+**The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
+a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
+and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
+row, the result fills it (a late one too), and every other end closes it: `Queue::apply` and the job's own end in
+the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
+
+- **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
+  judged later than the start whether it is a disk job. The result's `launched_at` says the true start.
+- **An open row with no attempt.** `Queue::disk_runs` compares the open rows with the attempts that the queue holds. When a
+  row belongs to none of them, its end is the time when the hub last heard of the job, and its facts are missing.
+- **An error costs one fact.** A write that fails is logged and counted (`Core::disk_fails`), and the report's first line says
+  the count. It never ends the job store, except when SQLite rolled the whole transaction back (a full disk), which is the
+  store's own error.
+- **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it
+  (test: `the_report_answers_while_the_stores_writer_is_held`).
+- **Facts missing.** Such a run has a row with its times, and a minute beside it teaches nothing. The report counts the
+  reasons as far as the row says them (`forseti::disk_learn::Missing`; test: `the_report_says_why_facts_are_missing`): the
+  row has no figure (lost, killed with its runner, or a result with no minutes of a job that moved nothing: the row cannot tell
+  them apart); its result has no minutes (the pressure triggers of the machine are not armed, or a runner of another version);
+  its minutes have a gap (a new link starts the measuring again, or a read came late); its minutes have no gap and do not cover
+  its time (the machine slept).
+- **A restart of the hub, or a sleep of the hub's machine, breaks the links and so takes the facts of the jobs that run at
+  that time.** Such a day may not count as one with enough load.
+- **Paused by hand.** The phase history marks the row (`by_hand`), also when the job was paused while it waited. The time
+  in the queue is in no figure.
+- **Versions.** `disk_minutes` is a key of the runner's `result`, which is an open JSON value. A new hub with an older
+  runner writes rows with facts missing; an older hub ignores the key of a newer runner. So the hub can be updated first.
+- **Bounds.** `retention.disk-evictions-days` and `retention.disk-evictions-rows` bound this table too.
+
+Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`, `the_disk_report_counts_by_the_local_day`,
+`the_days_of_the_disk_report_change_at_the_local_midnight`, `a_job_whose_key_is_refused_ends_with_the_reason`,
+`a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording`.
 
 **The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the
 first queued job of the highest effective priority) is the job that no pull gave a job to. It keeps its age
@@ -6724,7 +6795,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
   written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
 - **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
-  hash of the project folder (`streams/journal` answers the folder). The hub follows the folder with the OS (`eitri::watch`, no
+  hash of the project folder (`streams/journal` answers the folder). The folder is a pure function, `runstav::paths::journal_dir(env,
+  root)` (`<state>/hub/streams/journals/<key>`, the key the first 8 bytes of the root's SHA-256 in hex), so the editor
+  names it with no hub call and the hub names it with the same function (`journal_dir_in`). The hub follows the folder with the OS (`eitri::watch`, no
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.

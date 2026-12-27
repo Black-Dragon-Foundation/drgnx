@@ -14,6 +14,21 @@ use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::types::Cause;
 
+/// The start of the reason of a `Base` that waits for a deny list that reads: no mark, the next pass looks at it again.
+pub const NO_LIST: &str = "the deny list has a problem, so no file is read";
+
+/// Why a text is not known, when the file changed outside the editor.
+pub const CHANGED_OUTSIDE: &str =
+    "it changed outside the editor, and the hub has no record of that change yet";
+
+/// The error of a read of a text that is not known. Not `Refused`: an agent's write takes that kind for a file held as
+/// bytes and goes on without a word.
+fn unknown_text(name: &str, why: &str) -> villa::Error {
+    villa::Error::invalid(format!(
+        "The text of {name} is not known: {why}. Save the file in the editor, or choose in the strip above it."
+    ))
+}
+
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocAt {
@@ -168,6 +183,18 @@ impl Store {
         doc: DocId,
         v: &Version,
     ) -> villa::Result<DocAt> {
+        self.known_text(b, s, doc)?;
+        self.doc_at_any(b, s, doc, v)
+    }
+
+    /// [`Store::doc_at`] also for a document whose text is not known: for the intake, which makes it known again.
+    pub fn doc_at_any(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+        v: &Version,
+    ) -> villa::Result<DocAt> {
         let list = self.list(b, s)?;
         let past = past_of(&list, v);
         let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
@@ -283,6 +310,92 @@ impl Store {
         Ok(eng)
     }
 
+    /// Whether the text of `doc` is not known ([`Store::why_not_known`]). An answer over many files leaves such a file
+    /// out and names it; a read of the file itself is refused.
+    pub fn not_known(&self, doc: DocId) -> villa::Result<bool> {
+        Ok(self.why_not_known(doc)?.is_some())
+    }
+
+    /// Why the text of `doc` is not known, or none: an editor's journal of it has a mark (`unknown`,
+    /// [`Store::mark_unknown`]), or its newest `Base` still waits for the deny list.
+    pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
+        // the mark is keyed by the journal's document, which its `Base` rows tie to the stream's
+        self.first_why(
+            "select why from unknown u where u.doc = ?1 or exists(\
+             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
+             union all select why from journal_base j where stream_doc = ?1 and why like ?2 and not exists(\
+             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+             and (k.segment, k.offset) > (j.segment, j.offset))",
+            (doc.0 as i64, format!("{NO_LIST}%")),
+        )
+    }
+
+    /// Whether the text of the file at `rel`, which stream `s` has no document for, is not known.
+    pub fn not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
+        Ok(self.why_not_known_at(stream, rel)?.is_some())
+    }
+
+    /// Why the text of the file at `rel`, which no document of the store has, is not known: a journal of it has a mark,
+    /// or its newest `Base` waits for the deny list.
+    fn why_not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<Option<String>> {
+        // a journal's rows name its stream: a file at this path in another repository is not this one
+        let parent = self.stream(stream)?.parent.unwrap_or(stream);
+        self.first_why(
+            "select why from unknown u where exists(\
+             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
+             and j.stream in (?3, ?4)) \
+             union all select why from journal_base j where rel = ?1 and why like ?2 and stream in (?3, ?4) \
+             and not exists(\
+             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+             and (k.segment, k.offset) > (j.segment, j.offset))",
+            (
+                rel.to_string_lossy().into_owned(),
+                format!("{NO_LIST}%"),
+                stream.0 as i64,
+                parent.0 as i64,
+            ),
+        )
+    }
+
+    fn first_why(
+        &self,
+        sql: &str,
+        params: impl urdr::sql::Params,
+    ) -> villa::Result<Option<String>> {
+        let mut st = self.owned.conn().prepare(sql).map_err(db)?;
+        let why = st
+            .query_map(params, |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .next()
+            .transpose()
+            .map_err(db)?;
+        Ok(why)
+    }
+
+    /// Refuses a document that is [`Store::not_known`], by its file's path in stream `s`.
+    fn known_text(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<()> {
+        let Some(why) = self.why_not_known(doc)? else {
+            return Ok(());
+        };
+        let mut name = self
+            .paths(b, s)?
+            .into_iter()
+            .find(|(_, d)| *d == doc)
+            .map(|(p, _)| p);
+        // a file that the stream removed since: the path it was made at
+        if name.is_none() {
+            name = self.list(b, s)?.iter().find_map(|e| match &e.op {
+                Op::Create { doc: d, path, .. } if *d == doc => Some(path.clone()),
+                _ => None,
+            });
+        }
+        let name = name.map_or_else(
+            || format!("document {}", doc.0),
+            |p| p.display().to_string(),
+        );
+        Err(unknown_text(&name, &why))
+    }
+
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
     pub fn text(
         &mut self,
@@ -296,8 +409,12 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
-            return Ok(None);
+            return match self.why_not_known_at(s, path)? {
+                Some(why) => Err(unknown_text(&path.display().to_string(), &why)),
+                None => Ok(None),
+            };
         };
+        self.known_text(b, s, doc)?;
         let bytes = self.doc_is_bytes(b, s, doc)?;
         let eng = self.engine(b, s, doc)?;
         Ok(Some(chars_to_bytes(eng.text(), bytes)?))

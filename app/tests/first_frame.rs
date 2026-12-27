@@ -41,7 +41,7 @@ fn frame_done() -> Record {
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
-    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, size)).unwrap().redraws());
     assert!(app.commit(b).is_some(), "the first frame");
     app.step(frame_done()).unwrap();
     app
@@ -67,10 +67,15 @@ fn damage(f: &Frame) -> Vec<Rect> {
 fn a_resize_redraws_the_cards_at_the_new_size() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
-        assert_eq!(
-            app.step(configure(2, (1000, 700))).unwrap(),
-            Changed::Redraw
-        );
+        // the docks have cards only with a project
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("orchard");
+        eitri::fs::create_dir(b, &project).unwrap();
+        app.open_path(b, &project).unwrap();
+        app.commit(b);
+        app.step(frame_done()).unwrap();
+        let before = app.commits;
+        assert!(app.step(configure(2, (1000, 700))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let cards = app.cards(W);
         // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
@@ -78,7 +83,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         // the right card's right edge is a gap from the window's new right edge
         let right = cards[1];
         assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
-        assert_eq!(app.commits, 2, "one frame for the resize");
+        assert_eq!(app.commits, before + 1, "one frame for the resize");
         assert!(app.commit(b).is_none());
     })
     .unwrap();
@@ -91,7 +96,7 @@ fn a_theme_change_redraws_the_live_window_at_once() {
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new theme");
         assert!(
             damage(&f).iter().map(Rect::area).sum::<u64>() > 0,
@@ -125,28 +130,25 @@ fn an_unchanged_window_commits_no_frame() {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (the title: a project opens) damages its own bounds, not the whole window
+        // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
+        // title row changes its name, and the status row below the cards keeps its words
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
+        assert!(app.open_path(b, &project).unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
-        let title_h = theme("dark")
-            .metric(Token::TitleH)
-            .to_px(&Scale::default())
-            .0;
+        assert_eq!(app.cards(W).len(), 3);
         for r in damage {
             assert!(
-                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-                "damage {r:?} is outside the title row"
+                r.y + r.h < 900 - 12,
+                "damage {r:?} reaches the status row's words"
             );
         }
     })
     .unwrap();
 }
-
 /// The scene `drgnx scene window-dark` draws at scale M: its pixels.
 fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
     drgnx::scene::render(b, "window-dark", m, None).unwrap().px
@@ -355,11 +357,13 @@ mod live_frame_path {
                     ..Scale::default()
                 };
                 let (w, h) = (1440 * m as i32, 900 * m as i32);
-                let (_, px) = live(b, m, None);
+                // the dock cards stand only with a project
+                let project = tempfile::tempdir().unwrap();
+                let (_, px) = live(b, m, Some(project.path()));
                 assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
                 let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
-                // the cards of the scene (the same documents draw the live window)
-                let facts = drgnx::scene::render(b, "window-dark", m, None)
+                // the cards of the scene of an open project (the same documents draw the live window)
+                let facts = drgnx::scene::render(b, "explorer-ready", m, None)
                     .unwrap()
                     .facts;
                 let all = facts["cards"].as_array().unwrap();
@@ -368,10 +372,16 @@ mod live_frame_path {
                 for c in all {
                     let (x, y, cw, ch) = (n(c, "x"), n(c, "y"), n(c, "w"), n(c, "h"));
                     // a card's lower part holds nothing but its surface
+                    // the editor card of an open project is the editor's surface, the docks are panels
+                    let surface = if c["name"] == "editor" {
+                        dark.colour(Token::Editor).to_argb()
+                    } else {
+                        panel
+                    };
                     assert_eq!(
                         at(x + cw / 2, y + ch - 24),
-                        panel,
-                        "s{m}: card {}'s surface is not the panel colour",
+                        surface,
+                        "s{m}: card {}'s lower part is not its surface",
                         c["name"]
                     );
                     // the corner is rounded (radius 10 lp): its outermost pixel is not the card's
@@ -410,8 +420,9 @@ mod live_frame_path {
                 let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
                 assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-                // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
-                // there); the scene's editor has no link
+                // all but the status bar: its hub segment tells the link's state, with a retry time that differs by the
+                // moment of the frame. The scene's editor dials a hub that is not there, as the live one does, so the
+                // start page's hub line is the same text in both
                 let s = Scale {
                     output: m as f32,
                     ..Scale::default()

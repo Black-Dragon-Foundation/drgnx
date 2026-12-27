@@ -147,6 +147,24 @@ pub fn state_dir(env: &Env) -> PathBuf {
     PathBuf::from(state(env))
 }
 
+/// The folder of the editor's journals for the project at ROOT: `<state>/hub/streams/journals/<key>`, a pure function of
+/// the state folder and ROOT, so the editor and the hub name one folder with no call between them.
+pub fn journal_dir(env: &Env, root: &Path) -> PathBuf {
+    journal_dir_in(&state_dir(env).join("hub").join("streams"), root)
+}
+
+/// [`journal_dir`] under the streams folder STREAMS (`<state>/hub/streams`): the hub's streams service holds that folder,
+/// and names the journals' folder with this one function.
+pub fn journal_dir_in(streams: &Path, root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    streams.join("journals").join(key)
+}
+
 /// The cache folder: a name ending in "/" (Hrafn's models are under its `models/`).
 pub fn cache_dir(env: &Env) -> PathBuf {
     PathBuf::from(directory(&dirs(env).cache))
@@ -538,6 +556,27 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[test]
+    fn journal_dir_is_a_pure_function_of_the_project_root() {
+        let env = Env::new(&[(HOME, "/hm"), (Xdg::State.var(), "/xs")], 1);
+        let at = |root: &str| journal_dir(&env, Path::new(root));
+        let streams = state_dir(&env).join("hub").join("streams").join("journals");
+        // the key is the first 8 bytes of the root's SHA-256, in hex
+        assert_eq!(at("/work/proj"), streams.join("277ae841cc3b5609"));
+        assert_eq!(at("/work/other"), streams.join("b243c00cfdc9b86d"));
+        assert_eq!(
+            at("/work/proj"),
+            at("/work/proj"),
+            "the same root, the same folder"
+        );
+        let other_state = Env::new(&[(HOME, "/hm"), (Xdg::State.var(), "/ys")], 1);
+        assert_ne!(
+            journal_dir(&other_state, Path::new("/work/proj")),
+            at("/work/proj"),
+            "another state folder, another journal folder"
+        );
     }
 
     #[test]

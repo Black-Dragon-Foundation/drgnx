@@ -1073,6 +1073,7 @@ impl Queue {
             r.head_told = None;
             r.prio_told.clear();
             r.busy_held.clear();
+            r.slot_ended.clear();
             r.never_held.clear();
             fresh.runners.insert(name, r);
         }

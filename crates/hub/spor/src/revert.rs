@@ -288,7 +288,7 @@ impl Store {
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(w)?;
         let back = self.inverse(b, s, &targets, w, &mut seq)?;
         let list = self.list(b, s)?;
         // per document: the chars the group wrote and deleted, the chars the inverse takes back and writes again
@@ -348,6 +348,11 @@ impl Store {
         Ok(out)
     }
 
+    /// The events of stream `s` that an undo took back.
+    pub fn undone(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<HashSet<EventId>> {
+        Ok(self.undo_marks(b, s)?.0)
+    }
+
     /// Takes back the events `ids`, as new events by writer `w`, with `who` (session, turn, task) in the batch's cause; the
     /// batch is marked as an undo of `ids` (so a take of the inverse events is the redo). The inverse events it wrote.
     pub fn undo_group(
@@ -364,7 +369,7 @@ impl Store {
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(w)?;
         let evs = self.inverse(b, s, &targets, w, &mut seq)?;
         if evs.is_empty() {
             return Ok(evs);

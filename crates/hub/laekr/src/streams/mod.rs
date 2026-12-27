@@ -9,6 +9,7 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
+mod anchor;
 pub mod branches;
 mod disk;
 pub(crate) mod door;
@@ -40,7 +41,7 @@ use std::thread::JoinHandle;
 use hulda::Secret;
 use saman::owner::{Mailbox, ThreadEnd};
 use skra::{StreamId, TaskId};
-use spor::{Cause, Store};
+use spor::{Cause, RepoBranch, Store};
 use straumr::{Bus, Cursor, StoreId};
 
 /// The streams service of the front, once the hub has started it.
@@ -130,7 +131,13 @@ pub struct Hooks {
     pub note: Arc<dyn Fn(&Violation) + Send + Sync>,
     /// Called once for each record of an editor journal that intake skipped (it is whole but is no record).
     pub quarantined: Arc<dyn Fn(&Quarantined) + Send + Sync>,
+    /// Why the user keeps each of these paths out ([`crate::host::Host::refusals`]): asked before intake reads a file.
+    /// An error: nobody knows, so it reads none of them.
+    pub refusals: Arc<RefusalsFn>,
 }
+
+/// How intake asks what the deny list keeps out ([`Hooks::refusals`]).
+pub type RefusalsFn = dyn Fn(Vec<PathBuf>) -> villa::Result<crate::host::Refusals> + Send + Sync;
 
 impl Default for Hooks {
     fn default() -> Hooks {
@@ -138,6 +145,7 @@ impl Default for Hooks {
             declared: Arc::new(|_| None),
             note: Arc::new(|_| {}),
             quarantined: Arc::new(|_| {}),
+            refusals: Arc::new(|paths: Vec<PathBuf>| Ok(vec![None; paths.len()])),
         }
     }
 }
@@ -239,6 +247,11 @@ impl Service {
         self.waits.set(max, limit);
     }
 
+    /// The intake reads no file above `max` bytes for the version that typing stands on.
+    pub fn set_anchor_limit(&self, max: u64) {
+        self.waits.set_limit(max);
+    }
+
     pub fn set_hooks(&self, hooks: Hooks) {
         *saman::lock(&self.hooks) = hooks;
     }
@@ -295,12 +308,13 @@ impl Service {
     ) -> villa::Result<(StreamId, Cursor)> {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
         let journals = self.journal_dir(root);
-        let branch = branch.to_owned();
+        let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self
             .call(move |b, st| -> villa::Result<_> {
                 // on the store's own thread: the one place that may block
                 eitri::fs::create_dir_all(b, &journals)?;
-                Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))
+                let key = sessions::repo_branch(b, &at, &branch);
+                Ok((st.trunk(&key)?, st.version()?, st.instance().to_owned()))
             })
             .await??;
         Ok((
@@ -315,8 +329,12 @@ impl Service {
 
     /// The stream an edit goes to: the task's open fork (made from the branch's trunk when it has none), or with no task the
     /// branch's trunk.
-    pub async fn stream_for(&self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
-        let branch = branch.to_owned();
+    pub async fn stream_for(
+        &self,
+        task: Option<TaskId>,
+        branch: &RepoBranch,
+    ) -> villa::Result<StreamId> {
+        let branch = branch.clone();
         self.call(move |b, st| st.stream_for(b, task, &branch))
             .await?
     }
@@ -324,16 +342,10 @@ impl Service {
     /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
     /// with no hub.
     pub fn journal_dir(&self, root: &Path) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        self.journals().join(key)
+        runstav::paths::journal_dir_in(&self.dir, root)
     }
 
-    /// The folder that has the journals of each project.
+    /// The folder that has the journals of each project ([`runstav::paths::journal_dir_in`]).
     fn journals(&self) -> PathBuf {
         self.dir.join("journals")
     }
@@ -367,10 +379,19 @@ impl Service {
             return Some(branch);
         }
         let at = root.to_path_buf();
-        crate::clock::blocking(move |b| sessions::head_branch(b, &at))
+        crate::clock::blocking(move |b| sessions::head_branch(b, bru::Top::of(b, &at).dir()))
             .await
             .ok()
             .flatten()
+    }
+
+    /// [`Service::branch_at`] with the repository of the checkout: the key of its trunk.
+    pub async fn repo_branch_at(&self, root: &Path) -> Option<RepoBranch> {
+        let name = self.branch_at(root).await?;
+        let at = root.to_path_buf();
+        crate::clock::blocking(move |b| sessions::repo_branch(b, &at, &name))
+            .await
+            .ok()
     }
 
     /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
@@ -380,10 +401,10 @@ impl Service {
     }
 
     /// The branch each project that an editor opened follows, as the journal folder of each.
-    pub(crate) fn projects(&self) -> Vec<(PathBuf, String)> {
+    pub(crate) fn projects(&self) -> Vec<(PathBuf, String, PathBuf)> {
         saman::lock(&self.opened)
             .iter()
-            .map(|(root, branch)| (self.journal_dir(root), branch.clone()))
+            .map(|(root, branch)| (self.journal_dir(root), branch.clone(), root.clone()))
             .collect()
     }
 }
@@ -447,7 +468,11 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
 }
 
 /// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
-pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::tree::Tree) {
+pub fn start<H: crate::host::Host + 'static>(
+    b: &saman::Blocking,
+    front: &Arc<H>,
+    tree: &saman::tree::Tree,
+) {
     let Some(dirs) = front.dirs().get() else {
         return;
     };
@@ -464,14 +489,33 @@ pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::t
             return;
         }
     };
+    wire(front, &svc, tree);
+    if let Err(e) = front.add_disk_source(Arc::new(StreamsSource::new(svc))) {
+        tracing::warn!("the streams are not in the disk register: {}", e.message);
+    }
+}
+
+/// What the running service SVC asks of the hub ([`Hooks`]), and the intake again at each change of the deny list. In a
+/// runtime's context.
+pub fn wire<H: crate::host::Host + 'static>(
+    front: &Arc<H>,
+    svc: &Arc<Service>,
+    tree: &saman::tree::Tree,
+) {
     let (rt, db, writer) = (
         tokio::runtime::Handle::current(),
         front.writer().db.clone(),
         front.writer().clone(),
     );
+    let (lists, asks) = (rt.clone(), Arc::downgrade(front));
     // one owner for every note written, so none is queued behind the work.db writer's stop
     let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
+        // asked on the thread that reads the files, never on the runtime's or the store's
+        refusals: Arc::new(move |paths: Vec<PathBuf>| match asks.upgrade() {
+            Some(front) => lists.block_on(front.refusals(paths)),
+            None => Err(villa::Error::cancelled("the hub is ending")),
+        }),
         // read on the store's own thread, never on the runtime's
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
@@ -488,8 +532,35 @@ pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::t
             );
         }),
     });
-    if let Err(e) = front.add_disk_source(Arc::new(StreamsSource::new(svc))) {
-        tracing::warn!("the streams are not in the disk register: {}", e.message);
+    // the event that ends a list with a problem, or one that keeps another file out: the journals are looked at again
+    let Some(mut moved) = front.deny_changes() else {
+        return;
+    };
+    let weak = Arc::downgrade(svc);
+    crate::clock::Shots::new(tree, "streams:deny").spawn("streams:deny", async move {
+        while moved.changed().await.is_ok() {
+            let Some(svc) = weak.upgrade() else { break };
+            if let Err(e) = svc.intake_once().await {
+                tracing::warn!("streams: a pass over the journals failed: {}", e.message());
+            }
+        }
+    });
+}
+
+/// The key of branch `name` in a test's store: of the repository whose trunk has that name, else of the one repository
+/// that has a trunk. Not for a test with two projects.
+#[cfg(test)]
+pub(crate) fn repo_branch_in(st: &spor::Store, name: &str) -> RepoBranch {
+    let all = st.streams().unwrap();
+    let repo = all
+        .iter()
+        .filter(|s| s.branch.as_deref() == Some(name))
+        .chain(all.iter())
+        .find_map(|s| s.repo.clone())
+        .expect("a trunk");
+    RepoBranch {
+        repo,
+        name: name.to_owned(),
     }
 }
 

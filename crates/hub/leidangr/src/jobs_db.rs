@@ -15,7 +15,8 @@
 //!   `runner_allow`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
 //!   `artifact_copy` (one row per copy on a machine, its state as one body);
-//! - the queue's history: `rq_history` and `rq_rows` (`leidangr::runners::queue`);
+//! - the queue's history: `rq_history` and `rq_rows` (`leidangr::runners::queue`), and `rq_disk`, what each attempt did on
+//!   its machine's disk (`queue::disk_runs`; a recording that decides nothing);
 //! - the disk register: `disk_items`, `disk_evictions`, `disk_fs` (`leidangr::runners::disk`);
 //! - the general outbox (data-flow design §8.1), the `version` counters (one row per store of the file, §8.5) and `req`,
 //!   the kept outcomes of `(actor, req)` commands (§8.2).
@@ -181,6 +182,19 @@ fn step_17(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()>
 /// From this step on a row can also hold what the build before cannot read: the reasons `LastAttempt`, `LogAside` and
 /// `OverCeiling` of a job that waits.
 const STEP_18: &str = "update job set due_at = null where phase = 'detached';";
+
+/// 18 to 19 (2026-12-27, the disk's recording): `rq_disk`, one row for each attempt that started on a runner.
+const STEP_19: &str = DISK_RUNS;
+
+/// The `rq_disk` table: a fresh file has it from its start, an older one from [`STEP_19`]. `facts` 0: what the attempt did
+/// on the disk is not known (it was lost, or its runner did not say it). `minutes` is a JSON list
+/// (`forseti::disk_learn::Minute`). `late` 1: its `started` frame never came.
+const DISK_RUNS: &str = "\
+create table rq_disk(job text not null, attempt integer not null, machine text not null, priority integer not null, \
+ started integer not null, ended integer, disk_job integer not null, by_hand integer not null default 0, \
+ facts integer not null default 0, read_mib integer not null default 0, written_mib integer not null default 0, \
+ minutes text not null default '[]', late integer not null default 0, primary key(job, attempt)); \
+create index rq_disk_started on rq_disk(started);";
 
 /// The columns of `job` beside its body ([`crate::runners::job::columns`]): a fresh file has them from its start, an older one
 /// from [`step_17`].
@@ -370,7 +384,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}\n{RECORD_COLUMNS}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}\n{RECORD_COLUMNS}\n{DISK_RUNS}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -468,6 +482,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 18,
             up: urdr::schema::Up::Sql(STEP_18),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 19,
+            up: urdr::schema::Up::Sql(STEP_19),
             foreign_keys_off: false,
         },
     ],
@@ -771,6 +790,35 @@ mod tests {
                 due,
                 vec![("xd".to_string(), None), ("xr".to_string(), Some(800))]
             );
+        })
+    }
+
+    /// [D] a jobs.db at 18 opens with an empty recording of the disk, and its history rows stay as they were.
+    #[test]
+    fn a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/18.sql"))
+                    .unwrap();
+                c.execute_batch(
+                    "insert into meta(key, value) values ('schema', '18'); \
+                     insert into job(id, phase, due_at, body) values ('xr', 'ready', 800, '{}');",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            assert_eq!(count("select count(*) from job where due_at = 800"), 1);
+            assert_eq!(count("select count(*) from rq_disk"), 0);
         })
     }
 

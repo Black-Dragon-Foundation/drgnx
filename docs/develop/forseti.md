@@ -576,6 +576,48 @@ job, in queue order, the hub builds a `Candidate` per machine (the local one wit
 
 Properties: `a_job_never_goes_to_a_runner_its_trust_forbids` over generated jobs, runners and modes.
 
+### The disk's recording (`disk_learn`)
+
+How many disk-heavy jobs help each other on one machine, worked out afterwards from the recorded runs. **Nothing here
+acts:** only `drgnx jobs disk` calls it, and no start rule, placement or controller does. It is no control loop for that
+reason (test: `a_job_starts_when_the_shadow_says_wait`).
+
+- **The facts.** The runner measures minutes (`Minute`, docs/develop/sleipnir.md, "The disk's minutes"), and the hub keeps
+  one `Run` for each attempt (docs/develop/hub.md, "The recording of the disk").
+- **A disk job** (`is_disk_job`): the upper quartile of its key's last runs that the hub keeps is 1,000 MiB or more; a key
+  with no runs is one. The hub decides it at the start. A job called light counts from the minute in which it passed 1,000 MiB.
+- **A look** (`looks`): one minute of the machine, with the disk jobs that ran and how many of them only waited (the sum
+  of their waiting shares). A look teaches nothing (`Skip`) when a job was paused by hand or frozen, when the facts of a
+  disk job are missing, when it holds minutes that were not measured (over 90 s in one), in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
+- **The number** (`State::after`): it starts at 3. Three looks with under 0.75 jobs waiting raise it by one, if as many
+  jobs as the number ran and one more was there; two looks with over 1.5 lower it by one, never under 1. A look with more
+  jobs than the number can only raise it. So jobs that run one by one never move it.
+- **A shadow decision** (`shadows`): for each start of a disk job, what the rule would have done: start, wait because the
+  number was reached, or wait because the most urgent disk job waited for over half of its time. It reads only the looks that
+  ended before the start (test: `a_decision_knows_nothing_of_what_came_later`).
+- **The replay** (`replay`): the recorded jobs once more with no limit, a fixed one and the learned one. The rule in it sees
+  only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
+  direction only.
+- **A full disk** (`Windows`, `Minute::windows`): how often the pause at a full disk (`Targets::disk_freeze`) would start to
+  hold, by today's 15 windows in a row and by 12 of the last 15. The second rule is in use nowhere. Each window that closes is
+  kept as the rule itself judged it (`Ctl::disk_window`, written where the count goes up): full, calm, or a job was paused in it.
+  A calm window that was longer stands for as many as fit in its time, at most four. A row of windows goes on over the end of a
+  minute. A pause, a minute that is missing, and a minute whose end nobody measured end it
+  (test: `a_row_of_windows_goes_on_only_where_nothing_is_missing`). The windows are the machine's: all jobs of a minute carry
+  the same ones, and the report takes them once (test: `the_windows_of_a_minute_count_once_for_all_its_jobs`). A minute has
+  places for 32 windows; the report says how many minutes had more, and does not count them. A machine with its own `disk-freeze`
+  judges by that, and the report says so from the settings of now (test: `the_disk_report_names_a_machines_own_rule_for_a_full_disk`). The report
+  names no share of the time, because calm windows are counted short. Beside the starts it says in how many full windows each
+  rule holds, because the second one can start less often and hold longer (test: `the_wider_rule_holds_longer_with_fewer_starts`).
+  A start is no pause: the rule can find no job to pause. A real pause changes the windows after it. No rule reads the field
+  (test: `what_a_window_was_is_told_and_never_read`).
+- **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
+  five or more starts beside three or more disk jobs, when each of these starts and every disk job beside it has its facts,
+  and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). The report says on how many
+  minutes that taught the figures stand (test: `the_load_line_says_how_many_minutes_taught`). With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
+  enough load in the last 30 days", and the recording goes on. The day is the local date of the hub's machine (`Host::local_day`),
+  and a start counts on its own day, though the job runs over midnight (test: `a_run_over_midnight_counts_on_the_day_of_its_start`).
+
 ### Learned placement (`learn`)
 
 jobq §5.8 phase 3, generalised to runners (runners design §6.8.2, "with F2"). Learning changes estimates only: the

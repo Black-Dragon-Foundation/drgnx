@@ -19,6 +19,7 @@ mod projection;
 pub mod restore;
 mod scope;
 mod seq;
+mod state;
 pub mod surface;
 mod view;
 
@@ -34,4 +35,5 @@ pub use port::{ReqId, StreamPort, UndoScope};
 pub use projection::{Output, TextProjection};
 pub use scope::{PaneId, STREAM_VERSION_KEY, load_stream_level, scope_of};
 pub use seq::SeqSpace;
+pub use state::{CloseWhy, Conflict, DocEvent, DocState, FileHash, ReadOnlyWhy};
 pub use view::{Folds, Scroll, View, Wrap};

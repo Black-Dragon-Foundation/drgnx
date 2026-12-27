@@ -45,20 +45,96 @@ fn every_scene_renders_at_s1_and_s2() {
                 assert_eq!(facts["gap"], 6 * m);
                 assert_eq!(facts["radius"], 10 * m);
                 let cards = facts["cards"].as_array().unwrap();
-                assert_eq!(cards.len(), 3, "{facts}");
+                // the kit's page takes the whole window: it has no cards
+                if name.starts_with("kit") {
+                    assert!(cards.is_empty(), "{facts}");
+                    continue;
+                }
+                // with no project there is no Explorer card and no Agent card (the views spec)
+                let shown = if name.starts_with("explorer") { 3 } else { 1 };
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
-                assert_eq!(at(0, "w"), 248 * m);
-                assert_eq!(at(1, "x"), at(0, "x") + at(0, "w") + g);
-                assert_eq!(at(2, "x"), at(1, "x") + at(1, "w") + g);
-                assert_eq!(at(2, "x") + at(2, "w") + g, 1440 * m);
+                if shown == 3 {
+                    assert_eq!(at(0, "w"), 248 * m);
+                }
+                for i in 1..shown {
+                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g);
+                }
+                assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
                 assert_eq!(at(0, "y"), 38 * m, "below the title row");
                 assert_eq!(at(0, "y") + at(0, "h"), (900 - 24) * m);
             }
         }
+    })
+    .unwrap();
+}
+
+/// The made-up scenes say their state in the frame's text.
+#[test]
+fn a_start_or_explorer_scene_shows_its_state() {
+    saman::entry(|b| {
+        for (name, shown) in [
+            ("start-ready", "Indexing runs on the GPU"),
+            ("start-waiting", "Indexing waits for its engine"),
+            ("start-no-gpu", "Indexing is off"),
+            ("explorer-ready", "index idle"),
+            ("explorer-at-work", "index running"),
+            ("explorer-paused", "index paused"),
+            ("explorer-more", "420 more"),
+            ("explorer-changed", "main.rs"),
+            ("explorer-ready", "main.rs"),
+            ("explorer-ready", "docs"),
+            // a project is open and no agent runs
+            ("explorer-ready", "No agent is running"),
+            ("explorer-empty", "This folder is empty"),
+            ("explorer-empty", "New file"),
+            ("explorer-listing", "Listing"),
+            ("explorer-filter", "rs"),
+            ("explorer-away", "Hub away"),
+            ("explorer-refused", "Permission denied"),
+            ("explorer-refused", "Copy path"),
+            ("start-long", "Folder not found"),
+        ] {
+            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            assert!(text.contains(shown), "{name} does not say {shown}: {text}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_more_rows_button_stands_inside_the_dock() {
+    saman::entry(|b| {
+        let boxes = boxes(b, "explorer-more");
+        let at = |t: &str| {
+            boxes
+                .iter()
+                .find(|x| x.text == t)
+                .unwrap_or_else(|| panic!("no block says {t}"))
+        };
+        // the dock's right edge is that of its head's last button
+        let (button, name) = (at("Show all"), at("aurora"));
+        assert!(
+            button.w > 0.0 && button.x + button.w <= name.x + 240.0,
+            "Show all stands at {} with width {}, past the dock",
+            button.x,
+            button.w
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_palette_scene_shows_the_window_under_the_palette() {
+    saman::entry(|b| {
+        let under = render(b, "window-dark", 1, None).unwrap();
+        let over = render(b, "palette-dark", 1, None).unwrap();
+        // the app's mark at the title row's start: far from the palette
+        let at = 19 * under.size.0 as usize + 22;
+        assert_eq!(over.px[at], under.px[at]);
     })
     .unwrap();
 }
@@ -99,6 +175,334 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
         );
         assert!(Args::parse(os(&["scene", "a", "--out", "x", "--scale", "3"])).is_err());
         assert!(render(b, "no-such-scene", 1, None).is_err());
+    })
+    .unwrap();
+}
+
+/// The made-up scenes: what they show is set by hand.
+const MADE: [&str; 19] = [
+    "start-ready",
+    "start-light",
+    "start-hc",
+    "start-long",
+    "start-waiting",
+    "start-no-gpu",
+    "explorer-ready",
+    "explorer-light",
+    "explorer-hc",
+    "explorer-selected",
+    "explorer-empty",
+    "explorer-focus",
+    "explorer-listing",
+    "explorer-filter",
+    "explorer-away",
+    "explorer-at-work",
+    "explorer-paused",
+    "explorer-more",
+    "explorer-changed",
+];
+
+/// A placed block of a scene's facts.
+#[derive(Debug)]
+struct Bx {
+    parent: Option<usize>,
+    kind: String,
+    text: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn boxes(b: &saman::Blocking, name: &str) -> Vec<Bx> {
+    let facts = render(b, name, 1, None).unwrap().facts;
+    facts["boxes"]
+        .as_array()
+        .expect("the facts list the boxes")
+        .iter()
+        .map(|v| {
+            let n = |k: &str| v[k].as_f64().expect(k);
+            let s = |k: &str| v[k].as_str().expect(k).to_owned();
+            Bx {
+                parent: v["parent"].as_u64().map(|p| p as usize),
+                kind: s("kind"),
+                text: s("text"),
+                x: n("x"),
+                y: n("y"),
+                w: n("w"),
+                h: n("h"),
+            }
+        })
+        .collect()
+}
+
+/// The box of the text that reads TEXT.
+fn text(all: &[Bx], text: &str) -> usize {
+    all.iter()
+        .position(|x| x.kind == "text" && x.text == text)
+        .unwrap_or_else(|| panic!("no text {text}"))
+}
+
+/// The nearest row at or above box I.
+fn row_of(all: &[Bx], mut i: usize) -> usize {
+    while all[i].kind != "row" {
+        i = all[i].parent.expect("a row above");
+    }
+    i
+}
+
+/// The texts and icons under box TOP.
+fn leaves(all: &[Bx], top: usize) -> Vec<usize> {
+    (0..all.len())
+        .filter(|&i| matches!(all[i].kind.as_str(), "text" | "icon") && !all[i].text.is_empty())
+        .filter(|&i| std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == top))
+        .collect()
+}
+
+#[test]
+fn no_text_leaves_its_box_in_a_made_scene() {
+    saman::entry(|b| {
+        let mut out = Vec::new();
+        for name in MADE {
+            let all = boxes(b, name);
+            for x in all
+                .iter()
+                .filter(|x| x.kind == "text" && !x.text.is_empty())
+            {
+                let p = &all[x.parent.expect("a text has a parent")];
+                if x.x < p.x - 0.5
+                    || x.y < p.y - 0.5
+                    || x.x + x.w > p.x + p.w + 0.5
+                    || x.y + x.h > p.y + p.h + 0.5
+                {
+                    out.push(format!("{name}: {:?} leaves {p:?}", x));
+                }
+            }
+        }
+        assert!(out.is_empty(), "{out:#?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_explorer_row_is_one_line_with_its_mark_after_the_name() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let names = [
+            "assets",
+            "docs",
+            "src",
+            "lib.rs",
+            "main.rs",
+            "Cargo.toml",
+            "README.md",
+        ];
+        let mut heights = Vec::new();
+        for name in names {
+            let n = text(&all, name);
+            let row = row_of(&all, n);
+            let line = &all[n];
+            for i in leaves(&all, row) {
+                let x = &all[i];
+                assert!(
+                    x.y < line.y + line.h && line.y < x.y + x.h,
+                    "{name}: {x:?} is not on the line of {line:?}"
+                );
+            }
+            heights.push(all[row].h);
+            // nothing of the row touches the pane's edge: the kit's tree padding
+            let left = leaves(&all, row)
+                .iter()
+                .fold(f64::MAX, |m, &i| m.min(all[i].x));
+            let pad = f64::from(mynd::kit::size::TREE_PAD);
+            assert!(left >= all[row].x + pad, "{name}: no padding at the left");
+        }
+        assert!(
+            heights.iter().all(|h| *h == heights[0]),
+            "one row height: {heights:?}"
+        );
+        // names of one level stand in one column, files and folders alike
+        let x = |n: &str| all[text(&all, n)].x;
+        assert_eq!(x("assets"), x("README.md"));
+        assert_eq!(x("lib.rs"), x("main.rs"));
+        // the mark is after the name
+        let main = text(&all, "main.rs");
+        let mark = leaves(&all, row_of(&all, main))
+            .into_iter()
+            .find(|&i| all[i].text == "M")
+            .expect("main.rs is modified");
+        assert!(all[main].x + all[main].w <= all[mark].x);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_recent_row_has_room_between_its_parts() {
+    saman::entry(|b| {
+        let all = boxes(b, "start-ready");
+        let name = text(&all, "aurora");
+        let row = row_of(&all, name);
+        let parts = leaves(&all, row);
+        for w in parts.windows(2) {
+            let (l, r) = (&all[w[0]], &all[w[1]]);
+            assert!(l.x + l.w + 4.0 <= r.x, "{l:?} touches {r:?}");
+        }
+        assert_eq!(all[row].h, f64::from(mynd::kit::size::LIST_ROW));
+    })
+    .unwrap();
+}
+
+/// The numbers of named parts of the approved mockups (`look.json`): positions and sizes only.
+fn mockup(part: &str, item: &str, i: usize, key: &str) -> f64 {
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("look.json")).expect("look.json");
+    all[part]["items"][item][i][key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no {part} {item} {i} {key}"))
+}
+
+/// The pixel of room a box may be off the mockup's.
+fn near(what: &str, got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1.0,
+        "{what}: {got}, the mockup has {want}"
+    );
+}
+
+/// Card N of scene NAME, as (x, y, w, h) in logical px.
+fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
+    let facts = render(b, name, 1, None).unwrap().facts;
+    let c = &facts["cards"][n];
+    let v = |k: &str| c[k].as_f64().expect(k);
+    (v("x"), v("y"), v("w"), v("h"))
+}
+
+#[test]
+fn the_explorer_rows_and_head_have_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
+        let card = card(b, "explorer-ready", 0);
+        let folder = row_of(&all, text(&all, "src"));
+        let file = row_of(&all, text(&all, "lib.rs"));
+        // the rows stand inside the card, so that a selection touches no edge
+        for (what, row) in [("folder", folder), ("file", file)] {
+            near(
+                &format!("{what} row x"),
+                all[row].x - card.0,
+                m("row", 0, "x"),
+            );
+            near(&format!("{what} row width"), all[row].w, m("row", 0, "w"));
+            near(&format!("{what} row height"), all[row].h, m("row", 0, "h"));
+        }
+        // the columns, from the card's edge: a file leaves the chevron's column empty
+        let parts = leaves(&all, folder);
+        let (chevron, icon, name) = (parts[0], parts[1], parts[2]);
+        near("chevron x", all[chevron].x - card.0, m("chevron", 0, "x"));
+        near("chevron width", all[chevron].w, m("chevron", 0, "w"));
+        near("folder icon x", all[icon].x - card.0, m("icon", 0, "x"));
+        near("folder icon width", all[icon].w, m("icon", 0, "w"));
+        near("folder name x", all[name].x - card.0, m("name", 0, "x"));
+        let parts = leaves(&all, file);
+        near("file icon x", all[parts[0]].x - card.0, m("icon", 1, "x"));
+        near("file name x", all[parts[1]].x - card.0, m("name", 1, "x"));
+        let main = row_of(&all, text(&all, "main.rs"));
+        near(
+            "row step",
+            all[main].y - all[file].y,
+            m("row", 1, "y") - m("row", 0, "y"),
+        );
+        // a mark is a 12 px column at the row's end
+        let mark = leaves(&all, main)
+            .into_iter()
+            .find(|&i| all[i].text == "M")
+            .expect("main.rs is modified");
+        let column = all[mark].parent.expect("the mark's column");
+        near("mark width", all[column].w, m("end", 0, "w"));
+        near("mark x", all[column].x - card.0, m("end", 0, "x"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_start_page_column_has_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "start-ready");
+        let m = |item: &str, i: usize, key: &str| mockup("start", item, i, key);
+        let first = row_of(&all, text(&all, "aurora"));
+        let parts = leaves(&all, first);
+        near("row height", all[first].h, m("row", 0, "h"));
+        near("row width", all[first].w, m("row", 0, "w"));
+        let card = card(b, "start-ready", 0);
+        near(
+            "row x from the card",
+            all[first].x - card.0,
+            m("row", 0, "x"),
+        );
+        near(
+            "icon x",
+            all[parts[0]].x - all[first].x,
+            m("row_icon", 0, "x") - m("row", 0, "x"),
+        );
+        near(
+            "name x",
+            all[parts[1]].x - all[first].x,
+            m("row_name", 0, "x") - m("row", 0, "x"),
+        );
+        let section = row_of(&all, text(&all, "Recent"));
+        near("section height", all[section].h, m("section", 0, "h"));
+        let start = row_of(&all, text(&all, "Start"));
+        near(
+            "column step",
+            all[start].x - all[section].x,
+            m("column", 1, "x") - m("column", 0, "x"),
+        );
+        let open = row_of(&all, text(&all, "Open folder\u{2026}"));
+        let commands = row_of(&all, text(&all, "All commands"));
+        near(
+            "row step",
+            all[commands].y - all[open].y,
+            m("row", 1, "y") - m("row", 0, "y"),
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_title_row_and_the_explorer_head_have_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let title = (0..all.len())
+            .find(|&i| all[i].kind == "row" && all[i].y == 0.0 && all[i].w > 1000.0)
+            .expect("the title row");
+        let root: serde_json::Value =
+            serde_json::from_str(include_str!("look.json")).expect("json");
+        near(
+            "title height",
+            all[title].h,
+            root["title_row"]["root"]["h"].as_f64().expect("h"),
+        );
+        let button = all
+            .iter()
+            .position(|x| x.kind == "button")
+            .expect("a button");
+        let head = (0..all.len())
+            .filter(|&i| all[i].kind == "button" && all[i].y > 38.0)
+            .map(|i| row_of(&all, i))
+            .next()
+            .unwrap_or(button);
+        let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
+        near("head height", all[head].h, m("head", 0, "h"));
+        let buttons: Vec<usize> = (0..all.len())
+            .filter(|&i| all[i].kind == "button" && all[i].parent == Some(head))
+            .collect();
+        let last = *buttons.last().expect("a button of the head");
+        near("button size", all[last].w, m("head_button", 0, "w"));
+        near(
+            "room after the buttons",
+            all[head].x + all[head].w - (all[last].x + all[last].w),
+            m("head", 0, "w") - (m("head_button", 2, "x") + m("head_button", 2, "w")),
+        );
     })
     .unwrap();
 }

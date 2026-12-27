@@ -1,7 +1,7 @@
 //! streams.db's schema chain: the generated tests, and a newer file refused untouched.
 
-use super::common::{bus, key};
-use spor::Store;
+use super::common::{Author, bus, key, on, open, take, writer};
+use spor::{Cause, Store, TakeFrom};
 
 urdr::schema_tests!(spor::SCHEMA_CHAIN);
 
@@ -27,6 +27,61 @@ fn the_store_file_opens_only_through_its_schema() {
             "never written"
         );
         assert!(eitri::fs::present(b, &file), "never deleted");
+    })
+    .unwrap();
+}
+
+/// Schema step 6 on a store of the version before with many events: it reads no segment, a writer that is there starts
+/// far above its numbers, and the store goes on taking its events.
+#[test]
+fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let (s, w, held, x) = {
+            let mut st = open(b, d.path(), &bus());
+            let s = st.trunk(&on("main")).expect("a trunk");
+            let w = writer(&mut st, "a");
+            let mut au = Author::new(w);
+            let (doc, mut evs) = au.create("a.txt", "x");
+            for i in 0..20_000 {
+                evs.push(au.insert(doc, 1 + i, "y"));
+            }
+            take(b, &mut st, s, &evs);
+            (s, w, au.seq(), writer(&mut st, "folded away"))
+        };
+        {
+            let c = urdr::open_fixture(&d.path().join("streams.db")).expect("the file");
+            for sql in [
+                "drop table writer_top",
+                "drop table seq_folded",
+                "create table seq_floor(stream integer not null, writer blob not null, seq integer not null, \
+                 primary key(stream, writer)) without rowid",
+                "update meta set value = '5' where key = 'schema'",
+            ] {
+                c.execute(sql, []).expect("back to version 5");
+            }
+            // a floor that the version before left: the numbers below 5 of a writer were folded, or were never there
+            c.execute(
+                "insert into seq_floor(stream, writer, seq) values (?1, ?2, 5)",
+                (s.0 as i64, &x.0[..]),
+            )
+            .expect("a floor");
+        }
+        let mut st = open(b, d.path(), &bus());
+        let next = st.next_seq(w).expect("seq");
+        assert_eq!(next, 1 << 40);
+        assert!(next > held);
+        let mut au = Author::new(w);
+        au.number_from(next);
+        take(b, &mut st, s, &au.create("b.txt", "after the step").1);
+        assert_eq!(st.next_seq(w).expect("seq"), next + 2);
+        st.verify(b, s).expect("the seals");
+        // what only the old floor covers is not dropped as a duplicate with no word
+        let mut under = Author::new(x);
+        under.number_from(3);
+        let under = under.create("c.txt", "c").1;
+        st.take(b, s, &under, &Cause::default(), TakeFrom::Tool)
+            .expect_err("a number that the old floor covers");
     })
     .unwrap();
 }

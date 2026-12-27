@@ -28,7 +28,12 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - Controls: `icon_button(icon, label, cmd)`, `button(cmd, obj)`, `input(state)`. Tracks and cards: `row`, `column`,
   `card(level, …)`, `spacer`.
 - Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
-  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`.
+  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `wrap`.
+- Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
+  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height.
+- `when`, `switch` and `each` have no box of their own: their blocks are blocks of the track that holds them, with its
+  axis, gap, alignment and room. A `when` or an `each` with a width, height, gap, padding, surface, press, role or
+  `drop_order` is a box. A box of blocks in a row (also a `show`) lays them along that row.
 - `ui.state(name, init)` is a state found by its name and the instance's key path: a list item scrolled out and back,
   or a document closed and opened again, finds it.
 - Structure: `when(cond, f)` builds F's blocks when COND becomes true and drops them, with their own slab of cells,
@@ -38,6 +43,41 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   stays in the rows.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
+## The kit
+
+`mynd::kit` has the parts that a view is made of, and one table of their sizes (`kit::size`: the spacing steps 4, 8, 12,
+16, 24 and the named heights). A view puts parts together. It sets no row height, padding or indent of its own, and it
+uses no blank characters for space. Each part is a method of `Ui`; Luau has `ui.list_row`, `ui.section`, `ui.notice`
+and `ui.keycap`.
+
+| Part | Size | What it is |
+|---|---|---|
+| `tree_row`, `tree_lead` | 26 high; 16 per level; chevron column 14 | A tree's row. `tree_lead` is the depth's room and the chevron column; a row with no chevron leaves it empty, so the icons of one depth are in one column |
+| `list_row` | 30 | An icon, a name, what it is, a key at the end |
+| `menu_row` | 32 | A row of the palette or a menu |
+| `pane_head` | 34 | A pane's title and its buttons |
+| `section_title` | 24 | The title over a section, in the section role |
+| `keycap` | 18 | A key hint, with a second line under its ring |
+| `chip` | 20 | A short word on a tint, with an optional icon |
+| `field_box` | 28 | A field inside a card (a filter, a query) |
+| `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
+| `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
+| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
+
+Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
+(12.5 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+
+States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
+one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
+surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only, and
+with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast);
+`.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
+it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
+button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
+draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+
+`app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
+placed blocks with them, 1 px off at most.
 ## Presentations and typed commands
 
 A model type has one presentation everywhere it is shown, and a menu:
@@ -194,6 +234,30 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   (`Documents::rebuild_all`) with its named states. A load error keeps the old definitions and is kept beside its path
   (`errors()`). A Luau presentation overrides the type's Rust one while its module is loaded; `unload` restores it.
   `watch()` gives a descriptor that turns readable when a loaded module's file changes (`eitri::watch`).
+- **Show markup.** `Documents::markup_of(block, &[user_lua, builtin_lua])` says where a block's source is: the Luau
+  module that defines its document, or, inside a `show`, the module that presents the shown type (`Markup::Luau`);
+  Rust code has none (`Markup::Rust`). `Documents::override_stub(type)` writes a Luau module that overrides a type's
+  look: it keeps the type's default command and menu and shows its text fields in a column. Loaded, a Luau
+  `ui.present` wins over the Rust presentation, so the stub is a real start for an edit. The app opens the source as a
+  tab (`ui.show-markup`, `app/src/markup.rs`).
+- **The hover link.** A block that a Luau call built records the module and the line of that call (`Site`; the
+  `Tree` holds the call being served while `lua::api::call` runs, and `Tree::add` stamps it). `Documents::site_of(block)`
+  and `site_at(window, point)` name the line of a block and of the block under a point; `blocks_on(module, line)` names the
+  blocks of a line. `Documents::link(blocks)` lights blocks: the frame draws each with an accent ring. The app's
+  `hover_site(os, pointer)` and `link_source_line(module, line)` are the two directions for the markup pane. Every
+  pointer move stores the line under the pointer (`App::hover_link`). The pane's view decorates a set of `LinkLine`
+  items as `Deco::Link` (a whole-row background in the accent tint), and `Documents::hover_link(window, point, module,
+  doc)` makes the item for the hovered block: its source line, held by anchors. A block that Rust code built has no
+  line.
+- **A streamed message.** `crates/ui/mynd/tests/samples/message.rs` is the agent message of the spec: a heading, one text
+  block per paragraph (so a token changes only the last block and its damage is one line), a code block with Copy and
+  Apply, and a status line that the producer sets when a block completes (an assistive technology hears a completed
+  block, never a token). `tests/stream.rs` holds the two rows; `benches/ui_stream_tokens.rs` (at most 1 % of a core at
+  120 Hz and 50 tokens a second) and `benches/ui_hour.rs` (heap, cells and blocks flat over sixty virtual minutes) are
+  the measured gates; both run on the desktop with `cargo bench -p mynd --bench NAME`.
+- **Why.** `Documents::why(e, block)` and `why_at(e, window, point)` answer with the chain of cells that drew a block: its
+  own cell (`text`, `icon`, `rows`, …), then each cell that one read, down to model fields such as `File.name`. It
+  reads `Engine::sources`, so it is the graph that drew the block, never a second record.
 
 ## Input, focus and the meaning
 
@@ -257,3 +321,152 @@ and gives the new version, or `None` for a call under the bound. The ring keeps 
 `dropped`. `ranked()` gives each owner (a command, the frame, an extension) with its count, worst and total time, most
 total time first. The UI thread is the one writer; the Freezes page reads it with the hub's stalls and shows both in one
 list.
+
+## The agent API
+
+An agent sees the UI as the user does: typed objects and their commands, never pixels. `mynd::agent` holds it.
+
+- **Panes** (`Documents::panes`). The open documents with a number, a document name, a window and whether the focus is in
+  them.
+- **Read** (`Documents::read(e, pane, rows)`). A pane's text, line by line. A presentation is one line, `[File main.rs]`,
+  and has a mark: its line, its label, its address (pane and block) and its object (type and key). Rows cut the lines.
+- **Commands** (`Documents::commands_of`). The menu of an object's type, the default first, less every command the
+  agent's `Grants` do not allow. A grant is a command id, or `family.*`. The grants come with each call; the editor
+  keeps no list of its own.
+- **Run** (`Documents::agent_run`). Runs a command on objects as `Origin::Agent(n)`. A command that is not granted is
+  refused before anything is looked up. A key of an object that is gone, or of another type, names nothing.
+- **Subscriptions** (`subscribe`, `poll`, `unsubscribe`). A poll gives summaries: counts of the splices of each
+  collection in the pane (inserted, removed, moved, or a restart with the length), the focus coming and going, the
+  objects shown and gone, and the commands that ran. Never the rows: only data crosses, and an agent asks for the rows it
+  wants with `read`.
+
+The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll` and
+`ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the hub's tool `work op=ui_call`
+(`holl::ui_agent`) first checks the matrix for the calling session: the row `ui.read` gates the reads, the row
+`ui.run` gates `ui.commands` and `ui.run` (see the matrix in [coordination](coordination.md)). A call that a row refuses
+gets the typed refusal, or waits on its card, and never reaches an editor. A call that it allows is sent as `ui-call` to
+the editor the session is attached to (the connection that shows its entries), with the grant `*` for `ui.run` and
+none for a read, and its `ui/answered` is waited for at most 5 s. A session that no editor shows is told that no editor
+is attached; another editor never hears of the call, and only the editor that got a call can answer it.
+
+**For extensions** the WIT interface `ui` (`crates/ext/mal/drgnx.wit`) lets an extension declare a model type
+(`register-type`: a name and typed fields), make an object of it (the resource `model`) and patch it with one version
+per `patch` call, show a document (`show`) and read a pane (`read`). There is no row type: a list on screen is a
+document over models. A script's patch is applied at once; a component's waits for the next frame
+(`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
+what the editor's owner of the UI implements.
+
+## The index controls and the start page
+
+Two documents hold no place of their own; the view that shows them embeds them with `ui.embed(name, object...)`, which
+passes the objects as the embedded document's arguments (a wrong type shows its error in the view's place).
+
+- **`index`** (`app/chrome/index.luau`) is opened on `Controls` (`app/src/index.rs`). `Held` is the one store of the index's
+  typed state, and `Held::accept` and `Held::clear` write `Controls` in the same step (a write-through view, never a
+  source). The reason is `why_words(PauseWhy)`: an exhaustive match, so a new reason cannot go unsaid; the hub's own text
+  is shown beside it as a detail. The buttons are the commands of the palette (`index.*`); `App::press` runs them, and
+  `index.delete` still asks (`spurn`). The Search view shows the document above its results.
+- **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
+  the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
+  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
+  folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
+  none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
+  which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
+  to `9` open the rows ([key dispatch](#key-dispatch)). The first recent project, else the first action, has the
+  `autofocus` of mynd: the page's first frame gives it the focus and its ring.
+- **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
+  of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows
+  (`set_commands`, `set_files`) and keeps the commands that ran (`order`: the recent ones first, then by title). The
+  field and the list are one mynd group: the focus stays in the field, Up and Down move the list, Enter runs the selected
+  row's default typed command, which writes the choice to an outbox that `App::run_palette` takes after the step. The query
+  filters with `ui.match` (native). A command with a required `path` lights the files (`Documents::pick("File")`).
+
+### Key dispatch
+
+`ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
+does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: Esc (closes the palette), the documents
+(`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
+(`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
+Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
+text of a focused field. A list key, Enter and the wheel first bring a
+filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
+ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
+(or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
+focus of a window that has none.
+
+## The window bench
+
+The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file
+from `app/benches/ui/scenes/`. A line of a scene is a `ritari` control command (an object with `cmd`, sent as it is) or one
+of four steps of the driver: `{"wait_frames": N}`, `{"repeat": N, "every_frames": 1, "do": [...]}`,
+`{"measure": "wakeups", "secs": S}` and `{"expect": {"measure": "wakeups", "at_most": N}}`. A line that starts with `#` is a
+note. `ui_idle` holds the editor's wakeups at 0 while it is focused, unfocused and hidden; `ui_scroll_120` scrolls the
+Explorer of a 100,000-file project for 600 frames. The driver counts frames from `ritari`'s commit log and never sleeps.
+
+## The document host
+
+A dock or a pane shows a view with `ui.embed(name)` (Rust: `Ui::embed`). It builds the blocks of the document `name` at
+that place in the host's tree, so the view's cells and named states belong to the host. A name that no document has, or
+documents that embed one another more than eight deep, is an error. A view's document holds its own objects: the
+`explorer` document is made again with each Explorer and takes no arguments. A view has its own head, so the dock shows
+none above it. With no project open the Explorer and the Agent have no card. An unfolded Agent card of a project with no
+agent shows the empty state of the design (the `agents` document in `app/src/views.rs`).
+
+The left dock shows the view that its active place declares (`Decl::Place.view`; the `files` place declares `explorer`).
+`WindowView.left_view` is that name, and `left_gen` counts the times the view's objects were made again. The `window`
+document keys the dock's body on both, so a new Explorer builds the dock body again and nothing else.
+
+## The Explorer
+
+The Explorer shows the open project's folders as one windowed list of `File` rows (`app/src/explorer.rs`). The
+listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds only what it shows.
+
+- **One owner.** `Explorer` keeps, for each open or kept folder, one `Listed` state: `Loading`, `Ready` (the entries and
+  how many the folder holds) or `Failed` (the hub's reason). `Explorer::sync` is the only writer of the `List<File>` that
+  the `explorer` document reads. One `File` model is used for files, folders and the notes that say a state.
+- **Fresh.** A folder is listed with `watch`. The hub tells every change of a watched folder on the bus store
+  `explorer` (delta kind `folders`), and the editor lists that folder again; the old rows stay until the new listing
+  comes. A resync of the store lists every folder again, which also puts the watches back after a redial. A closed folder
+  stays listed and watched, up to 64 of them (`KEPT`); the oldest past that is dropped and its watch ends.
+- **States in place.** A loading folder shows grey bars where its rows will be, an empty one `This folder is empty.`,
+  and one the hub could not read a box with the reason and "Copy path" (a listing that fails after one that did not
+  keeps the old rows). A folder with more entries than one window shows how many are left.
+- **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
+- **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
+  `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
+  hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
+  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). The
+  Explorer's `sync` is the one writer of its `Head`; the Search view and the index controls read the same words.
+- **Filter and "Changed".** `App::explorer_filter` takes the typed text (the focus's key routing calls it; Esc is the empty
+  text). A filter or the chip narrows the rows; a folder whose listing is here opens to show what it holds that passes, and
+  one that holds none leaves. The count is of the folders listed (open or kept), never of the whole tree: the hub lists
+  only those.
+- **Whole folders.** A folder with more entries than one window (5,000) shows `N more. Filter to find one or show all.`;
+  `file.show-all` lists it again with the method's most (20,000).
+- **States.** The first listing is three bars (one for a folder), with no animation: nothing moves while nothing changes.
+  An empty project is the kit's empty state with its two actions (`file.new`, `file.open-folder`). A hub that is away
+  shows a chip and a notice under the head; the rows stay.
+- **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the empty state's buttons
+  run `explorer.filter`, `explorer.toggle-changed`, `file.new`, `file.open-folder` and `file.show-all`. What asks the
+  disk or the window (new file, open folder, rename, move) waits as an intent; `App::do_intents` runs it in the same
+  step.
+- **Commands.** A click runs `file.preview`: a file goes to the preview tab, a folder opens or closes. `file.open` is the
+  command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
+  gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the
+  app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The editor
+  cannot do these four yet, and says so. `explorer.collapse-all` is a palette command.
+- **The file chooser.** `skel::dialog` asks the desktop's own chooser (the portal's FileChooser on Linux): one typed
+  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
+  open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
+  is a message. A window that closes ends its request.
+- A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never
+  what the card shows.
+- The hub link has one owner for the documents, the cell `models::hub::Link`, and `Msg::Hub` is its one writer. Every
+  word about the hub (the status segment, the away line) comes from `Now::words`. The last dial failure stays while the
+  link dials again, so the line stays until the hub answers.
+- A pointer and a focus have one path, in `mynd`: `Documents::click_focus` sets the focus and the selection of a click,
+  and `press_at` gives its command. An overlay (`Documents::open_overlay`) keeps the pointer and Tab inside it and gives
+  the focus back when it closes; the palette is one, and a click outside closes it and runs nothing below.
+- A user's command has one door, `App::run_id` (the palette's choice, a chord, a click). A command that fails is one
+  notice and never an error of the run loop. A command is `Exposure::Palette` only when the app runs it with no
+  argument, or with a `path` that the palette's pick gives.

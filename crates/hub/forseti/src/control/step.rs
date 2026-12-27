@@ -30,6 +30,7 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     let window = matches!(e, Event::Window | Event::ReRead);
     // the start beside a paused job is judged anew on every event
     n.above = None;
+    n.disk_window = None;
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
     n.unended.retain(|j| f.running.iter().any(|r| r.job == *j));
     if matches!(e, Event::ReRead) {

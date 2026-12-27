@@ -1,0 +1,1167 @@
+//! The Explorer on the real hub link (`drgnx::explorer`): the project's root listed with a watch, and a change of the bus
+//! store `explorer` listing the folder again. test-pattern: real socket (the stub hub of `erindi::stub`); the hub's
+//! answers are fixed by the test and its bus changes pushed as the hub would.
+
+use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::link::Msg;
+use drgnx::settings::Files;
+use erindi::stub::Stub;
+use serde_json::{Value, json};
+use skel::event::{PointerEv, Record, ShellEvent};
+
+use crate::common;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+/// A project in DIR over a stub hub, its root answered with ROOT_IS, listed and drawn. The test answers every later
+/// request itself.
+fn opened(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    root_is: Value,
+) -> (Wire, App, PathBuf) {
+    let mut stub = Wire::start(rt);
+    stub.hold("explorer/list");
+    let root = dir.join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    let mut app = app_at(b, rt, dir, stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    answered(b, rt, &mut stub, &mut app, &root, Some(root_is));
+    (stub, app, root)
+}
+
+/// A listing with the folders DIRS and then the files FILES.
+fn tree(dirs: &[&str], files: &[&str]) -> Value {
+    let entry = |n: &&str, folder| json!({"name": n, "folder": folder});
+    let entries: Vec<Value> = dirs
+        .iter()
+        .map(|n| entry(n, true))
+        .chain(files.iter().map(|n| entry(n, false)))
+        .collect();
+    json!({"total": entries.len(), "entries": entries})
+}
+
+/// The middle of the row that says NAME; a click on it.
+fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
+    let at = common::middle(app, 1, name);
+    common::click(app, b, 1, at);
+}
+
+/// Click the last block that says NAME (a field above the rows may say it too).
+fn click_last(b: &saman::Blocking, app: &mut App, name: &str) {
+    let r = app
+        .window_boxes(1)
+        .iter()
+        .rfind(|x| x.text == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .rect;
+    let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+    common::click(app, b, 1, at);
+}
+
+/// The top and bottom of the Explorer's list in window 1.
+fn list_view(app: &mut App) -> (f32, f32) {
+    let r = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.kind == "list" && x.rect.x.0 < 254.0)
+        .expect("the Explorer's list")
+        .rect;
+    (r.y.0, r.y.0 + r.h.0)
+}
+
+/// The top and bottom of the tree row that says NAME: rows are 26 px, their text is in the middle.
+fn row_edges(app: &mut App, name: &str) -> Option<(f32, f32)> {
+    app.window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == name && x.rect.x.0 < 254.0)
+        .map(|x| {
+            let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+            (middle - 13.0, middle + 13.0)
+        })
+}
+
+/// The left edge of the icon of the tree row that says NAME: the last icon before the name (a chevron stands before it).
+fn icon_x(app: &mut App, name: &str) -> f32 {
+    let (top, bottom) =
+        row_edges(app, name).unwrap_or_else(|| panic!("no row {name}: {}", app.window_text(1)));
+    let boxes = app.window_boxes(1);
+    let text = boxes.iter().find(|x| x.text == name && x.rect.x.0 < 254.0);
+    let left_of = text.expect("the name").rect.x.0;
+    boxes
+        .iter()
+        .filter(|x| {
+            let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+            x.kind == "icon" && x.rect.x.0 < left_of && middle > top && middle < bottom
+        })
+        .map(|x| x.rect.x.0)
+        .fold(0.0, f32::max)
+}
+
+fn key_named(b: &saman::Blocking, app: &mut App, n: lykill::Named) {
+    common::key(
+        app,
+        b,
+        1,
+        lykill::KeyEvent::plain(lykill::KeyCode::Named(n)),
+    );
+}
+
+/// The centre shows the tab of the file NAME.
+fn tab_shows(app: &mut App, name: &str) -> bool {
+    let text = app.window_text(1);
+    text.contains("The text view is not built yet.") && text.matches(name).count() > 1
+}
+
+/// Answer the next `explorer/list` of DIR with ANSWER (none: an error), and let the editor take it.
+fn answered(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    stub: &mut Wire,
+    app: &mut App,
+    dir: &Path,
+    answer: Option<Value>,
+) {
+    let want = dir.to_string_lossy().into_owned();
+    let request = rt.drive(take(stub, &format!("a listing of {want}"), |r| {
+        r["method"] == "explorer/list" && r["params"]["dir"] == want.as_str()
+    }));
+    match answer {
+        Some(a) => stub.push(&json!({"id": request["id"], "result": a})),
+        None => stub.push(&json!({"id": request["id"], "error": {"code": "internal", "message": "no such folder"}})),
+    }
+    rt.drive(told_listed(b, app));
+    common::turn(app, b, 1);
+}
+
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
+/// UI thread does. The body ends with what it made, the apps before their pool, dropped in that order.
+macro_rules! tests {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| {
+                    let made = $body;
+                    drop(made);
+                })
+                .unwrap();
+            }
+        )*
+    };
+}
+
+pub(crate) fn pool() -> saman::Executor {
+    saman::Executor::new(1).unwrap()
+}
+
+pub(crate) fn app_at(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    socket: PathBuf,
+) -> App {
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    app.add_window(1, (1024, 768), 120);
+    app
+}
+
+pub(crate) async fn woken(app: &App) {
+    let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+    tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))
+        .unwrap()
+        .readable()
+        .await
+        .unwrap();
+}
+
+/// Waits for the hub link to tell the UI thread the message WANT accepts, each message on the way handled as the run
+/// loop handles it. One bound for the whole wait.
+async fn told(b: &saman::Blocking, app: &mut App, want: impl Fn(&Msg) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (_, msgs) = app.poll_hub_told(b).unwrap();
+            if msgs.iter().any(&want) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never told the UI thread the message the test waits for");
+}
+
+fn is_listed(m: &Msg) -> bool {
+    matches!(m, Msg::Listed(_))
+}
+
+/// Waits (one bound) until the hub link has listed the root, drawing after each change as the run loop does.
+pub(crate) async fn told_listed(b: &saman::Blocking, app: &mut App) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (changed, msgs) = app.poll_hub_told(b).unwrap();
+            if changed != Changed::Nothing {
+                common::draw(app, b, 1);
+            }
+            if msgs.iter().any(is_listed) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never listed the root");
+}
+
+/// The hub stub with the requests it got that no wait has taken yet: the link sends from several tasks, so the order of
+/// its requests is not fixed, and a wait for one request must never throw another away.
+pub(crate) struct Wire {
+    stub: Stub,
+    queue: Vec<Value>,
+}
+
+impl Wire {
+    pub(crate) fn start(rt: &saman::Executor) -> Wire {
+        Wire {
+            stub: rt.block_on(Stub::start(false)),
+            queue: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for Wire {
+    type Target = Stub;
+    fn deref(&self) -> &Stub {
+        &self.stub
+    }
+}
+
+impl std::ops::DerefMut for Wire {
+    fn deref_mut(&mut self) -> &mut Stub {
+        &mut self.stub
+    }
+}
+
+/// The first request that PICK takes (the oldest one the wire got and no wait took, or the next to come); the others
+/// stay for later waits. One bound: a request that never comes fails the test with WHAT, never a wait with no end.
+async fn take(wire: &mut Wire, what: &str, pick: impl Fn(&Value) -> bool) -> Value {
+    if let Some(i) = wire.queue.iter().position(&pick) {
+        return wire.queue.remove(i);
+    }
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = wire.stub.next().await;
+            if pick(&r) {
+                return r;
+            }
+            wire.queue.push(r);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got {what}"))
+}
+
+/// The next request of METHOD.
+pub(crate) async fn until(wire: &mut Wire, method: &str) -> Value {
+    take(wire, &format!("a `{method}` request"), |r| {
+        r["method"] == method
+    })
+    .await
+}
+
+/// The first `explorer/list` request and the first `bus/subscribe` that follows the store `explorer`.
+async fn list_and_follow(wire: &mut Wire) -> (Value, Value) {
+    let list = until(wire, "explorer/list").await;
+    let follow = take(
+        wire,
+        "a `bus/subscribe` that follows the store `explorer`",
+        |r| {
+            r["method"] == "bus/subscribe"
+                && r["params"]["cursors"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+        },
+    )
+    .await;
+    (list, follow)
+}
+
+pub(crate) fn listing(names: &[&str]) -> Value {
+    let entries: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "folder": false}))
+        .collect();
+    json!({"entries": entries, "total": names.len()})
+}
+
+fn lines(app: &mut App) -> Vec<String> {
+    app.explorer_rows().iter().map(|f| f.line()).collect()
+}
+
+/// The user asks the palette for "Open a file": the files light.
+fn ask_for_a_file(b: &saman::Blocking, app: &mut App) {
+    use lykill::{KeyCode, KeyEvent, Named};
+    common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
+    common::type_keys(app, b, 1, "open a file");
+    common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::Enter)));
+    // without this, a test that ends a pick passes when no pick started
+    assert_eq!(
+        app.picking().as_deref(),
+        Some("File"),
+        "the palette asks for a file"
+    );
+}
+tests! {
+fn a_folder_the_hub_could_not_list_offers_to_copy_its_path(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // an answer that is no listing
+    stub.answer("explorer/list", json!({"nonsense": true}));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+    common::draw(&mut app, b, 1);
+    let boxes = app.window_boxes(1);
+    let button = boxes
+        .iter()
+        .find(|x| x.text == "Copy path")
+        .unwrap_or_else(|| panic!("no button: {}", app.window_text(1)));
+    let r = button.rect;
+    let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+    common::click(&mut app, b, 1, at);
+    assert_eq!(
+        common::acts(),
+        vec![(1, WindowAct::Copy(root.display().to_string()))]
+    );
+    (stub, app, rt)
+}
+fn a_frame_waits_for_its_done_and_says_so(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(!app.frame_in_flight(1), "nothing was drawn yet");
+    assert!(app.commit(b).is_some(), "the first frame");
+    // the frame is not shown yet: a change draws nothing, and the window says it waits
+    assert!(app.frame_in_flight(1));
+    assert!(app.open_path(b, dir.path()).unwrap().redraws());
+    assert!(app.commit(b).is_none(), "no frame while one waits");
+    assert!(app.frame_in_flight(1));
+    // `common::draw` steps the FrameDone, and the next frame is drawn
+    app.step(Record::new(
+        ShellEvent::FrameDone(skel::event::FrameDoneEv::default()),
+        1,
+        0,
+    ))
+    .unwrap();
+    assert!(!app.frame_in_flight(1));
+    assert!(common::draw(&mut app, b, 1), "the change is drawn once the frame is shown");
+    (stub, app, rt)
+}
+
+fn with_no_project_no_dock_has_a_card(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    // with no project the Explorer and the Agent have no card (the views spec): never a blank one
+    let text = app.window_text(1);
+    assert!(!text.contains("Explorer"), "a card with no project: {text}");
+    assert_eq!(app.cards(1).len(), 1, "the editor card only: {text}");
+    (stub, app, rt)
+}
+
+fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only-in-the-dock.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    // the window has its first frame, as the live one has; wide enough that the left dock is not folded (the fold table)
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    // no project: no dock has a card, only the editor
+    assert!(!app.window_text(1).contains("only-in-the-dock.rs"));
+    let before = app.cards(1).len();
+    let text_before = app.window_text(1);
+    assert_eq!(before, 1, "the cards before the project opens; the text: {text_before}");
+    // the run loop draws after a step that changed something
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    common::draw(&mut app, b, 1);
+    rt.block_on(stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(&app).await;
+            let (changed, msgs) = app.poll_hub_told(b).unwrap();
+            if changed != Changed::Nothing {
+                common::draw(&mut app, b, 1);
+            }
+            if msgs.iter().any(is_listed) {
+                return;
+            }
+        }
+    }))
+    .expect("the hub link never listed the root");
+    // the window's own text holds the Explorer's rows, and its head
+    let text = app.window_text(1);
+    let (after, rows) = (app.cards(1).len(), lines(&mut app));
+    assert!(text.contains("only-in-the-dock.rs"), "the dock shows: {text} (cards {after}; rows {rows:?})");
+    assert!(text.contains("proj"), "the dock's head shows the project: {text}");
+    (stub, app, rt)
+}
+
+fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    // the folder `sub` is the project; the folder above has a `.git`, and `file.open` must not leave `sub` for it
+    let proj = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, proj.join("sub")).unwrap();
+    eitri::fs::create_dir_all(b, proj.join(".git")).unwrap();
+    let proj = eitri::fs::canonicalize(b, proj).unwrap();
+    let sub = proj.join("sub");
+    eitri::replace_file(b, &sub.join("only.rs"), b"fn main() {}").unwrap();
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    assert!(app.open_path(b, &sub).unwrap().redraws());
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+    assert_eq!(app.project().unwrap().root(), sub);
+    // the palette: `file.open` asks for a file, so the palette closes and the files light
+    ask_for_a_file(b, &mut app);
+    assert_eq!(app.picking().as_deref(), Some("File"));
+    // the click on the file's row, found by moving down the dock's column (a click on no lit row ends the pick, so it
+    // is asked again)
+    let mut y = 40.0;
+    while !tab_shows(&mut app, "only.rs") && y < 800.0 {
+        if app.picking().is_none() {
+            ask_for_a_file(b, &mut app);
+        }
+        common::click(&mut app, b, 1, (120.0, y));
+        y += 6.0;
+    }
+    assert_eq!(app.picking(), None, "a click on the Explorer's file row gave it");
+    assert!(tab_shows(&mut app, "only.rs"), "`file.open` ran with the file clicked: {}", app.window_text(1));
+    assert_eq!(app.project().unwrap().root(), sub, "the project stays");
+    (stub, app, rt)
+}
+
+fn a_click_on_a_file_shows_it_in_the_preview_tab_and_the_centre_says_there_is_no_text_view(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+
+    let said = "The text view is not built yet.";
+    let mut y = 40.0;
+    while !app.window_text(1).contains(said) && y < 800.0 {
+        common::click(&mut app, b, 1, (120.0, y));
+        y += 6.0;
+    }
+    let text = app.window_text(1);
+    assert!(text.contains(said) && text.matches("only.rs").count() > 1, "{text}");
+    (stub, app, rt)
+}
+
+fn a_pick_ends_with_esc_and_with_a_click_on_no_lit_row_and_the_windows_buttons_work(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+
+    ask_for_a_file(b, &mut app);
+    common::key(&mut app, b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Escape)));
+    assert_eq!(app.picking(), None, "Esc ends the pick");
+
+    ask_for_a_file(b, &mut app);
+    common::click(&mut app, b, 1, (900.0, 500.0));
+    assert_eq!(app.picking(), None, "a click on no lit row ends the pick");
+
+    ask_for_a_file(b, &mut app);
+    // the minimise button of the title row
+    assert_eq!(common::click(&mut app, b, 1, (1359.0, 19.0)), Changed::Shell);
+    (stub, app, rt)
+}
+fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["a.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    // the root's listing is asked for with a watch, and the repository the marks are read in
+    // and the bus store `explorer` is followed
+    let (asked, _follow) = rt.block_on(list_and_follow(&mut stub));
+    assert_eq!(asked["params"]["dir"], root.to_string_lossy().as_ref());
+    assert_eq!(asked["params"]["repo"], root.to_string_lossy().as_ref());
+    assert_eq!(asked["params"]["watch"], true);
+    rt.block_on(told(b, &mut app, is_listed));
+    assert_eq!(lines(&mut app), ["  a.rs"]);
+    // the hub says the root changed: one listing again, and the rows are the new ones
+    stub.answer("explorer/list", listing(&["a.rs", "b.rs"]));
+    stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    rt.block_on(told(b, &mut app, is_listed));
+    let again = rt.block_on(until(&mut stub, "explorer/list"));
+    assert_eq!(again["params"]["dir"], root.to_string_lossy().as_ref());
+    assert_eq!(lines(&mut app), ["  a.rs", "  b.rs"]);
+    (stub, app, rt)
+}
+
+fn a_listing_that_fails_leaves_the_rows_of_the_last_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["a.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    rt.block_on(list_and_follow(&mut stub));
+    rt.block_on(told(b, &mut app, is_listed));
+    stub.answer("explorer/list", json!({"nonsense": true}));
+    stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    rt.block_on(told(b, &mut app, is_listed));
+    assert_eq!(lines(&mut app), ["  a.rs"]);
+    (stub, app, rt)
+}
+fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // no hub listens at the socket: the link fails to dial, and the head says why
+    let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
+    app.open_path(b, &root).unwrap();
+    rt.block_on(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            while app.explorer_head().unwrap().away.is_empty() {
+                woken(&app).await;
+                app.poll_hub_told(b).unwrap();
+            }
+        })
+        .await
+        .expect("the head never said that the hub is away");
+    });
+    let head = app.explorer_head().unwrap();
+    // the typed reason of the failed dial, in the one sentence
+    assert_eq!(head.away, "Hub not connected: the hub refused the connection.");
+    assert_eq!(head.title, "proj");
+    (app, rt)
+}
+
+fn typing_filters_the_rows_the_hub_listed(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // a folder that passes the filter stands before the file: Enter has to show the file, not open the folder
+    let entries = json!([{"name": "fresh", "folder": true}, {"name": "gateway.rs", "folder": false},
+        {"name": "frame.rs", "folder": false}]);
+    stub.answer("explorer/list", json!({"entries": entries, "total": 3}));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
+    rt.block_on(told(b, &mut app, is_listed));
+    common::draw(&mut app, b, 1);
+    assert_eq!(lines(&mut app), ["> fresh", "  gateway.rs", "  frame.rs"]);
+    // the filter command, then the user types in the field it opens
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::type_keys(&mut app, b, 1, "fr");
+    assert_eq!(lines(&mut app), ["> fresh", "  frame.rs"]);
+    let head = app.explorer_head().unwrap();
+    assert_eq!((head.found, head.of, head.filtering), (1, 2, true));
+    let press = |n| lykill::KeyEvent::plain(lykill::KeyCode::Named(n));
+    // Enter shows the first match
+    common::key(&mut app, b, 1, press(lykill::Named::Enter));
+    assert!(app.window_text(1).contains("The text view is not built yet."));
+    // Esc ends the filter: every row is back and the field goes
+    common::key(&mut app, b, 1, press(lykill::Named::Escape));
+    assert_eq!(lines(&mut app), ["> fresh", "  gateway.rs", "  frame.rs"]);
+    assert!(!app.explorer_head().unwrap().filtering);
+    // a filter with no match says so
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::type_keys(&mut app, b, 1, "zz");
+    assert_eq!(lines(&mut app), ["  No file matches."]);
+    (stub, app, rt)
+}
+
+fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // two of four entries come: the row that says so has the way to see them all
+    stub.answer(
+        "explorer/list",
+        json!({"entries": [{"name": "a.rs", "folder": false}, {"name": "b.rs", "folder": false}], "total": 4}),
+    );
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    rt.block_on(told(b, &mut app, is_listed));
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
+    // the head's buttons
+    common::press(&mut app, b, 1, "explorer.toggle-changed", None);
+    assert!(app.explorer_head().unwrap().changed_on);
+    common::press(&mut app, b, 1, "explorer.toggle-changed", None);
+    assert!(!app.explorer_head().unwrap().changed_on);
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    assert!(app.explorer_head().unwrap().filtering);
+    common::press(&mut app, b, 1, "file.new", None);
+    let new = common::chooser().expect("New file asks the chooser");
+    assert!(
+        matches!(&new.ask, skel::dialog::Ask::NewFile { folder: Some(f), .. } if f == &root),
+        "{:?}",
+        new.ask
+    );
+    // one dialog at a time: the next one is asked after this one is answered
+    new.answer(skel::dialog::Answer::Cancelled);
+    app.poll_hub(b).unwrap();
+    common::press(&mut app, b, 1, "file.open-folder", None);
+    assert_eq!(common::chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
+    // a click on a file row previews the file
+    let rows = app.explorer_objects();
+    let a = rows.iter().find(|(_, f)| f.name == "a.rs").unwrap().0;
+    common::press(&mut app, b, 1, "file.preview", Some(a.erase()));
+    assert!(app.window_text(1).contains("The text view is not built yet."));
+    // "Show all" on the row that says how many are left asks for the folder whole
+    let more = rows.iter().find(|(_, f)| f.kind == "more").unwrap().0;
+    common::press(&mut app, b, 1, "file.show-all", Some(more.erase()));
+    let again = rt.block_on(async {
+        let _first = until(&mut stub, "explorer/list").await;
+        until(&mut stub, "explorer/list").await
+    });
+    assert_eq!(again["params"]["limit"], 20_000);
+    (stub, app, rt)
+}
+
+fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // the stub answers a method it has no answer for with a body that is no listing: the call fails, and the rows say so
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    rt.block_on(told(b, &mut app, is_listed));
+    let rows = lines(&mut app);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains(&*root.to_string_lossy()), "{rows:?}");
+    (stub, app, rt)
+}
+
+fn quick_open_and_open_a_file_open_a_tab_and_leave_the_project(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    app.palette_set_files(Vec::new());
+    ask_for_a_file(b, &mut app);
+    click_row(b, &mut app, "two.rs");
+    assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(root));
+    assert!(tab_shows(&mut app, "two.rs"), "{}", app.window_text(1));
+    assert!(app.explorer_rows().iter().any(|f| f.line().contains("one.rs")), "the tree stays");
+    (stub, app, rt)
+}
+
+fn a_lit_folder_is_not_a_file_and_does_not_become_the_project(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &["one.rs"]));
+    ask_for_a_file(b, &mut app);
+    click_row(b, &mut app, "sub");
+    assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(root));
+    assert!(
+        !app.window_text(1).contains("The text view is not built yet."),
+        "a tab opened for a folder: {}",
+        app.window_text(1)
+    );
+    (stub, app, rt)
+}
+
+fn a_folder_that_was_refused_is_listed_again_when_it_is_opened_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    let sub = root.join("sub");
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, None);
+    click_row(b, &mut app, "sub");
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["in.rs"])));
+    assert!(app.window_text(1).contains("in.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_folder_that_came_back_is_listed_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    let sub = root.join("sub");
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["before.rs"])));
+    let changed = |stub: &Wire, version: u64| {
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": version,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    };
+    rt.block_on(take(&mut stub, "the follow of the store `explorer`", |r| {
+        r["method"] == "bus/subscribe"
+            && r["params"]["cursors"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+    }));
+    changed(&stub, 1);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&[], &[])));
+    changed(&stub, 2);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&["sub"], &[])));
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["after.rs"])));
+    assert!(app.window_text(1).contains("after.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn the_wheel_scrolls_the_explorer(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    let y = |app: &mut App| {
+        app.window_boxes(1)
+            .iter()
+            .find(|x| x.text == "f10.rs")
+            .map(|x| x.rect.y.0)
+    };
+    for (dy, v120) in [(100.0, 0), (0.0, 240)] {
+        let before = y(&mut app).expect("the row is built");
+        common::wheel(&mut app, b, 1, (100.0, before), dy, v120);
+        let after = y(&mut app);
+        assert!(after.is_none_or(|a| a < before - 20.0), "{dy} {v120}: {before} then {after:?}");
+    }
+    (stub, app, rt)
+}
+
+fn a_click_on_a_folder_in_the_filter_closes_it_and_opens_it_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    let sub = root.join("sub");
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["sub-file.rs"])));
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    common::type_keys(&mut app, b, 1, "sub");
+    assert!(app.window_text(1).contains("sub-file.rs"));
+    // the field says `sub` too: the row is the last
+    click_last(b, &mut app, "sub");
+    assert!(!app.window_text(1).contains("sub-file.rs"), "{}", app.window_text(1));
+    click_last(b, &mut app, "sub");
+    assert!(app.window_text(1).contains("sub-file.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn enter_in_the_filter_opens_a_file_that_is_outside_the_built_rows(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    // more folders than the list builds: the file's row is not built
+    let dirs: Vec<String> = (0..200).map(|i| format!("x-{i:02}")).collect();
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&dirs, &["x-file.rs"]));
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    common::type_keys(&mut app, b, 1, "x");
+    assert!(app.window_text(1).contains("x-file.rs"), "the selected row is shown");
+    // the wheel takes the list away from the selected row, which is then not built
+    let at = common::middle(&mut app, 1, "x-file.rs");
+    common::wheel(&mut app, b, 1, at, -100_000.0, 0);
+    assert!(!app.window_text(1).contains("x-file.rs"), "{}", app.window_text(1));
+    key_named(b, &mut app, lykill::Named::Enter);
+    assert!(app.window_text(1).contains("The text view is not built yet."), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn after_esc_the_list_has_the_focus(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs", "b.rs"]));
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    common::type_keys(&mut app, b, 1, "rs");
+    key_named(b, &mut app, lykill::Named::Escape);
+    key_named(b, &mut app, lykill::Named::Down);
+    key_named(b, &mut app, lykill::Named::Enter);
+    assert!(tab_shows(&mut app, "b.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn the_words_of_a_file_with_no_text_view_are_in_the_middle_of_its_card(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+    click_row(b, &mut app, "a.rs");
+    let boxes = app.window_boxes(1);
+    let at = |t: &str| {
+        boxes
+            .iter()
+            .rfind(|x| x.text == t)
+            .unwrap_or_else(|| panic!("no {t}"))
+            .rect
+    };
+    let (name, words) = (at("a.rs"), at("The text view is not built yet."));
+    let middle = |r: mynd::LpRect| (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+    assert!((middle(words).0 - middle(name).0).abs() < 2.0, "{name:?} {words:?}");
+    // the centre card is from x 260 to 1036: its words are as wide as they are, in the middle of it
+    assert!(words.w.0 < 400.0 && (middle(words).0 - 648.0).abs() < 4.0, "{words:?}");
+    assert!((middle(words).1 - 460.0).abs() < 80.0, "{words:?}");
+    (stub, app, rt)
+}
+
+fn another_project_ends_the_watches_of_the_old_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs"]));
+    let other = dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    app.open_path(b, &other).unwrap();
+    let old = root.to_string_lossy().into_owned();
+    rt.block_on(take(&mut stub, "the end of the old root's watch", |r| {
+        r["method"] == "explorer/list"
+            && r["params"]["dir"] == old.as_str()
+            && r["params"]["watch"] == false
+    }));
+    (stub, app, rt)
+}
+
+fn a_row_that_a_click_does_nothing_on_has_no_hover_surface(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["docs"], &["one.rs"]));
+    click_row(b, &mut app, "docs");
+    let docs = root.join("docs");
+    answered(b, &rt, &mut stub, &mut app, &docs, Some(tree(&[], &[])));
+    let over = |app: &mut App, at: (f32, f32)| {
+        let ev = PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0,
+            state: 0,
+        };
+        app.step(Record::new(ShellEvent::PointerMotion(ev), 1, 0))
+            .unwrap()
+    };
+    let file = common::middle(&mut app, 1, "one.rs");
+    assert_ne!(over(&mut app, file), Changed::Nothing, "a file's row shows the hover");
+    over(&mut app, (900.0, 500.0));
+    common::draw(&mut app, b, 1);
+    let note = common::middle(&mut app, 1, "This folder is empty.");
+    assert_eq!(over(&mut app, note), Changed::Nothing, "a note has no hover");
+    (stub, app, rt)
+}
+
+fn a_click_that_moves_in_its_row_runs_the_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (x, y) = common::middle(&mut app, 1, "one.rs");
+    // the icon stands before the name
+    common::drag(&mut app, b, 1, (x - 30.0, y), (x, y));
+    assert!(tab_shows(&mut app, "one.rs"), "icon to name: {}", app.window_text(1));
+    let (x, y) = common::middle(&mut app, 1, "two.rs");
+    common::drag(&mut app, b, 1, (x, y), (230.0, y));
+    assert!(tab_shows(&mut app, "two.rs"), "name to the row's empty part: {}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_click_from_a_rows_label_to_its_icon_runs_the_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
+    let label = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == "Open folder\u{2026}")
+        .unwrap_or_else(|| panic!("{}", app.window_text(1)))
+        .rect;
+    let y = label.y.0 + label.h.0 / 2.0;
+    common::chooser();
+    common::drag(&mut app, b, 1, (label.x.0 + 5.0, y), (label.x.0 - 14.0, y));
+    assert!(common::chooser().is_some(), "{}", app.window_text(1));
+    (app, rt)
+}
+
+fn folders_two_levels_below_a_folder_that_came_back_are_listed_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    let (sub, deep) = (root.join("sub"), root.join("sub").join("deep"));
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(tree(&["deep"], &["mid.rs"])));
+    click_row(b, &mut app, "deep");
+    answered(b, &rt, &mut stub, &mut app, &deep, Some(listing(&["before.rs"])));
+    let changed = |stub: &Wire, version: u64| {
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": version,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    };
+    rt.block_on(take(&mut stub, "the follow of the store `explorer`", |r| {
+        r["method"] == "bus/subscribe"
+            && r["params"]["cursors"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+    }));
+    changed(&stub, 1);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&[], &[])));
+    changed(&stub, 2);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&["sub"], &[])));
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(tree(&["deep"], &["mid.rs"])));
+    answered(b, &rt, &mut stub, &mut app, &deep, Some(listing(&["after.rs"])));
+    assert!(app.window_text(1).contains("after.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_row_below_the_view_comes_to_the_bottom_edge_whole(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    click_row(b, &mut app, "f00.rs");
+    for _ in 0..40 {
+        key_named(b, &mut app, lykill::Named::Down);
+    }
+    let view = list_view(&mut app);
+    let (top, bottom) = row_edges(&mut app, "f40.rs").expect("the selected row is built");
+    assert!(top >= view.0 && bottom <= view.1 + 1.0, "{top}..{bottom} in {view:?}");
+    assert!(view.1 - bottom <= 2.0, "it stands at the bottom edge: {bottom} in {view:?}");
+    (stub, app, rt)
+}
+
+fn no_key_filter_resize_or_wheel_leaves_room_below_the_last_row(b) {
+    use lykill::Named::{Backspace, Down, End, Escape, Home, PageDown, PageUp, Up};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    click_row(b, &mut app, "f00.rs");
+    // a fixed sequence: a failure names its step, and comes again
+    let mut seed: u64 = 0x5eed;
+    let mut next = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for step in 0..250 {
+        let op = next(9);
+        match op {
+            0 => key_named(b, &mut app, [Down, Up, Home][next(3) as usize]),
+            1 => key_named(b, &mut app, [PageDown, PageUp, End][next(3) as usize]),
+            2 | 3 => {
+                let view = list_view(&mut app);
+                let by = (next(1200) as f64) - 600.0;
+                common::wheel(&mut app, b, 1, (100.0, view.0 + 5.0), by, 0);
+            }
+            4 => {
+                common::configure(&mut app, 1, (1440, 300 + next(700) as i32));
+                common::turn(&mut app, b, 1);
+            }
+            5 => {
+                common::press(&mut app, b, 1, "explorer.filter", None);
+                let digit = char::from(b'0' + next(10) as u8);
+                common::type_keys(&mut app, b, 1, &digit.to_string());
+            }
+            6 => key_named(b, &mut app, Backspace),
+            7 => key_named(b, &mut app, Escape),
+            _ => key_named(b, &mut app, End),
+        }
+        let view = list_view(&mut app);
+        let all = app.explorer_rows().len() as f32 * 26.0;
+        let edges: Vec<(f32, f32)> = app
+            .window_boxes(1)
+            .iter()
+            .filter(|x| x.kind == "text" && x.rect.x.0 < 254.0 && x.text.ends_with(".rs"))
+            .map(|x| {
+                let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+                (middle - 13.0, middle + 13.0)
+            })
+            .collect();
+        if edges.is_empty() {
+            continue;
+        }
+        let top = edges.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+        let bottom = edges.iter().map(|r| r.1).fold(f32::MIN, f32::max);
+        assert!(top <= view.0 + 2.0, "step {step} op {op}: room above, {top} in {view:?}");
+        assert!(
+            all <= view.1 - view.0 || bottom >= view.1 - 2.0,
+            "step {step} op {op}: room below, {bottom} in {view:?}"
+        );
+    }
+    (stub, app, rt)
+}
+
+fn a_key_for_the_palette_builds_no_explorer_rows(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..20_000).map(|i| format!("f{i:05}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    assert!(app.explorer_work() >= 20_000, "the rows were built");
+    key_named(b, &mut app, lykill::Named::F(1));
+    assert!(app.palette_mode(1).is_some());
+    let before = app.explorer_work();
+    common::type_keys(&mut app, b, 1, "op");
+    key_named(b, &mut app, lykill::Named::Down);
+    assert_eq!(app.explorer_work(), before);
+    (stub, app, rt)
+}
+
+fn the_wheel_works_as_soon_as_the_pointer_enters(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    let (x, y) = common::middle(&mut app, 1, "f10.rs");
+    let at = PointerEv {
+        x: f64::from(x),
+        y: f64::from(y),
+        ..PointerEv::default()
+    };
+    app.step(Record::new(ShellEvent::PointerEnter(at), 1, 0)).unwrap();
+    let turned = skel::event::ScrollEv {
+        dy: 100.0,
+        ..skel::event::ScrollEv::default()
+    };
+    app.step(Record::new(ShellEvent::Scroll(turned), 1, 0)).unwrap();
+    common::turn(&mut app, b, 1);
+    let after = common::middle(&mut app, 1, "f10.rs").1;
+    assert!(after < y - 20.0, "{y} then {after}");
+    (stub, app, rt)
+}
+
+fn closing_the_window_gives_quit(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &[]));
+    let got = common::press(&mut app, b, 1, "window.close", None);
+    assert_eq!(got, Changed::Quit);
+    (stub, app, rt)
+}
+
+fn a_copy_that_fails_is_a_notice(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &root.join("sub"), None);
+    common::break_clipboard();
+    let before = app.notices().len();
+    click_row(b, &mut app, "Copy path");
+    assert_eq!(app.notices().len(), before + 1, "one notice says that the copy did not run");
+    (stub, app, rt)
+}
+
+fn the_selected_file_stays_in_view_when_the_filter_ends(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    common::type_keys(&mut app, b, 1, "99");
+    key_named(b, &mut app, lykill::Named::Escape);
+    let view = list_view(&mut app);
+    let (top, bottom) = row_edges(&mut app, "f99.rs")
+        .unwrap_or_else(|| panic!("the selected row is not built: {}", app.window_text(1)));
+    assert!(top >= view.0 && bottom <= view.1 + 1.0, "{top}..{bottom} in {view:?}");
+    (stub, app, rt)
+}
+
+fn the_icon_of_a_child_row_stands_one_step_right_of_its_folders_icon(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["a"], &["r.rs"]));
+    click_row(b, &mut app, "a");
+    let a = root.join("a");
+    let under_a = tree(&["b", "e", "z"], &["d.rs"]);
+    answered(b, &rt, &mut stub, &mut app, &a, Some(under_a));
+    click_row(b, &mut app, "b");
+    answered(b, &rt, &mut stub, &mut app, &a.join("b"), Some(tree(&[], &["c.rs"])));
+    click_row(b, &mut app, "e");
+    answered(b, &rt, &mut stub, &mut app, &a.join("e"), Some(tree(&[], &[])));
+    click_row(b, &mut app, "z");
+    answered(b, &rt, &mut stub, &mut app, &a.join("z"), None);
+    let top = icon_x(&mut app, "a");
+    assert_eq!(icon_x(&mut app, "r.rs"), top, "a file of the root");
+    for name in ["b", "d.rs", "e", "z"] {
+        assert_eq!(icon_x(&mut app, name), top + 16.0, "{name}");
+    }
+    assert_eq!(icon_x(&mut app, "c.rs"), top + 32.0);
+    assert_eq!(icon_x(&mut app, "This folder is empty."), top + 32.0);
+    let refused = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == "circle-alert")
+        .expect("the refused folder's box");
+    assert!(refused.rect.x.0 > top + 32.0, "{:?}", refused.rect);
+    (stub, app, rt)
+}
+}

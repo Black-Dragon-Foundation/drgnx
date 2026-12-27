@@ -24,7 +24,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use skjal::surface::Surface;
-use skjal::{Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel, TextProjection, View};
+use skjal::{
+    CloseWhy, DocEvent, DocState, Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel,
+    TextProjection, View,
+};
 use skra::{DocId, WriterId};
 use vefr::Edit;
 
@@ -277,17 +280,72 @@ impl DocStore {
         saman::lock(&self.shared.state).me
     }
 
-    /// What a save of document DOC writes, taken now (`Refused` read-only, `Invalid` with no file).
-    pub fn save_job(&self, doc: DocId) -> villa::Result<SaveJob> {
-        saman::lock(&self.shared.state).docs.get(doc)?.save_job()
+    /// The one writer of a document's state: EV moves document DOC's state, and that is one more version of `docs`. A
+    /// state that takes no such event is `Refused` and nothing changes (no version).
+    pub fn transition(&self, doc: DocId, ev: DocEvent) -> villa::Result<u64> {
+        self.change(doc, |d| d.transition(ev).map(|_| ()))
     }
 
-    /// Document DOC's file is written: its journal gets the save point of RECEIPT.
-    pub fn saved(&self, doc: DocId, receipt: SaveReceipt) -> villa::Result<()> {
+    /// F changes document DOC (a state change, under the lock), and that is one version of `docs`, published in the same
+    /// hold. When F fails, nothing is published.
+    fn change<R>(
+        &self,
+        doc: DocId,
+        f: impl FnOnce(&mut Document) -> villa::Result<R>,
+    ) -> villa::Result<u64> {
+        let mut g = saman::lock(&self.shared.state);
+        f(g.docs.get_mut(doc)?)?;
+        self.shared.owner.transition(straumr::Delta::Docs {
+            ids: BTreeSet::from([doc.0.to_string()]),
+        });
+        Ok(self.shared.owner.cursor().version)
+    }
+
+    /// Document DOC's state now.
+    pub fn doc_state(&self, doc: DocId) -> villa::Result<DocState> {
+        saman::lock(&self.shared.state)
+            .docs
+            .get(doc)
+            .map(|d| d.state().clone())
+    }
+
+    /// Document DOC ends for WHY: its state is `Closed`.
+    pub fn close(&self, doc: DocId, why: CloseWhy) -> villa::Result<u64> {
+        self.transition(doc, DocEvent::Close(why))
+    }
+
+    /// Asks the hub to undo BY's latest change in document DOC through PORT (`Unavailable` with no stream).
+    pub fn undo(
+        &self,
+        doc: DocId,
+        by: WriterId,
+        port: &dyn skjal::StreamPort,
+    ) -> villa::Result<skjal::ReqId> {
         saman::lock(&self.shared.state)
             .docs
             .get_mut(doc)?
-            .saved(receipt)
+            .undo(by, port)
+    }
+
+    /// What a save of document DOC writes, taken now (`Refused` read-only, `Invalid` with no file).
+    /// The document's state is `Saving` from here (one version), until [`DocStore::saved`] or [`DocStore::save_failed`].
+    pub fn save_job(&self, doc: DocId) -> villa::Result<SaveJob> {
+        let mut job = None;
+        self.change(doc, |d| {
+            job = Some(d.save_job()?);
+            Ok(())
+        })?;
+        job.ok_or_else(|| villa::Error::internal("A save job was not made."))
+    }
+
+    /// Document DOC's file is written: its journal gets the save point of RECEIPT, and the state ends the save.
+    pub fn saved(&self, doc: DocId, receipt: SaveReceipt) -> villa::Result<()> {
+        self.change(doc, |d| d.saved(receipt)).map(|_| ())
+    }
+
+    /// The save of document DOC did not reach the file: the state is `Conflicted` with the failure's KIND.
+    pub fn save_failed(&self, doc: DocId, kind: villa::Kind) -> villa::Result<()> {
+        self.change(doc, |d| d.save_failed(kind)).map(|_| ())
     }
 
     /// Wait until every document's journal is on disk (a close, a test's restart): the handles are taken under the

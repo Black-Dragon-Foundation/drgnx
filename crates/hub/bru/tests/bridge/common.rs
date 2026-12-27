@@ -8,6 +8,14 @@ use hulda::Secret;
 use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
 use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 
+/// Branch `name` of the one repository of these tests.
+pub fn on(name: &str) -> spor::RepoBranch {
+    spor::RepoBranch {
+        repo: PathBuf::from("/repo"),
+        name: name.to_owned(),
+    }
+}
+
 pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
     let bus = straumr::Bus::new(straumr::Limits::default());
     Store::open(b, dir, Secret::new([7; 32]), bus).expect("the store opens")
@@ -60,7 +68,7 @@ pub fn put(
     content: &[u8],
     as_bytes: bool,
 ) -> DocId {
-    let seq = st.next_seq(b2, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let doc = doc_id(w, seq);
     let parents = st.path_parents(b2, s).expect("path parents");
     let mut evs = vec![event(
@@ -108,7 +116,7 @@ pub fn insert(
         text,
         parents,
     } = ins;
-    let seq = st.next_seq(b, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let ev = event(
         w,
         seq,
@@ -132,7 +140,7 @@ pub fn tip(b: &saman::Blocking, st: &mut Store, s: StreamId, doc: DocId) -> Vec<
 
 /// The document is removed by `w`.
 pub fn remove(b: &saman::Blocking, st: &mut Store, s: StreamId, w: WriterId, doc: DocId) {
-    let seq = st.next_seq(b, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let parents = st.path_parents(b, s).expect("path parents");
     take(b, st, s, &[event(w, seq, parents, Op::Remove { doc })]);
 }

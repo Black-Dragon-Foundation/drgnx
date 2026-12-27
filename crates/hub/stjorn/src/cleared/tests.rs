@@ -1,25 +1,7 @@
-//! The door's text type: what may fill a fixed text, and which places make a text that nobody judges.
+//! The door's text type: which places make a text that nobody judges.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-
-use super::*;
-
-#[test]
-fn a_fixed_text_takes_ids_and_numbers_only() {
-    let out = Out::fixed(
-        "task {} card {} of {}",
-        &[
-            Id::record("task:J#1"),
-            Id::number(7),
-            Id::record("notes/secret.md"),
-        ],
-    );
-    assert_eq!(out.text(), "task task:J#1 card 7 of ?");
-    for word in ["a title", "job/x-1", "secret.md", ""] {
-        assert_eq!(Id::record(word).0, "?", "{word}");
-    }
-}
 
 /// Every place in the hub that makes a text which the deny list is not asked about, with how many it makes. A new one is
 /// added here by hand, after a look at where its words come from.
@@ -29,7 +11,12 @@ const UNJUDGED: &[(&str, usize)] = &[
     ("einherjar/src/rewind.rs", 1),
     ("einherjar/src/session/files.rs", 4),
     ("einherjar/src/session/resume.rs", 1),
-    ("einherjar/src/session.rs", 1),
+    ("einherjar/src/wake.rs", 1),
+    ("einherjar/src/wheel.rs", 2),
+    // its own tests
+    ("fylgja/src/queue.rs", 9),
+    ("einherjar/src/session.rs", 2),
+    ("einherjar/src/session/turn_core.rs", 1),
     ("laekr/src/undo/revert.rs", 1),
     ("stjorn/src/hook_points.rs", 1),
     ("stjorn/src/manager.rs", 3),

@@ -10,6 +10,10 @@ use skra::{DocId, EventId, JournalPos, StreamId, TaskId, Version, WriterId};
 
 use crate::coarse::MergeMode;
 
+/// The `machine` of an editor's writer in the registry. Each editor run makes its own writer (a random id), and the
+/// intake of its journal registers it.
+pub const EDITOR_MACHINE: &str = "editor";
+
 /// What a writer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WriterKind {
@@ -149,6 +153,15 @@ pub enum StreamState {
     },
 }
 
+/// A branch of one repository: what has one trunk. Two projects on a branch of the same name are two branches.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RepoBranch {
+    /// The true path of the common git folder, so the worktrees of a repository share it; of a folder with no git, its
+    /// own true path.
+    pub repo: PathBuf,
+    pub name: String,
+}
+
 /// One stream's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
@@ -157,6 +170,8 @@ pub struct Stream {
     pub parent: Option<StreamId>,
     /// The git branch of a trunk.
     pub branch: Option<String>,
+    /// The repository of that branch ([`RepoBranch::repo`]); none for a trunk of an earlier version.
+    pub repo: Option<PathBuf>,
     pub state: StreamState,
 }
 

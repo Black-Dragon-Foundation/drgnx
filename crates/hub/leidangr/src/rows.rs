@@ -109,6 +109,7 @@ pub async fn serve<H: Host>(
             ))
         }
         Params::JobsHistory(p) => arm!(answer(crate::runners::jobs::history(f, c, p).await)),
+        Params::JobsDisk(p) => arm!(answer(crate::runners::jobs::disk(f, c, p).await)),
         Params::JobsPeaks(p) => arm!(answer(crate::runners::jobs::peaks(f, c, p).await)),
         Params::JobsPin(p) => arm!(answer(crate::runners::jobs::pin(f, c, p).await)),
         Params::JobsArtifacts(p) => arm!(answer(crate::runners::jobs::artifacts(f, c, p).await)),

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::common::{Author, bus, open, take, text_of, writer};
+use super::common::{Author, bus, on, open, take, text_of, writer};
 use skra::{StreamId, TaskId, Version};
 use spor::{Cause, Crash, Keep, Step, Store, TakeFrom, compact_step, redact};
 
@@ -63,7 +63,7 @@ fn compaction_shrinks_the_log_and_keeps_the_text() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         st.set_segment_events(500);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, first) = au.create("t.txt", "");
@@ -114,7 +114,7 @@ fn million_events_compact_shrinks() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, first) = au.create("t.txt", "");
@@ -141,7 +141,7 @@ fn a_compaction_step_takes_at_most_100ms() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, first) = au.create("t.txt", "");
@@ -173,7 +173,7 @@ fn compaction_keeps_a_forked_childs_base() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
         st.set_segment_events(200);
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, first) = a.create("t.txt", "");
@@ -231,7 +231,7 @@ fn scene(b2: &saman::Blocking) -> Scene {
     let d = tempfile::tempdir().expect("a folder");
     let mut st = open(b2, d.path(), &bus());
     st.set_segment_events(4);
-    let parent = st.trunk("main").expect("a trunk");
+    let parent = st.trunk(&on("main")).expect("a trunk");
     let (wa, wb, hub) = (
         writer(&mut st, "a"),
         writer(&mut st, "b"),
@@ -366,7 +366,7 @@ fn compaction_survives_a_crash_at(b: &saman::Blocking, point: Crash) {
     let d = tempfile::tempdir().expect("a folder");
     let mut st = open(b, d.path(), &bus());
     st.set_segment_events(500);
-    let s = st.trunk("main").expect("a trunk");
+    let s = st.trunk(&on("main")).expect("a trunk");
     let w = writer(&mut st, "a");
     let mut au = Author::new(w);
     let (doc, first) = au.create("t.txt", "");
@@ -440,7 +440,7 @@ fn a_write_that_fails_halfway_does_not_wedge_the_stream() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, first) = au.create("t.txt", "");
@@ -501,7 +501,7 @@ fn a_secret_shorter_than_the_minimum_is_refused() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let (w, hub) = (writer(&mut st, "a"), writer(&mut st, "hub"));
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("t.txt", "");
@@ -517,6 +517,26 @@ fn a_secret_shorter_than_the_minimum_is_refused() {
             "efine text",
             "nothing was removed"
         );
+    })
+    .unwrap();
+}
+
+/// A journal still holds the secret that the store has redacted: the resend is the same event, not another one.
+#[test]
+fn a_redacted_event_sent_again_is_a_duplicate() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk(&on("main")).expect("a trunk");
+        let (w, hub) = (writer(&mut st, "a"), writer(&mut st, "hub"));
+        let mut a = Author::new(w);
+        let (doc, mut evs) = a.create("s.txt", "pre ");
+        evs.push(a.insert(doc, 4, SECRET));
+        evs.push(a.delete(doc, 4, SECRET.len(), SECRET));
+        take(b, &mut st, s, &evs);
+        redact(b, &mut st, s, evs[2].id, hub).expect("redacted");
+        let again = take(b, &mut st, s, &evs);
+        assert_eq!((again.added, again.duplicates), (0, 4));
     })
     .unwrap();
 }

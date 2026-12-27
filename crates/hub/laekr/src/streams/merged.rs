@@ -2,6 +2,7 @@
 //! it changed, by the `git` outside writer, with the cause step `git-merge`. The take is the file on disk as git left it,
 //! against the trunk's text, so what the merge changed is what the take holds and the text of both sides stays.
 
+use spor::RepoBranch;
 use std::path::PathBuf;
 
 use spor::{Cause, Store};
@@ -27,7 +28,19 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
     .ok()
     .flatten();
     let Some(paths) = paths else { return };
-    let Some(branch) = svc.branch_at(target).await else {
+    take(svc, target, paths).await;
+}
+
+/// The files `paths` of the checkout `target` that git put back to the text of its index (a discard), taken as git's
+/// change. Best effort, as [`record`].
+pub async fn restored(f: &dyn crate::host::Host, target: &std::path::Path, paths: &[String]) {
+    if let Some(svc) = crate::streams::service_of(f) {
+        take(svc, target, paths.to_vec()).await;
+    }
+}
+
+async fn take(svc: std::sync::Arc<super::Service>, target: &std::path::Path, paths: Vec<String>) {
+    let Some(branch) = svc.repo_branch_at(target).await else {
         return;
     };
     let (root, paths): (PathBuf, Vec<PathBuf>) = (
@@ -40,7 +53,7 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
     {
         Ok(Ok(_)) => {}
         Ok(Err(e)) | Err(e) => {
-            tracing::warn!(target = %target.display(), "the merge is not recorded: {e}");
+            tracing::warn!(target = %target.display(), "git's change is not recorded: {e}");
         }
     }
 }
@@ -50,7 +63,7 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
 pub(crate) fn record_merge(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     root: &std::path::Path,
     paths: &[PathBuf],
 ) -> villa::Result<u32> {
@@ -66,17 +79,12 @@ pub(crate) fn record_merge(
         .collect();
     let s = st.trunk(branch)?;
     let writer = tool_writer(st, "git", root)?;
-    let seen = st.stream_version(b, s)?;
     let cause = Cause {
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    let by = bru::By {
-        writer,
-        seen: &seen,
-        cause: &cause,
-    };
-    Ok(bru::ingest_dir(b, st, s, root, &paths, by)?.events)
+    let top = bru::Top::of(b, root);
+    Ok(bru::take_disk_dir(b, st, s, &top, &paths, writer, &cause)?.events)
 }
 
 #[cfg(test)]
@@ -86,7 +94,7 @@ mod tests {
     use spor::{Cause, TakeFrom};
 
     use super::*;
-    use crate::streams::edit::whole_text_events;
+    use crate::streams::edit::{By, whole_text_events};
     use crate::streams::revert::user_writer;
 
     // pattern: D
@@ -104,17 +112,19 @@ mod tests {
             .unwrap();
             saman::Executor::new(2).unwrap().block_on(async {
                 svc.open_project(&root, "main").await.unwrap();
+                let at = root.clone();
                 let seeded = svc
-                    .call(|b, st| -> villa::Result<()> {
-                        let (s, user) = (st.trunk("main")?, user_writer(st)?);
+                    .call(move |b, st| -> villa::Result<()> {
+                        let key = crate::streams::sessions::repo_branch(b, &at, "main");
+                        let (s, user) = (st.trunk(&key)?, user_writer(st)?);
                         let evs = whole_text_events(
                             b,
                             st,
                             s,
-                            user,
-                            None,
+                            By(user, None),
                             Path::new("a.txt"),
                             Some("one\n"),
+                            None,
                         )?;
                         st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         Ok(())
@@ -132,8 +142,9 @@ mod tests {
                 let paths = vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")];
                 let (events, texts, who) = svc
                     .call(move |b, st| -> villa::Result<_> {
-                        let events = record_merge(b, st, "main", &r, &paths)?;
-                        let s = st.trunk("main")?;
+                        let key = crate::streams::sessions::repo_branch(b, &r, "main");
+                        let events = record_merge(b, st, &key, &r, &paths)?;
+                        let s = st.trunk(&key)?;
                         let text = |st: &mut Store, p: &str| {
                             st.text(b, s, Path::new(p))
                                 .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))

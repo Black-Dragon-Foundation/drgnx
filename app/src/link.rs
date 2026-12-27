@@ -20,6 +20,25 @@ pub enum Msg {
     Saved,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
+    /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.
+    Listed(Box<crate::explorer::Told>),
+    /// The bus store `explorer` says these folders changed: each that is listed is listed again.
+    Folders(Vec<String>),
+    /// The bus store `explorer` could not say what changed: every listed folder is listed again.
+    FoldersResync,
+    /// The hub ranked the files of quick open (`app::quick`).
+    Files(Box<crate::quick::Told>),
+    /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
+    Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
+    /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
+    Gone(Vec<(std::path::PathBuf, bool)>),
+    /// The desktop's file chooser ended a request (`app::chooser`).
+    Chosen(Box<skel::dialog::Answer>),
+    /// A new file was made for window WINDOW, and opens in it.
+    Created {
+        window: u64,
+        path: std::path::PathBuf,
+    },
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.

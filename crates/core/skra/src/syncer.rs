@@ -22,6 +22,16 @@ pub(crate) enum Job {
     Flush { reply: Sender<()> },
 }
 
+/// Waits until everything queued before this call is written.
+pub(crate) fn flush(b: &saman::Blocking) -> villa::Result<()> {
+    let stopped = || villa::Error::unavailable("the log's writer thread has stopped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    queue()?
+        .send(Job::Flush { reply: tx })
+        .map_err(|_| stopped())?;
+    saman::recv(b, &rx).map_err(|_| stopped())
+}
+
 static SYNCER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 
 /// The queue of the process's syncer thread, which starts on first use.

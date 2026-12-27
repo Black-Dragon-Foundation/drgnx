@@ -13,19 +13,13 @@
 //! answered while the session was up has ended, once.
 
 use super::{ErrorKind, Hold, HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 use runstav::methods::agents::SessionStatus;
 use skuld::{Bound, Core, Mode, Partial, every_order};
 use std::collections::BTreeMap;
 
 fn item(text: &str, origin: Origin) -> Queued {
-    Queued {
-        text: text.into(),
-        origin,
-        steer: false,
-        key: None,
-        facts: Default::default(),
-    }
+    Queued::new(Out::user(text.into()), origin)
 }
 
 fn send(text: &str) -> TurnEvent {
@@ -355,11 +349,7 @@ impl Shell {
             self.held = false;
         }
         let fx = self.feed(TurnEvent::Send {
-            item: Queued {
-                key: key.map(str::to_owned),
-                facts: Default::default(),
-                ..item(text, origin)
-            },
+            item: item(text, origin).keyed(key.map(str::to_owned)),
             steer_mode,
             if_free: false,
         });
@@ -785,7 +775,10 @@ impl Core for SteerShell {
         match ev {
             SteerEv::Send(t) => s.send(t),
             SteerEv::Steer => {
-                s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn("s1".into())));
+                s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+                    "s1",
+                    &[],
+                ))));
             }
             SteerEv::Done => s.done(),
             SteerEv::Pause => s.pause(),
@@ -1187,7 +1180,10 @@ impl Core for ExitShell {
             ExitEv::Prompt => s.send_prompt(),
             ExitEv::Write => s.write_prompt(),
             ExitEv::Edit => {
-                s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn(NOTICE.into())));
+                s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+                    NOTICE,
+                    &[],
+                ))));
             }
             ExitEv::Exit => {
                 s.close();
@@ -1197,7 +1193,7 @@ impl Core for ExitShell {
             ExitEv::Resume => {
                 let mut q = crate::queue::Queue::default();
                 for t in &s.disk.0 {
-                    q.push(t.clone(), Origin::User, false);
+                    q.push(Out::user(t.clone()), Origin::User, false);
                 }
                 let mut c = TurnCore::new();
                 c.resume(q, s.disk.1, None);
@@ -2224,7 +2220,8 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
     assert!(!c.is_free(), "a pause holds it");
     c.step(TurnEvent::QueueEdited(QueueEdit::Deliver));
     assert!(c.is_free());
-    c.queue_mut().push("waiting".into(), Origin::User, false);
+    c.queue_mut()
+        .push(Out::user("waiting".into()), Origin::User, false);
     assert!(!c.is_free(), "a message is queued");
 }
 
@@ -2306,10 +2303,10 @@ fn a_send_when_not_free_is_nothing() {
 #[test]
 fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     let mut disk = crate::queue::Queue::default();
-    disk.push("u1".into(), Origin::User, false);
-    disk.push("p1".into(), Origin::Peer("w".into()), false);
+    disk.push(Out::user("u1".into()), Origin::User, false);
+    disk.push(Out::user("p1".into()), Origin::Peer("w".into()), false);
     let mut c = TurnCore::new();
-    c.resume(disk.clone(), false, Some("told".into()));
+    c.resume(disk.clone(), false, Some(Out::user("told".into())));
     c.ready();
     assert_eq!(c.queue().texts(), ["told", "u1", "p1"]);
     let fx = c.start_next();
@@ -2519,7 +2516,7 @@ impl SwapShell {
                 self.detached = false;
                 self.conv = 1;
                 self.feed(TurnEvent::Reattach {
-                    told: told.map(str::to_string),
+                    told: told.map(|t| Out::user(t.into())),
                 });
             }
             SwapEv::OldDone => self.done(0),
@@ -2833,7 +2830,10 @@ fn a_steer_queued_during_a_turn_runs_when_the_turn_ends() {
     let mut c = TurnCore::new();
     c.ready();
     c.step(send("a"));
-    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+        "notice",
+        &[],
+    ))));
     assert!(!starts(&fx, "notice"), "the turn runs: {fx:?}");
     let fx = c.step(TurnEvent::PromptDone {
         turn: 1,
@@ -2900,7 +2900,10 @@ fn no_capture_steer_below_eighty_percent_or_with_clearing_off() {
 fn a_steer_queued_while_idle_is_not_left_waiting() {
     let mut c = TurnCore::new();
     c.ready();
-    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+        "notice",
+        &[],
+    ))));
     assert!(
         starts(&fx, "notice"),
         "idle and not held, but {:?} waits: {fx:?}",

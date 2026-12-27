@@ -7,10 +7,10 @@ use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
-    CheckState, Checks, ChecksParams, History, HistoryParams, JOBS_STATUS_DEFAULT_LIMIT,
-    JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams, PEAKS_DEFAULT_LIMIT,
-    PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer,
-    TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
+    CheckState, Checks, ChecksParams, DiskLearned, DiskLearnedParams, History, HistoryParams,
+    JOBS_STATUS_DEFAULT_LIMIT, JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams,
+    PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams,
+    Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
 use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
@@ -343,6 +343,109 @@ pub async fn history<H: Host>(f: &H, _: &Caller, p: HistoryParams) -> Result<His
             .await
             .map_err(owner_error)?,
     })
+}
+
+/// The most days that `jobs/disk` reads, and as many without a word: the days with enough load may lie apart.
+const DISK_DAYS: u32 = 30;
+
+/// `jobs/disk`: what the recorded runs say of each machine's disk ([`forseti::disk_learn`]).
+pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskLearnedParams) -> Result<DiskLearned, Error> {
+    let days = p.days.unwrap_or(DISK_DAYS);
+    if !(1..=DISK_DAYS).contains(&days) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            format!("days: 1 to {DISK_DAYS}, not {days}"),
+        ));
+    }
+    let days = u64::from(days);
+    let now = crate::clock::wall_secs() as u64;
+    let since = now.saturating_sub(days * 24 * 3600);
+    let runs = crate::exec::queue(f)?
+        .disk_runs(since)
+        .await
+        .map_err(owner_error)?;
+    // the local day of each quarter of an hour (no local time starts a day inside one), as the report has no host to ask
+    let quarters = since / QUARTER..=now / QUARTER;
+    let day_of: Vec<i64> = quarters.map(|q| f.local_day(q * QUARTER)).collect();
+    let lines = crate::clock::blocking(move |_| disk_report(&runs, now, days, &day_of))
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?;
+    Ok(DiskLearned { lines })
+}
+
+/// A quarter of an hour, in seconds.
+const QUARTER: u64 = 900;
+
+/// What the settings T of now change for a machine in the rule for a full disk; the report names the built-in one.
+fn own_disk_rule(t: &forseti::control::Targets) -> Vec<String> {
+    let usual = forseti::control::Targets::default();
+    let judged =
+        "Its windows are judged by it, and not by the values that the lines on a full disk name.";
+    let never = "It changes no window: with a user at the machine the rule does not look.";
+    let kinds = [
+        ("dedicated", &t.dedicated, &usual.dedicated, judged),
+        ("away", &t.away, &usual.away, judged),
+        ("present", &t.present, &usual.present, never),
+    ];
+    let of = |t: &forseti::control::StageTargets| t.disk_freeze.map(|d| (d.over, d.windows));
+    let own = kinds.into_iter().filter(|k| of(k.1) != of(k.2));
+    own.map(|(kind, now, _, effect)| {
+        let rule = match of(now) {
+            Some((over, windows)) => format!("{over} % or more for {windows} windows in a row"),
+            None => "off".into(),
+        };
+        format!(
+            "  ATTENTION: the settings of now give this machine its own `disk-freeze` for `{kind}`: {rule}. {effect} An older \
+             window had the settings of its time."
+        )
+    })
+    .collect()
+}
+
+/// The report of RUNS, the last DAYS days before NOW; DAY_OF: the local day of each quarter of an hour of that time.
+fn disk_report(
+    runs: &crate::runners::queue::DiskRuns,
+    now: u64,
+    days: u64,
+    day_of: &[i64],
+) -> Vec<String> {
+    let rule = forseti::disk_learn::Rule::default();
+    let first = now.saturating_sub(days * 24 * 3600) / QUARTER;
+    let span = forseti::disk_learn::Span {
+        now,
+        days,
+        day_of: &|secs| {
+            let at = (secs / QUARTER).saturating_sub(first) as usize;
+            day_of.get(at).or(day_of.last()).copied().unwrap_or(0)
+        },
+    };
+    let mut lines: Vec<String> = runs
+        .of
+        .iter()
+        .flat_map(|(machine, of)| {
+            let mut lines = forseti::disk_learn::report(machine, of, &span, &rule);
+            lines.extend(
+                runs.targets
+                    .get(machine)
+                    .into_iter()
+                    .flat_map(own_disk_rule),
+            );
+            lines
+        })
+        .collect();
+    // it is about the hub and not about one machine: no run is there to say it
+    if runs.failed > 0 {
+        lines.insert(
+            0,
+            format!(
+                "{} writes of the recording failed since the hub started (its log has each): the facts of some runs are \
+                 missing below.",
+                runs.failed
+            ),
+        );
+    }
+    lines.truncate(256);
+    lines
 }
 
 /// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.
@@ -822,5 +925,89 @@ mod tests {
             (e.code, e.path.as_deref()),
             (ErrorCode::InvalidParams, Some("cursor"))
         );
+    }
+
+    /// Disk job JOB from minute FROM to minute TO since the epoch, with the facts of each minute.
+    fn disk_run(job: String, from: u64, to: u64) -> forseti::disk_learn::Run {
+        let minute = |m: u64| forseti::disk_learn::Minute {
+            at: m * 60,
+            ms: 60_000,
+            read_mib: 100,
+            machine_mib: 100,
+            ..Default::default()
+        };
+        forseti::disk_learn::Run {
+            job,
+            priority: 3,
+            started: from * 60,
+            ended: Some(to * 60),
+            disk_job: true,
+            io_mib: Some((2000, 0)),
+            minutes: Some((from + 1..=to).map(minute).collect()),
+            ..Default::default()
+        }
+    }
+
+    /// [D] The report says when a machine has its own rule for a full disk, and nothing where the rule is the built-in one.
+    #[test]
+    fn the_disk_report_names_a_machines_own_rule_for_a_full_disk() {
+        let mut own = forseti::control::Targets::default();
+        own.away.disk_freeze.as_mut().unwrap().over = 85.0;
+        own.dedicated.disk_freeze = None;
+        own.present.disk_freeze = Some(Default::default());
+        let runs = || vec![disk_run("a".into(), 0, 5)];
+        let runs = crate::runners::queue::DiskRuns {
+            of: [("r1".to_string(), runs()), ("r2".to_string(), runs())].into(),
+            failed: 0,
+            targets: [
+                ("r1".to_string(), Default::default()),
+                ("r2".to_string(), own),
+            ]
+            .into(),
+        };
+        let lines = disk_report(&runs, 600, 0, &[0]);
+        let second = lines.iter().position(|l| l.starts_with("r2")).unwrap();
+        let text = lines[second..].join("\n");
+        for line in [
+            "the settings of now give this machine its own `disk-freeze` for `away`: 85 % or more for 15 windows",
+            "for `dedicated`: off. Its windows are judged by it",
+            "for `present`: 70 % or more for 15 windows in a row. It changes no window",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        let first = lines[..second].join("\n");
+        assert!(!first.contains("ATTENTION"), "{first}");
+    }
+
+    /// [D] The report finds the local day of each start in the days of the quarters: five starts split by a local midnight
+    /// are no day with enough load, five after it are one. Failed writes are its first line.
+    #[test]
+    fn the_disk_report_counts_by_the_local_day() {
+        let now = 40 * 24 * 3600 + 777;
+        let first = (now - 30 * 24 * 3600) / QUARTER;
+        // the local midnight is 05:45 of the clock on day 20
+        let midnight = (20 * 24 * 60 + 345) * 60 / QUARTER;
+        let day_of: Vec<i64> = (first..=now / QUARTER)
+            .map(|q| i64::from(q >= midnight))
+            .collect();
+        let report = |from: u64, failed: u64| {
+            let end = midnight * 15 + 60;
+            let long = (0..3).map(|i| disk_run(format!("h{i}"), midnight * 15 - 60, end));
+            let short = (from..from + 5).map(|m| disk_run(format!("s{m}"), m, end));
+            let runs: Vec<_> = long.chain(short).collect();
+            let of = std::collections::BTreeMap::from([("r1".to_string(), runs)]);
+            let targets = Default::default();
+            let runs = crate::runners::queue::DiskRuns {
+                of,
+                failed,
+                targets,
+            };
+            disk_report(&runs, now, 30, &day_of)
+        };
+        let split = report(midnight * 15 - 2, 0).join("\n");
+        assert!(split.contains("0 of 7 days"), "{split}");
+        let whole = report(midnight * 15, 2);
+        assert!(whole[0].starts_with("2 writes of the recording failed"));
+        assert!(whole.join("\n").contains("1 of 7 days"), "{whole:?}");
     }
 }

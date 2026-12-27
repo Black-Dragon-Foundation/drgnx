@@ -49,10 +49,11 @@ pub struct AgentStep {
 pub trait History: Send + Sync {
     /// The branch ROOT's `HEAD` names; none for a detached head.
     fn branch(&self, b: &saman::Blocking, root: &Path) -> Option<String>;
-    /// The agent steps of BRANCH's trunk after the take AFTER and after SINCE (seconds); none without an edit history.
+    /// The agent steps of BRANCH's trunk in ROOT's repository after the take AFTER and after SINCE (seconds); none without an edit history.
     fn steps(
         &self,
         b: &saman::Blocking,
+        root: &Path,
         branch: &str,
         after: Option<usize>,
         since: f64,

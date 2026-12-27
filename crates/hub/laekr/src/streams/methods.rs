@@ -161,7 +161,14 @@ impl Service {
 
     /// The streams of the project's branch: its trunk and the forks of the trunk.
     pub async fn list(&self, p: ListParams) -> villa::Result<Listed> {
-        let branch = saman::lock(&self.opened).get(Path::new(&p.root)).cloned();
+        let branch = self.opened_branch(Path::new(&p.root));
+        let branch = match branch {
+            Some(name) => self
+                .repo_branch_at(Path::new(&p.root))
+                .await
+                .filter(|k| k.name == name),
+            None => None,
+        };
         let Some(branch) = branch else {
             return Ok(Listed {
                 next: None,
@@ -173,7 +180,10 @@ impl Service {
             let all = st.streams()?;
             let Some(trunk) = all
                 .iter()
-                .find(|s| s.branch.as_deref() == Some(branch.as_str()))
+                .find(|s| {
+                    s.branch.as_deref() == Some(branch.name.as_str())
+                        && s.repo.as_ref() == Some(&branch.repo)
+                })
                 .map(|s| s.id)
             else {
                 return Ok(Listed {
@@ -344,7 +354,13 @@ impl Service {
                 |st| {
                     let s = StreamId(p.stream);
                     st.stream(s)?;
-                    let writers = writers_of_actor(b, st, s, &actor)?;
+                    // the user's own, or an agent's, which has a writer for each folder that it wrote in
+                    let user = actor == "user";
+                    let writers = if user {
+                        Vec::new()
+                    } else {
+                        writers_of_actor(b, st, s, &actor)?
+                    };
                     let scope = match &p.scope.group {
                         Some(ids) => UndoScope::Group(
                             ids.iter()
@@ -358,6 +374,10 @@ impl Service {
                         None => UndoScope::Last,
                     };
                     let mut events = 0;
+                    if user {
+                        let (of, by) = writers_of_user(st)?;
+                        events = st.undo_by(b, s, &of, by, scope.clone())?.len();
+                    }
                     for w in writers {
                         events += st.undo_writer(b, s, w, scope.clone())?.len();
                         // the last change is one change
@@ -423,11 +443,14 @@ impl Service {
         let folder = self.journal_dir(Path::new(&p.root));
         let at = folder.clone();
         let root = PathBuf::from(&p.root);
-        let branch = self.opened_branch(&root);
+        let branch = match self.opened_branch(&root) {
+            Some(_) => self.repo_branch_at(&root).await,
+            None => None,
+        };
         let asked = p.paths.clone();
-        let (taken, writer, next_seq, docs) = self
+        let (taken, docs) = self
             .call(
-                move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
+                move |b, st| -> villa::Result<(Vec<Taken>, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
                     for doc in docs_in(b, &at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
@@ -438,11 +461,6 @@ impl Service {
                             });
                         }
                     }
-                    let w = st.writer(WriterSpec {
-                        kind: WriterKind::Person,
-                        name: "user".into(),
-                        machine: door::EDITOR.into(),
-                    })?;
                     // a file the trunk has already is its document (a tool made it); any other is the editor's own id
                     let (stream, known) = match &branch {
                         Some(br) => {
@@ -451,22 +469,21 @@ impl Service {
                         }
                         None => (None, Default::default()),
                     };
-                    // the editor's one counter for this writer starts at or above the stream's next number
-                    let next_seq = match stream {
-                        Some(s) => st.next_seq(b, s, w)?,
-                        None => 0,
-                    };
                     let mut docs = Vec::new();
+                    // a stream's paths are from the top of the checkout, not from the folder the editor opened
+                    let top = bru::Top::of(b, &root);
                     for path in &asked {
-                        let rel = Path::new(path);
-                        let rel = rel.strip_prefix(&root).unwrap_or(rel);
+                        let full = root.join(path);
+                        let rel = full.strip_prefix(top.dir()).unwrap_or(Path::new(path));
                         let (doc, parents) = match (stream, known.get(rel)) {
-                            (Some(s), Some(d)) => {
+                            (Some(s), Some(d)) if !st.not_known(*d)? => {
                                 let v = st.stream_version(b, s)?;
                                 let at = st.doc_at(b, s, *d, &v)?;
                                 (d.0, Some(at.parents.iter().map(id_str).collect()))
                             }
-                            _ => (skra::doc_id_of(&root.join(rel)).0, None),
+                            // the trunk's id of a file whose text is not known, with no parents: there is none to give
+                            (_, Some(d)) => (d.0, None),
+                            _ => (skra::doc_id_of(&full).0, None),
                         };
                         docs.push(JournalDoc {
                             path: path.clone(),
@@ -474,7 +491,7 @@ impl Service {
                             parents,
                         });
                     }
-                    Ok((out, w, next_seq, docs))
+                    Ok((out, docs))
                 },
             )
             .await??;
@@ -483,8 +500,6 @@ impl Service {
             taken,
             next: None,
             remaining: None,
-            writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
-            next_seq,
             docs,
         })
     }
@@ -559,23 +574,28 @@ pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
     f.streams().get().ok_or_else(unavailable)
 }
 
-/// The writers whose events in S an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
-/// agent session's are its own, one for each folder that it wrote in, the one of the newest event first. The caller names no
-/// writer: it cannot undo another's events.
+/// The writers whose events the user's undo takes back, and the writer of the inverse events. They are every editor's
+/// writer (one for each editor run) and the hub's undo writer, whose events a group can take back (a redo); the inverse is
+/// the hub's, of kind `Hub`: it writes no text that the document did not have.
+fn writers_of_user(st: &mut Store) -> villa::Result<(Vec<WriterId>, WriterId)> {
+    let undo = st.writer(WriterSpec {
+        kind: WriterKind::Hub,
+        name: "user".into(),
+        machine: "hub".into(),
+    })?;
+    let mut of = st.writers_of(WriterKind::Person, door::EDITOR)?;
+    of.push(undo);
+    Ok((of, undo))
+}
+
+/// The writers whose events in S an agent session's undo takes back: its own, one for each folder that it wrote in, the one
+/// of the newest event first. The caller names no writer: it cannot undo another's events.
 fn writers_of_actor(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     actor: &str,
 ) -> villa::Result<Vec<WriterId>> {
-    if actor == "user" {
-        let editor = st.writer(WriterSpec {
-            kind: WriterKind::Person,
-            name: "user".into(),
-            machine: door::EDITOR.into(),
-        })?;
-        return Ok(vec![editor]);
-    }
     let mut seen = BTreeSet::new();
     let events = st.events(b, s, None, &Version::default())?;
     let newest_first = events.iter().rev().map(|e| e.id.writer);

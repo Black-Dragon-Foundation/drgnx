@@ -57,6 +57,8 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[the palette](guide/palette.md) (`palette.open`, `palette.quick-open`, the keys of the start page);
+[the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
 [drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).
 

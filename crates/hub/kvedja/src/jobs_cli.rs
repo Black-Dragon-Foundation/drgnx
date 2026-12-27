@@ -5,6 +5,7 @@
 //!   pressure, the island's holder, the disk); `--wide` adds the terms of free for jobs.
 //! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
+//! - `jobs disk [--days N]`: what the recorded runs say of each machine's disk, in plain words.
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
 //!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
@@ -36,8 +37,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::runners::{
-    Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, GreenAnswer, History,
-    JobsStatus, NOT_RUN, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
+    Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, DiskLearned, GreenAnswer,
+    History, JobsStatus, NOT_RUN, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
@@ -88,6 +89,9 @@ pub enum Sub {
     },
     History {
         job: String,
+    },
+    Disk {
+        days: Option<u32>,
     },
     Peaks {
         job: Option<String>,
@@ -258,7 +262,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit", "priority", "cursor", "unit",
+        "over", "tag", "days", "wall", "name", "limit", "priority", "cursor", "unit",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -365,6 +369,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             allowed(&[])?;
             Sub::History {
                 job: one("a job name", &rest)?,
+            }
+        }
+        Some("disk") => {
+            allowed(&["days"])?;
+            if let [extra, ..] = rest.as_slice() {
+                return Err(bad(format!("unexpected argument {extra:?}")));
+            }
+            let days = val("days").map(|d| {
+                d.parse::<u32>()
+                    .map_err(|_| bad(format!("--days is a number, not {d:?}")))
+            });
+            Sub::Disk {
+                days: days.transpose()?,
             }
         }
         Some("peaks") => {
@@ -734,6 +751,10 @@ impl JobsCommand {
             Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
             Sub::Stop { id } => ("exec/stop", json!({"id": id})),
             Sub::History { job } => ("jobs/history", json!({"job": job})),
+            Sub::Disk { days } => (
+                "jobs/disk",
+                days.map_or_else(|| json!({}), |d| json!({"days": d})),
+            ),
             Sub::Peaks {
                 job,
                 top,
@@ -2221,6 +2242,17 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                         l.machine, l.runs, l.minutes
                     ));
                 }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Disk { .. } => match decode::<DiskLearned>(answer) {
+            Ok(d) if d.lines.is_empty() => {
+                say("no job ran on a runner in this time");
+                0
+            }
+            Ok(d) => {
+                d.lines.iter().for_each(|l| say(l));
                 0
             }
             Err(e) => fail("the hub", e),

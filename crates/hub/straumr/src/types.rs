@@ -65,6 +65,9 @@ pub enum Delta {
     Stalls { ids: BTreeSet<String> },
     /// The projects the hub has open (store [`PROJECTS`]): the ids of the projects whose entry changed.
     Projects { ids: BTreeSet<String> },
+    /// The folders the editors watch for the Explorer (`explorer/list` with `watch`): folders whose names changed (a name
+    /// made, removed or renamed in them). The change names the folders; the editor lists them again.
+    Folders { dirs: BTreeSet<String> },
     /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
     /// state is read from `search/status`; the change names only the root.
     State { roots: BTreeSet<String> },
@@ -159,6 +162,7 @@ impl Delta {
             | Delta::Machines { names }
             | Delta::Services { names } => Some(names),
             Delta::State { roots } => Some(roots),
+            Delta::Folders { dirs } => Some(dirs),
             Delta::Snapshot
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
@@ -203,6 +207,7 @@ impl Delta {
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
             | (Delta::Machines { names: a }, Delta::Machines { names: b })
             | (Delta::Services { names: a }, Delta::Services { names: b })
+            | (Delta::Folders { dirs: a }, Delta::Folders { dirs: b })
             | (Delta::State { roots: a }, Delta::State { roots: b }) => {
                 a.extend(b.iter().cloned());
                 true

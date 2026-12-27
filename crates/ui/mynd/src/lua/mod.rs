@@ -425,6 +425,22 @@ impl Lua {
         })
     }
 
+    /// The module that defines document NAME (its file, or the name of a part a program ships inside itself).
+    pub fn module_of_document(&self, name: &str) -> Option<&Path> {
+        self.modules
+            .iter()
+            .find(|(_, m)| m.docs.iter().any(|d| d == name))
+            .map(|(p, _)| p.as_path())
+    }
+
+    /// The module that presents type TY.
+    pub fn module_of_type(&self, ty: &str) -> Option<&Path> {
+        self.modules
+            .iter()
+            .find(|(_, m)| m.saved.contains_key(ty))
+            .map(|(p, _)| p.as_path())
+    }
+
     /// The load errors, each beside its module's path.
     pub fn errors(&self) -> &[(PathBuf, String)] {
         &self.errors

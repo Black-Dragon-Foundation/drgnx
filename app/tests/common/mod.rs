@@ -1,0 +1,193 @@
+//! Support for the app's tests: drawing a frame the way the run loop does, and the user's door (a key or a pointer
+//! event in through `App::step`, then what the run loop does after a step).
+
+use drgnx::chooser::Request;
+use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::turn::Desktop;
+use lykill::KeyEvent;
+use std::cell::RefCell;
+
+use skel::event::{
+    ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
+};
+
+/// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
+pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
+    let ev = ConfigureEv {
+        w: size.0,
+        h: size.1,
+        states: 0,
+        serial: 1,
+    };
+    let changed = app
+        .step(Record::new(ShellEvent::Configure(ev), id, 0))
+        .expect("the configure");
+    assert!(changed.redraws(), "a configure asks for a frame");
+}
+
+/// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
+/// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
+/// window that was never built again. It fails here, in words, instead.
+pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
+    assert!(
+        !app.frame_in_flight(id),
+        "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
+    );
+    let drawn = app.commit(b).is_some();
+    if drawn {
+        app.step(Record::new(
+            ShellEvent::FrameDone(FrameDoneEv::default()),
+            id,
+            0,
+        ))
+        .expect("the frame done");
+    }
+    drawn
+}
+
+/// What the tests' desktop was asked, on this test's thread.
+#[derive(Default)]
+struct Asked {
+    acts: Vec<(u64, WindowAct)>,
+    asked: Vec<Request>,
+    copy_fails: bool,
+}
+
+thread_local! {
+    static ASKED: RefCell<Asked> = RefCell::default();
+}
+
+struct Recording;
+
+impl Desktop for Recording {
+    fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
+        ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
+        if matches!(act, WindowAct::Copy(_)) && ASKED.with_borrow(|r| r.copy_fails) {
+            return Err(villa::Error::refused("the clipboard is taken"));
+        }
+        Ok(())
+    }
+
+    fn choose(&mut self, request: Request) {
+        ASKED.with_borrow_mut(|r| r.asked.push(request));
+    }
+}
+
+/// What the desktop was asked to do with windows and the clipboard since the last call.
+pub fn acts() -> Vec<(u64, WindowAct)> {
+    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.acts))
+}
+
+/// From now on the clipboard takes nothing (this test's thread).
+pub fn break_clipboard() {
+    ASKED.with_borrow_mut(|r| r.copy_fails = true);
+}
+
+/// The oldest file chooser request the desktop got and no test took.
+pub fn chooser() -> Option<Request> {
+    ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
+}
+
+/// The turn after the events, as the run loop runs it ([`App::turn`]), and the frame.
+pub fn turn(app: &mut App, b: &saman::Blocking, id: u64) -> Changed {
+    let got = app.turn(b, &mut Recording).expect("the turn");
+    draw(app, b, id);
+    got
+}
+
+/// The user's click on a part that runs ID, with its object: what a click does, then the turn.
+pub fn press(
+    app: &mut App,
+    b: &saman::Blocking,
+    id: u64,
+    command: &str,
+    arg: Option<tafl::AnyObj>,
+) -> Changed {
+    app.press(id, command, arg);
+    turn(app, b, id)
+}
+
+/// The user presses EV in window ID, and the turn runs. The key waits for the turn as `App::step` makes it wait (the
+/// shell's raw key is read by lykill only).
+pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed {
+    app.queue_key(id, ev);
+    turn(app, b, id)
+}
+
+/// The user types TEXT, one key at a time.
+pub fn type_keys(app: &mut App, b: &saman::Blocking, id: u64, text: &str) {
+    for c in text.chars() {
+        key(app, b, id, KeyEvent::ch(c));
+    }
+}
+
+/// The middle of the first block of window ID whose text is TEXT.
+pub fn middle(app: &mut App, id: u64, text: &str) -> (f32, f32) {
+    let boxes = app.window_boxes(id);
+    let r = boxes
+        .iter()
+        .find(|x| x.text == text)
+        .unwrap_or_else(|| panic!("no block says {text}: {}", app.window_text(id)))
+        .rect;
+    (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+}
+
+/// The left button goes down at FROM and up at TO (window px) in window ID, and the turn runs.
+pub fn drag(app: &mut App, b: &saman::Blocking, id: u64, from: (f32, f32), to: (f32, f32)) {
+    let at = |p: (f32, f32), state: u32| PointerEv {
+        x: f64::from(p.0),
+        y: f64::from(p.1),
+        button: 0x110,
+        state,
+    };
+    for event in [
+        ShellEvent::PointerMotion(at(from, 0)),
+        ShellEvent::Button(at(from, NHSHELL_BUTTON_PRESSED)),
+        ShellEvent::PointerMotion(at(to, 0)),
+        ShellEvent::Button(at(to, 0)),
+    ] {
+        app.step(Record::new(event, id, 0)).expect("the pointer");
+    }
+    turn(app, b, id);
+}
+
+/// The pointer is at AT in window ID and the wheel turns: DY precise pixels, or V120 wheel steps; then the turn.
+pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f64, v120y: i32) {
+    let ev = PointerEv {
+        x: f64::from(at.0),
+        y: f64::from(at.1),
+        button: 0,
+        state: 0,
+    };
+    app.step(Record::new(ShellEvent::PointerMotion(ev), id, 0))
+        .expect("the move");
+    let scroll = ScrollEv {
+        dy,
+        v120y,
+        ..ScrollEv::default()
+    };
+    app.step(Record::new(ShellEvent::Scroll(scroll), id, 0))
+        .expect("the wheel");
+    turn(app, b, id);
+}
+
+/// The user clicks the left button at AT (window px) in window ID, and the turn runs. The answer is the release's.
+pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Changed {
+    let mut got = Changed::Nothing;
+    let mut ev = PointerEv {
+        x: f64::from(at.0),
+        y: f64::from(at.1),
+        button: 0x110,
+        state: NHSHELL_BUTTON_PRESSED,
+    };
+    app.step(Record::new(ShellEvent::PointerMotion(ev), id, 0))
+        .expect("the move");
+    for state in [NHSHELL_BUTTON_PRESSED, 0] {
+        ev.state = state;
+        got = app
+            .step(Record::new(ShellEvent::Button(ev), id, 0))
+            .expect("the button");
+    }
+    turn(app, b, id);
+    got
+}

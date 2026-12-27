@@ -34,6 +34,9 @@ pub enum LagWhy {
     NoGrammar,
     /// The unsaved text of the user's editor could not be read, or not in time: the saved text answers.
     EditorUnread,
+    /// The hub does not know the editor's text of some files (they changed outside the editor): the saved text of those
+    /// answers. The paths of the lag are those files.
+    TextNotKnown,
 }
 
 impl LagWhy {
@@ -51,6 +54,7 @@ impl LagWhy {
             LagWhy::StoreBusy => "store-busy",
             LagWhy::NoGrammar => "no-grammar",
             LagWhy::EditorUnread => "editor-unread",
+            LagWhy::TextNotKnown => "text-not-known",
         }
     }
 }

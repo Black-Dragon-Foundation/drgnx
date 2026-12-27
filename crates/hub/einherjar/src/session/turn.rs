@@ -472,14 +472,7 @@ impl Session {
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
-        let (text, facts) = text.into_parts();
-        let item = Queued {
-            text,
-            origin,
-            steer: false,
-            key,
-            facts,
-        };
+        let item = Queued::new(text, origin).keyed(key);
         self.cell.prompt(item, only_free)
     }
 
@@ -503,7 +496,7 @@ impl Session {
         // while git runs: a Stop, an exit or the hub's end takes the turn back at once
         let before = self.tree_before().await;
         // the list is asked again now that the prompt leaves the queue: it may have waited for long, over a restart too
-        if let Some(facts) = &item.facts {
+        if let Some(facts) = item.facts() {
             let front = self.front();
             let held = match &front {
                 Some(f) => stjorn::cleared::held_kept(f.as_ref(), facts).await,

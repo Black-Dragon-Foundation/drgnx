@@ -15,6 +15,12 @@ path = "src/lib.rs"
 name = "drgnx-editor"
 path = "src/main.rs"
 
+# the window bench driver: `cargo bench -p drgnx --bench ui_scene` (docs/develop/ui.md, "The window bench")
+[[bench]]
+name = "ui_scene"
+path = "benches/ui/ui_scene.rs"
+harness = false
+
 [dependencies]
 villa.workspace = true
 annall.workspace = true
@@ -45,14 +51,15 @@ spurn = { path = "../crates/std/spurn", version = "0.1.0" }  # `index.delete` as
 tidindi = { path = "../crates/std/tidindi", version = "0.1.0" }  # the notice that a setting is not saved
 smidja = { path = "../crates/ui/smidja", version = "0.1.0" }  # the workbench's data and its intents
 mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the window, its chrome and the notices
+lykill = { path = "../crates/std/lykill", version = "0.1.0" }  # the keys: events, keymap and profiles
 logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
+skra = { path = "../crates/core/skra", version = "0.1.0" }  # the editor run's writer
 
 [dev-dependencies]
 erindi = { path = "../crates/core/erindi", version = "0.1.0", features = ["test-hooks"] }  # the stub hub
 skuld = { path = "../crates/hub/skuld", version = "0.1.0" }
 tokio = { workspace = true, features = ["net"] }  # `AsyncFd`: a test waits on the inbox's descriptor
 raun.workspace = true
-skra = { path = "../crates/core/skra", version = "0.1.0" }  # document, stream and writer ids for the fold rows
 tempfile.workspace = true
 vag = { path = "../crates/std/vag", version = "0.1.0" }
 

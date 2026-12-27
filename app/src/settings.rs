@@ -167,15 +167,15 @@ fn defined() -> villa::Result<skipan::Settings> {
     Ok(s)
 }
 
-/// The task that reads the files again at each change of `settings` on the bus, and tells the UI thread. The
-/// subscription is queued before this returns.
+/// The task that reads the files again when the head of `settings` on the bus moves, and tells the UI thread. A burst of
+/// changes wakes it once: the files are read at the newest version. The subscription is queued before this returns.
 fn follow(inner: &Arc<skipan::Settings>, link: &Link) -> saman::Task<()> {
-    let mut changes = link.hub().follow(&["settings"]);
+    let mut heads = link.hub().heads(&["settings"]);
     let (inner, link) = (Arc::clone(inner), link.clone());
     link.pool()
         .clone()
         .spawn("app:settings-follow", async move {
-            while changes.recv().await.is_some() {
+            while heads.changed().await.is_ok() {
                 let s = Arc::clone(&inner);
                 match saman::spawn_blocking("app:settings-reload", move |b| s.reload(b)).await {
                     Ok(Ok(problems)) => {

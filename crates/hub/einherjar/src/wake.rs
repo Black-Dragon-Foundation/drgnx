@@ -60,7 +60,7 @@ pub async fn deliver(front: &dyn Host, done: &ExecDone) {
         .wake(
             front,
             &sid,
-            front.jobs().wake_text(done),
+            stjorn::cleared::Out::relayed(front.jobs().wake_text(done)),
             wake_key(&done.id),
         )
         .await

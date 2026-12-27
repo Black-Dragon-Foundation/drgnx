@@ -478,7 +478,7 @@ impl History for Front {
     ) -> Boxed<'a, Option<i64>> {
         Box::pin(async move {
             let svc = laekr::streams::service_of(self)?;
-            let branch = svc.branch_at(tree).await?;
+            let branch = svc.repo_branch_at(tree).await?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
             svc.call(move |b, st| laekr::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await
@@ -548,6 +548,9 @@ impl laekr::host::Host for Front {
                 .await
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
+    }
+    fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.search.deny_changes()
     }
     fn editor_unsaved<'a>(
         &'a self,
@@ -672,6 +675,7 @@ impl muninn::host::Host for Front {
             let muninn::host::EditorTexts {
                 texts: held,
                 unplaced,
+                unknown,
             } = super::index::unsaved_texts(self, root).await?;
             let held = held
                 .into_iter()
@@ -679,6 +683,7 @@ impl muninn::host::Host for Front {
             Ok(texts::EditorHeld {
                 texts: texts::tell(held.collect(), known).await?,
                 unplaced,
+                unknown,
             })
         })
     }
@@ -791,6 +796,7 @@ impl skyggna::host::History for Steps {
     fn steps(
         &self,
         b: &saman::Blocking,
+        root: &Path,
         branch: &str,
         after: Option<usize>,
         since: f64,
@@ -798,7 +804,7 @@ impl skyggna::host::History for Steps {
         let Some(svc) = &self.0 else {
             return Ok(Vec::new());
         };
-        let branch = branch.to_owned();
+        let branch = laekr::streams::sessions::repo_branch(b, root, branch);
         svc.call_sync(b, move |b, st| {
             let s = st.trunk(&branch)?;
             let events = st.events(b, s, None, &skra::Version::default())?;
@@ -938,6 +944,10 @@ impl leidangr::host::Host for Front {
 
     fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
         &self.core.job_keys
+    }
+
+    fn local_day(&self, secs: u64) -> i64 {
+        crate::backup_timer::local(secs).day
     }
 
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {

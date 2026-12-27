@@ -157,6 +157,9 @@ impl Host for Silent {
     fn exec(&self) -> &Runner {
         Host::exec(&self.front)
     }
+    fn local_day(&self, secs: u64) -> i64 {
+        Host::local_day(&self.front, secs)
+    }
     fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
         Host::job_keys(&self.front)
     }
@@ -323,6 +326,60 @@ fn a_refused_agent_learns_nothing_of_the_projects_from_project_send() {
             (one.code, &one.message, &one.path),
             (other.code, &other.message, &other.path)
         );
+        f.end_now().await;
+    })
+}
+
+/// [D] The days of the disk's report are the local ones of the hub's machine, from the real host: five starts split by its
+/// midnight are no day with enough load, and five after it are one.
+#[test]
+fn the_days_of_the_disk_report_change_at_the_local_midnight() {
+    use forseti::disk_learn::{Minute, Rule, Run, Span, report};
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        let day = |secs: u64| Host::local_day(&f, secs);
+        // no zone has its midnight inside a quarter of an hour
+        let noon = 1_700_000_100;
+        let midnight = (1..=100)
+            .map(|i| noon + i * 900)
+            .find(|t| day(*t) != day(*t - 1))
+            .expect("a midnight in 25 hours");
+        let run = |job: String, from: u64| Run {
+            job,
+            priority: 3,
+            started: from,
+            ended: Some(midnight + 3600),
+            disk_job: true,
+            io_mib: Some((2000, 0)),
+            minutes: Some(
+                (from / 60 + 1..=midnight / 60 + 60)
+                    .map(|m| Minute {
+                        at: m * 60,
+                        ms: 60_000,
+                        read_mib: 100,
+                        machine_mib: 100,
+                        ..Minute::default()
+                    })
+                    .collect(),
+            ),
+            ..Run::default()
+        };
+        let load = |first: u64| {
+            let long = (0..3).map(|i| run(format!("h{i}"), midnight - 3600));
+            let short = (0..5).map(|i| run(format!("s{i}"), first + i * 60));
+            let runs: Vec<Run> = long.chain(short).collect();
+            let span = Span {
+                now: midnight + 7200,
+                days: 30,
+                day_of: &day,
+            };
+            report("r1", &runs, &span, &Rule::default()).join("\n")
+        };
+        let split = load(midnight - 120);
+        assert!(split.contains("0 of 7 days"), "{split}");
+        let whole = load(midnight);
+        assert!(whole.contains("1 of 7 days"), "{whole}");
         f.end_now().await;
     })
 }

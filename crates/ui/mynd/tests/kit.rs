@@ -1,0 +1,524 @@
+//! The kit's parts: their sizes, what the pointer does to them and what a disabled one does.
+//! test-pattern: open a document of kit parts, run a frame, read the boxes.
+
+use crate::common;
+
+use common::{at, content_prims, engine, frame, win};
+use glitnir::prim::Prim;
+use kvardi::Lp;
+use mot::Token;
+use mynd::kit::{State, Tone, size};
+use mynd::{Args, BoxFact, Documents};
+
+/// The boxes of a document that shows BUILD's parts.
+fn boxes(build: impl Fn(&mut mynd::Ui) + 'static) -> Vec<BoxFact> {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            build(ui);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.boxes(docs.root(i).expect("a root"))
+    })
+    .unwrap()
+}
+
+fn text<'a>(all: &'a [BoxFact], t: &str) -> &'a BoxFact {
+    all.iter()
+        .find(|x| x.text == t)
+        .unwrap_or_else(|| panic!("no {t}"))
+}
+
+/// The heights of the boxes of kind "row", in order.
+fn rows(all: &[BoxFact]) -> Vec<f32> {
+    all.iter()
+        .filter(|x| x.kind == "row")
+        .map(|x| x.rect.h.0)
+        .collect()
+}
+
+#[test]
+fn the_rows_and_heads_of_the_kit_have_the_sizes_of_the_table() {
+    let all = boxes(|ui| {
+        ui.tree_row(|ui| {
+            ui.label("t");
+        });
+        ui.list_row(|ui| {
+            ui.label("l");
+        });
+        ui.menu_row(|ui| {
+            ui.label("m");
+        });
+        ui.pane_head(|ui| {
+            ui.label("h");
+        });
+        ui.section_title("s");
+    });
+    assert_eq!(
+        rows(&all),
+        [
+            size::TREE_ROW,
+            size::LIST_ROW,
+            size::MENU_ROW,
+            size::HEAD,
+            size::SECTION
+        ]
+    );
+}
+
+#[test]
+fn a_tree_row_indents_its_depth_and_keeps_the_chevrons_column_of_a_file() {
+    let all = boxes(|ui| {
+        for (depth, open, name) in [(0, 1, "dir"), (0, 0, "file"), (1, 0, "deep")] {
+            ui.tree_row(move |ui| {
+                ui.tree_lead(move |_| depth, move |_| open);
+                ui.label(name);
+            });
+        }
+    });
+    let x = |t: &str| text(&all, t).rect.x.0;
+    assert_eq!(x("dir"), x("file"));
+    assert_eq!(x("deep") - x("file"), size::INDENT);
+    assert_eq!(x("dir"), size::TREE_PAD + size::CHEVRON + size::TREE_GAP);
+}
+
+#[test]
+fn a_notice_wraps_its_text_and_grows() {
+    let all = boxes(|ui| {
+        ui.notice("info", Tone::Info, |_| "a long reason ".repeat(12));
+    });
+    let t = text(&all, &"a long reason ".repeat(12));
+    assert!(t.rect.h.0 > 20.0, "one line: {:?}", t.rect);
+}
+
+#[test]
+fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.list_row(|ui| {
+                ui.label("on");
+            })
+            .press("a.run", None);
+            ui.list_row(|ui| {
+                ui.label("off");
+            })
+            .press("a.run", None)
+            .disabled();
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let on = (Lp(50.0), Lp(size::LIST_ROW / 2.0));
+        let off = (Lp(50.0), Lp(size::LIST_ROW * 1.5));
+        assert!(docs.hover(1, Some(on)), "the pointer came onto a row");
+        assert!(!docs.hover(1, Some(on)), "nothing changed");
+        assert!(docs.hover(1, None), "the pointer left");
+        assert!(!docs.hover(1, Some(off)), "a disabled row is marked");
+        assert!(docs.press_at(1, on).is_some());
+        // Enter runs what a click runs, so nothing on a disabled row that has the focus
+        docs.click_focus(&mut e, 1, on);
+        assert!(docs.focus_press(1).is_some());
+        docs.click_focus(&mut e, 1, off);
+        assert!(docs.focused(1).is_some());
+        assert_eq!(docs.focus_press(1), None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_cut_text_ends_in_an_ellipsis_only_when_it_does_not_fit() {
+    const LONG: &str = "a_name_far_too_long_for_a_row_of_a_hundred_pixels.rs";
+    const SHORT: [&str; 6] = ["assets", "docs", "src", "lib.rs", "main.rs", "README.md"];
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.row(|ui| {
+                ui.label(LONG).cut();
+            })
+            .width(Lp(100.0));
+            for name in SHORT {
+                ui.row(|ui| {
+                    ui.label(name).cut();
+                });
+            }
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let drawn: Vec<usize> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { run, .. } => Some(run.glyphs.len()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn[0] < LONG.len(), "cut by the clip: {drawn:?}");
+        // a short name is whole: one glyph for each of its letters
+        assert_eq!(drawn[1..], SHORT.map(str::len), "a name that fits is cut");
+    })
+    .unwrap();
+}
+
+/// What one frame drew of BUILD's parts in the dark theme, at scale 1, with the placed boxes and the theme.
+fn drawn(build: impl Fn(&mut mynd::Ui) + 'static) -> (Vec<Prim>, Vec<BoxFact>, mot::Theme) {
+    drawn_in("dark", build)
+}
+
+/// [`drawn`] in THEME.
+fn drawn_in(
+    theme: &str,
+    build: impl Fn(&mut mynd::Ui) + 'static,
+) -> (Vec<Prim>, Vec<BoxFact>, mot::Theme) {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win(theme);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            build(ui);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let boxes = docs.boxes(docs.root(i).expect("a root"));
+        (prims, boxes, w.theme)
+    })
+    .unwrap()
+}
+
+/// A colour and a corner radius (a fill), or a colour and a width (a ring).
+type Fills = Vec<(u32, f32)>;
+type Rings = Vec<(u32, u32)>;
+
+/// The fills and the rings that were drawn.
+fn surfaces(prims: &[Prim]) -> (Fills, Rings) {
+    let mut fills = Vec::new();
+    let mut rings = Vec::new();
+    for p in prims {
+        match p {
+            Prim::Quad { fill, radius, .. } => fills.push((*fill, *radius)),
+            Prim::Ring { argb, width, .. } => rings.push((*argb, *width)),
+            _ => {}
+        }
+    }
+    (fills, rings)
+}
+
+#[test]
+fn a_button_draws_its_surface_ring_and_focus_in_the_looks_tokens() {
+    let button = |state: Option<State>, primary: bool| {
+        drawn(move |ui| {
+            let mut b = ui.command_button("a.run");
+            if primary {
+                b.primary();
+            }
+            if let Some(s) = state {
+                b.shows(s);
+            }
+        })
+    };
+    let (prims, all, t) = button(None, false);
+    let c = |x: Token| t.colour(x).to_argb();
+    let radius = t.metric(Token::RBtn).0;
+    let (fills, rings) = surfaces(&prims);
+    assert_eq!(fills, [(c(Token::Control), radius)]);
+    assert_eq!(rings, [(c(Token::Border), 1)]);
+    assert_eq!(rows(&all), Vec::<f32>::new());
+    let (_, rings) = surfaces(&button(Some(State::Focus), false).0);
+    assert!(
+        rings.contains(&(c(Token::Focus), 2)),
+        "no focus ring: {rings:?}"
+    );
+    let (fills, _) = surfaces(&button(Some(State::Hover), false).0);
+    assert_eq!(fills, [(c(Token::Hover), radius)]);
+    let (fills, rings) = surfaces(&button(None, true).0);
+    assert_eq!(fills, [(c(Token::AccentFill), radius)]);
+    assert!(rings.is_empty(), "a primary button has no ring: {rings:?}");
+}
+
+#[test]
+fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.chip(None, None, "c");
+        ui.list_row(|ui| {
+            ui.label("row");
+        })
+        .shows(State::SelectedQuiet);
+    });
+    let c = |x: Token| t.colour(x).to_argb();
+    let fills: Vec<u32> = surfaces(&prims).0.iter().map(|f| f.0).collect();
+    assert_eq!(fills, [c(Token::Control), c(Token::SelQuiet)]);
+    assert_ne!(c(Token::Control), c(Token::SelQuiet));
+}
+
+#[test]
+fn a_field_box_shows_the_one_ring_of_its_plain_field() {
+    let (prims, _, t) = drawn(|ui| {
+        let q = ui.state("q", String::new());
+        ui.field_box(move |ui| {
+            ui.input(q).plain().label("Query");
+        });
+    });
+    let rings = surfaces(&prims).1;
+    assert_eq!(rings.len(), 1, "{rings:?}");
+    assert_eq!(rings[0].0, t.colour(Token::BorderStrong).to_argb());
+}
+#[test]
+fn a_quiet_selection_is_neither_hover_nor_selection_in_any_theme() {
+    for t in mot::Theme::builtin() {
+        let c = |x: Token| t.colour(x).to_argb();
+        assert_ne!(c(Token::SelQuiet), c(Token::Hover));
+        assert_ne!(c(Token::SelQuiet), c(Token::Sel));
+    }
+}
+
+#[test]
+fn a_quiet_selection_has_a_ring_in_high_contrast_only() {
+    for (theme, ringed) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.list_row(|ui| {
+                ui.label("row");
+            })
+            .shows(State::SelectedQuiet);
+        });
+        let (fills, rings) = surfaces(&prims);
+        assert_eq!(fills[0].0, t.colour(Token::SelQuiet).to_argb(), "{theme}");
+        let edge = t.colour(Token::SelQuietRing).to_argb();
+        assert_eq!(
+            rings.iter().any(|r| r.0 == edge),
+            ringed,
+            "{theme}: {rings:?}"
+        );
+        assert_eq!(rings.is_empty(), !ringed, "{theme}: {rings:?}");
+    }
+}
+
+#[test]
+fn a_rows_ring_lies_over_the_surface_of_its_state() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.list_row(|ui| {
+            ui.label("row");
+        })
+        .shows(State::SelectedQuiet)
+        .ring(Token::BorderStrong);
+    });
+    let surface = t.colour(Token::SelQuiet).to_argb();
+    let ring = t.colour(Token::BorderStrong).to_argb();
+    let fill = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Quad { fill, .. } if *fill == surface));
+    let edge = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Ring { argb, .. } if *argb == ring));
+    assert!(
+        fill.is_some() && edge > fill,
+        "surface {fill:?}, ring {edge:?}"
+    );
+}
+#[test]
+fn a_dimmed_text_keeps_its_full_colour_in_high_contrast_only() {
+    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+        });
+        let fg = t.colour(Token::Fg).to_argb();
+        let drawn = runs(&prims);
+        assert_eq!(drawn.len(), 1, "{theme}");
+        assert_eq!(
+            drawn[0].2 == fg,
+            full,
+            "{theme}: {:#x} of {fg:#x}",
+            drawn[0].2
+        );
+    }
+}
+
+#[test]
+fn an_icon_button_has_no_surface_and_a_subtle_picture() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.icon_button(mynd::Icon("x"), "Close", "a.run");
+    });
+    let (fills, rings) = surfaces(&prims);
+    assert!(fills.is_empty() && rings.is_empty(), "{fills:?} {rings:?}");
+    let tints: Vec<u32> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Sprite { tint, .. } => Some(*tint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tints, [t.colour(Token::Subtle).to_argb()]);
+}
+
+/// The font, size and colour of the run of each text, in the order drawn.
+fn runs(prims: &[Prim]) -> Vec<(u32, u32, u32)> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => run
+                .glyphs
+                .first()
+                .map(|g| (g.key.font, g.key.size_px, run.color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_part_of_the_kit_writes_in_its_role() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.text(|_| "mm".to_owned()).style(mynd::Style::Label);
+        ui.text(|_| "mm".to_owned()).style(mynd::Style::Section);
+        ui.section_title("mm");
+        ui.notice("info", Tone::Info, |_| "mm".to_owned());
+        ui.chip(None, None, "mm");
+        ui.text(|_| "mm".to_owned()).style(mynd::Style::Small);
+    });
+    let r = runs(&prims);
+    let c = |x: Token| t.colour(x).to_argb();
+    assert_eq!(r[2], r[1], "a section's title is in the section role");
+    assert_eq!(r[1].2, c(Token::Subtle));
+    assert_eq!((r[3].0, r[3].1), (r[0].0, r[0].1), "a notice is a label");
+    assert_eq!(r[3].2, c(Token::Fg));
+    assert_eq!((r[4].0, r[4].1), (r[5].0, r[5].1), "a chip is small");
+    assert_eq!(r[4].2, c(Token::Muted));
+}
+
+#[test]
+fn an_empty_state_stands_at_the_start_edge_with_the_looks_room() {
+    let (_, all, _) = drawn(|ui| {
+        ui.empty_state(
+            "x",
+            "title",
+            |_| "why".to_owned(),
+            |ui| {
+                ui.command_button("a.run");
+            },
+        );
+    });
+    let icon = all.iter().find(|x| x.kind == "icon").expect("an icon");
+    assert_eq!(
+        (icon.rect.x.0, icon.rect.y.0, icon.rect.w.0, icon.rect.h.0),
+        (
+            size::EMPTY_SIDE,
+            size::EMPTY_TOP,
+            size::BIG_ICON,
+            size::BIG_ICON
+        )
+    );
+    assert_eq!(text(&all, "title").rect.x.0, size::EMPTY_SIDE);
+    assert_eq!(text(&all, "why").rect.x.0, size::EMPTY_SIDE);
+}
+
+#[test]
+fn a_hovered_button_has_a_ring_that_shows_in_dark_and_high_contrast() {
+    for theme in ["dark", "high-contrast"] {
+        for icon in [false, true] {
+            saman::entry(|b| {
+                let (_sb, mut e) = engine();
+                let mut w = win(theme);
+                let mut docs = Documents::new();
+                docs.register("one", move |ui, _| {
+                    let mut x = if icon {
+                        ui.icon_button(mynd::Icon("x"), "Close", "a.run")
+                    } else {
+                        ui.command_button("a.run")
+                    };
+                    x.shows(State::Hover);
+                    Ok(())
+                });
+                let i = docs
+                    .open(&mut e, "one", Args::new(), at(400.0, 100.0))
+                    .expect("open");
+                let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+                let strong = w.theme.colour(mot::Token::BorderStrong).to_argb();
+                let (_, rings) = surfaces(&prims);
+                assert!(
+                    rings.iter().any(|(argb, _)| *argb == strong),
+                    "{theme}, icon {icon}: {rings:?}"
+                );
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// The contrast of the premultiplied colour INK, laid on the opaque colour GROUND.
+fn contrast(ink: u32, ground: u32) -> f32 {
+    let alpha = (ink >> 24) as f32 / 255.0;
+    let light = |argb: u32, under: u32, share: f32| {
+        [16, 8, 0]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(shift, weight)| {
+                let v = ((argb >> shift) & 0xff) as f32 + share * ((under >> shift) & 0xff) as f32;
+                let v = v / 255.0;
+                let v = if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                };
+                v * weight
+            })
+            .sum::<f32>()
+    };
+    let (a, b) = (light(ink, ground, 1.0 - alpha), light(ground, ground, 0.0));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn a_dimmed_text_reads_on_every_ground_and_looks_weaker_than_a_normal_one() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        let states = [
+            None,
+            Some(State::Hover),
+            Some(State::Selected),
+            Some(State::SelectedQuiet),
+        ];
+        for state in states {
+            let (prims, _, t) = drawn_in(theme, move |ui| {
+                let mut row = ui.list_row(|ui| {
+                    ui.label("dimmed");
+                });
+                row.dim();
+                if let Some(s) = state {
+                    row.shows(s);
+                }
+                ui.label("plain");
+            });
+            let c = |x: Token| t.colour(x).to_argb();
+            let grounds = match state {
+                None => vec![c(Token::Editor), c(Token::Panel), c(Token::Raised)],
+                Some(_) => vec![surfaces(&prims).0[0].0],
+            };
+            let texts = runs(&prims);
+            let (dimmed, plain) = (texts[0].2, texts[1].2);
+            for ground in grounds {
+                let got = contrast(dimmed, ground);
+                assert!(got >= least, "{theme} {state:?}: {got} on {ground:#010x}");
+                if theme != "high-contrast" {
+                    assert!(
+                        got * 1.5 < contrast(plain, ground),
+                        "{theme} {state:?}: a dimmed text looks like a normal one"
+                    );
+                }
+            }
+        }
+    }
+}

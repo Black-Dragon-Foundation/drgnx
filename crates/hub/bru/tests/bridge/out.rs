@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::common::{files, person, put, repo, store, text, tree_files};
+use crate::common::{files, on, person, put, repo, store, text, tree_files};
 
 /// A bare repository at `bare`, and the repository `r` opened again with a remote `name` that points at it.
 fn add_remote(
@@ -41,7 +41,7 @@ fn snapshot_tree_equals_stream() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         for i in 0..200 {
             let path = format!("d{}/e{}/f{i}.txt", i % 7, i % 3);
             let content = format!("file {i}\nline two of {i}\n{}", "x".repeat(i));
@@ -66,7 +66,7 @@ fn roundtrip_keeps_crlf_and_latin1() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         let latin1: &[u8] = b"caf\xe9 \x00\xff end";
         put(
             b,
@@ -87,7 +87,7 @@ fn roundtrip_keeps_crlf_and_latin1() {
         assert_eq!(out["empty.txt"], b"");
         // and back in, into a stream of its own
         let mut st2 = store(b, &dir.path().join("store2"));
-        let s2 = st2.trunk("main").unwrap();
+        let s2 = st2.trunk(&on("main")).unwrap();
         bru::ingest_commit(b, &mut st2, s2, &r, c).expect("an ingest");
         assert_eq!(text(b, &mut st2, s2, "dos.txt"), b"one\r\ntwo\r\n\r\nthree");
         assert_eq!(text(b, &mut st2, s2, "latin1.bin"), latin1);
@@ -102,7 +102,7 @@ fn mirror_writes_only_stream_refs() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         put(b, &mut st, s, w, "a.txt", b"a", false);
         let r = repo(&dir.path().join("repo"));
         let c = bru::mirror(b, &r, &mut st, s, "task-1").expect("a mirror");
@@ -144,7 +144,7 @@ fn mirror_is_never_pushed_to_a_remote_not_named() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
-        let s = st.trunk("main").unwrap();
+        let s = st.trunk(&on("main")).unwrap();
         put(b, &mut st, s, w, "a.txt", b"a", false);
         let r = repo(&dir.path().join("repo"));
         let r = add_remote(b, &r, "a", &dir.path().join("a.git"));
@@ -182,7 +182,7 @@ fn a_push_runs_the_repos_leak_check_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut st = store(b, &dir.path().join("store"));
     let w = person(&mut st, "ada");
-    let s = st.trunk("main").unwrap();
+    let s = st.trunk(&on("main")).unwrap();
     put(b, &mut st, s, w, "a.txt", b"a", false);
     let r = repo(&dir.path().join("repo"));
     let r = add_remote(b, &r, "origin", &dir.path().join("o.git"));

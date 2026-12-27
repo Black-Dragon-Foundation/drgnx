@@ -18,7 +18,7 @@ fn a_font_setting_change_applies_at_once() {
         app.settings()
             .set_override(b, &key(Role::Code, "size"), json!(15.0), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         assert_eq!(app.fonts().generation(), 1);
         assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
         // the other roles keep the look's fonts
@@ -33,7 +33,7 @@ fn a_font_setting_change_applies_at_once() {
                 "test",
             )
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         assert_eq!(app.fonts().generation(), 2);
     })
     .unwrap();
@@ -52,7 +52,7 @@ fn a_text_setting_reapplies_at_once() {
             .set_override(b, "text.antialias", json!("grey"), None, "test")
             .unwrap();
         // no restart: the next poll has it, as a new generation (no old mask is found again), and every window redraws
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         assert_eq!(app.fonts().generation(), gen0 + 1);
         assert_eq!(app.fonts().settings().quality().antialias, Antialias::Grey);
         app.settings()
@@ -64,7 +64,7 @@ fn a_text_setting_reapplies_at_once() {
         app.settings()
             .set_override(b, "text.stem-darkening", json!(true), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let q = app.fonts().settings().quality();
         assert_eq!(q.lcd_order, Some(Order::Bgr));
         assert_eq!(q.gamma, 1.8);
