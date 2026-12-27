@@ -1899,8 +1899,17 @@ impl Model {
             BadWhy::Unanchored { event } | BadWhy::Clash { event } => Some(event),
             _ => None,
         });
+        let quarantined: Vec<&Event> = quarantined.collect();
+        // typing that found no place: when the save of it comes in as the disk's change, the disk is its author
+        let aside: String = quarantined
+            .iter()
+            .filter_map(|e| match &e.op {
+                Op::Insert { text, .. } => Some(&**text),
+                _ => None,
+            })
+            .collect();
         let mut held = String::new();
-        for e in events.iter().chain(quarantined) {
+        for e in events.iter().chain(quarantined.iter().copied()) {
             if let Op::Insert { text, .. } | Op::Delete { text, .. } = &e.op {
                 held.push_str(text);
             }
@@ -1927,7 +1936,8 @@ impl Model {
             let agent = !tool
                 && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
             let theirs = |c: char| {
-                c != '\n' && (self.typed.contains(c) || (!disk && self.outside.contains(c)))
+                let typed = self.typed.contains(c) && !(disk && aside.contains(c));
+                c != '\n' && (typed || (!disk && self.outside.contains(c)))
             };
             if agent && text.chars().any(theirs) {
                 return Err(format!(
