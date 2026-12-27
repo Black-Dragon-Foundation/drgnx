@@ -1767,6 +1767,11 @@ the last try, or at once when its profile is gone, the session is `LaunchFailed`
 `exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
 was in flight is gone: a turn that was running, a pending permission or edit.
 
+A start puts its session's cell in the table before it writes the first row (`session::open_with`). The pass above
+runs while the hub serves, so it can read that row while the start's agent still launches: it finds the cell and leaves
+the session to its start. Two launches of one session must not exist: their two cells write one row, and the loser's
+end can write `Exited` over a session that runs, which the next hub then does not bring back.
+
 A session's live state has one owner, its row in `asession`; the cell in the hub's table is made from it by one
 function (`session::load_cell`), at the start and whenever a door finds no cell for a session whose row has not ended
 (`Hub::cell`), and the process serving it is the cell's field. Every prompt, from every caller (`agents/send`,
