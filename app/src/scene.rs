@@ -15,6 +15,7 @@ use glitnir::frames::gap_px;
 use kvardi::{Lp, Scale};
 use mot::{Theme, Token};
 use serde_json::{Value, json};
+use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,9 +25,10 @@ use std::process::ExitCode;
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
-/// `goto-line` is that window with quick open asking for a line. A
+/// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
+/// the Explorer's list. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 55] = [
+pub const SCENES: [(&str, &str); 58] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -59,6 +61,9 @@ pub const SCENES: [(&str, &str); 55] = [
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
+    ("file-dock-focus-dark", "dark"),
+    ("file-dock-focus-light", "light"),
+    ("file-dock-focus-hc", "high-contrast"),
     ("file-counts-dark", "dark"),
     ("file-closed-dark", "dark"),
     ("file-closed-light", "light"),
@@ -251,8 +256,22 @@ pub fn render(
     if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
     }
+    let dock_focus = name.starts_with("file-dock-focus");
+    if dock_focus {
+        // two groups, the first one worked in last and showing `main.rs`, and then the Explorer's list has the focus
+        let at = |file: &str| std::path::Path::new(made::ROOT).join(file);
+        app.pin_file_tab(WINDOW, &at("Cargo.toml"))?;
+        app.split_file_tab(WINDOW, &at("Cargo.toml"))?;
+        app.pin_file_tab(WINDOW, &at("src/main.rs"))?;
+        app.intent(WINDOW, |d, w| {
+            d.focus(w, FocusTarget::Region(Region::Left), Origin::User)
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.docs.documents().focus_list(WINDOW, "explorer");
+    }
     // the view of a file has the focus, so that the picture holds its cursor
-    if name.starts_with("file") {
+    if name.starts_with("file") && !dock_focus {
         app.scene_frame(b, WINDOW, &theme)?;
         let view = app
             .window_boxes(WINDOW)

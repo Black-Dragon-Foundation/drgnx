@@ -92,7 +92,10 @@ fn renders_at_s1_and_s2(n: usize) {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
-                let shown = if ["explorer", "file", "goto-line"]
+                // a split centre has one card more
+                let shown = if name.starts_with("file-dock-focus") {
+                    4
+                } else if ["explorer", "file", "goto-line"]
                     .iter()
                     .any(|p| name.starts_with(p))
                 {
@@ -105,7 +108,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 let g = 6 * m;
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
-                if shown == 3 {
+                if shown > 1 {
                     assert_eq!(at(0, "w"), 248 * m);
                 }
                 for i in 1..shown {

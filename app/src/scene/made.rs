@@ -10,7 +10,7 @@ use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
 
 /// The project of the `explorer` scenes. It is a name only.
-const ROOT: &str = "/projects/aurora";
+pub(super) const ROOT: &str = "/projects/aurora";
 
 /// A hub that answers, with no detail a scene shows.
 fn ready() -> villa::Result<erindi::State> {

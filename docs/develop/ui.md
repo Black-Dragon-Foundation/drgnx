@@ -84,7 +84,9 @@ A scene fails when a part of the chrome could not be built: the picture would le
 errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
-are there. `goto-line-dark` is that window with quick open asking for a line.
+are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
+`-hc` split the centre in two groups and put the focus in the Explorer's list: the breadcrumb stays in the group worked in
+last.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.
