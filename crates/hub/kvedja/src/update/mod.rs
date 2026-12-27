@@ -270,8 +270,9 @@ pub trait Host {
         layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked>;
-    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed.
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
+    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed,
+    /// a line says why no editor can start on this machine.
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>>;
     /// The names of the registered runners.
     fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>>;
     /// `runner upgrade NAME`: the drain, the copy and the canary.
@@ -872,8 +873,15 @@ fn forward(
         Err(why) => return after.roll_back(b, old_id.as_deref(), &why),
     }
     // the editor of the new version runs its own check after the hub's: a failure rolls back as a hub's does
-    if let Err(e) = host.editor_check(b, layout) {
-        return after.roll_back(b, old_id.as_deref(), &e.to_string());
+    match host.editor_check(b, layout) {
+        Ok(None) => {}
+        Ok(Some(why)) => {
+            warnings += 1;
+            host.say(&format!(
+                "WARNING: the editor cannot start on this machine ({why}). The hub does not need it. To use the editor here, install that library."
+            ));
+        }
+        Err(e) => return after.roll_back(b, old_id.as_deref(), &e.to_string()),
     }
     finish(b, host, env, layout, args, ph, warnings)
 }
@@ -1174,6 +1182,20 @@ fn finish(
             warnings += 1;
             host.say(&format!(
                 "WARNING: the editor's desktop entry and icons were not written: {e}"
+            ));
+        }
+    }
+    // a hub-only build after one with the editor: the entry would start a program that is not there
+    match editor::remove_entries(b, env, layout) {
+        Ok(gone) if !gone.is_empty() => host.say(&format!(
+            "  this build has no editor: its desktop entry and icons are removed ({} files)",
+            gone.len()
+        )),
+        Ok(_) => {}
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!(
+                "WARNING: the editor's desktop entry and icons were not removed: {e}"
             ));
         }
     }

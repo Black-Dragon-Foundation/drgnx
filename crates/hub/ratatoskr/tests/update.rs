@@ -451,7 +451,7 @@ impl Host for Fake {
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
         holl::update::editor::check(b, layout)
@@ -2955,4 +2955,5 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
     .unwrap();
 }
 
+mod editor;
 mod rename;

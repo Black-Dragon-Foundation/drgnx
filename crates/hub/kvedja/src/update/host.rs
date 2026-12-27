@@ -387,7 +387,7 @@ impl Host for RealHost<'_> {
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         super::editor::check(b, layout)
     }
 

@@ -225,16 +225,21 @@ jobs from `runtime.db`, and then compacts the file while the hub is stopped. The
 
 A build may hold the editor too: `bin/drgnx-editor`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to
 1024 px). The manifest lists them like every other file, so `drgnx version --manifest` hashes them. A build with no
-`bin/drgnx-editor` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
+`bin/drgnx-editor` is a hub-only build: `xtask/runner-bundle.sh --install DIR --no-editor` makes one, and the checks below
+do nothing for it. `version --manifest DIR` takes a relative `DIR`
 from the folder you run the command in, as `update --from DIR` does.
 
 - After the hub's own check, the update runs `drgnx-editor --self-check` of the new version (15 s at most). It needs no
   window and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in
   one line which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the
   message.
+- The editor needs the system's fontconfig, FreeType, xkbcommon and Wayland client libraries, and a font; every Fedora
+  desktop has them. On a machine that lacks one of the libraries (a server) the editor cannot start. The update goes on
+  there, with a warning that names the library. A machine that is only a runner gets no editor: the runner bundle has none.
 - After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
   `current/bin/drgnx-editor`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
-  a second update of the same editor writes nothing.
+  a second update of the same editor writes nothing. An update or `--back` to a hub-only build removes the entry and the
+  icons, and the link of the command. An entry that you changed stays.
 - The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
   the editor reads it and says one notice for an update that was rolled back: the version and the step.
 - When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
