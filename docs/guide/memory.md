@@ -76,7 +76,8 @@ a file on the list (its source file, a path in its id, its recorded path, or the
 any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
 records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
 views do not change. An answer that was in the making when you changed the list does not go out: the agent asks
-again. A worker or a reviewer does not start on a task that the list keeps out, and you get a card that says why.
+again. A worker or a reviewer does not start on a task that the list keeps out, and you get a card that says why. A task of a job
+takes its title and its brief from the plan, so a denied plan file keeps out each task of its jobs.
 One window stays: the session brief sends the task's title to the search as its question. A change of the list
 after the title was judged, and before that search has sent it, is not seen (the time of one search: a files query,
 at most 16 memories embedded, then the question). The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
