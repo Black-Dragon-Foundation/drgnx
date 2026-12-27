@@ -454,7 +454,6 @@ pub(super) fn saved(
             );
             return Ok(Saved::Differs);
         }
-        return Ok(Saved::Placed);
     }
     // the text is not known, and the file has what this save wrote: it comes in as the disk's change
     let (Some(rel), Some(text)) = (row.rel.clone(), file) else {

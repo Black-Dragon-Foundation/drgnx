@@ -151,7 +151,7 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             revert_in(
                 b,
                 st,
-                &r2,
+                &bru::Top::of(b, &r2),
                 &r2.join("journals"),
                 &main,
                 HunkAt {
@@ -176,7 +176,7 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             revert_in(
                 b,
                 st,
-                &r3,
+                &bru::Top::of(b, &r3),
                 &r3.join("journals"),
                 &main,
                 HunkAt {
@@ -201,7 +201,7 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             revert_in(
                 b,
                 st,
-                &r4,
+                &bru::Top::of(b, &r4),
                 &r4.join("journals"),
                 &main,
                 HunkAt {
@@ -253,7 +253,7 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             revert_in(
                 b,
                 st,
-                &r,
+                &bru::Top::of(b, &r),
                 &j,
                 &main,
                 HunkAt {
@@ -359,7 +359,14 @@ fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
                 index,
             };
             let main = crate::streams::sessions::repo_branch(b, &r2, "main");
-            revert_in(b, st, &r2, &r2.join("journals"), &main, at)
+            revert_in(
+                b,
+                st,
+                &bru::Top::of(b, &r2),
+                &r2.join("journals"),
+                &main,
+                at,
+            )
         })
         .await
         .unwrap();
