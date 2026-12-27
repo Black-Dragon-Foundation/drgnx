@@ -72,7 +72,6 @@ impl EditHistory for Sessions {
 /// The text of the `HEAD` file of the checkout `root`: its `.git/HEAD`, or, in a linked worktree (its `.git` is a file that
 /// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
 fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
-    use std::collections::BTreeMap;
     use std::os::fd::AsFd;
     let dir = eitri::fs::open(b, root).ok()?;
     if let Ok(head) = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096) {
