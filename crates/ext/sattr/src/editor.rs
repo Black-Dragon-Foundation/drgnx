@@ -26,7 +26,7 @@ use crate::{Asked, Caller, Place};
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
-use mal::rights::Right;
+use mal::rights::{Projects, Right};
 
 /// The longest an extension's question waits for the user.
 pub const MAX_QUESTION_MS: u32 = 300_000;
@@ -710,9 +710,13 @@ impl api::commands::Api for Editor {
                 // the extension's code runs in its host: the command is queued for it
                 bod::handler(move |cx, args| {
                     // the right may be taken away after the command was offered
+                    // an agent's run names no project, so only a right for all projects covers it
                     let agents = || {
                         rights.as_ref().is_some_and(|r| {
-                            r.now().granted.iter().any(|g| g.right == Right::AgentsRun)
+                            r.now()
+                                .granted
+                                .iter()
+                                .any(|g| g.right == Right::AgentsRun && g.projects == Projects::All)
                         })
                     };
                     if matches!(cx.origin, bod::Origin::Agent(_)) && !agents() {
