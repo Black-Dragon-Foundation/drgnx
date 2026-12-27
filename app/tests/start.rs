@@ -79,6 +79,26 @@ fn checked(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
         .expect("the folders were never looked at");
     });
 }
+/// The texts of window WINDOW as it is drawn now.
+fn words(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<String> {
+    crate::common::draw(app, b, window);
+    app.window_boxes(window)
+        .into_iter()
+        .filter(|x| x.kind == "text")
+        .map(|x| x.text)
+        .collect()
+}
+
+/// Whether window WINDOW says that an open of NAME is on its way, with the word that cancels it.
+fn says_opening(app: &mut App, b: &saman::Blocking, window: u64, name: &str) -> bool {
+    let said = words(app, b, window);
+    let opening = format!("Opening {name}\u{2026}");
+    let row = said.iter().any(|t| t == "Opening\u{2026}");
+    let yes = row || said.contains(&opening);
+    assert_eq!(yes, said.iter().any(|t| t == "Cancel"), "{said:?}");
+    yes
+}
+
 tests! {
 fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     let rt = saman::Executor::new(1).unwrap();
@@ -264,6 +284,63 @@ fn enter_opens_the_first_recent_project_that_is_there(b) {
     crate::common::key(&mut app, b, W, enter);
     crate::common::settle(&mut app, b);
     assert_eq!(app.project().expect("a project is open").root(), one);
+    (app, rt)
+}
+
+// Proves: an open that has no answer yet shows in the window that asked, on the start page in the row or the action that
+// asked, with "Cancel"; another window shows nothing; after "Cancel" the answer opens nothing.
+fn the_start_page_of_the_window_that_asked_says_that_it_opens_and_cancel_ends_it(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let other = folder(b, dir.path(), "notes");
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    app.add_window(2, (1440, 900), 120);
+    crate::common::configure(&mut app, 2, (1440, 900));
+
+    let (row, _) = app.start_rows().remove(1);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    assert!(!says_opening(&mut app, b, 2, "one"), "another window says it");
+    crate::common::press(&mut app, b, W, "open.cancel", None);
+    assert!(!says_opening(&mut app, b, W, "one"), "after Cancel");
+    crate::common::settle(&mut app, b);
+    assert!(app.project().is_none(), "a cancelled open opened");
+
+    // a folder that is not in the list stands at "Open folder…"
+    let path = other.to_str().unwrap();
+    app.open_command(W, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    assert!(says_opening(&mut app, b, W, "notes"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(other.as_path()));
+    assert!(!says_opening(&mut app, b, W, "notes"), "after the answer");
+    (app, rt)
+}
+
+// Proves: a window with a project says in its status bar which folder it opens, and no other window does; after
+// "Cancel" the project stays.
+fn the_status_bar_of_the_window_that_asked_says_what_it_opens(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "billing"));
+    let mut app = app_with(b, &rt, dir.path(), &[], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    app.add_window(2, (1440, 900), 120);
+    crate::common::configure(&mut app, 2, (1440, 900));
+    app.open_now(b, &one).unwrap();
+
+    let path = two.to_str().unwrap();
+    app.open_command(2, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    assert!(says_opening(&mut app, b, 2, "billing"), "{:?}", words(&mut app, b, 2));
+    assert!(!says_opening(&mut app, b, W, "billing"), "another window says it");
+    crate::common::press(&mut app, b, 2, "open.cancel", None);
+    assert!(!says_opening(&mut app, b, 2, "billing"), "after Cancel");
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(one.as_path()));
     (app, rt)
 }
 }
