@@ -5,6 +5,7 @@ use super::{Piece, pieces};
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::records::{
     READ_DEFAULT_LIMIT, READ_MAX_LIMIT, RecordLink, RecordRead, RecordView, SectionView,
@@ -12,6 +13,7 @@ use runstav::methods::records::{
 use runstav::page::{Multi, Page};
 use runstav::wire::Error;
 use saga::import;
+use std::path::Path;
 use urdr::graph::entity;
 use urdr::graph::schema::SENTINEL;
 
@@ -33,6 +35,17 @@ fn view_of(p: &Piece) -> SectionView {
         body,
         conflict: !p.data["records"]["conflict"].is_null(),
     }
+}
+
+/// Refused when the deny list keeps FILE from agents: an answer that quotes the file and its record is not given.
+pub(super) async fn refuse_kept(deny: SharedDeny, file: &Path) -> Result<(), Error> {
+    let (list, at) = (deny.look().await.door(), file.to_path_buf());
+    let why = crate::clock::blocking(move |b| list.refusal(b, &at))
+        .await
+        .map_err(|e| super::err(e.to_string()))?;
+    why.map_or(Ok(()), |why| {
+        Err(Error::new(runstav::wire::ErrorCode::NotAllowed, why))
+    })
 }
 
 /// The record READ names, as ACTOR may reach it.
