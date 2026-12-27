@@ -15,8 +15,9 @@ use crate::project::{Open, Project, Recent, Wanted};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
+use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind};
-use kvardi::{Level, Lp, Scale};
+use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
     NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED,
@@ -79,6 +80,9 @@ pub struct Win {
     pub dirty: bool,
     /// A frame is with the compositor and has not been shown yet.
     pub in_flight: bool,
+    /// How many of its frames were given to the compositor: what an ask says only after one of them was shown counts
+    /// from here ([`App::unsaid`]).
+    pub commits: u64,
     /// The compositor configured it: it may draw.
     pub configured: bool,
     /// The compositor says it is maximised.
@@ -889,6 +893,7 @@ impl App {
                 suspended: false,
                 dirty: false,
                 in_flight: false,
+                commits: 0,
                 configured: false,
                 maximised: false,
             },
@@ -1051,7 +1056,9 @@ impl App {
                     self.presented = true;
                     trace(Trace::FirstPresented);
                 }
-                w.dirty
+                let shown = w.commits;
+                let dirty = w.dirty;
+                self.say_waits(ev.window, shown) || dirty
             }
             ShellEvent::Close => {
                 return Ok(match self.window_closed(ev.window) {
@@ -1115,6 +1122,23 @@ impl App {
         ready.into_iter().find_map(|id| self.draw(b, id))
     }
 
+    /// Window ID asked for something after its frame COMMITS, and no frame since was given to the compositor.
+    fn unsaid(&self, id: u64, commits: u64) -> bool {
+        self.opens.unsaid(id, commits) || self.panes_unsaid(id, commits)
+    }
+
+    /// Window ID showed its frame SHOWN: what it asked before that frame and has no answer yet is said now ("Opening",
+    /// "Waiting for"). A fast answer is never preceded by the words. Whether anything is said now.
+    fn say_waits(&mut self, id: u64, shown: u64) -> bool {
+        let opens = self.opens.say(id, shown);
+        let tabs = self.say_tabs(id, shown);
+        if opens || tabs {
+            self.sync_chrome();
+            self.all_dirty();
+        }
+        opens || tabs
+    }
+
     /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
     /// frame of it until then, whatever changed.
     pub fn frame_in_flight(&self, id: u64) -> bool {
@@ -1124,17 +1148,29 @@ impl App {
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).
     fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
         let scale = self.displays.scale(id).unwrap_or_default();
+        // a frame that an ask waits for must be shown, though nothing of the picture changed
+        let waited = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| self.unsaid(id, w.commits));
         let w = self.windows.get_mut(&id)?;
         w.dirty = false;
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
-        let commits = match self.frame_layers(b, id, size, scale, None) {
+        let mut commits = match self.frame_layers(b, id, size, scale, None) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("window {id} could not be drawn: {e}");
                 return None;
             }
         };
+        // the compositor says when a frame was shown only for a frame with damage
+        if waited
+            && commits.iter().all(|c| c.damage.is_empty())
+            && let Some(root) = commits.iter_mut().find(|c| c.kind == LayerKind::Root)
+        {
+            root.damage.push(Rect::new(Px(0), Px(0), Px(1), Px(1)));
+        }
         // a floating layer commits its place each time (it is cheap, and a move has no scene)
         let idle = commits
             .iter()
@@ -1144,6 +1180,7 @@ impl App {
         }
         if let Some(w) = self.windows.get_mut(&id) {
             w.in_flight = true;
+            w.commits += 1;
         }
         self.commits += 1;
         if self.commits == 1 {

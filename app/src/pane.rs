@@ -132,6 +132,9 @@ struct Tab {
     model: Obj<Source>,
     /// The tab's own view of the document: its scroll and cursors.
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
+    /// The window that asked for the tab's file and the window's frame it was asked after: the place says nothing of
+    /// the wait until a later frame was shown ([`App::say_tabs`]).
+    quiet: Option<(u64, u64)>,
 }
 
 /// What a thread read, or what a watch heard.
@@ -726,23 +729,30 @@ impl App {
             .copied()
             .filter(|id| !parts.tabs.contains_key(&TabId(*id)))
             .collect();
-        let shown: Vec<(u64, Option<PathBuf>)> = parts
+        // the OS window that shows each group
+        let draft = snap.read();
+        let windows: BTreeMap<_, u64> = self
+            .wins
+            .iter()
+            .flat_map(|(os, w)| draft.groups(*w).into_iter().map(move |g| (g, *os)))
+            .collect();
+        let shown: Vec<(u64, u64, Option<PathBuf>)> = parts
             .groups
-            .values()
-            .filter_map(|g| g.active)
-            .filter_map(|id| {
+            .iter()
+            .filter_map(|(g, x)| Some((windows.get(g).copied().unwrap_or(0), x.active?)))
+            .filter_map(|(os, id)| {
                 let path = match &parts.tabs.get(&id)?.r {
                     Ref::File { path, .. } => Some(PathBuf::from(path_text::decode(path))),
                     _ => None,
                 };
-                Some((id.0, path))
+                Some((id.0, os, path))
             })
             .collect();
         for id in gone {
             self.unbind_tab(id);
         }
-        for (id, path) in shown {
-            self.bind_tab(id, path);
+        for (id, os, path) in shown {
+            self.bind_tab(id, os, path);
         }
     }
 
@@ -844,7 +854,8 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
-    fn bind_tab(&mut self, id: u64, path: Option<PathBuf>) {
+    fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
+        let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         match self.panes.tabs.get_mut(&id) {
             Some(t) if t.path != path => {
                 let old = std::mem::replace(&mut t.path, path.clone());
@@ -876,6 +887,7 @@ impl App {
                     path: path.clone(),
                     model,
                     view,
+                    quiet: None,
                 };
                 self.panes.tabs.insert(id, tab);
             }
@@ -885,7 +897,51 @@ impl App {
         {
             self.start_read(path.clone());
         }
+        // a read that is on its way is said after a frame drawn for this ask: a fast one shows its text with no words
+        // before it
+        if fresh {
+            let waits = path.as_ref().is_some_and(|p| {
+                self.panes
+                    .files
+                    .get(p)
+                    .is_some_and(|f| matches!(f.shows, Shows::Nothing) && f.reading.is_some())
+            });
+            let asked = self
+                .windows
+                .get(&os)
+                .filter(|_| waits)
+                .map(|w| (os, w.commits));
+            if let Some(t) = self.panes.tabs.get_mut(&id) {
+                t.quiet = asked;
+            }
+        }
         self.show_tab(id);
+    }
+
+    /// A tab of window OS waits to say its read after the frame COMMITS.
+    pub(crate) fn panes_unsaid(&self, os: u64, commits: u64) -> bool {
+        self.panes
+            .tabs
+            .values()
+            .any(|t| t.quiet == Some((os, commits)))
+    }
+
+    /// Window OS showed its frame SHOWN: its tabs that were asked for before it say their wait now.
+    pub(crate) fn say_tabs(&mut self, os: u64, shown: u64) -> bool {
+        let due: Vec<u64> = self
+            .panes
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.quiet.is_some_and(|(w, asked)| w == os && asked < shown))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &due {
+            if let Some(t) = self.panes.tabs.get_mut(id) {
+                t.quiet = None;
+            }
+            self.show_tab(*id);
+        }
+        !due.is_empty()
     }
 
     /// The place MODEL holds nothing of the file before: its next round.
@@ -1002,6 +1058,7 @@ impl App {
                 LOADING,
                 t.path
                     .as_ref()
+                    .filter(|_| t.quiet.is_none())
                     .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
             ),
             Some(Some(File {

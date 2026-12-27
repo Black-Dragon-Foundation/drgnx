@@ -70,6 +70,8 @@ pub(crate) struct Opens {
     last: u64,
     /// The number of each window's newest request, until its answer is taken.
     newest: BTreeMap<u64, u64>,
+    /// The windows whose newest request is not said yet, with the frame of the window that it was asked after.
+    quiet: BTreeMap<u64, u64>,
     flights: Vec<Flight>,
     /// The windows whose notice says that their open waits.
     said: BTreeSet<u64>,
@@ -79,6 +81,7 @@ impl Opens {
     /// No answer counts for window WINDOW any more.
     pub(crate) fn window_closed(&mut self, window: u64) {
         self.newest.remove(&window);
+        self.quiet.remove(&window);
         self.take_out(window);
         self.sweep();
     }
@@ -108,13 +111,33 @@ impl Opens {
         });
     }
 
-    /// What window WINDOW waits for: none when it asked nothing, has its answer, or cancelled.
+    /// What window WINDOW says it waits for: none when it asked nothing, has its answer, or cancelled, and before a
+    /// frame drawn after the ask was shown.
     pub(crate) fn on_its_way(&self, window: u64) -> Option<&Wanted> {
+        if self.quiet.contains_key(&window) {
+            return None;
+        }
         let number = *self.newest.get(&window)?;
         self.flights
             .iter()
             .find(|f| f.waiters.iter().any(|w| w.number == number))
             .map(|f| &f.wanted)
+    }
+}
+
+impl Opens {
+    /// Window WINDOW asked after its frame COMMITS, and no frame since was given to the compositor.
+    pub(crate) fn unsaid(&self, window: u64, commits: u64) -> bool {
+        self.quiet.get(&window) == Some(&commits)
+    }
+
+    /// Window WINDOW showed its frame SHOWN: a request that was asked before it is said now.
+    pub(crate) fn say(&mut self, window: u64, shown: u64) -> bool {
+        let said = self.quiet.get(&window).is_some_and(|asked| *asked < shown);
+        if said {
+            self.quiet.remove(&window);
+        }
+        said
     }
 }
 
@@ -130,6 +153,9 @@ impl App {
         self.opens.last += 1;
         let number = self.opens.last;
         self.opens.newest.insert(window, number);
+        if let Some(w) = self.windows.get(&window) {
+            self.opens.quiet.insert(window, w.commits);
+        }
         let was = self.opens.take_out(window);
         let waiter = Waiter {
             window,
@@ -228,6 +254,7 @@ impl App {
         if self.opens.newest.remove(&window).is_none() {
             return Changed::Nothing;
         }
+        self.opens.quiet.remove(&window);
         let was = self.opens.take_out(window);
         for f in self
             .opens
@@ -288,6 +315,7 @@ impl App {
         for w in self.opens.flights.remove(at).waiters {
             if self.opens.newest.get(&w.window) == Some(&w.number) {
                 self.opens.newest.remove(&w.window);
+                self.opens.quiet.remove(&w.window);
                 self.unsay_wait(w.window);
                 commands.push(w.command);
             }

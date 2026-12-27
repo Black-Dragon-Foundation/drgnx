@@ -396,7 +396,9 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
 - **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests. `Opens::on_its_way` says
   what a window waits for; `sync_chrome` puts it in that window's status bar (`StatusBar.opening`), or on its start page
-  (`WindowView.opening_row` and `.opening`). The waiting row has the press `open.cancel`, so Enter on it cancels, and the
+  (`WindowView.opening_row` and `.opening`). It says it only after a frame drawn after the ask was shown (the window's
+  `FrameDone`, `App::say_waits`), so a fast open shows no words; an ask that changes no pixel damages one pixel, so that the
+  compositor answers. The waiting row has the press `open.cancel`, so Enter on it cancels, and the
   focus stays on the row that asked. `open.cancel` takes the window out of the look, and a window that cancelled a
   look does not join it again.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of

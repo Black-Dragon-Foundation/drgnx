@@ -63,8 +63,9 @@ While a file is read for the first time, its place says "Waiting for PATH" with 
 (`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before counts no more.
 A path has two read threads at once at most: with two on their way, one that hangs does not stop the other, and more
 clicks wait for the newest one.
-"Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. There is no delay before the
-line shows, so a fast read shows it for one frame at most.
+"Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. The line shows only after a
+frame drawn after the ask was shown (the window's `FrameDone`) and there is still no text: the tab's place is empty
+until then, so a fast read never shows the words. No timer is used.
 
 ## Colours
 
