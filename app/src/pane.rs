@@ -146,6 +146,8 @@ pub(crate) struct Panes {
     highlighting: Option<mynd::Highlighting>,
     /// The models of closed tabs, for the next ones.
     spare: Vec<Obj<Source>>,
+    /// Why files show no colour, as far as it was said: once for a session.
+    told: mynd::Told,
 }
 
 impl Panes {
@@ -161,6 +163,7 @@ impl Panes {
             parsers: None,
             highlighting: None,
             spare: Vec::new(),
+            told: mynd::Told::default(),
         }
     }
 }
@@ -449,6 +452,26 @@ impl App {
     #[doc(hidden)]
     pub fn pin_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<Changed> {
         self.open_tab(os, path, smidja::How::Pin)
+    }
+
+    /// The file PATH shows in the preview tab of window OS: for a test.
+    #[doc(hidden)]
+    pub fn preview_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<Changed> {
+        self.open_tab(os, path, smidja::How::Preview)
+    }
+
+    /// Closes the tab that shows PATH in window OS: for a test, which presses no tab.
+    #[doc(hidden)]
+    pub fn close_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
+        let tab = self
+            .panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        self.intent(os, |d, _| d.close(tab, smidja::Origin::User).map(|_| ()))
+            .map_err(|r| villa::Error::refused(r.to_string()))
     }
 
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
@@ -815,7 +838,8 @@ impl App {
                     let text = "The file is shorter now. It was read again.".to_owned();
                     self.file_notice(&path, "cut", Some(text));
                 }
-                if old.is_none() {
+                // the start of a large file is small: its whole says whether it is too large for colours
+                if !head {
                     self.say_no_colours(&path, id);
                 }
             }
@@ -905,15 +929,19 @@ impl App {
         });
     }
 
-    /// A file that is too large for colours says so.
+    /// A file that is too large for colours says so, once for a session.
     fn say_no_colours(&mut self, path: &Path, doc: DocId) {
         let Some(limit) = self.panes.highlighting.as_ref().map(|h| h.limit) else {
             return;
         };
-        let above = self.docs.documents().text_doc(doc, |d| {
-            d.language.0 != "text" && d.buffer().len_bytes() as u64 > limit
+        let off = self.docs.documents().text_doc(doc, |d| {
+            (d.language.0 != "text")
+                .then(|| mynd::HighlightOff::above_limit(d.buffer().len_bytes() as u64, limit))
+                .flatten()
         });
-        if above.unwrap_or(false) {
+        if let Ok(Some(off)) = off
+            && self.panes.told.say(&off)
+        {
             let text = "This file is too large for syntax colours.".to_owned();
             self.file_notice(path, "no-colours", Some(text));
         }

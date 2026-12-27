@@ -69,19 +69,29 @@ and no number. An empty file has one row, number 1.
 ## Changes on the disk
 
 The thread that reads a file also watches its folder (`eitri::watch`, the process's one inotify instance), and the
-folder of the file that a link points to. There is no timer. When the file changes, it is read again. Each view keeps
-the line at its top, found again in the new text, and its cursor's line and column (`mynd::Documents::reload_text`).
+folder of the file that a link points to. When the folder is not there, it watches the nearest folder above it, so that
+a folder that is removed and made again (`git checkout`) is heard. Each read makes the watches again. When the file
+changes, it is read again. Each view keeps the line at its top, found again in the new text, and its cursor's line and
+column (`mynd::Documents::reload_text`): what the last good draw stood on, so that a file that is written in place and
+is empty for a moment keeps the place. Colours of the parts that did not change stay while the new text is parsed.
+
+A file that changes all the time is read once in 500 ms at most: no event says that its writer is done, so the reading
+thread waits. A file of a huge size may grow while it is read: what it had at the open is shown, and the next read has
+the rest.
 
 | What happens | What the user sees |
 |---|---|
 | The file changes | the new text |
 | The file is cut short | the new text and one notice |
 | The file is deleted | the last text stays, and one notice; it is read again when the file comes back |
-| A first read finds no text to show (no permission, not text) | an empty state with the reason |
+| A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |
 | A later read of a file that shows fails | the last text stays, and one notice says why |
+
+The end of a watch or of a file's mapping can wait for a folder that does not answer, so a closed file is let go on a
+thread of its own. A tab that closes stops its read.
 
 ## Huge files
 
-A file above 64 MB shows its first 2,000 lines while the whole file is indexed. The index gives back the memory of each
-part it has read (`vefr::Original::release`). A command that goes to the end goes to the end of what is indexed.
-
+A file above 64 MB is mapped and shows its first 2,000 lines while the whole file is indexed. The index gives back the
+memory of each part it has read (`vefr::Original::release`). A command that goes to the end goes to the end of what is
+indexed.

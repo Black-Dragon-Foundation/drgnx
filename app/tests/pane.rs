@@ -335,6 +335,57 @@ fn a_file_that_changes_all_the_time_is_read_a_few_times_only(b) {
     (stub, app, rt)
 }
 
+fn a_tab_that_closes_while_its_file_is_read_takes_no_answer(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    app.close_file_tab(1, &file).unwrap();
+    common::draw(&mut app, b, 1);
+    // the answer of the read that ran comes now, or its thread ended without one
+    let next = file.with_file_name("b.txt");
+    eitri::fs::write(b, &next, "b\n").unwrap();
+    app.pin_file_tab(1, &next).unwrap();
+    read_done(b, &rt, &mut app, &next);
+    assert_eq!(app.pane_state(&file), None);
+    assert_eq!(app.window_rows(1), ["b"]);
+    (stub, app, rt)
+}
+
+fn a_preview_tab_that_changes_its_file_during_a_read_shows_the_new_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let (one, two) = (file.with_file_name("one.txt"), file.with_file_name("two.txt"));
+    eitri::fs::write(b, &one, "one\n").unwrap();
+    eitri::fs::write(b, &two, "two\n").unwrap();
+    app.preview_file_tab(1, &one).unwrap();
+    app.preview_file_tab(1, &two).unwrap();
+    read_done(b, &rt, &mut app, &two);
+    assert_eq!(app.window_rows(1), ["two"]);
+    assert_eq!(app.pane_state(&one), None);
+    (stub, app, rt)
+}
+
+fn a_large_file_shows_its_start_and_then_its_whole(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    app.set_mapped_above(16);
+    let big = file.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.pin_file_tab(1, &big).unwrap();
+    read_done(b, &rt, &mut app, &big);
+    app.run_id(b, 1, "view.goto-line", serde_json::json!({ "line": 5000 }));
+    until_app(b, &rt, &mut app, |app| {
+        common::draw(app, b, 1);
+        app.window_rows(1).contains(&"line 4999".to_owned())
+    });
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.
