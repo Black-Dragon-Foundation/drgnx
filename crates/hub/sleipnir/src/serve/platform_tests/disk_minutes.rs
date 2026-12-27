@@ -139,8 +139,15 @@ fn a_result_that_goes_again_has_the_same_minutes() {
         drop(s);
 
         clock.advance(Duration::from_secs(300));
-        let (mut s, out, _, _) =
-            serve_up(b, d.path(), MachineRole::Dedicated, calls, None, None, up);
+        let (mut s, out, _, _) = serve_up(
+            b,
+            d.path(),
+            MachineRole::Dedicated,
+            Shared::default(),
+            None,
+            None,
+            up,
+        );
         hello(b, &mut s);
         s.handle(
             b,
