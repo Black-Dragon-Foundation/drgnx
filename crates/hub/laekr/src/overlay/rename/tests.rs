@@ -318,3 +318,43 @@ fn the_places_of_the_unproven_uses_of_a_worktree_end_in_its_tag() {
         assert!(why.lines().any(ends), "{place}: {why}");
     }
 }
+
+/// Two definitions, the first with a doc comment: a handle of either one is more than one line.
+const TWO: &str = "/// Does it.\npub fn helper() {}\n\npub fn two() {\n    helper();\n}\n";
+
+/// The handle of the lines START to END of `src/a.rs` with the text [`TWO`], as `code` gives it.
+fn handle(symbol: Option<&str>, start: u32, end: u32) -> String {
+    hefill::handle::Handle::in_file("src/a.rs", symbol, TWO, start, end)
+        .text(&hefill::handle::Checkout::main())
+}
+
+/// The handle of a `symbols` answer names the definition, and so does the handle of a `search` hit that holds more than
+/// the definition: its `#name` says which one.
+#[test]
+fn a_handle_of_the_definition_names_it() {
+    for def in [handle(Some("helper"), 1, 2), handle(Some("helper"), 1, 6)] {
+        let (got, _) = run(&[("src/a.rs", TWO)], json!({"def": def, "to": "assist"})).unwrap();
+        assert_eq!(
+            got["src/a.rs"],
+            "/// Does it.\npub fn assist() {}\n\npub fn two() {\n    assist();\n}\n",
+            "{def}"
+        );
+    }
+}
+
+/// A handle with no name over two definitions: the refusal gives the place of each, to pass as `def`.
+#[test]
+fn a_handle_over_two_definitions_is_refused_with_their_places() {
+    let why = run(
+        &[("src/a.rs", TWO)],
+        json!({"def": handle(None, 1, 6), "to": "assist"}),
+    )
+    .unwrap_err()
+    .to_string();
+    for place in [
+        at("src/a.rs", 2, "pub fn helper() {}"),
+        at("src/a.rs", 4, "pub fn two() {"),
+    ] {
+        assert!(why.contains(&place), "no {place}: {why}");
+    }
+}

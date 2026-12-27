@@ -2908,7 +2908,7 @@ mod tests {
         assert_eq!(view_of(None, vec![]).line(), "base at a96363f; exact");
         assert_eq!(
             view_of(Some("standards"), vec![]).line(),
-            "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
+            "worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files); exact"
         );
         let lag = QueryViewLag {
             why: "owed".into(),

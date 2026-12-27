@@ -931,3 +931,54 @@ fn an_edit_in_a_worktree_is_refused_with_the_worktree_to_pass() {
     })
     .unwrap();
 }
+
+/// A shell write of a project file is refused with the words of the call that will answer for that file and its state:
+/// `change`; the agent's own tools when the edit hook lets them write; `tx` for a file of the overlay.
+// [D] a fake hub
+#[test]
+fn a_shell_write_is_refused_with_the_call_that_the_edit_hook_allows() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let held = held.display();
+        let writes = [
+            ("deny-heredoc", format!("cat >> {held} <<EOF\nfn x() {{}}\nEOF")),
+            ("deny-edit", format!("sed -i s/needle/x/ {held}")),
+        ];
+        let refused = |hub: &mut FakeHub, cmd: &str| {
+            let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(),
+                               "tool_input": {"command": cmd}});
+            let d = run(b, &s, hub, HookEvent::PreBash, input).unwrap();
+            (d.rule, d.out.unwrap_or_default())
+        };
+        for (rule, cmd) in &writes {
+            let (got, out) = refused(&mut serving(&s, &code), cmd);
+            assert_eq!(&got, rule);
+            assert!(
+                out.contains("op=edit") && !out.contains("Write for a new"),
+                "{rule}: {out}"
+            );
+            // `change` does not answer: the edit hook lets the agent's own tools write, and the words say so
+            let mut hub = serving(&s, &code).answering("agents/can-answer", json!({"answers": false}));
+            let (got, out) = refused(&mut hub, cmd);
+            assert_eq!(&got, rule);
+            assert!(
+                out.contains("Write for a new") && !out.contains("op=edit"),
+                "{rule}: {out}"
+            );
+            let mut hub = serving(&s, &code).answering("tx/holds", json!({"held": true}));
+            let (got, out) = refused(&mut hub, cmd);
+            assert_eq!(got, "deny-overlay", "{out}");
+            assert!(out.contains("tx op=commit"), "{out}");
+        }
+        // the edit hook is relaxed: the agent's own tools write
+        let mut hub = serving(&s, &code).answering(
+            "settings/get:agents.hook-search",
+            json!({"value": "relaxed"}),
+        );
+        let (_, out) = refused(&mut hub, &writes[0].1);
+        assert!(out.contains("Write for a new"), "{out}");
+    })
+    .unwrap();
+}
