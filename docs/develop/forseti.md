@@ -576,6 +576,30 @@ job, in queue order, the hub builds a `Candidate` per machine (the local one wit
 
 Properties: `a_job_never_goes_to_a_runner_its_trust_forbids` over generated jobs, runners and modes.
 
+### The disk's recording (`disk_learn`)
+
+How many disk-heavy jobs help each other on one machine, worked out afterwards from the recorded runs. **Nothing here
+acts:** only `drgnx jobs disk` calls it, and no start rule, placement or controller does. It is no control loop for that
+reason (test: `a_job_starts_when_the_shadow_says_wait`).
+
+- **The facts.** The runner measures minutes (`Minute`, docs/develop/sleipnir.md, "The disk's minutes"), and the hub keeps
+  one `Run` for each attempt (docs/develop/hub.md, "The recording of the disk").
+- **A disk job** (`is_disk_job`): the upper quartile of its key's last runs that the hub keeps is 1,000 MiB or more; a key
+  with no runs is one. The hub decides it at the start. A job called light counts from the minute in which it passed 1,000 MiB.
+- **A look** (`looks`): one minute of the machine, with the disk jobs that ran and how many of them only waited (the sum
+  of their waiting shares). A look teaches nothing (`Skip`) when a job was paused by hand or frozen, when the facts of a
+  disk job are missing, in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
+- **The number** (`State::after`): it starts at 3. Three looks with under 0.75 jobs waiting raise it by one, if as many
+  jobs as the number ran and one more was there; two looks with over 1.5 lower it by one, never under 1. A look with more
+  jobs than the number can only raise it. So jobs that run one by one never move it.
+- **A shadow decision** (`shadows`): for each start of a disk job, what the rule would have done: start, wait because the
+  number was reached, or wait because the most urgent disk job waited for over half of its time. It reads only the looks that
+  ended before the start (test: `a_decision_knows_nothing_of_what_came_later`).
+- **The replay** (`replay`): the recorded jobs once more with no limit, a fixed one and the learned one. The rule in it sees
+  only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
+  direction only.
+- **Enough load:** 30 starts beside three or more disk jobs. With fewer, the report says TOO LITTLE; the recording goes on.
+
 ### Learned placement (`learn`)
 
 jobq §5.8 phase 3, generalised to runners (runners design §6.8.2, "with F2"). Learning changes estimates only: the

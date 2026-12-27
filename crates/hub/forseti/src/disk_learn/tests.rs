@@ -1,0 +1,272 @@
+//! The disk's learned limit over recorded facts. test-pattern: [D] pure, made runs and looks; proptest where a rule holds
+//! for each curve.
+
+use super::*;
+use proptest::prelude::*;
+
+/// A whole minute that ends at AT, of a job that waited WAIT % of it and moved 100 MiB; nothing else used the disk.
+fn minute(at: u64, wait: u64) -> Minute {
+    Minute {
+        at,
+        ms: 60_000,
+        wait_ms: wait * 600,
+        read_mib: 50,
+        written_mib: 50,
+        machine_mib: 100,
+        ..Minute::default()
+    }
+}
+
+/// Disk job JOB from minute FROM to minute TO, which waited WAIT % of each.
+fn run(job: &str, from: u64, to: u64, wait: u64) -> Run {
+    Run {
+        job: job.into(),
+        priority: 3,
+        started: from * 60,
+        ended: Some(to * 60),
+        disk_job: true,
+        io_mib: Some((2000, 2000)),
+        minutes: Some((from + 1..=to).map(|m| minute(m * 60, wait)).collect()),
+        ..Run::default()
+    }
+}
+
+/// A look with RUNNING disk jobs of which WAITING only wait.
+fn seen(running: u32, waiting: f64) -> Look {
+    Look {
+        at: 60,
+        running,
+        waiting,
+        queued: true,
+        skip: None,
+        first: None,
+    }
+}
+
+// [D] pure: the upper quartile of the last ten runs says it, an older run does not count, and a new key is a disk job
+#[test]
+fn the_last_runs_of_a_key_say_whether_it_is_a_disk_job() {
+    let r = Rule::default();
+    assert!(is_disk_job(&[], &r), "a new key");
+    assert!(!is_disk_job(&[5, 5, 5, 4000], &r), "one of four");
+    assert!(is_disk_job(&[5, 5, 4000, 4000], &r), "two of four");
+    let mut old = vec![9000; 20];
+    old.extend([1; 10]);
+    assert!(!is_disk_job(&old, &r), "the last ten were light");
+}
+
+// [D] pure: a run whose runner started again lacks its first minutes, so its facts are missing; one that is longer than its
+// list has them
+#[test]
+fn minutes_that_do_not_cover_the_run_are_missing_facts() {
+    let whole = run("j", 0, 20, 10);
+    assert!(whole.has_facts());
+    let mut late = whole.clone();
+    late.minutes.as_mut().unwrap().drain(..10);
+    assert!(!late.has_facts(), "ten of twenty minutes");
+    let mut none = whole;
+    none.minutes = None;
+    assert!(!none.has_facts());
+    let mut long = run("j", 0, MAX_MINUTES as u64 + 100, 10);
+    long.minutes.as_mut().unwrap().truncate(MAX_MINUTES);
+    assert!(long.has_facts());
+}
+
+// [D] pure: a minute is a short list on the wire and in the table, and comes back whole
+#[test]
+fn a_minute_is_a_list_of_numbers() {
+    let m = Minute {
+        frozen: true,
+        ..minute(120, 50)
+    };
+    let text = serde_json::to_string(&m).unwrap();
+    assert_eq!(text, "[120,60000,30000,50,50,100,1,0]");
+    assert_eq!(serde_json::from_str::<Minute>(&text).unwrap(), m);
+}
+
+proptest! {
+    // [D] on a disk that takes KNEE jobs well and lets each more only wait, the limit comes to the knee from both sides and
+    // stays within one of it
+    #[test]
+    fn the_limit_finds_the_knee_and_stays_there(knee in 1u32..9, start in 1u32..15) {
+        let rule = Rule { start, ..Rule::default() };
+        let mut st = State::start(&rule);
+        for i in 0..200 {
+            let n = st.limit;
+            let waiting = f64::from(n) * 0.05 + f64::from(n.saturating_sub(knee));
+            st = st.after(&seen(n, waiting), &rule);
+            if i > 60 {
+                prop_assert!(st.limit.abs_diff(knee) <= 1, "{} for {knee}", st.limit);
+            }
+        }
+    }
+
+    // [D] a decision reads only what was known at its time: with every later fact of every job gone, it is the same
+    #[test]
+    fn a_decision_knows_nothing_of_what_came_later(
+        jobs in prop::collection::vec((0u64..40, 1u64..12, 0u64..100, any::<bool>()), 1..25),
+        cut in 1u64..45,
+    ) {
+        let rule = Rule::default();
+        let runs: Vec<Run> = jobs
+            .iter()
+            .enumerate()
+            .map(|(i, (from, long, wait, disk))| Run {
+                disk_job: *disk,
+                ..run(&format!("j{i}"), *from, from + long, *wait)
+            })
+            .collect();
+        let known: Vec<Run> = runs
+            .iter()
+            .filter(|r| r.started <= cut * 60)
+            .cloned()
+            .map(|mut r| {
+                if r.ended.is_some_and(|e| e > cut * 60) {
+                    r.ended = None;
+                }
+                r.minutes.iter_mut().for_each(|m| m.retain(|m| m.at <= cut * 60));
+                r
+            })
+            .collect();
+        let at_cut = |runs: &[Run]| -> Vec<Shadow> {
+            let all = shadows(runs, &looks(runs, &rule), &rule);
+            all.into_iter().filter(|s| s.at <= cut * 60).collect()
+        };
+        prop_assert_eq!(at_cut(&runs), at_cut(&known));
+    }
+}
+
+// [D] pure: a look that is left out moves nothing, whatever it says, and one with more jobs than the limit never lowers it
+#[test]
+fn what_says_nothing_of_the_disk_teaches_nothing() {
+    let rule = Rule::default();
+    let start = State::start(&rule);
+    for skip in [
+        Skip::ByHand,
+        Skip::Frozen,
+        Skip::Missing,
+        Skip::Young,
+        Skip::Others,
+    ] {
+        let mut st = start;
+        for _ in 0..10 {
+            let l = Look {
+                skip: Some(skip),
+                ..seen(3, 3.0)
+            };
+            st = st.after(&l, &rule);
+        }
+        assert_eq!(st, start, "{skip:?}");
+    }
+    let mut st = start;
+    for _ in 0..10 {
+        st = st.after(&seen(6, 5.0), &rule);
+    }
+    assert_eq!(st.limit, 3, "six jobs that wait say nothing of three");
+    for _ in 0..3 {
+        st = st.after(&seen(4, 0.2), &rule);
+    }
+    assert_eq!(st.limit, 4, "four that do not wait do");
+}
+
+// [D] pure: each reason to leave a minute out is found in the facts
+#[test]
+fn a_minute_is_left_out_for_its_own_reason() {
+    let rule = Rule::default();
+    let skip_of = |runs: &[Run]| looks(runs, &rule).last().and_then(|l| l.skip);
+    assert_eq!(skip_of(&[run("a", 0, 3, 10)]), None);
+    assert_eq!(skip_of(&[run("a", 0, 1, 10)]), None, "a whole minute");
+    let mut young = run("a", 0, 3, 10);
+    young.started = 130;
+    assert_eq!(skip_of(&[young]), Some(Skip::Young));
+    type Change = fn(&mut Minute);
+    let cases: [(Change, Skip); 3] = [
+        (|m| m.by_hand = true, Skip::ByHand),
+        (|m| m.frozen = true, Skip::Frozen),
+        (|m| m.machine_mib = 200, Skip::Others),
+    ];
+    for (change, want) in cases {
+        let mut r = run("a", 0, 3, 10);
+        r.minutes.iter_mut().flatten().for_each(change);
+        assert_eq!(skip_of(&[r]), Some(want));
+    }
+    let mut lost = run("b", 0, 3, 10);
+    lost.minutes = None;
+    assert_eq!(skip_of(&[run("a", 0, 3, 10), lost]), Some(Skip::Missing));
+}
+
+// [D] pure: the fourth job beside three would wait with the reason, one that was called light counts once it has moved as
+// much as a disk job, and the urgent job that waits too much is protected
+#[test]
+fn a_start_that_would_wait_says_why() {
+    let rule = Rule::default();
+    let of = |runs: &[Run]| shadows(runs, &looks(runs, &rule), &rule);
+    let mut runs = vec![
+        run("a", 0, 30, 30),
+        run("b", 0, 30, 30),
+        run("c", 1, 30, 30),
+        run("d", 9, 30, 30),
+    ];
+    let all = of(&runs);
+    let would: Vec<Would> = all.iter().map(|s| s.would).collect();
+    let full = Would::Full {
+        running: 3,
+        limit: 3,
+    };
+    assert_eq!(would, [Would::Start, Would::Start, Would::Start, full]);
+    // a light one moves 100 MiB a minute: 1000 after ten
+    runs[0].disk_job = false;
+    assert_eq!(of(&runs).last().unwrap().beside, 2, "after nine minutes");
+    runs[3] = run("d", 10, 30, 30);
+    let mut last = of(&runs);
+    assert_eq!(last.pop().unwrap().beside, 2, "the tenth ends now");
+    runs[3] = run("d", 11, 30, 30);
+    assert_eq!(of(&runs).last().unwrap().beside, 3);
+
+    let mut urgent = run("u", 0, 30, 60);
+    urgent.priority = 1;
+    let all = of(&[urgent, run("e", 5, 30, 10)]);
+    assert_eq!(all[1].would, Would::Protect { share: 0.6 });
+}
+
+// [D] pure: the figures of a pause by the user count nowhere, and a run with no facts is told and never a silent gap
+#[test]
+fn the_report_tells_what_it_left_out() {
+    let rule = Rule::default();
+    let mut paused = run("p", 0, 5, 10);
+    paused.by_hand = true;
+    let mut lost = run("l", 2, 5, 10);
+    lost.minutes = None;
+    lost.io_mib = None;
+    let runs = [run("a", 0, 5, 10), paused, lost];
+    let text = report("r1", &runs, 7, 600, &rule).join("\n");
+    assert!(text.contains("facts missing: 1 runs"), "{text}");
+    assert!(text.contains("paused by hand: 1 runs"), "{text}");
+    assert!(text.contains("because the facts of a disk job"), "{text}");
+    assert!(text.contains("of 2 disk jobs wait"), "{text}");
+    assert!(text.contains("TOO LITTLE"), "{text}");
+    assert!(text.contains("replay of 1 disk jobs"), "{text}");
+}
+
+// [D] pure: with no wait, a replay with no limit gives the times of the week; jobs that all come together and do not hinder
+// each other only lose by a limit; and when more than two only wait, a limit of two makes the mean shorter
+#[test]
+fn a_replay_gives_the_time_with_the_wait_for_a_place() {
+    let rule = Rule::default();
+    let mean = |runs: &[Run], limit| {
+        let t = replay(runs, &looks(runs, &rule), limit, &rule).unwrap();
+        t.mean_s.round()
+    };
+    let calm: Vec<Run> = (0..4).map(|i| run(&format!("c{i}"), 0, 10, 0)).collect();
+    assert_eq!(mean(&calm, Limit::None), 600.0);
+    assert_eq!(mean(&calm, Limit::Fixed(1)), 1500.0, "one after the other");
+
+    // four together do the work of one, two alone do the work of two
+    let mut slow: Vec<Run> = (0..4).map(|i| run(&format!("s{i}"), 0, 40, 75)).collect();
+    slow.push(run("x", 50, 60, 0));
+    slow.push(run("y", 50, 60, 0));
+    assert!(
+        mean(&slow, Limit::Fixed(2)) < mean(&slow, Limit::None),
+        "two at a time are faster"
+    );
+}

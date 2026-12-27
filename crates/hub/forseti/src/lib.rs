@@ -17,6 +17,7 @@ pub mod control;
 pub mod cost;
 pub mod dialect;
 pub mod disk;
+pub mod disk_learn;
 pub mod drain;
 pub mod estimate;
 pub mod fair;

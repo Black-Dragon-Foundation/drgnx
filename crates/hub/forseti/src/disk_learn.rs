@@ -1,0 +1,454 @@
+//! What a machine's disk can do, learned from the recorded runs of its jobs (docs/develop/forseti.md, "The disk's
+//! recording"). The runner measures facts only ([`Minute`]), the hub keeps them ([`Run`]), and this module works out
+//! afterwards what a limit of the disk-heavy jobs would have learned and decided.
+//!
+//! **Nothing here acts.** No start rule, no placement and no controller calls this module: only the report does. It is no
+//! control loop for that reason, and has no owner and no executor.
+//!
+//! The rule sees at each moment only what the runner or the hub knew then: whether a job was called a disk job is kept at
+//! its start, and a decision at a time reads only the minutes that ended before it.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod replay;
+mod words;
+pub use replay::{Limit, Times, replay};
+pub use words::report;
+
+/// The length of a look, in seconds. The runner's minutes begin and end at whole minutes of the clock, so the minutes of
+/// all its jobs cover the same time.
+pub const LOOK_S: u64 = 60;
+
+/// The most minutes that one run keeps; a longer run says only how long it was after them.
+pub const MAX_MINUTES: usize = 360;
+
+/// One minute of one job on its runner, as measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "[u64; 8]", into = "[u64; 8]")]
+pub struct Minute {
+    /// The end of the minute, in seconds since the epoch (a multiple of [`LOOK_S`]).
+    pub at: u64,
+    /// How much of it was measured, ms: less for a job that began or ended in it, more when a look came late.
+    pub ms: u64,
+    /// How long all processes of the job waited for the disk in it, ms.
+    pub wait_ms: u64,
+    pub read_mib: u64,
+    pub written_mib: u64,
+    /// What the whole machine read and wrote in the same time, MiB; 0: not measured.
+    pub machine_mib: u64,
+    /// The job was frozen in it.
+    pub frozen: bool,
+    /// The user had paused a job on this machine in it.
+    pub by_hand: bool,
+}
+
+impl From<[u64; 8]> for Minute {
+    fn from(a: [u64; 8]) -> Minute {
+        let [
+            at,
+            ms,
+            wait_ms,
+            read_mib,
+            written_mib,
+            machine_mib,
+            frozen,
+            by_hand,
+        ] = a;
+        Minute {
+            at,
+            ms,
+            wait_ms,
+            read_mib,
+            written_mib,
+            machine_mib,
+            frozen: frozen != 0,
+            by_hand: by_hand != 0,
+        }
+    }
+}
+
+impl From<Minute> for [u64; 8] {
+    fn from(m: Minute) -> [u64; 8] {
+        [
+            m.at,
+            m.ms,
+            m.wait_ms,
+            m.read_mib,
+            m.written_mib,
+            m.machine_mib,
+            u64::from(m.frozen),
+            u64::from(m.by_hand),
+        ]
+    }
+}
+
+/// One attempt that ran on a runner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    pub job: String,
+    /// Its priority's number: a lower one is more urgent.
+    pub priority: u8,
+    /// Seconds since the epoch.
+    pub started: u64,
+    /// None: it runs now.
+    pub ended: Option<u64>,
+    /// Whether the runs of its key said at its start that it is a disk job ([`is_disk_job`]).
+    pub disk_job: bool,
+    /// The user paused it, while it waited or while it ran.
+    pub by_hand: bool,
+    /// What it read and wrote, MiB; none: the facts are missing (killed with its runner, lost, or an older runner).
+    pub io_mib: Option<(u64, u64)>,
+    /// None: missing, as above.
+    pub minutes: Option<Vec<Minute>>,
+}
+
+/// The figures of the rule. They are first guesses from one week of history; the recording is there to correct them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rule {
+    /// The limit before anything is learned.
+    pub start: u32,
+    /// A job is a disk job from this much on, MiB.
+    pub disk_mib: u64,
+    /// How many of the last runs of a key say it.
+    pub rows: usize,
+    /// Under this many jobs that only wait, for `low_looks` looks, the limit goes up.
+    pub low: f64,
+    pub low_looks: u32,
+    /// Over this many, for `high_looks` looks, it goes down.
+    pub high: f64,
+    pub high_looks: u32,
+    /// The first job of the order is protected when it waits for more than this share of a look, until it is under `calm`.
+    pub suffers: f64,
+    pub calm: f64,
+    /// The share of the disk's bytes that are not from the jobs, over which a look teaches nothing.
+    pub others: f64,
+    /// How many starts beside three or more disk jobs the figures need.
+    pub starts_needed: usize,
+}
+
+impl Default for Rule {
+    fn default() -> Rule {
+        Rule {
+            start: 3,
+            disk_mib: 1000,
+            rows: 10,
+            low: 0.75,
+            low_looks: 3,
+            high: 1.5,
+            high_looks: 2,
+            suffers: 0.5,
+            calm: 0.35,
+            others: 0.25,
+            starts_needed: 30,
+        }
+    }
+}
+
+/// Whether the last runs of a key, whose IO in MiB is IO_MIB (the newest last), say that it is a disk job: the upper
+/// quartile of the last [`Rule::rows`]. A key with no runs counts as one.
+pub fn is_disk_job(io_mib: &[u64], rule: &Rule) -> bool {
+    let mut last: Vec<u64> = io_mib.iter().rev().take(rule.rows).copied().collect();
+    last.sort_unstable();
+    let at = (last.len() * 3).div_ceil(4).saturating_sub(1);
+    last.get(at).is_none_or(|v| *v >= rule.disk_mib)
+}
+
+/// Why a look teaches nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Skip {
+    /// The user had paused a job there.
+    ByHand,
+    /// A job was frozen.
+    Frozen,
+    /// The facts of a disk job that ran in it are missing.
+    Missing,
+    /// A disk job was in its first minute.
+    Young,
+    /// More of the disk's bytes than [`Rule::others`] were not from the jobs.
+    Others,
+}
+
+/// One minute of a machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub at: u64,
+    /// The disk jobs that ran at its end.
+    pub running: u32,
+    /// How many of them only waited for the disk: the sum of their shares.
+    pub waiting: f64,
+    /// A disk job waited for a place in it. Never so in a recorded week, where no place is kept; the replay has it.
+    pub queued: bool,
+    pub skip: Option<Skip>,
+    /// The most urgent disk job that ran, and the share of the look that it waited.
+    pub first: Option<(String, f64)>,
+}
+
+/// What the rule has learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    pub limit: u32,
+    low: u32,
+    high: u32,
+}
+
+impl State {
+    pub fn start(rule: &Rule) -> State {
+        State {
+            limit: rule.start,
+            low: 0,
+            high: 0,
+        }
+    }
+
+    /// The state after LOOK. A look with more disk jobs than the limit can only raise it: how much they wait together
+    /// says nothing of the smaller number that the limit would let run.
+    pub fn after(self, look: &Look, rule: &Rule) -> State {
+        if look.skip.is_some() || look.running == 0 {
+            return self;
+        }
+        let wanted = look.running > self.limit || (look.running == self.limit && look.queued);
+        let calm = State {
+            limit: self.limit,
+            low: 0,
+            high: 0,
+        };
+        if look.waiting < rule.low && wanted {
+            let low = self.low + 1;
+            if low < rule.low_looks {
+                return State { low, ..calm };
+            }
+            return State {
+                limit: self.limit + 1,
+                ..calm
+            };
+        }
+        if look.waiting > rule.high && look.running <= self.limit {
+            let high = self.high + 1;
+            if high < rule.high_looks {
+                return State { high, ..calm };
+            }
+            return State {
+                limit: self.limit.saturating_sub(1).max(1),
+                ..calm
+            };
+        }
+        calm
+    }
+}
+
+/// What the rule would have done with a disk job at its start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Would {
+    Start,
+    /// As many disk jobs as the limit ran.
+    Full {
+        running: u32,
+        limit: u32,
+    },
+    /// The most urgent disk job waited for the disk for this share of its time.
+    Protect {
+        share: f64,
+    },
+}
+
+/// One start of a disk job, and what the rule would have done. The job started all the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub job: String,
+    pub at: u64,
+    /// The disk jobs beside it at its start.
+    pub beside: u32,
+    pub limit: u32,
+    pub would: Would,
+    /// The user had paused this job, or another on the machine just before: it counts in no figure.
+    pub by_hand: bool,
+}
+
+impl Run {
+    /// Whether its facts are there: its minutes cover its time, but for the two at its ends. A runner that started again
+    /// lost the ones before.
+    pub fn has_facts(&self) -> bool {
+        let Some(minutes) = &self.minutes else {
+            return false;
+        };
+        let measured: u64 = minutes.iter().map(|m| m.ms).sum();
+        let ran_s = self
+            .ended
+            .map_or(0, |e| e.saturating_sub(self.started + 2 * LOOK_S));
+        // a run longer than its list has facts for its first hours; the later minutes are missing one by one
+        measured >= ran_s * 1000 || minutes.len() >= MAX_MINUTES
+    }
+
+    /// Its end, or the end of time while it runs.
+    fn end(&self) -> u64 {
+        self.ended.unwrap_or(u64::MAX)
+    }
+
+    /// From when it counts as a disk job: its start when its key said so, else the first minute at whose end it had moved
+    /// as much as one. None: never.
+    fn counts_from(&self, rule: &Rule) -> Option<u64> {
+        if self.disk_job {
+            return Some(self.started);
+        }
+        let mut moved = 0;
+        let minutes = self.minutes.as_deref().unwrap_or_default();
+        minutes.iter().find_map(|m| {
+            moved += m.read_mib + m.written_mib;
+            (moved >= rule.disk_mib).then_some(m.at)
+        })
+    }
+}
+
+/// A run with the time from when it counts.
+struct Counted<'a> {
+    run: &'a Run,
+    from: u64,
+}
+
+impl Counted<'_> {
+    fn at(&self, at: u64) -> bool {
+        self.from < at && self.run.end() >= at
+    }
+}
+
+fn counted<'a>(runs: &'a [Run], rule: &Rule) -> Vec<Counted<'a>> {
+    runs.iter()
+        .filter_map(|run| run.counts_from(rule).map(|from| Counted { run, from }))
+        .collect()
+}
+
+/// The looks of the machine whose runs are RUNS, the oldest first: one for each minute in which a job was measured.
+pub fn looks(runs: &[Run], rule: &Rule) -> Vec<Look> {
+    let disk = counted(runs, rule);
+    let mut minutes: BTreeMap<u64, Vec<(&str, Minute)>> = BTreeMap::new();
+    for r in runs {
+        for m in r.minutes.iter().flatten() {
+            minutes.entry(m.at).or_default().push((&r.job, *m));
+        }
+    }
+    minutes
+        .into_iter()
+        .map(|(at, of)| look(at, &of, &disk, rule))
+        .collect()
+}
+
+fn look(at: u64, of: &[(&str, Minute)], disk: &[Counted<'_>], rule: &Rule) -> Look {
+    let share = |m: &Minute| m.wait_ms as f64 / m.ms.max(1) as f64;
+    let here: Vec<&Counted> = disk.iter().filter(|c| c.at(at)).collect();
+    let minute = |job: &str| of.iter().find(|(j, _)| *j == job).map(|(_, m)| m);
+    // a run that has minutes may lack this one: the runner saw it later than it started, or its count was full
+    let missing = here.iter().any(|c| minute(&c.run.job).is_none());
+    let moved: u64 = of.iter().map(|(_, m)| m.read_mib + m.written_mib).sum();
+    let machine = of.iter().map(|(_, m)| m.machine_mib).max().unwrap_or(0);
+    let skip = if of.iter().any(|(_, m)| m.by_hand) {
+        Some(Skip::ByHand)
+    } else if of.iter().any(|(_, m)| m.frozen) {
+        Some(Skip::Frozen)
+    } else if missing {
+        Some(Skip::Missing)
+    } else if here.iter().any(|c| c.run.started + LOOK_S > at) {
+        Some(Skip::Young)
+    } else if machine.saturating_sub(moved) as f64 > rule.others * machine as f64 {
+        Some(Skip::Others)
+    } else {
+        None
+    };
+    let first = here
+        .iter()
+        .min_by_key(|c| (c.run.priority, c.run.started))
+        .and_then(|c| Some((c.run.job.clone(), share(minute(&c.run.job)?))));
+    Look {
+        at,
+        running: here.len() as u32,
+        waiting: here
+            .iter()
+            .filter_map(|c| minute(&c.run.job))
+            .map(share)
+            .sum(),
+        queued: false,
+        skip,
+        first,
+    }
+}
+
+/// What the rule learned from LOOKS: the limit after each look that changed it, the start value first at time 0.
+pub fn limits(looks: &[Look], rule: &Rule) -> Vec<(u64, u32)> {
+    let mut st = State::start(rule);
+    let mut out = vec![(0, st.limit)];
+    for l in looks {
+        let next = st.after(l, rule);
+        if next.limit != st.limit {
+            out.push((l.at, next.limit));
+        }
+        st = next;
+    }
+    out
+}
+
+/// What the rule would have done at each start of a disk job in RUNS, the oldest first. It knows at a start only the looks
+/// that ended before it.
+pub fn shadows(runs: &[Run], looks: &[Look], rule: &Rule) -> Vec<Shadow> {
+    let disk = counted(runs, rule);
+    let mut starts: Vec<&Run> = runs.iter().filter(|r| r.disk_job).collect();
+    starts.sort_by_key(|r| r.started);
+    let mut looks = looks.iter().peekable();
+    let mut st = State::start(rule);
+    // the protected job and how much it waited, and whether the last look was in a time that the user made by hand
+    let mut first: Option<(String, f64)> = None;
+    let mut hand_until = 0;
+    let mut begun: BTreeSet<&str> = BTreeSet::new();
+    let mut out = vec![];
+    for run in starts {
+        while let Some(l) = looks.next_if(|l| l.at <= run.started) {
+            st = st.after(l, rule);
+            let was = first.take().map(|(job, _)| job);
+            first = l.first.clone().filter(|(job, share)| {
+                let level = if was.as_ref() == Some(job) {
+                    rule.calm
+                } else {
+                    rule.suffers
+                };
+                *share > level
+            });
+            if l.skip == Some(Skip::ByHand) {
+                hand_until = l.at + LOOK_S;
+            }
+        }
+        // a job of the same second that came before it in the list runs already
+        let runs_at = |c: &&Counted| {
+            c.run.job != run.job
+                && c.run.end() > run.started
+                && (c.from < run.started
+                    || (c.from == run.started && begun.contains(c.run.job.as_str())))
+        };
+        let beside = disk.iter().filter(runs_at).count() as u32;
+        let suffers = first.as_ref().filter(|(job, _)| {
+            disk.iter()
+                .any(|c| c.run.job == *job && c.run.end() > run.started)
+        });
+        let would = if beside >= st.limit {
+            Would::Full {
+                running: beside,
+                limit: st.limit,
+            }
+        } else if let Some((_, share)) = suffers {
+            Would::Protect { share: *share }
+        } else {
+            Would::Start
+        };
+        begun.insert(&run.job);
+        out.push(Shadow {
+            job: run.job.clone(),
+            at: run.started,
+            beside,
+            limit: st.limit,
+            would,
+            by_hand: run.by_hand || run.started < hand_until,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,153 @@
+//! The report of the recorded runs of one machine, in plain words (`drgnx jobs disk`).
+
+use super::replay::Curve;
+use super::{Limit, Look, Rule, Run, Shadow, Skip, Would, limits, looks, replay, shadows};
+
+/// The report of machine MACHINE at NOW (seconds since the epoch), whose runs of the last DAYS days are RUNS.
+pub fn report(machine: &str, runs: &[Run], days: u64, now: u64, rule: &Rule) -> Vec<String> {
+    let disk = runs.iter().filter(|r| r.disk_job).count();
+    let missing = runs
+        .iter()
+        .filter(|r| r.ended.is_some() && !r.has_facts())
+        .count();
+    let by_hand = runs.iter().filter(|r| r.by_hand).count();
+    let mut out = vec![format!(
+        "{machine}, the last {days} days: {} runs, {disk} of them disk jobs. This only records: no job waited for it.",
+        runs.len()
+    )];
+    if missing > 0 {
+        out.push(format!(
+            "  facts missing: {missing} runs that ended (killed or lost with their runner, a runner that started again, or an older one). Their times \
+             are known, their waiting for the disk is not, and no minute beside them teaches."
+        ));
+    }
+    if by_hand > 0 {
+        out.push(format!(
+            "  paused by hand: {by_hand} runs. They count in no figure below."
+        ));
+    }
+    if disk == 0 {
+        out.push("  no disk job ran: there is nothing to say yet.".into());
+        return out;
+    }
+    let looks = looks(runs, rule);
+    learned(&mut out, &looks, now, rule);
+    starts(&mut out, &shadows(runs, &looks, rule), rule);
+    curve(&mut out, &looks);
+    replays(&mut out, runs, &looks, rule);
+    out
+}
+
+/// The learned number, how it moved, and the minutes that taught nothing.
+fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
+    let steps = limits(looks, rule);
+    let limit = steps.last().map_or(rule.start, |s| s.1);
+    let all = || steps.iter().map(|s| s.1);
+    let moved = match steps.len() - 1 {
+        0 => "it never moved".to_string(),
+        n => format!(
+            "it moved {n} times, between {} and {}, the last time {:.1} hours ago",
+            all().min().unwrap_or(limit),
+            all().max().unwrap_or(limit),
+            steps
+                .last()
+                .map_or(0.0, |s| now.saturating_sub(s.0) as f64 / 3600.0)
+        ),
+    };
+    out.push(format!(
+        "  the learned number: {limit} disk jobs at one time (start value {}; {moved}).",
+        rule.start
+    ));
+    let count = |s: Option<Skip>| looks.iter().filter(|l| l.skip == s).count();
+    let mut why = vec![];
+    for (skip, words) in [
+        (Skip::ByHand, "a job was paused by hand"),
+        (Skip::Frozen, "a job was frozen"),
+        (Skip::Missing, "the facts of a disk job are missing"),
+        (Skip::Young, "a disk job was in its first minute"),
+        (Skip::Others, "other programs used the disk"),
+    ] {
+        let n = count(Some(skip));
+        if n > 0 {
+            why.push(format!("{n} because {words}"));
+        }
+    }
+    out.push(format!(
+        "  minutes measured: {}, of which {} can teach{}{}.",
+        looks.len(),
+        count(None),
+        if why.is_empty() { "" } else { "; left out: " },
+        why.join(", ")
+    ));
+}
+
+/// How often the rule would have let a disk job wait, and whether the load was enough.
+fn starts(out: &mut Vec<String>, all: &[Shadow], rule: &Rule) {
+    let of: Vec<&Shadow> = all.iter().filter(|s| !s.by_hand).collect();
+    let full = |s: &&&Shadow| matches!(s.would, Would::Full { .. });
+    let protect = |s: &&&Shadow| matches!(s.would, Would::Protect { .. });
+    let (full, protect) = (
+        of.iter().filter(full).count(),
+        of.iter().filter(protect).count(),
+    );
+    out.push(format!(
+        "  it would have let {} of {} disk jobs wait at their start: {full} because the number was reached, {protect} \
+         because the most urgent job waited for the disk. All of them started at once.",
+        full + protect,
+        of.len()
+    ));
+    let crowded = of.iter().filter(|s| s.beside >= 3).count();
+    out.push(if crowded >= rule.starts_needed {
+        format!("  load: enough, {crowded} starts beside three or more disk jobs.")
+    } else {
+        format!(
+            "  load: TOO LITTLE, {crowded} starts beside three or more disk jobs of the {} that the figures need. Do not \
+             decide from them; the recording goes on.",
+            rule.starts_needed
+        )
+    });
+}
+
+/// What the disk jobs did together, from the minutes that can teach.
+fn curve(out: &mut Vec<String>, looks: &[Look]) {
+    for (n, waiting) in Curve::of(looks).points() {
+        let minutes = looks
+            .iter()
+            .filter(|l| l.skip.is_none() && l.running == n)
+            .count();
+        out.push(format!(
+            "  {n} together ({minutes} minutes): {waiting:.1} of them only waited, so they did the work of {:.1}.",
+            f64::from(n) - waiting
+        ));
+    }
+}
+
+/// The same jobs again with other limits.
+fn replays(out: &mut Vec<String>, runs: &[Run], looks: &[Look], rule: &Rule) {
+    let of = |limit| replay(runs, looks, limit, rule);
+    let Some(none) = of(Limit::None) else {
+        out.push("  replay: no disk job has its facts yet.".into());
+        return;
+    };
+    out.push(format!(
+        "  replay of {} disk jobs, the wait for a place included (mean; 90 % are under):",
+        none.jobs
+    ));
+    let mut say = |name: String, t: super::Times| {
+        out.push(format!(
+            "    {name}: {:.0} s ({:+.0} %); {:.0} s",
+            t.mean_s,
+            (t.mean_s / none.mean_s - 1.0) * 100.0,
+            t.p90_s
+        ));
+    };
+    say("no limit".into(), none);
+    if let Some(t) = of(Limit::Learned) {
+        say("the learned number".into(), t);
+    }
+    for n in 1..=6 {
+        if let Some(t) = of(Limit::Fixed(n)) {
+            say(format!("always {n}"), t);
+        }
+    }
+}
