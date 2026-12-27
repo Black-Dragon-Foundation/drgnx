@@ -178,7 +178,7 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
             })
             .await
             .unwrap();
-        let tools = crate::tools();
+        let tools = crate::outside_tools_for_tier(crate::ToolTier::Full);
         // each case is its own rule: every failure is said, so that one does not hide the next
         let mut wrong = Vec::new();
         for (tool, args, says) in [
@@ -285,7 +285,7 @@ fn a_memory_refusal_does_not_quote_a_memory_of_a_denied_file() {
             })
             .await
             .unwrap();
-        let tools = crate::tools();
+        let tools = crate::outside_tools_for_tier(crate::ToolTier::Full);
         let write = tools.iter().find(|t| t.name() == "memory_write").unwrap();
         let args = json!({"name": "toolchain-kept-again", "description": said, "body": said});
         let ToolResult::Err(fail) = write.call(&(coord.clone(), who.clone()), args).await else {
