@@ -888,6 +888,19 @@ fn a_kept_tab_is_not_replaced_by_the_next_preview(b) {
     (stub, app, rt)
 }
 
+fn the_row_of_the_file_that_shows_is_the_marked_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let two = root.join("two.rs");
+    eitri::fs::write(b, &two, "two").unwrap();
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": two }));
+    rt.block_on(read_done(b, &mut app, &two));
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("two.rs"));
+    (stub, app, rt)
+}
+
 fn another_project_ends_the_watches_of_the_old_one(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

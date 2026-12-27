@@ -294,6 +294,7 @@ impl App {
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }
         }
+        self.mark_open_row();
     }
 
     /// What the chrome's view models hold: the project, the hub link, the index, the attention count and the focused tab.
@@ -362,12 +363,11 @@ impl App {
             .as_ref()
             .and_then(|p| std::path::Path::new(path).strip_prefix(p.root()).ok())
             .map_or_else(|| path.clone(), |r| r.to_string_lossy().into_owned());
+        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let name = parts.pop().unwrap_or_default().to_owned();
         Crumbs {
-            path: rel
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" / "),
+            path: parts.join(" \u{203a} "),
+            name,
             symbol: String::new(),
         }
     }

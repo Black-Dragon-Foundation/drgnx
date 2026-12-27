@@ -157,9 +157,13 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        let run = self
-            .cache
-            .get(b, self.fonts, Role::Code, text, None, self.scale);
+        // the look writes a comment in italic
+        let role = if colour == Token::Comment {
+            Role::CodeItalic
+        } else {
+            Role::Code
+        };
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
         for g in &run.glyphs {
             stafr::rasterise(self.fonts, g.key, self.atlases)?;
         }
@@ -279,10 +283,11 @@ impl Emit<'_> {
             0
         };
         let whole = r;
-        // the rows that are whole in the view, and the bar of a text that has more of them
+        // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
+        // a long line stops before it, bar or not
         let total = (buf.lines() - usize::from(ends_in_newline(buf))).max(1) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
-        let bar = if numbers && total > fit {
+        let bar = if numbers {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
         } else {
             0
@@ -324,7 +329,7 @@ impl Emit<'_> {
             cell: cell_px / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
-            bar_x: (bar > 0).then(|| (r.x + r.w) as f32 / eff),
+            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
         let p = &*p;
         let Some(map) = p.map.as_ref() else {
@@ -528,7 +533,7 @@ impl Emit<'_> {
                 .rows
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
         }
-        if bar > 0 {
+        if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let least = Lp(THUMB_LEAST).to_px(s).0.min(track.h);
             let part = |rows: u64| (track.h as u64 * rows / total) as i32;

@@ -15,8 +15,11 @@ local function tab(ui, t, on)
     ui.text(function() return t.title end, { style = style, colour = on and "fg" or "muted" })
     if ui.field(t, "dirty") then
       ui.row({ width = 7, height = 7, fill = "muted", round = "r-chip" }, function() end)
+    elseif on then
+      ui.icon_button("x", "Close", "tab.close", t, { width = 18, height = 18, flat = true, colour = "subtle" })
     else
-      ui.icon_button("x", "Close", "tab.close", t, { width = 18, height = 18, flat = true, colour = on and "subtle" or "muted" })
+      -- the room of the close button, so that a tab keeps its width when it is the one that shows
+      ui.row({ width = 18, height = 18 }, function() end)
     end
   end)
 end

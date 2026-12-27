@@ -17,7 +17,8 @@ local function centre(ui, s, axis, v)
   local group = ui.field(s, "group")
   if group ~= nil then
     local opts = { level = "raised", fill = "editor", width = size.width, height = size.height }
-    if ui.field(s, "focused") then opts.ring = "accent" end
+    -- the ring says which group of a split has the focus; one group alone needs none (the look's window pages)
+    if axis ~= nil and ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
       if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end

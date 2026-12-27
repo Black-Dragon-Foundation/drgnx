@@ -486,6 +486,8 @@ pub struct Explorer {
     all: BTreeSet<PathBuf>,
     /// The folders the user closed while the rows are narrowed (the narrowing opens the others).
     shut: BTreeSet<PathBuf>,
+    /// The file whose row each window marked last, so that a later choice of the user stays.
+    marked: HashMap<u64, PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
     /// The rows built since the Explorer was made (a test counts them).
@@ -533,6 +535,7 @@ impl Explorer {
             work: std::cell::Cell::new(0),
             all: BTreeSet::new(),
             shut: BTreeSet::new(),
+            marked: HashMap::new(),
             away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
@@ -1151,6 +1154,14 @@ impl Explorer {
             .map(|(_, f)| f)
     }
 
+    /// The row object of the file at PATH, if it is one of the list now.
+    fn object_of(&self, e: &mut Engine, path: &Path) -> Option<AnyObj> {
+        e.pull(self.shown)
+            .into_iter()
+            .find(|(_, f)| Path::new(&f.path) == path)
+            .map(|(o, _)| o.erase())
+    }
+
     /// The rows of the list now (what a document reads), for a test.
     pub fn shown(&self, e: &mut Engine) -> Vec<File> {
         e.pull(self.shown).into_iter().map(|(_, f)| f).collect()
@@ -1289,6 +1300,47 @@ impl App {
         self.explorer_step()
     }
 
+    /// The name of the row that is selected in window OS, for a test.
+    pub fn selected_explorer_row(&mut self, os: u64) -> Option<String> {
+        let docs = self.docs.documents();
+        let obj = docs.selected_item(&mut self.engine, os, "explorer")?;
+        let x = self.explorer.as_ref()?;
+        x.row_of(&mut self.engine, obj).map(|f| f.name)
+    }
+
+    /// The row of the file that shows is the marked one, one time for each file that comes to show: a row the user
+    /// chooses after that stays chosen. A file whose folder is closed is marked when its row is there.
+    pub(crate) fn mark_open_row(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        let shown: Vec<(u64, PathBuf)> = self
+            .wins
+            .iter()
+            .filter_map(|(os, win)| {
+                let tab = crate::nav::shown_tab(parts, Some(*win))?;
+                match &parts.tabs.get(&tab)?.r {
+                    smidja::Ref::File { path, .. } => Some((*os, PathBuf::from(path))),
+                    _ => None,
+                }
+            })
+            .collect();
+        for (os, path) in shown {
+            let Some(x) = self.explorer.as_mut() else {
+                return;
+            };
+            if x.marked.get(&os) == Some(&path) {
+                continue;
+            }
+            let Some(obj) = x.object_of(&mut self.engine, &path) else {
+                continue;
+            };
+            let docs = self.docs.documents();
+            if docs.select_object(&mut self.engine, os, "explorer", obj) {
+                x.marked.insert(os, path);
+            }
+        }
+    }
+
     /// Ask the hub for what the Explorer wants, and bring its rows to its state. True when the rows changed.
     fn explorer_step(&mut self) -> bool {
         let Some(x) = self.explorer.as_mut() else {
@@ -1307,7 +1359,11 @@ impl App {
                 fetch(link, x.root(), x.all(), wants);
             }
         }
-        x.sync(&mut self.engine)
+        let changed = x.sync(&mut self.engine);
+        if changed {
+            self.mark_open_row();
+        }
+        changed
     }
 
     /// Run the file command ID on ARGS (a row, or two for a drop), as the user: a folder opens or closes here, and what
