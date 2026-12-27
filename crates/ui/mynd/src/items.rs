@@ -271,6 +271,21 @@ impl Emit<'_> {
             }
             self.push(Prim::Unclip { id: name.item(14) });
         }
+        if let Some(mark) = n.mods.mark_top {
+            let inset = Lp(10.0).to_px(s).0;
+            self.push(Prim::Quad {
+                // past the sub ids of a wrapped text's lines
+                id: name.item(220),
+                rect: Rect::new(
+                    Px(r.x + inset),
+                    Px(r.y),
+                    Px((r.w - 2 * inset).max(0)),
+                    Px(Lp(2.0).to_px(s).0.max(1)),
+                ),
+                radius: Lp(1.0).to_px_f32(s),
+                fill: t.colour(mark).to_argb(),
+            });
+        }
         if let Some(rule) = n.mods.rule_below {
             let line = hairline(s) as i32;
             self.push(Prim::Quad {

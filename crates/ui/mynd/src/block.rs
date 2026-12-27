@@ -265,6 +265,8 @@ pub(crate) struct Mods {
     /// The corner radius (logical px) of a surface and ring whose lower edge is square: a tab, and the strip that holds
     /// it under a card's round corners.
     pub round_top: Option<f32>,
+    /// A line 2 px high on the upper edge, 10 px in from each side.
+    pub mark_top: Option<mot::Token>,
     /// A hairline along the lower edge, under the block's children.
     pub rule_below: Option<mot::Token>,
     /// A surface that goes from `fill` at the left to this colour at the right.

@@ -299,6 +299,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "round_top" => {
                 b.round_top(num(&v).ok_or_else(|| err("`round_top` is a number"))? as f32);
             }
+            "mark_top" => {
+                b.mark_top(token(&v)?);
+            }
             "rule_below" => {
                 b.rule_below(token(&v)?);
             }

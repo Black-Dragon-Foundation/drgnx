@@ -79,13 +79,19 @@ draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `
 The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `unreadable`, `deleted`, `empty`,
 `loading`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
-below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card.
+below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card. `.mark_top`
+draws a line 2 px high on the upper edge of a block, 10 px in from each side.
+
+A window with two groups or more draws that line, in the accent colour, on the current tab of the group worked in last,
+also when the focus is in a dock. No group has a ring. The group's model says it (`marked`, derived from the window's
+`active_group` by the one writer of the models, `app/src/models/workbench.rs`).
 A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
 errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
-`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb.
+`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb, and the
+group worked in last has the line on its tab.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.

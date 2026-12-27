@@ -199,6 +199,11 @@ impl BlockRef<'_> {
     pub fn round_top(&mut self, lp: f32) -> &mut Self {
         self.mods(|m| m.round_top = Some(lp))
     }
+    /// A line 2 px high on the upper edge, 10 px in from each side: the look's sign of the current place (the tab of the
+    /// group worked in last).
+    pub fn mark_top(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.mark_top = Some(colour))
+    }
     /// A hairline along the lower edge, under the block's children.
     pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.rule_below = Some(colour))
