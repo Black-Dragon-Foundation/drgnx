@@ -97,7 +97,7 @@ fn no_grant_ever_opens_what_is_never_for_everyone() {
 fn graph_stub() -> urdr::Connection {
     let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
-    c.execute_batch("create table card (id integer primary key, kind text, title text, state text, tx integer);")
+    c.execute_batch("create table card (id integer primary key, task text, kind text, title text, state text, tx integer);")
         .unwrap();
     c
 }
@@ -285,4 +285,23 @@ fn delegated_cells_round_trip_through_the_store() {
         Effective::default().cell(Action::CodeEdit).verdict,
         Verdict::Never
     );
+}
+
+/// A card's title quotes its task: the card of a task that the list keeps out is no line of the digest.
+#[test]
+fn a_digest_has_no_card_of_a_kept_out_task() {
+    let c = graph_stub();
+    c.execute_batch(
+        "insert into tx (id, at, actor, class, reason) values (1, 1.0, 'hub', 'system', 'fixture');
+         insert into card (task, kind, title, state, tx) values ('J#1', 'agent', 'CANARY title', 'open', 1);
+         insert into card (task, kind, title, state, tx) values ('J#2', 'agent', 'open title', 'open', 1);",
+    )
+    .unwrap();
+    let kept = KeptOut::of(&["task:J#1"]);
+    let (text, _) = digest(&c, 0, "mgr", &[], &kept).unwrap();
+    assert!(
+        text.contains("open title") && !text.contains("CANARY"),
+        "{text}"
+    );
+    assert_eq!(kept.left_out(), 1);
 }

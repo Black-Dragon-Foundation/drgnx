@@ -451,3 +451,21 @@ fn judge_one_answer_over_5000_tied_records() {
     })
     .unwrap();
 }
+
+/// A read that has a full page stops at once when it asked about nothing. When it asked, it goes on until it asked
+/// about as many records as are judged, so a long row of kept-out ones costs few passes.
+#[test]
+fn a_read_that_asked_takes_a_larger_step() {
+    let kept = KeptOut::of(&["task:a", "task:b"]);
+    assert!(kept.may_stop());
+    kept.keeps("task:a");
+    assert!(kept.may_stop(), "a judged record is not asked about");
+    let exploring = KeptOut {
+        judge: None,
+        ..KeptOut::of(&["task:a", "task:b"])
+    };
+    saman::lock(&exploring.asked).insert("task:c".into());
+    assert!(!exploring.may_stop());
+    saman::lock(&exploring.asked).insert("task:d".into());
+    assert!(exploring.may_stop());
+}

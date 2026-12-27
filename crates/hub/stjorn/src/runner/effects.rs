@@ -317,12 +317,13 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         &scope_key,
     )?;
     let scope = scope_of(f, c).await?;
-    let kept = if c.class == Class::Agent {
+    let judged = if c.class == Class::Agent {
         let deny = f
             .tools()
             .graph()
             .map(|g| g.deny.clone())
             .ok_or_else(|| invalid("the graph store is not open".to_owned()))?;
+        let number = deny.number();
         let kept = norn::kept::kept_out(&f.writer().db, &deny)
             .await
             .map_err(fail)?;
@@ -330,7 +331,7 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         if kept.keeps(&id) {
             return Err(invalid(kept.note().unwrap_or_default()));
         }
-        Some(kept)
+        Some((kept, deny, number))
     } else {
         None
     };
@@ -346,11 +347,14 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         })
         .await
         .map_err(fail)?;
-    if let Some(kept) = &kept {
+    if let Some((kept, deny, number)) = &judged {
         kept.judge(view.tasks.iter().map(|t| t.id.clone()).collect())
             .await
             .map_err(fail)?;
         view.tasks.retain(|t| !kept.keeps(&t.id));
+        if deny.moved_since(*number).await {
+            return Err(invalid(norn::deny::LIST_MOVED.to_owned()));
+        }
     }
     // a task is named by its number in the plan, which is unique
     let (tasks, info) = page_vec(

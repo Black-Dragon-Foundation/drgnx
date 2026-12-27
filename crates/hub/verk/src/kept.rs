@@ -30,7 +30,7 @@ async fn judge(coord: &Coord) -> Result<Judge, Fail> {
             list: None,
         });
     };
-    let generation = *graph.deny.changes().borrow();
+    let generation = graph.deny.number();
     let kept = norn::kept::kept_out(coord.db(), &graph.deny)
         .await
         .map_err(|e| Fail::failed(format!("the deny list could not be asked: {e}")))?;
@@ -63,11 +63,8 @@ pub(crate) async fn judged<T>(call: impl Future<Output = T>) -> Result<(T, Optio
             if let Some((deny, generation)) =
                 ANSWER.with(|cell| cell.get().and_then(|j| j.list.clone()))
             {
-                deny.look().await;
-                if *deny.changes().borrow() != generation {
-                    return Err(Fail::retry(
-                        "the deny list changed while this answer was made: ask again",
-                    ));
+                if deny.moved_since(generation).await {
+                    return Err(Fail::retry(norn::deny::LIST_MOVED));
                 }
             }
             Ok((out, note))

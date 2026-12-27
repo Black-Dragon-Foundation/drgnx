@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::{DENY_FILE, DenyList, SharedDeny};
+use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope};
 use serde_json::{Value, json};
 use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::{Class, ReadPool, TxMeta};
@@ -212,5 +213,87 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
             assert!(!text.contains(CANARY), "{tool} {args}: {text}");
             assert!(text.contains(says), "{tool} {args}: {text}");
         }
+    })
+}
+
+/// A refusal of a second memory quotes the first one: not when the first one is of a denied file.
+#[test]
+fn a_memory_refusal_does_not_quote_a_memory_of_a_denied_file() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (d, coord, who) = world().await;
+        let secret = eitri::fs::canonicalize_async(d.path().join("work"))
+            .await
+            .unwrap()
+            .join("secret.md");
+        let said = "the build of this project uses the nightly toolchain";
+        coord
+            .db()
+            .write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                let caller = norn::lifecycle::caller_of(tx);
+                let id = mem::write(
+                    tx,
+                    MemoryFields {
+                        name: "toolchain-kept".into(),
+                        mem_type: MemType::Project,
+                        description: said.into(),
+                        body: said.into(),
+                        why: None,
+                        how: None,
+                        source: mem::Source {
+                            session: None,
+                            actor: "user".into(),
+                            words: None,
+                        },
+                        scope: Scope::Org,
+                        authority: Authority::Fact,
+                        anchors: Vec::new(),
+                        do_not_recall: false,
+                        derived_from: Vec::new(),
+                    },
+                    None,
+                    &caller,
+                )?
+                .id;
+                let e = entity::by_id(tx.sql(), &id)?.expect("made above");
+                entity::update(
+                    tx,
+                    e.n,
+                    None,
+                    entity::Changes {
+                        data_patch: Some(json!({"records": {"file": secret}})),
+                        ..entity::Changes::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let tools = crate::tools();
+        let write = tools.iter().find(|t| t.name() == "memory_write").unwrap();
+        let args = json!({"name": "toolchain-kept-again", "description": said, "body": said});
+        let ToolResult::Err(fail) = write.call(&(coord.clone(), who.clone()), args).await else {
+            panic!("a second copy was written");
+        };
+        let text = fail.to_string();
+        assert!(text.contains("keeps from agents"), "{text}");
+        assert!(!text.contains("nightly"), "{text}");
+    })
+}
+
+/// An answer does not leave when another list came in force while it was made.
+#[test]
+fn an_answer_does_not_leave_under_a_list_that_moved() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_d, coord, _who) = world().await;
+        let stays = super::judged(async { super::of_answer(&coord).await.map(|_| ()) }).await;
+        assert!(stays.is_ok());
+        let moved = super::judged(async {
+            super::of_answer(&coord).await.unwrap();
+            let graph = coord.graph().expect("the graph store");
+            graph.deny.set(SharedDeny::empty().held().now());
+        })
+        .await;
+        let fail = moved.expect_err("the answer left");
+        assert!(fail.to_string().contains(norn::deny::LIST_MOVED), "{fail}");
     })
 }

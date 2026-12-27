@@ -373,6 +373,7 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
     let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
         return String::new();
     };
+    let number = deny.number();
     let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
         Ok(kept) => kept,
         Err(e) => {
@@ -393,6 +394,10 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
             Ok((kept.noted(text), upto))
         })
         .await;
+    // not marked as looked at: the next look makes it under the new list
+    if deny.moved_since(number).await {
+        return String::new();
+    }
     match read {
         Ok((text, upto)) => {
             let mut st = f.manager().st();

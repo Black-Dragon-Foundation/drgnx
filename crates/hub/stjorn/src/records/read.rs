@@ -146,7 +146,9 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
 pub async fn records_read(f: &dyn Host, c: &Caller, p: RecordRead) -> Result<RecordView, Error> {
     let scope = crate::runner::effects::scope_of(f, c).await?;
     let agent = c.class == runstav::registry::Class::Agent;
-    let looked = super::deny_of(f)?.look().await;
+    let deny = super::deny_of(f)?;
+    let number = deny.number();
+    let looked = deny.look().await;
     let actor = Actor {
         meta: crate::coord::tx_meta(c, "records/read"),
         agent,
@@ -155,5 +157,12 @@ pub async fn records_read(f: &dyn Host, c: &Caller, p: RecordRead) -> Result<Rec
         may_approve: false,
         deny: if agent { looked.door() } else { looked.now() },
     };
-    read_core(&f.writer().db, &actor, p).await
+    let view = read_core(&f.writer().db, &actor, p).await?;
+    if agent && deny.moved_since(number).await {
+        return Err(Error::new(
+            runstav::wire::ErrorCode::NotAllowed,
+            norn::deny::LIST_MOVED,
+        ));
+    }
+    Ok(view)
 }

@@ -122,6 +122,55 @@ mod tests {
         }
     }
 
+    /// Every write of bytes in muninn's source, per file, with what lets it leave. A new one is a new way out: it
+    /// takes a [`super::Permit`] first, then it is counted here.
+    const WRITERS: &[(&str, usize, &str)] = &[
+        ("muninn/src/embed.rs", 2, "`post`, after the gate's permit"),
+        ("muninn/src/embed_direct.rs", 2, "the eval's own texts"),
+        ("muninn/src/search/download.rs", 1, "a file to the disk"),
+        (
+            "muninn/src/search/engine.rs",
+            2,
+            "`http_after`, after the gate's permit",
+        ),
+        (
+            "muninn/src/search/remote.rs",
+            1,
+            "`exchange`, after the gate's look",
+        ),
+        (
+            "muninn/src/search/worker.rs",
+            1,
+            "lines to a parser process of our own",
+        ),
+    ];
+
+    #[test]
+    fn every_write_to_a_peer_is_counted() {
+        saman::entry(|b| {
+            let hub = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            let mut files = Vec::new();
+            sources(b, &hub.join("muninn/src"), &mut files);
+            let mut found: Vec<(String, usize)> = files
+                .iter()
+                .filter_map(|file| {
+                    let at = file.strip_prefix(&hub).unwrap().display().to_string();
+                    let text = eitri::fs::read_to_string(b, file).unwrap();
+                    let n = text.matches(".write_all(").count()
+                        + text.matches(".send_request(").count();
+                    (n > 0 && at != "muninn/src/search/send.rs").then_some((at, n))
+                })
+                .collect();
+            found.sort();
+            let listed: Vec<(String, usize)> = WRITERS
+                .iter()
+                .map(|(at, n, _)| (at.to_string(), *n))
+                .collect();
+            assert_eq!(found, listed);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn every_send_that_is_not_of_files_is_counted() {
         saman::entry(|b| {

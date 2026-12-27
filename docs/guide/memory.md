@@ -75,7 +75,11 @@ Your deny list (`personal-notes-deny.json`) also holds for notes, memories, task
 a file on the list (its source file, a path in its id, its recorded path, or the file it was imported from) is not in
 any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
 records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
-views do not change. The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
+views do not change. An answer that was in the making when you changed the list does not go out: the agent asks
+again. A worker or a reviewer does not start on a task that the list keeps out, and you get a card that says why.
+One window stays: the session brief sends the task's title to the search as its question. A change of the list
+after the title was judged, and before that search has sent it, is not seen (the time of one search: a files query,
+at most 16 memories embedded, then the question). The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
 record that it is on, and a note with the task or the file that it is about. A task's review package, reports,
 recap and dead ends go with the task, and a huddle with the files of its clash. The list does not cover what carries no
 tie to a file: messages in an agent's inbox, transcript lines, the output of jobs, rule procedures, the words that back an extension suggestion, and the lists of merges and of flaky tests.

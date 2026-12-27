@@ -164,6 +164,7 @@ pub async fn gather(
     let (s, t) = (sid.to_owned(), task.map(str::to_owned));
     // the summary is the next agent's prompt: what the deny list keeps out is not in it, and nothing of the graph is
     // when the list cannot be asked
+    let number = front.tools().graph().map(|g| g.deny.number());
     let judge = match front.tools().graph() {
         Some(g) => norn::kept::kept_out(&front.writer().db, &g.deny)
             .await
@@ -249,6 +250,16 @@ pub async fn gather(
             tracing::warn!(sid, "handoff: the graph could not be read: {e}");
             (Vec::new(), None, (None, None, None))
         }
+    };
+    // under another list than the one that judged them, the records do not go into the summary
+    let moved = match (front.tools().graph(), number) {
+        (Some(g), Some(number)) => g.deny.moved_since(number).await,
+        _ => false,
+    };
+    let (decisions, report) = if moved {
+        (Vec::new(), Some(norn::deny::LIST_MOVED.to_owned()))
+    } else {
+        (decisions, report)
     };
     let report = match judge.as_ref().and_then(norn::kept::KeptOut::note) {
         Some(note) => Some(match report {

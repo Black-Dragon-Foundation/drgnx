@@ -531,6 +531,28 @@ pub async fn build(
     sid: Option<&str>,
     for_agent: bool,
 ) -> Result<Brief, Error> {
+    let deny = for_agent
+        .then(|| front.tools().graph().map(|g| g.deny.clone()))
+        .flatten()
+        .map(|deny| (deny.number(), deny));
+    let brief = assembled(front, task, sid, for_agent).await?;
+    if let Some((number, deny)) = deny
+        && deny.moved_since(number).await
+    {
+        return Err(err(
+            ErrorCode::NotAllowed,
+            norn::deny::LIST_MOVED.to_owned(),
+        ));
+    }
+    Ok(brief)
+}
+
+async fn assembled(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+    for_agent: bool,
+) -> Result<Brief, Error> {
     let task = bare(task).to_owned();
     let t = task.clone();
     let db = front.writer().db.clone();

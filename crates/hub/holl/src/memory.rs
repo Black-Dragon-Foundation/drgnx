@@ -142,8 +142,29 @@ fn noted(mut value: Value, kept: &KeptOut) -> String {
     value.to_string()
 }
 
-/// OP asked for a caller of CLASS working in HOME: the answer as text (JSON, or the brief's lines).
+/// [`op`]'s answer leaves only under the list that judged it.
 pub async fn op(
+    front: &Arc<Front>,
+    class: Class,
+    op: &str,
+    args: Value,
+    home: Option<PathBuf>,
+) -> villa::Result<String> {
+    let deny = front
+        .tools()
+        .graph()
+        .map(|g| g.deny.clone())
+        .ok_or_else(|| villa::Error::internal("the graph store is not open"))?;
+    let number = deny.number();
+    let out = answer(front, class, op, args, home).await?;
+    if deny.moved_since(number).await {
+        return Err(villa::Error::refused(norn::deny::LIST_MOVED));
+    }
+    Ok(out)
+}
+
+/// OP asked for a caller of CLASS working in HOME: the answer as text (JSON, or the brief's lines).
+async fn answer(
     front: &Arc<Front>,
     class: Class,
     op: &str,
@@ -161,6 +182,7 @@ pub async fn op(
     };
     let scope = crate::clock::blocking(move |b| scope_of(b, &home)).await?;
     // what comes from here goes into an agent's prompt or answer: the deny list is asked at the answer
+    let number = front.tools().graph().map(|g| g.deny.number());
     let deny = front
         .tools()
         .graph()
@@ -220,6 +242,13 @@ pub async fn op(
                     .map_err(|e| villa::Error::internal(e.to_string()))?
                 }
                 None => None,
+            };
+            // The title is the question that the search sends, and a question has no look at the list. So the title
+            // goes only under the list that judged it. The window that stays: from here to the last send of the
+            // search (a files query, a fill of at most 16 memories, then the question).
+            let title = match title {
+                Some(t) if !deny.moved_since(number.unwrap_or_default()).await => Some(t),
+                _ => None,
             };
             let text = brief(
                 &db,
