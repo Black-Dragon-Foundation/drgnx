@@ -1,12 +1,14 @@
-//! A small LSP client for the `lsp-command` start kind (language packs Task 10j): JSON-RPC over `Content-Length`
-//! frames, enough to start a language server, ask it for a command's answer and read what it says on its way. It
-//! knows nothing of any language. Every wait has a deadline, every frame a cap, and the end of the server's output
-//! (or a bad frame) fails every waiting request at once, with the reason.
+//! A client of one language server: JSON-RPC over `Content-Length` frames. It asks and answers, and hears what the
+//! server says on its way. It knows nothing of any language. Every wait has a deadline, every frame a cap, and the end of
+//! the server's output (or a bad frame) fails every waiting request at once, with the reason.
+//!
+//! [`Client::new`] is for a caller that runs commands (the `lsp-command` start kind): each request of the server gets
+//! null. [`Client::with`] is for an owner that keeps a server: its requests get true answers and its notices a queue.
 
-use crate::notices::Notices;
-use crate::ready::Rule;
+use crate::notices::{Notice, Notices};
+use crate::ready::{Readiness, Rule, State, step};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +20,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub const MAX_FRAME: usize = 16 << 20;
 /// How many lines of what the server logged are kept.
 const LOG_LINES: usize = 40;
+/// How many notices are kept for a ready rule that is asked about after they came.
+const HEARD: usize = 1024;
+/// How many capabilities a server can have registered at one time.
+const REGISTRATIONS: usize = 1024;
+/// JSON-RPC's "method not found": the answer to a request that a client does not serve.
+const NOT_SERVED: i64 = -32601;
 
 /// Why a request or the connection failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +42,8 @@ pub enum Failure {
     Server { code: i64, message: String },
     /// The caller took its request back ([`Client::cancel`]).
     Cancelled,
+    /// The server said, in the words of its ready rule, that it cannot work.
+    NotReady(String),
 }
 
 /// Who a connection with a server works for: what the server may ask of it, and where its notices go.
@@ -84,6 +94,9 @@ impl fmt::Display for Failure {
                 write!(f, "the language server refused ({code}): {message}")
             }
             Failure::Cancelled => write!(f, "the request to the language server was cancelled"),
+            Failure::NotReady(why) => {
+                write!(f, "the language server says that it cannot work: {why}")
+            }
         }
     }
 }
@@ -112,52 +125,104 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(
 /// What the server said on the side.
 #[derive(Default)]
 struct Side {
-    ready: bool,
     log: Vec<String>,
     /// The `language/status` types the server announced, in order.
     statuses: Vec<String>,
+    /// The notices that a ready rule may read, the newest last.
+    heard: VecDeque<Notice>,
+    /// How many notices ever went into `heard`.
+    count: u64,
+    /// By id.
+    registered: BTreeMap<String, Registration>,
 }
 
-/// One frame for the writer task: its body, and where the writer says how the write went.
-type Frame = (Vec<u8>, oneshot::Sender<Result<(), Failure>>);
+/// One frame for the writer task: its body, and where the writer says how the write went, for a sender that waits.
+type Frame = (Vec<u8>, Option<oneshot::Sender<Result<(), Failure>>>);
+
+/// The end of the owner's queue with the end of the reader, however the reader ends.
+struct EndNotices(Option<Arc<Notices>>);
+
+impl Drop for EndNotices {
+    fn drop(&mut self) {
+        if let Some(notices) = &self.0 {
+            notices.end();
+        }
+    }
+}
 
 /// A connection to a language server.
 pub struct Client {
-    /// The task that writes to the server: each frame goes out whole, one after another, and its writer says how it went.
+    /// The task that writes to the server: each frame goes out whole, one after another.
     writer: mpsc::UnboundedSender<Frame>,
     pending: Arc<Pending>,
     next: AtomicI64,
     side: Arc<Mutex<Side>>,
+    owner: Option<Owner>,
     /// Set once the server's output ended or broke: the reason.
     closed: watch::Receiver<Option<Failure>>,
-    ready: watch::Receiver<bool>,
+    /// Changes with each notice that goes into `Side::heard`.
+    news: watch::Receiver<u64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-impl Client {
-    /// As [`Client::new`], for OWNER: the server's requests get its answers and its notices go into its queue.
-    pub fn with<R, W>(reader: R, writer: W, owner: Owner) -> Arc<Client>
-    where
-        R: AsyncRead + Send + Unpin + 'static,
-        W: AsyncWrite + Send + Unpin + 'static,
-    {
-        drop(owner);
-        Client::new(reader, writer)
-    }
+fn dropped() -> Failure {
+    Failure::Closed("the connection dropped".into())
+}
 
+/// The value of SECTION in SETTINGS: a key, or a path of keys with dots. No section is all of them.
+fn section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(name) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    settings
+        .get(name)
+        .or_else(|| name.split('.').try_fold(settings, |v, key| v.get(key)))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The list under KEY of PARAMS.
+fn list<'a>(params: &'a Value, key: &str) -> &'a [Value] {
+    params
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn text<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(Value::as_str)
+}
+
+impl Client {
     /// A client over READER and WRITER (the server's stdout and stdin). A task reads frames until the end.
     pub fn new<R, W>(reader: R, writer: W) -> Arc<Client>
     where
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
+        Client::start(reader, writer, None)
+    }
+
+    /// As [`Client::new`], for OWNER: the server's requests get its answers and its notices go into its queue.
+    pub fn with<R, W>(reader: R, writer: W, owner: Owner) -> Arc<Client>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        Client::start(reader, writer, Some(owner))
+    }
+
+    fn start<R, W>(reader: R, writer: W, owner: Option<Owner>) -> Arc<Client>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
         let pending: Arc<Pending> = Arc::new(Mutex::new(HashMap::new()));
-        let side = Arc::new(Mutex::new(Side::default()));
         let (closed_tx, closed) = watch::channel(None);
-        let (ready_tx, ready) = watch::channel(false);
+        let (news_tx, news) = watch::channel(0);
         let (frames, mut queued) = mpsc::unbounded_channel::<Frame>();
         crate::clock::spawn("debug:lsp-writer", async move {
             let mut writer = writer;
@@ -165,25 +230,32 @@ impl Client {
                 let wrote = vor::frame::write(&mut writer, &[], &body)
                     .await
                     .map_err(|e| Failure::Closed(e.to_string()));
-                annall::done(done.send(wrote).map_err(|_| "done"), "lsp write done");
+                if let Some(done) = done {
+                    annall::done(done.send(wrote), "lsp write done");
+                }
             }
         });
+        let ended = EndNotices(owner.as_ref().map(|o| o.notices.clone()));
         let client = Arc::new(Client {
             writer: frames,
             pending: pending.clone(),
             next: AtomicI64::new(1),
-            side: side.clone(),
+            side: Arc::default(),
+            owner,
             closed,
-            ready,
+            news,
         });
         let weak = Arc::downgrade(&client);
         crate::clock::spawn("debug:lsp-reader", async move {
+            let _ended = ended;
             let mut reader = BufReader::new(reader);
             let end = loop {
                 match read_frame(&mut reader, MAX_FRAME).await {
                     Ok(Some(msg)) => {
                         let Some(client) = weak.upgrade() else { return };
-                        client.dispatch(msg, &ready_tx).await;
+                        if let Err(f) = client.dispatch(msg, &news_tx).await {
+                            break f;
+                        }
                     }
                     Ok(None) => break Failure::Closed("the server closed its output".into()),
                     Err(f) => break f,
@@ -197,13 +269,13 @@ impl Client {
         client
     }
 
-    async fn dispatch(&self, msg: Value, ready: &watch::Sender<bool>) {
+    async fn dispatch(&self, mut msg: Value, news: &watch::Sender<u64>) -> Result<(), Failure> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
         match (id, method) {
             // an answer
             (Some(id), None) => {
-                let Some(id) = id.as_i64() else { return };
+                let Some(id) = id.as_i64() else { return Ok(()) };
                 let tx = lock(&self.pending).remove(&id);
                 if let Some(tx) = tx {
                     let r = match msg.get("error") {
@@ -222,48 +294,128 @@ impl Client {
                     annall::done(tx.send(r), "tx send");
                 }
             }
-            // a request of the server's (`workspace/configuration`, `client/registerCapability`, progress): answered null,
-            // so it never waits on us
-            (Some(id), Some(_)) => {
-                annall::done(
-                    self.send(&json!({"jsonrpc": "2.0", "id": id, "result": Value::Null}))
-                        .await,
-                    "self send",
-                );
+            // a request of the server's: answered at once, so it never waits on us
+            (Some(id), Some(method)) => {
+                let served = match &self.owner {
+                    None => Some(Value::Null),
+                    Some(owner) => {
+                        self.serve(owner, &method, msg.get("params").unwrap_or(&Value::Null))
+                    }
+                };
+                let reply = match served {
+                    Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    None => json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": NOT_SERVED, "message": format!("the client does not serve {method}")}}),
+                };
+                annall::done(self.send(&reply).await, "self send");
             }
             // a notification
             (None, Some(method)) => {
-                let params = msg.get("params");
-                match method.as_str() {
-                    "language/status" => {
-                        let t = params.and_then(|p| p.get("type")).and_then(Value::as_str);
-                        if let Some(t) = t {
-                            let mut s = lock(&self.side);
-                            if s.statuses.len() < 64 {
-                                s.statuses.push(t.to_owned());
-                            }
-                        }
-                        if matches!(t, Some("ServiceReady" | "Started")) {
-                            lock(&self.side).ready = true;
-                            annall::done(ready.send(true), "ready send");
-                        }
-                    }
-                    "window/logMessage" | "window/showMessage" => {
-                        if let Some(m) = params
-                            .and_then(|p| p.get("message"))
-                            .and_then(Value::as_str)
-                        {
-                            let mut s = lock(&self.side);
-                            s.log.push(m.chars().take(300).collect());
-                            if s.log.len() > LOG_LINES {
-                                s.log.remove(0);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                let params = msg.get_mut("params").map(Value::take).unwrap_or_default();
+                self.hear(Notice { method, params }, news)?;
             }
             (None, None) => {}
+        }
+        Ok(())
+    }
+
+    /// The answer to the server's request METHOD for OWNER; `None` for one that the client does not serve
+    /// (`workspace/applyEdit` is one: only the caller of a change writes a file).
+    fn serve(&self, owner: &Owner, method: &str, params: &Value) -> Option<Value> {
+        match method {
+            "workspace/configuration" => Some(Value::Array(
+                list(params, "items")
+                    .iter()
+                    .map(|item| section(&owner.settings, text(item, "section")))
+                    .collect(),
+            )),
+            "client/registerCapability" => {
+                let mut side = lock(&self.side);
+                for r in list(params, "registrations") {
+                    let (Some(id), Some(method)) = (text(r, "id"), text(r, "method")) else {
+                        continue;
+                    };
+                    if side.registered.len() < REGISTRATIONS || side.registered.contains_key(id) {
+                        side.registered.insert(
+                            id.to_owned(),
+                            Registration {
+                                id: id.to_owned(),
+                                method: method.to_owned(),
+                                options: r.get("registerOptions").cloned().unwrap_or_default(),
+                            },
+                        );
+                    }
+                }
+                Some(Value::Null)
+            }
+            "client/unregisterCapability" => {
+                let mut side = lock(&self.side);
+                // the protocol spells the key this way
+                for r in list(params, "unregisterations") {
+                    if let Some(id) = text(r, "id") {
+                        side.registered.remove(id);
+                    }
+                }
+                Some(Value::Null)
+            }
+            // these ask for no data: null says "done" or "no choice"
+            "window/workDoneProgress/create" | "window/showMessageRequest" => Some(Value::Null),
+            m if m.starts_with("workspace/") && m.ends_with("/refresh") => Some(Value::Null),
+            _ => None,
+        }
+    }
+
+    /// NOTICE kept where it is read: the error texts, the ready rules and the owner's queue. None of them waits.
+    fn hear(&self, notice: Notice, news: &watch::Sender<u64>) -> Result<(), Failure> {
+        {
+            let mut s = lock(&self.side);
+            match notice.method.as_str() {
+                "language/status" => {
+                    if let Some(t) = text(&notice.params, "type")
+                        && s.statuses.len() < 64
+                    {
+                        s.statuses.push(t.to_owned());
+                    }
+                }
+                "window/logMessage" | "window/showMessage" => {
+                    if let Some(m) = text(&notice.params, "message") {
+                        s.log.push(m.chars().take(300).collect());
+                        if s.log.len() > LOG_LINES {
+                            s.log.remove(0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !notice.droppable() && notice.diagnosed().is_none() {
+                if s.heard.len() >= HEARD {
+                    s.heard.pop_front();
+                }
+                s.heard.push_back(notice.clone());
+                s.count += 1;
+                annall::done(news.send(s.count), "news send");
+            }
+        }
+        let Some(owner) = &self.owner else {
+            return Ok(());
+        };
+        if owner.notices.push(notice) {
+            return Ok(());
+        }
+        Err(Failure::Closed(
+            "the server sends more notices than the client can hold".into(),
+        ))
+    }
+
+    /// MSG for the writer, with no wait for the write.
+    fn post(&self, msg: &Value) {
+        match serde_json::to_vec(msg) {
+            Ok(body) => {
+                annall::done(self.writer.send((body, None)), "lsp post");
+            }
+            Err(e) => {
+                annall::done(Err::<(), _>(e), "lsp post");
+            }
         }
     }
 
@@ -271,7 +423,7 @@ impl Client {
         let body = serde_json::to_vec(msg).map_err(|e| Failure::BadFrame(e.to_string()))?;
         let (done, wrote) = oneshot::channel();
         self.writer
-            .send((body, done))
+            .send((body, Some(done)))
             .map_err(|_| Failure::Closed("the writer to the server ended".into()))?;
         wrote
             .await
@@ -328,18 +480,18 @@ impl Client {
         })
     }
 
-    /// The answer of CALL, within WITHIN (a one-shot limit: a server may answer nothing, and no event says so).
+    /// The answer of CALL, within WITHIN (a one-shot limit: a server may answer nothing, and no event says so). A
+    /// client with an owner also takes a request over its limit back from the server.
     pub async fn answer(&self, call: Call, within: Duration) -> Result<Value, Failure> {
         let Call { id, what, answer } = call;
         match crate::clock::timeout(within, answer).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(self
-                .closed
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| Failure::Closed("the connection dropped".into()))),
+            Ok(Err(_)) => Err(self.closed.borrow().clone().unwrap_or_else(dropped)),
             Err(_) => {
                 lock(&self.pending).remove(&id);
+                if self.owner.is_some() {
+                    self.post_cancel(id);
+                }
                 Err(Failure::Deadline {
                     what,
                     secs: within.as_secs(),
@@ -348,12 +500,23 @@ impl Client {
         }
     }
 
-    /// Takes the request ID back: its caller gets [`Failure::Cancelled`], and the server `$/cancelRequest`.
-    pub fn cancel(&self, _id: i64) {}
+    /// Takes the request ID back: its caller gets [`Failure::Cancelled`], and the server `$/cancelRequest`. A request
+    /// that already has its answer stays as it is.
+    pub fn cancel(&self, id: i64) {
+        let Some(waiting) = lock(&self.pending).remove(&id) else {
+            return;
+        };
+        annall::done(waiting.send(Err(Failure::Cancelled)), "tx send");
+        self.post_cancel(id);
+    }
+
+    fn post_cancel(&self, id: i64) {
+        self.post(&json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
+    }
 
     /// The capabilities that the server registered, in the order of their ids.
     pub fn registrations(&self) -> Vec<Registration> {
-        Vec::new()
+        lock(&self.side).registered.values().cloned().collect()
     }
 
     /// `workspace/executeCommand` for COMMAND with PARAMS, answered within WITHIN: a deadline names COMMAND, not the method.
@@ -372,30 +535,55 @@ impl Client {
             .await
     }
 
-    /// Waits for the server to say it is ready (`language/status` ServiceReady), or fails when its output ends first
-    /// or WITHIN passes.
-    pub async fn wait_ready(&self, _rule: &Rule, within: Duration) -> Result<(), Failure> {
-        let (mut ready, mut closed) = (self.ready.clone(), self.closed.clone());
+    /// Waits until the server is ready by RULE, from all that it said since its start. Fails when the rule reads that
+    /// the server cannot work, when its output ends first, or when WITHIN passes.
+    pub async fn wait_ready(&self, rule: &Rule, within: Duration) -> Result<(), Failure> {
+        let (mut news, mut closed) = (self.news.clone(), self.closed.clone());
         let wait = async {
+            let (mut state, mut seen) = (State::new(rule), 0u64);
             loop {
-                if *ready.borrow() {
-                    return Ok(());
+                {
+                    let side = lock(&self.side);
+                    let first = side.count - side.heard.len() as u64;
+                    let skip = seen.saturating_sub(first) as usize;
+                    for notice in side.heard.iter().skip(skip) {
+                        state = step(&state, notice);
+                        if state.said_ready() {
+                            return Ok(());
+                        }
+                    }
+                    seen = side.count;
+                }
+                match state.readiness() {
+                    Readiness::Ready => return Ok(()),
+                    Readiness::Failed(why) => return Err(Failure::NotReady(why.to_string())),
+                    Readiness::Loading => {}
                 }
                 if let Some(f) = closed.borrow().clone() {
                     return Err(f);
                 }
-                tokio::select! {
-                    r = ready.changed() => { if r.is_err() { return Err(Failure::Closed("the connection dropped".into())); } }
-                    c = closed.changed() => { if c.is_err() { return Err(Failure::Closed("the connection dropped".into())); } }
+                // a sender that is gone has said why in `closed`, which the next look reads
+                let gone = tokio::select! {
+                    r = news.changed() => r.is_err(),
+                    c = closed.changed() => c.is_err(),
+                };
+                if gone {
+                    return Err(closed.borrow().clone().unwrap_or_else(dropped));
                 }
             }
         };
         match crate::clock::timeout(within, wait).await {
             Ok(r) => r,
-            Err(_) => Err(Failure::Deadline {
-                what: "the start (ServiceReady)".into(),
-                secs: within.as_secs(),
-            }),
+            Err(_) => {
+                let word = match rule {
+                    Rule::Notification { ready, .. } => ready.first().and_then(Value::as_str),
+                    _ => None,
+                };
+                Err(Failure::Deadline {
+                    what: word.map_or_else(|| "the start".into(), |w| format!("the start ({w})")),
+                    secs: within.as_secs(),
+                })
+            }
         }
     }
 

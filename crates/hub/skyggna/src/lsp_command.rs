@@ -25,7 +25,12 @@ use tulkr::ready::Rule;
 
 /// How the server of an `lsp-command` adapter (java-debug in jdtls) says that it is ready.
 pub(super) fn ready_rule() -> Rule {
-    Rule::Initialized
+    Rule::Notification {
+        method: "language/status".into(),
+        field: "type".into(),
+        ready: vec!["ServiceReady".into(), "Started".into()],
+        failed: None,
+    }
 }
 
 /// How long the server has to answer `initialize`, to become ready (the first start imports the project), to answer
