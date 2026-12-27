@@ -302,6 +302,8 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        // the palette's words: it is a document of its own, over the window's
+        "palette": app.palette_text(WINDOW),
         // the rows of text that the views drew
         "rows": app.window_rows(WINDOW),
         "boxes": boxes(&mut app),

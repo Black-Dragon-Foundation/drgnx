@@ -130,7 +130,7 @@ fn a_file_scene_shows_the_text_of_its_file() {
 fn the_goto_line_scene_asks_for_its_line() {
     saman::entry(|b| {
         let r = render(b, "goto-line-dark", 1, None).unwrap();
-        let text = r.facts["boxes"].to_string();
+        let text = r.facts["palette"].to_string();
         assert!(text.contains("Go to line 42"), "{text}");
     })
     .unwrap();
