@@ -51,6 +51,13 @@ pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
     false
 }
 
+/// Window ID's submitted frame is committed and its frame callback came, as the run loop and the shell answer.
+pub fn shown(app: &mut App, id: u64) -> Changed {
+    app.committed(id, true);
+    app.step(Record::new(ShellEvent::FrameReady, id, 0))
+        .expect("the frame callback")
+}
+
 /// What the tests' desktop was asked, on this test's thread.
 #[derive(Default)]
 struct Asked {

@@ -100,6 +100,66 @@ fn a_commit_with_no_frame_to_follow_frees_only_its_own_window() {
     .unwrap();
 }
 
+/// A `FRAME_READY` of window `W`: the shell's pacer says that the frame callback came.
+fn frame_ready() -> Record {
+    Record::new(ShellEvent::FrameReady, W, 0)
+}
+
+#[test]
+fn a_window_waits_for_the_callback_of_its_frame_and_not_for_its_feedback() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        // a pacer's record taken while the raster composes frees nothing
+        app.step(frame_ready()).unwrap();
+        assert!(app.frame_in_flight(W), "the frame is not committed yet");
+        app.committed(W, true);
+        app.step(frame_done()).unwrap();
+        assert!(
+            app.frame_in_flight(W),
+            "a presented feedback frees no window"
+        );
+        app.step(frame_ready()).unwrap();
+        assert!(!app.frame_in_flight(W), "the frame callback does");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_window_is_free_again_once_the_display_reconnected() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        app.committed(W, true);
+        // the old compositor's callback never comes
+        app.step(Record::new(ShellEvent::Reconnected, 0, 0))
+            .unwrap();
+        assert!(!app.frame_in_flight(W));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_frame_acks_the_configure_that_it_was_drawn_for() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        // a configure that arrives while the raster composes is the next frame's
+        app.step(configure(2, 0)).unwrap();
+        assert_eq!(app.take_ack(W), Some(1), "the picture's own configure");
+        crate::common::shown(&mut app, W);
+        app.commit(b).expect("a frame for the new configure");
+        assert_eq!(app.take_ack(W), Some(2));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_suspended_window_commits_nothing() {
     saman::entry(|b| {
@@ -600,6 +660,11 @@ mod window {
 
     impl Started {
         fn new(b: &saman::Blocking, profile: &str) -> Started {
+            Started::told(b, profile, None)
+        }
+
+        /// [`Started::new`], with TELL sent to the recorder before the editor starts.
+        fn told(b: &saman::Blocking, profile: &str, tell: Option<&str>) -> Started {
             let dir = tempfile::tempdir().unwrap();
             let home = tempfile::tempdir().unwrap();
             let root = dir.path().join("proj");
@@ -613,6 +678,9 @@ mod window {
             let stub = rt.drive(erindi::stub::Stub::start_at(&socket, false));
             stub.hold("explorer/list");
             let rec = Recorder::start_auto(profile);
+            if let Some(tell) = tell {
+                rec.control(b, tell);
+            }
             let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
             rec.wait_buffer_commits(b, 1);
             Started {
@@ -650,6 +718,17 @@ mod window {
             let answer = crate::explorer::tree(&["src"], &[]);
             self.stub
                 .push(&serde_json::json!({"id": request["id"], "result": answer}));
+        }
+
+        /// Answer the root's listing once it is asked for, and wait for one more frame.
+        fn draws_the_listing(&mut self, b: &saman::Blocking) {
+            let root = self.root.clone();
+            let request = self.asked(&root);
+            let n = self.rec.buffers(b);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            self.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+            self.rec.next_frame(b, n + 1, "with the rows of the root");
         }
 
         fn close(self, b: &saman::Blocking) {
@@ -859,6 +938,55 @@ mod window {
             let src = t.root.join("src");
             t.asked(&src);
             t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_change_is_drawn_when_the_compositor_discards_each_feedback() {
+        saman::entry(|b| {
+            let discard = r#"{"cmd":"mode","feedback":"discarded"}"#;
+            let mut t = Started::told(b, "mutter", Some(discard));
+            t.draws_the_listing(b);
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_change_is_drawn_with_no_presentation_protocol() {
+        saman::entry(|b| {
+            let mut t = Started::new(b, "no-presentation");
+            t.draws_the_listing(b);
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    /// Proves: a window that starts suspended gets no frame, and the editor says that it is open all the same.
+    #[test]
+    fn a_window_that_starts_suspended_is_announced() {
+        saman::entry(|b| {
+            let rec = Recorder::start_auto("mutter-suspended");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 1] = ["--announce-window".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            let mut out = ed.take_stdout().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let reader = saman::spawn_thread("window-line", move |_b| {
+                let mut line = String::new();
+                out.read_line(&mut line).unwrap();
+                tx.send(line).unwrap_or_default();
+            })
+            .unwrap();
+            // 10 s only ends an editor that says nothing
+            let line = saman::recv_timeout(b, &rx, Duration::from_secs(10));
+            let drawn = rec.buffers(b);
+            // its end of file ends a reader that still waits
+            drop(ed);
+            saman::join(b, reader).unwrap();
+            let line = line.expect("the editor says nothing of its window");
+            assert_eq!((line.as_str(), drawn), ("drgnx: window open\n", 0));
         })
         .unwrap();
     }

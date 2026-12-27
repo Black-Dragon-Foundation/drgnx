@@ -138,3 +138,50 @@ fn a_scene_stays_in_the_foreground() {
     })
     .unwrap();
 }
+
+#[test]
+fn an_editor_that_a_signal_ends_is_said_with_the_shells_code() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(b, "kill -TERM $$\n");
+        let (code, out, err) = run(b, d.path(), &program, &[&script]);
+        assert_eq!(code, Some(128 + 15), "{out}\n{err}");
+        assert!(
+            err.contains("drgnx: the editor was ended by signal 15"),
+            "{err}"
+        );
+    })
+    .unwrap();
+}
+
+/// The fake editor stops `drgnx` while it writes, so that everything waits in the pipes at once.
+#[test]
+fn all_that_the_editor_wrote_before_its_window_reaches_the_terminal() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(
+            b,
+            "kill -STOP $PPID\nhead -c 20000 /dev/zero | tr '\\0' x >&2\necho END >&2\n\
+             echo 'drgnx: window open'\nkill -CONT $PPID\nsleep 5\n",
+        );
+        let (code, out, err) = run(b, d.path(), &program, &[&script]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert_eq!(err.len(), 20_000 + "END\n".len(), "{out}");
+        assert!(err.ends_with("END\n"));
+    })
+    .unwrap();
+}
+
+/// Proves: Ctrl+C in the terminal reaches the editor of `drgnx --wait`: it is in the session and group of `drgnx`.
+#[test]
+fn wait_leaves_the_editor_in_the_group_of_drgnx() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(
+            b,
+            "cut -d' ' -f5,6 /proc/$$/stat > editor\ncut -d' ' -f5,6 /proc/$PPID/stat > waiter\n",
+        );
+        let (code, out, err) = run(b, d.path(), &program, &["--wait", &script]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        let ids = |name: &str| eitri::read_string(b, &d.path().join(name), 64).unwrap();
+        assert_eq!(ids("editor"), ids("waiter"), "group and session");
+    })
+    .unwrap();
+}
