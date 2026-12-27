@@ -198,6 +198,9 @@ fn a_job_whose_key_is_refused_ends_with_the_reason() {
             l.q.settle(b);
             let log = log_of(b, dir.path());
             assert!(log.contains(GONE), "the log does not say why: {log:?}");
+            // no result comes for it, and its row in the disk's recording ends all the same
+            let runs = l.q.disk_runs(0).await.unwrap().of;
+            assert_eq!(runs["r1"][0].ended, Some(110));
         })
     })
     .unwrap();

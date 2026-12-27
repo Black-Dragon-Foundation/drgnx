@@ -5988,8 +5988,17 @@ placement is what it was; with no history it is the static rule's.
 **The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
 a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
 and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
-row, the result fills it (a late one too), and `Queue::apply` ends it when the attempt ends in any other way.
+row, the result fills it (a late one too), and every other end closes it: `Queue::apply`, `keyless`, and the job's own end in
+the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
 
+- **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
+  judged later than the start whether it is a disk job. The result's `launched_at` says the true start.
+- **An open row with no attempt.** `Queue::disk_runs` compares the open rows with the attempts that the queue holds. When a
+  row belongs to none of them, its end is the time when the hub last heard of the job, and its facts are missing.
+- **An error costs one fact.** A write that fails is logged and counted (`Core::disk_fails`), and the report's first line says
+  the count. It never ends the job store, except when SQLite rolled the whole transaction back (a full disk), which is the
+  store's own error.
+- **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it.
 - **Facts missing.** An attempt that is lost, killed with its runner, or run by an older runner has a row with its times
   and `facts` 0. The report counts these rows, and a minute beside such a job teaches nothing. So is a run whose minutes do not
   cover its time (its runner started again).
@@ -5999,7 +6008,8 @@ row, the result fills it (a late one too), and `Queue::apply` ends it when the a
   runner writes rows with facts missing; an older hub ignores the key of a newer runner. So the hub can be updated first.
 - **Bounds.** `retention.disk-evictions-days` and `retention.disk-evictions-rows` bound this table too.
 
-Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`,
+Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`, `the_disk_report_counts_by_the_local_day`,
+`the_days_of_the_disk_report_change_at_the_local_midnight`, `a_job_whose_key_is_refused_ends_with_the_reason`,
 `a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording`.
 
 **The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the

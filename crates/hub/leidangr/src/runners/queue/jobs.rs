@@ -53,6 +53,7 @@ impl Queue {
         let JobEffect { id, e } = je;
         match e {
             jb::Effect::Ended(v) => {
+                Self::disk_run_ended(st, id, now);
                 st.attempts.forget(id);
                 st.refresh_routes(id);
                 Self::put_attempts(st, id);

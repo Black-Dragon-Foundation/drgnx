@@ -4,14 +4,32 @@
 use super::busy_hold::{of_project, offered_beside};
 use super::*;
 use forseti::disk_learn::{self, Rule, Run, Would};
+use hofr::{AttemptInfo, AttemptState};
 
 /// The recorded runs on r1.
 async fn runs(q: &Queue) -> Vec<Run> {
+    // the report reads the file beside the writer: what was sent to it is there first
+    q.flush().await;
     q.disk_runs(0)
         .await
         .unwrap()
+        .of
         .remove("r1")
         .unwrap_or_default()
+}
+
+/// OP on the rows of the recording, by the store's writer.
+async fn change(q: &Queue, sql: &'static str) {
+    q.core(move |st| {
+        Queue::persist(
+            st,
+            Box::new(move |c| {
+                c.execute_batch(sql)?;
+                Ok(())
+            }),
+        );
+    });
+    q.flush().await;
 }
 
 /// The attempt of job ID on r1 is admitted and starts at NOW.
@@ -19,6 +37,22 @@ fn starts(q: &Queue, id: &str, now: u64) {
     let r = current(q, id);
     admitted(q, "r1", &r, 256, now);
     started(q, "r1", &r, now);
+}
+
+/// r1 says hello at NOW and names ATTEMPTS.
+fn names(q: &Queue, attempts: Vec<AttemptInfo>, now: u64) {
+    let f = Frame::HelloOk {
+        version: PROTO_VERSION,
+        bundle: String::new(),
+        hub_id: "h".into(),
+        runner_id: String::new(),
+        boot_id: String::new(),
+        linger: true,
+        attempts,
+        missing: vec![],
+        ceiling_mib: 0,
+    };
+    frame(q, "r1", f, now);
 }
 
 /// TEST with a queue that has runner r1 and job x1 offered to it, beside a running job for each of HOLDERS.
@@ -100,17 +134,121 @@ fn a_result_of_an_older_runner_leaves_the_facts_missing() {
     });
 }
 
-// [D] an attempt that is lost with its runner has a row with its times, never a gap
+// [D] an attempt that is lost with its runner has a row with its times, never a gap: lost by its grace, or stopped by the
+// user while the link is dead, where the job ends by the stop's own wait and no word of the attempt comes
 #[test]
 fn a_lost_attempt_leaves_a_row_with_facts_missing() {
+    for stopped in [false, true] {
+        with_x1(&[], move |q| async move {
+            starts(&q, "x1", 102);
+            lost(&q, "r1", 110);
+            assert_eq!(runs(&q).await[0].ended, None, "its grace runs");
+            let over = if stopped {
+                q.stop_on_owner("x1", "you", 120).unwrap();
+                120 + jb::STOP_WAIT_S + 1
+            } else {
+                800
+            };
+            q.tick(over);
+            let open = q
+                .core(|st| st.attempts.current("x1").map(|(_, a)| a.state.open()))
+                .unwrap_or(false);
+            assert_eq!(open, stopped, "the attempt of a stopped job is held open");
+            change(&q, "update rq_disk set by_hand = 1 where ended is null").await;
+            let runs = runs(&q).await;
+            assert_eq!((runs[0].started, runs[0].ended), (102, Some(over)));
+            assert!(!runs[0].has_facts() && !runs[0].by_hand, "it was open");
+        });
+    }
+}
+
+// [D] the hub's end came between the end of the job and the end of its row: no attempt of the queue has the row, so it is no
+// run that runs now. Its facts are missing, its end is the last that the hub knows, and the looks after it count again
+#[test]
+fn an_open_row_with_no_attempt_is_a_run_with_facts_missing() {
     with_x1(&[], |q| async move {
         starts(&q, "x1", 102);
-        lost(&q, "r1", 110);
-        assert_eq!(runs(&q).await[0].ended, None, "its grace runs");
-        q.tick(800);
+        assert_eq!(runs(&q).await[0].ended, None, "it runs");
+        let r = current(&q, "x1");
+        frame(
+            &q,
+            "r1",
+            Frame::Finished {
+                r,
+                result: json!({ "verdict": "Pass" }),
+            },
+            300,
+        );
+        q.flush().await;
+        change(&q, "update rq_disk set ended = null").await;
         let runs = runs(&q).await;
-        assert_eq!((runs[0].started, runs[0].ended), (102, Some(800)));
+        assert_eq!(runs[0].ended, Some(300));
         assert!(!runs[0].has_facts());
+    });
+}
+
+// [D] the `started` of an attempt was lost with its link: the hello that names it makes the row, marked, and the result says
+// the true start. One whose link comes back only with the result has its row from that
+#[test]
+fn a_lost_started_leaves_no_gap() {
+    for hello in [false, true] {
+        with_x1(&[], move |q| async move {
+            let r = current(&q, "x1");
+            admitted(&q, "r1", &r, 256, 102);
+            if hello {
+                lost(&q, "r1", 103);
+                let info = AttemptInfo {
+                    r: r.clone(),
+                    state: AttemptState::Running,
+                    log_offset: 0,
+                    frozen: None,
+                };
+                names(&q, vec![info], 110);
+                let runs = runs(&q).await;
+                assert_eq!((runs[0].started, runs[0].ended), (110, None));
+                assert!(runs[0].late);
+            }
+            let result = json!({
+                "verdict": "Pass", "wall_s": 20.0, "launched_at": 102, "io_mib": 1500, "written_mib": 400,
+                "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0]],
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 130);
+            let runs = runs(&q).await;
+            assert_eq!(runs.len(), 1);
+            assert_eq!((runs[0].started, runs[0].ended), (102, Some(122)));
+            assert!(runs[0].late && runs[0].has_facts());
+        });
+    }
+}
+
+// [D] a `started` that the runner sends again after the hello that named its attempt says the start, and the mark goes
+#[test]
+fn a_started_after_the_hello_takes_the_mark_away() {
+    with_x1(&[], |q| async move {
+        let r = current(&q, "x1");
+        q.core(move |st| Queue::disk_run_started(st, "r1", &r, 110, true));
+        starts(&q, "x1", 102);
+        let runs = runs(&q).await;
+        assert_eq!((runs.len(), runs[0].started, runs[0].late), (1, 102, false));
+    });
+}
+
+// [D] an error of the recording costs that fact only: the job store goes on, the job ends as it would, and the count of the
+// lost facts is there for the report
+#[test]
+fn an_error_of_the_recording_never_ends_the_job_store() {
+    with_x1(&[], |q| async move {
+        change(&q, "alter table rq_disk rename to away").await;
+        starts(&q, "x1", 102);
+        let r = current(&q, "x1");
+        finished(&q, &r, json!({"verdict": "Pass", "disk_minutes": []}));
+        change(&q, "alter table away rename to rq_disk").await;
+        let read = q.disk_runs(0).await.unwrap();
+        assert!(read.of.is_empty());
+        assert!(read.failed >= 2, "{} errors", read.failed);
+        q.submit_on_owner(of_project("x9", "p1"), 120);
+        q.flush().await;
+        assert!(q.core(|st| st.job("x9").is_some()), "the store works");
     });
 }
 

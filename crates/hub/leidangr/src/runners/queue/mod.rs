@@ -82,6 +82,7 @@ use self::routes::{QRoute, Routes};
 use self::stored::StoredRun;
 use allowed::not_allowed;
 pub use allowed::{host_value, net_value};
+pub use disk_runs::DiskRuns;
 pub use handle::QueueOwner;
 #[cfg(any(test, feature = "test-support"))]
 pub use handle::TestQueue;

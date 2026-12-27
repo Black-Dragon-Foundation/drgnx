@@ -181,6 +181,9 @@ pub(crate) struct Core {
     pub(super) prefs: BTreeMap<String, Machine>,
     /// Every machine's disk as its runner reports it, the pins sent and the orders (editing-model design §4.8).
     pub(super) disk: super::disk::DiskRegister,
+    /// How many writes of the disk's recording failed since the start ([`super::disk_runs`]): the writer counts, the report
+    /// says it.
+    pub(super) disk_fails: Arc<std::sync::atomic::AtomicU64>,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     pub(super) allow: crate::runners::allow::Allow,
     /// This machine's opt-in features per project (`ratatoskr runner feature local FEATURE on --project P`): a copy of its
@@ -335,6 +338,7 @@ impl Core {
             drain_head: None,
             prefs: Default::default(),
             disk: Default::default(),
+            disk_fails: Default::default(),
             allow,
             local_enabled: Default::default(),
             paused: Default::default(),

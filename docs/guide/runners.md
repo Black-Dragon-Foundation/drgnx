@@ -432,7 +432,8 @@ these figures say: how many such jobs work well together, how often a limit woul
 same jobs would have taken with other limits.
 
 **It only records: no job waits because of it.** The figures need seven days with enough load within the last 30 days. A
-day counts when five or more such jobs started beside three or more others, and the days need not follow each other. Until
+day counts when five or more such jobs started beside three or more others and all of them have their figures; the days
+need not follow each other. Until
 then the report says TOO LITTLE and how many days there are. It also says how many runs lack their figures, and which were
 paused by hand and count in no figure.
 

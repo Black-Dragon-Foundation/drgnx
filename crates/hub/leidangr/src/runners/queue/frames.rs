@@ -833,6 +833,14 @@ impl Queue {
                     .iter()
                     .filter_map(|a| Some((a.r.job.clone(), reported_of(a.frozen.as_ref()?))))
                     .collect();
+                // a `started` that was lost with the link before makes no gap in the disk's recording
+                for a in &attempts {
+                    if a.state == hofr::AttemptState::Running
+                        && st.attempts.frame_ok(runner, &a.r) == Some(false)
+                    {
+                        Self::disk_run_started(st, runner, &a.r, now, true);
+                    }
+                }
                 AEvent::Hello {
                     runner: runner.into(),
                     listed: attempts.iter().map(Listed::from).collect(),
@@ -1136,7 +1144,7 @@ impl Queue {
                 );
                 self.apply(b, st, effects, now, out);
                 if current {
-                    Self::disk_run_started(st, runner, &r, at);
+                    Self::disk_run_started(st, runner, &r, at, false);
                 }
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
                 self.sync_phase(b, st, &job, &BTreeMap::new(), now, out);
@@ -1243,7 +1251,7 @@ impl Queue {
                         .is_some_and(|a| !a.state.open());
                 steps.step("late looked up");
                 if st.attempts.frame_ok(runner, &r).is_some() {
-                    Self::disk_run_facts(st, &r, &result, now);
+                    Self::disk_run_facts(st, runner, &r, &result, now);
                 }
                 let effects = st.attempts.step(
                     now,

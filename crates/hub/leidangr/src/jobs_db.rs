@@ -188,12 +188,12 @@ const STEP_19: &str = DISK_RUNS;
 
 /// The `rq_disk` table: a fresh file has it from its start, an older one from [`STEP_19`]. `facts` 0: what the attempt did
 /// on the disk is not known (it was lost, or its runner did not say it). `minutes` is a JSON list
-/// (`forseti::disk_learn::Minute`).
+/// (`forseti::disk_learn::Minute`). `late` 1: its `started` frame never came.
 const DISK_RUNS: &str = "\
 create table rq_disk(job text not null, attempt integer not null, machine text not null, priority integer not null, \
  started integer not null, ended integer, disk_job integer not null, by_hand integer not null default 0, \
  facts integer not null default 0, read_mib integer not null default 0, written_mib integer not null default 0, \
- minutes text not null default '[]', primary key(job, attempt)); \
+ minutes text not null default '[]', late integer not null default 0, primary key(job, attempt)); \
 create index rq_disk_started on rq_disk(started);";
 
 /// The columns of `job` beside its body ([`crate::runners::job::columns`]): a fresh file has them from its start, an older one

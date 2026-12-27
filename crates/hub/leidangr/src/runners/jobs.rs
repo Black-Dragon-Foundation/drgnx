@@ -364,18 +364,53 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskLearnedParams) -> Result<Di
         .disk_runs(since)
         .await
         .map_err(owner_error)?;
+    // the local day of each quarter of an hour (no local time starts a day inside one), as the report has no host to ask
+    let quarters = since / QUARTER..=now / QUARTER;
+    let day_of: Vec<i64> = quarters.map(|q| f.local_day(q * QUARTER)).collect();
+    let lines = crate::clock::blocking(move |_| disk_report(&runs, now, days, &day_of))
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?;
+    Ok(DiskLearned { lines })
+}
+
+/// A quarter of an hour, in seconds.
+const QUARTER: u64 = 900;
+
+/// The report of RUNS, the last DAYS days before NOW; DAY_OF: the local day of each quarter of an hour of that time.
+fn disk_report(
+    runs: &crate::runners::queue::DiskRuns,
+    now: u64,
+    days: u64,
+    day_of: &[i64],
+) -> Vec<String> {
     let rule = forseti::disk_learn::Rule::default();
+    let first = now.saturating_sub(days * 24 * 3600) / QUARTER;
     let span = forseti::disk_learn::Span {
         now,
         days,
-        day_of: &|secs| f.local_day(secs),
+        day_of: &|secs| {
+            let at = (secs / QUARTER).saturating_sub(first) as usize;
+            day_of.get(at).or(day_of.last()).copied().unwrap_or(0)
+        },
     };
-    let of = |(machine, runs): (&String, &Vec<_>)| {
-        forseti::disk_learn::report(machine, runs, &span, &rule)
-    };
-    let mut lines: Vec<String> = runs.iter().flat_map(of).collect();
+    let mut lines: Vec<String> = runs
+        .of
+        .iter()
+        .flat_map(|(machine, runs)| forseti::disk_learn::report(machine, runs, &span, &rule))
+        .collect();
+    // it is about the hub and not about one machine: no run is there to say it
+    if runs.failed > 0 {
+        lines.insert(
+            0,
+            format!(
+                "{} writes of the recording failed since the hub started (its log has each): the facts of some runs are \
+                 missing below.",
+                runs.failed
+            ),
+        );
+    }
     lines.truncate(256);
-    Ok(DiskLearned { lines })
+    lines
 }
 
 /// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.
@@ -855,5 +890,53 @@ mod tests {
             (e.code, e.path.as_deref()),
             (ErrorCode::InvalidParams, Some("cursor"))
         );
+    }
+
+    /// Disk job JOB from minute FROM to minute TO since the epoch, with the facts of each minute.
+    fn disk_run(job: String, from: u64, to: u64) -> forseti::disk_learn::Run {
+        let minute = |m: u64| forseti::disk_learn::Minute {
+            at: m * 60,
+            ms: 60_000,
+            read_mib: 100,
+            machine_mib: 100,
+            ..Default::default()
+        };
+        forseti::disk_learn::Run {
+            job,
+            priority: 3,
+            started: from * 60,
+            ended: Some(to * 60),
+            disk_job: true,
+            io_mib: Some((2000, 0)),
+            minutes: Some((from + 1..=to).map(minute).collect()),
+            ..Default::default()
+        }
+    }
+
+    /// [D] The report finds the local day of each start in the days of the quarters: five starts split by a local midnight
+    /// are no day with enough load, five after it are one. Failed writes are its first line.
+    #[test]
+    fn the_disk_report_counts_by_the_local_day() {
+        let now = 40 * 24 * 3600 + 777;
+        let first = (now - 30 * 24 * 3600) / QUARTER;
+        // the local midnight is 05:45 of the clock on day 20
+        let midnight = (20 * 24 * 60 + 345) * 60 / QUARTER;
+        let day_of: Vec<i64> = (first..=now / QUARTER)
+            .map(|q| i64::from(q >= midnight))
+            .collect();
+        let report = |from: u64, failed: u64| {
+            let end = midnight * 15 + 60;
+            let long = (0..3).map(|i| disk_run(format!("h{i}"), midnight * 15 - 60, end));
+            let short = (from..from + 5).map(|m| disk_run(format!("s{m}"), m, end));
+            let runs: Vec<_> = long.chain(short).collect();
+            let of = std::collections::BTreeMap::from([("r1".to_string(), runs)]);
+            let runs = crate::runners::queue::DiskRuns { of, failed };
+            disk_report(&runs, now, 30, &day_of)
+        };
+        let split = report(midnight * 15 - 2, 0).join("\n");
+        assert!(split.contains("0 of 7 days"), "{split}");
+        let whole = report(midnight * 15, 2);
+        assert!(whole[0].starts_with("2 writes of the recording failed"));
+        assert!(whole.join("\n").contains("1 of 7 days"), "{whole:?}");
     }
 }

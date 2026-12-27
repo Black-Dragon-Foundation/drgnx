@@ -5,48 +5,127 @@
 //! rule or learned figure reads them, and the queue keeps none of them in memory.
 //!
 //! A row is made when the attempt starts and ends with it, so an attempt whose result never comes (lost, killed with its
-//! runner) has a row with its times and with `facts` 0, and never leaves a gap that nobody sees.
+//! runner) has a row with its times and with `facts` 0, and never leaves a gap that nobody sees. One whose `started` was
+//! lost with its link gets its row at the next hello, or from its result, and `late` marks it.
+//!
+//! A write that fails loses that fact and nothing else: it is logged and counted ([`Core::disk_fails`]), and never ends the
+//! job store.
 
 use super::*;
 use forseti::disk_learn::{self, Minute, Rule, Run};
+use std::collections::BTreeSet;
+use std::sync::atomic::Ordering::Relaxed;
+
+/// The recorded runs of a time.
+pub struct DiskRuns {
+    /// By machine, the oldest first.
+    pub of: BTreeMap<String, Vec<Run>>,
+    /// How many writes of the recording failed since the hub started.
+    pub failed: u64,
+}
+
+/// What the hub knows of an attempt when it starts.
+struct Start {
+    job: String,
+    attempt: u32,
+    machine: String,
+    priority: u8,
+    disk_job: bool,
+    /// Seconds since the epoch, by its runner's clock.
+    started: u64,
+    /// Its `started` never came: STARTED is when the hub heard of it, until its result says the time.
+    late: bool,
+}
+
+impl Start {
+    /// Its row, if it has none. A `started` that comes after the hello that named the attempt says the time of its start.
+    fn write(&self, c: &urdr::Connection) -> Result<(), urdr::Error> {
+        c.execute(
+            "insert into rq_disk(job, attempt, machine, priority, started, disk_job, late) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             on conflict(job, attempt) do update set started = excluded.started, late = 0 \
+             where late = 1 and excluded.late = 0",
+            (
+                &self.job,
+                self.attempt,
+                &self.machine,
+                self.priority,
+                self.started as i64,
+                self.disk_job,
+                self.late,
+            ),
+        )?;
+        Ok(())
+    }
+}
 
 impl Queue {
-    /// Attempt R runs on RUNNER since STARTED (its runner's clock, which its minutes have too).
-    pub(super) fn disk_run_started(st: &mut Core, runner: &str, r: &JobRef, started: u64) {
+    /// OP on the recording's rows. An error of it is the recording's own: only one that took the whole transaction with it
+    /// (a full disk) is the store's too.
+    fn record_disk(
+        st: &mut Core,
+        op: impl FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send + 'static,
+    ) {
+        let fails = st.disk_fails.clone();
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                let Err(e) = op(c) else { return Ok(()) };
+                fails.fetch_add(1, Relaxed);
+                tracing::warn!("runners: a fact of the disk's recording is lost: {e}");
+                if c.is_autocommit() { Err(e) } else { Ok(()) }
+            }),
+        );
+    }
+
+    fn disk_start(st: &Core, runner: &str, r: &JobRef, started: u64, late: bool) -> Option<Start> {
         if is_canary(&r.job) {
-            return;
+            return None;
         }
-        let Some(j) = st.job(&r.job) else {
-            return;
-        };
+        let j = st.job(&r.job)?;
         let key = forseti::history_key(&j.spec);
         let rows = st.history.get(&key).and_then(|m| m.get(runner));
         let io: Vec<u64> = rows.into_iter().flatten().map(|h| h.io_mib).collect();
-        let disk_job = disk_learn::is_disk_job(&io, &Rule::default());
         // the priority that its runner knows: with what waits for the job
         let told = st
             .runners
             .get(runner)
             .and_then(|x| x.prio_told.get(&r.job))
             .map(|(_, p)| *p);
-        let priority = told.unwrap_or(j.own).number();
-        let (job, attempt, machine) = (r.job.clone(), r.attempt, runner.to_string());
-        Self::persist(
-            st,
-            Box::new(move |c| {
-                c.execute(
-                    "insert or ignore into rq_disk(job, attempt, machine, priority, started, disk_job) \
-                     values (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (job, attempt, machine, priority, started as i64, disk_job),
-                )?;
-                Ok(())
-            }),
-        );
+        Some(Start {
+            job: r.job.clone(),
+            attempt: r.attempt,
+            machine: runner.to_string(),
+            priority: told.unwrap_or(j.own).number(),
+            disk_job: disk_learn::is_disk_job(&io, &Rule::default()),
+            started,
+            late,
+        })
     }
 
-    /// The RESULT of attempt R came at NOW: what it did on the disk. An older runner says no minutes, and the row stays with
-    /// its times only. The end is the command's, by the runner's clock: the work after it is not the job's.
-    pub(super) fn disk_run_facts(st: &mut Core, r: &JobRef, result: &Value, now: u64) {
+    /// Attempt R runs on RUNNER since STARTED (its runner's clock, which its minutes have too). LATE: its `started` did not
+    /// come, and a hello names it; it has a row already if only the link was lost.
+    pub(super) fn disk_run_started(
+        st: &mut Core,
+        runner: &str,
+        r: &JobRef,
+        started: u64,
+        late: bool,
+    ) {
+        if let Some(s) = Self::disk_start(st, runner, r, started, late) {
+            Self::record_disk(st, move |c| s.write(c));
+        }
+    }
+
+    /// The RESULT of attempt R of RUNNER came at NOW: what it did on the disk. An older runner says no minutes, and the row
+    /// stays with its times only. The end is the command's, by the runner's clock: the work after it is not the job's.
+    pub(super) fn disk_run_facts(
+        st: &mut Core,
+        runner: &str,
+        r: &JobRef,
+        result: &Value,
+        now: u64,
+    ) {
         let minutes = result["disk_minutes"].is_array().then(|| {
             serde_json::from_value::<Vec<Minute>>(result["disk_minutes"].clone())
                 .ok()
@@ -56,92 +135,127 @@ impl Queue {
         let io = result["io_mib"].as_u64().unwrap_or(0);
         let written = result["written_mib"].as_u64().unwrap_or(0).min(io);
         let wall = result["wall_s"].as_f64().filter(|w| *w > 0.0);
+        let wall = wall.map(|w| w.ceil() as u64);
+        let launched = result["launched_at"].as_u64();
+        // an attempt that never ran (it was stopped before its start) has no row
+        let late = wall
+            .map(|w| launched.unwrap_or(now.saturating_sub(w)))
+            .and_then(|at| Self::disk_start(st, runner, r, at, true));
         let (job, attempt) = (r.job.clone(), r.attempt);
-        Self::persist(
-            st,
-            Box::new(move |c| {
-                let hand = paused_by_hand(c, &job);
-                c.execute(
-                    "update rq_disk set ended = coalesce(started + ?3, ended, ?4), by_hand = ?5, facts = ?6, \
-                     read_mib = ?7, written_mib = ?8, minutes = ?9 where job = ?1 and attempt = ?2",
-                    (
-                        &job,
-                        attempt,
-                        wall.map(|w| w.ceil() as i64),
-                        now as i64,
-                        hand,
-                        minutes.is_some(),
-                        (io - written) as i64,
-                        written as i64,
-                        minutes.unwrap_or_else(|| "[]".into()),
-                    ),
-                )?;
-                Ok(())
-            }),
-        );
+        Self::record_disk(st, move |c| {
+            if let Some(s) = late {
+                s.write(c)?;
+            }
+            let hand = paused_by_hand(c, &job);
+            c.execute(
+                "update rq_disk set started = coalesce(?3, started), \
+                 ended = coalesce(coalesce(?3, started) + ?4, ended, ?5), by_hand = ?6, facts = ?7, \
+                 read_mib = ?8, written_mib = ?9, minutes = ?10 where job = ?1 and attempt = ?2",
+                (
+                    &job,
+                    attempt,
+                    launched.map(|s| s as i64),
+                    wall.map(|w| w as i64),
+                    now as i64,
+                    hand,
+                    minutes.is_some(),
+                    (io - written) as i64,
+                    written as i64,
+                    minutes.unwrap_or_else(|| "[]".into()),
+                ),
+            )?;
+            Ok(())
+        });
     }
 
-    /// The attempt of JOB that ran is over at NOW, whatever ended it. One whose result came has its end already.
+    /// The attempts of JOB are over at NOW, whatever ended them. One whose result came has its end already, and one that
+    /// never ran has no row.
     pub(super) fn disk_run_ended(st: &mut Core, job: &str, now: u64) {
-        // an offer that came back never ran: no write for it
-        let ran = matches!(
-            st.store.phase(job),
-            Some(
-                Phase::Running { .. }
-                    | Phase::Detached { .. }
-                    | Phase::Frozen { .. }
-                    | Phase::Stopping { .. }
-            )
-        );
-        if !ran || is_canary(job) {
+        if is_canary(job) {
             return;
         }
         let job = job.to_string();
-        Self::persist(
-            st,
-            Box::new(move |c| {
+        Self::record_disk(st, move |c| {
+            let open: bool = c.query_row(
+                "select exists(select 1 from rq_disk where job = ?1 and ended is null)",
+                [&job],
+                |r| r.get(0),
+            )?;
+            if open {
                 let hand = paused_by_hand(c, &job);
                 c.execute(
                     "update rq_disk set ended = ?2, by_hand = ?3 where job = ?1 and ended is null",
                     (&job, now as i64, hand),
                 )?;
-                Ok(())
-            }),
-        );
+            }
+            Ok(())
+        });
     }
 
-    /// The runs that ended since SINCE or run now, by machine, the oldest first.
-    pub async fn disk_runs(&self, since: u64) -> villa::Result<BTreeMap<String, Vec<Run>>> {
-        ask_rows(self, move |c| {
-            let mut st = c.prepare(
-                "select machine, job, priority, started, ended, disk_job, by_hand, facts, read_mib, written_mib, minutes \
-                 from rq_disk where ended is null or ended >= ?1 order by started, rowid",
-            )?;
-            let rows = st.query_map([since as i64], |r| {
-                let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
-                let facts: bool = r.get(7)?;
-                let minutes: String = r.get(10)?;
-                let run = Run {
-                    job: r.get(1)?,
-                    priority: r.get(2)?,
-                    started: n(3)?,
-                    ended: r.get::<_, Option<i64>>(4)?.map(|n| n.max(0) as u64),
-                    disk_job: r.get(5)?,
-                    by_hand: r.get(6)?,
-                    io_mib: if facts { Some((n(8)?, n(9)?)) } else { None },
-                    minutes: facts.then(|| serde_json::from_str(&minutes).ok()).flatten(),
-                };
-                Ok((r.get::<_, String>(0)?, run))
-            })?;
-            let mut out: BTreeMap<String, Vec<Run>> = BTreeMap::new();
-            for row in rows {
-                let (machine, run) = row?;
-                out.entry(machine).or_default().push(run);
-            }
-            Ok(out)
-        })
-        .await
+    /// The runs that ended since SINCE or run now. From a reader of the file: no write waits for it, and it for none.
+    pub async fn disk_runs(&self, since: u64) -> villa::Result<DiskRuns> {
+        let (reader, open, failed) = self
+            .ask_owner(move |_, _, st| {
+                let open: BTreeSet<(String, u32)> = st
+                    .attempts
+                    .attempts()
+                    .filter(|(_, a)| a.state.open())
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                (st.store.reader(), open, st.disk_fails.load(Relaxed))
+            })
+            .await?;
+        let reader =
+            reader.ok_or_else(|| villa::Error::unavailable("the job store has no reader"))?;
+        let of = reader
+            .read(move |c| read_runs(c, since, &open))
+            .await
+            .map_err(|e| villa::Error::io(format!("jobs.db: {e}")))?;
+        Ok(DiskRuns { of, failed })
     }
+}
+
+/// The rows of C since SINCE. OPEN: the attempts that the queue holds as running.
+fn read_runs(
+    c: &urdr::Connection,
+    since: u64,
+    open: &BTreeSet<(String, u32)>,
+) -> Result<BTreeMap<String, Vec<Run>>, urdr::Error> {
+    let mut st = c.prepare(
+        "select machine, job, priority, started, ended, disk_job, by_hand, facts, read_mib, written_mib, minutes, \
+         attempt, late from rq_disk where ended is null or ended >= ?1 order by started, rowid",
+    )?;
+    let rows = st.query_map([since as i64], |r| {
+        let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+        let facts: bool = r.get(7)?;
+        let minutes: String = r.get(10)?;
+        let run = Run {
+            job: r.get(1)?,
+            priority: r.get(2)?,
+            started: n(3)?,
+            ended: r.get::<_, Option<i64>>(4)?.map(|n| n.max(0) as u64),
+            disk_job: r.get(5)?,
+            by_hand: r.get(6)?,
+            late: r.get(12)?,
+            io_mib: if facts { Some((n(8)?, n(9)?)) } else { None },
+            minutes: facts.then(|| serde_json::from_str(&minutes).ok()).flatten(),
+        };
+        Ok((r.get::<_, String>(0)?, r.get::<_, u32>(11)?, run))
+    })?;
+    let mut out: BTreeMap<String, Vec<Run>> = BTreeMap::new();
+    for row in rows {
+        let (machine, attempt, mut run) = row?;
+        // no end was written and nothing runs: its facts are missing. It ran no longer than its job's last phase began, and
+        // a job beside it for ever would spoil every later look
+        if run.ended.is_none() && !open.contains(&(run.job.clone(), attempt)) {
+            let last = jb::load::events_in(c, &run.job)
+                .ok()
+                .and_then(|e| e.last().map(|e| e.at));
+            run.ended = Some(last.unwrap_or(0).max(run.started));
+        }
+        out.entry(machine).or_default().push(run);
+    }
+    Ok(out)
 }
 
 /// Whether the user paused JOB by hand, while it waited or while it ran: its phase history says it.
