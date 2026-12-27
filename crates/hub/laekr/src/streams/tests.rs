@@ -1557,11 +1557,14 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
             aside.type_text(b, "typed ");
             let other = person(&svc, "second window").await;
             let mut clean = Editor::new(b, &root, other, 2, "b.txt", None);
-            clean.journal.base(b, clean.doc, hash("")).unwrap();
+            clean.journal.base(b, clean.doc, hash(""), None).unwrap();
             clean.type_text(b, "one ");
             clean.save(b, hash("one "));
             // the same text again: the file did not change between the two runs
-            clean.journal.base(b, clean.doc, hash("one ")).unwrap();
+            clean
+                .journal
+                .base(b, clean.doc, hash("one "), None)
+                .unwrap();
             clean.type_text(b, "two ");
             clean.save(b, hash("one two "));
             svc.intake_once().await.unwrap();
@@ -1569,10 +1572,16 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
                 assert!(read_of(&svc, trunk, p).await.unwrap().is_some(), "{p}");
             }
             // unsaved typing, then the file was found changed
-            aside.journal.base(b, aside.doc, hash("changed")).unwrap();
+            aside
+                .journal
+                .base(b, aside.doc, hash("changed"), None)
+                .unwrap();
             aside.journal.sync(b).unwrap();
             // a saved document whose file changed, then more typing on it
-            clean.journal.base(b, clean.doc, hash("formatted")).unwrap();
+            clean
+                .journal
+                .base(b, clean.doc, hash("formatted"), None)
+                .unwrap();
             clean.journal.sync(b).unwrap();
             svc.intake_once().await.unwrap();
             assert!(

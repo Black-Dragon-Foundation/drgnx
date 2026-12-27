@@ -176,6 +176,8 @@ pub enum Record {
     Base {
         doc: DocId,
         hash: [u8; 32],
+        /// The document's file; none for an untitled one. The hub needs it for a document it does not have.
+        path: Option<std::path::PathBuf>,
     },
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
     End,
@@ -317,10 +319,17 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             out.extend_from_slice(hash);
             put_seqs(out, seqs);
         }
-        Record::Base { doc, hash } => {
+        Record::Base { doc, hash, path } => {
             put_head(out, KIND_BASE);
             put_var(out, doc.0);
             out.extend_from_slice(hash);
+            match path {
+                None => out.push(0),
+                Some(p) => {
+                    out.push(1);
+                    put_path(out, p);
+                }
+            }
         }
         Record::End => put_head(out, KIND_END),
     }
@@ -649,6 +658,11 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
         KIND_BASE => Some(Record::Base {
             doc: DocId(r.var()?),
             hash: r.take(32)?.try_into().ok()?,
+            path: match r.u8()? {
+                0 => None,
+                1 => Some(r.path()?),
+                _ => return None,
+            },
         }),
         KIND_END => Some(Record::End),
         _ => None,

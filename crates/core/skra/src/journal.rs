@@ -295,9 +295,16 @@ impl Journal {
     }
 
     /// Writes what the events that follow stand on: a text of `doc` with the hash `hash`, which does not hold the unsaved
-    /// events before this record. Never waits on the disk.
-    pub fn base(&self, b: &saman::Blocking, doc: DocId, hash: [u8; 32]) -> villa::Result<()> {
-        self.put(b, &Record::Base { doc, hash })
+    /// events before this record. `path` is the document's file. Never waits on the disk.
+    pub fn base(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        hash: [u8; 32],
+        path: Option<&Path>,
+    ) -> villa::Result<()> {
+        let path = path.map(Path::to_path_buf);
+        self.put(b, &Record::Base { doc, hash, path })
     }
 
     /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when

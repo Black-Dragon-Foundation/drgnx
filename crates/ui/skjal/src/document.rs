@@ -232,6 +232,7 @@ pub struct JournalPlan {
     id: DocId,
     space: SeqSpace,
     base: Option<[u8; 32]>,
+    path: Option<PathBuf>,
 }
 
 impl JournalPlan {
@@ -241,7 +242,7 @@ impl JournalPlan {
         self.space.seed(b, &self.root)?;
         let journal = Journal::open(b, &self.root, self.id)?;
         if let Some(hash) = self.base {
-            journal.base(b, self.id, hash)?;
+            journal.base(b, self.id, hash, self.path.as_deref())?;
         }
         Ok(Arc::new(journal))
     }
@@ -478,12 +479,13 @@ impl Document {
             Ok(binding.is_some() && Some(*hash) == loaded)
         })?;
         let proved = unsaved.base == loaded;
-        if proved {
+        if proved && !unsaved.events.is_empty() {
             for ev in &unsaved.events {
                 d.apply_event(ev)?;
             }
         } else {
-            // the journal's open writes this text as the base, which sets the events aside for good
+            // nothing is replayed, so what is typed next stands on the file's text: the journal's open writes it
+            // as the base, and that sets any event before it aside for good
             d.base = loaded;
         }
         let conflicted = !unsaved.aside.is_empty() || (!proved && !unsaved.events.is_empty());
@@ -631,6 +633,7 @@ impl Document {
                 id: self.id,
                 space: self.space.clone(),
                 base: self.base,
+                path: self.binding.clone(),
             }),
             _ => None,
         }

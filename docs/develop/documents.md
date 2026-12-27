@@ -29,8 +29,8 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
 - **An event is replayed only on the text it was made on.** The journal says what that is: a `Base` record holds the
-  content hash of the text the document opened, written before its first event; after a save it is the hash of the
-  `Saving` record. A file with another hash (another program changed it), or events with no such record, make the
+  content hash of the text the document opened and its file, written before its first event and by a restart that
+  replays nothing; after a save it is the hash of the `Saving` record. A file with another hash (another program changed it), or events with no such record, make the
   document `Conflicted` (`OutsideChange`) with the file's text. Those events are set aside: a `Base` record of the file's
   text follows them, no save point and no `retire` removes them, and what is typed next is replayed as usual. The
   document stays `Conflicted` after each restart while the journal holds set-aside events. To take the hash, a load reads

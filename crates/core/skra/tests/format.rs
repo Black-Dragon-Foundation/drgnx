@@ -109,8 +109,8 @@ fn record() -> impl Strategy<Value = Record> {
                 sig[32..].copy_from_slice(&s2);
                 Record::Seal(Seal { first, count, hash, sig })
             }),
-        1 => (any::<u64>(), any::<[u8; 32]>())
-            .prop_map(|(d, hash)| Record::Base { doc: DocId(d), hash }),
+        1 => (any::<u64>(), any::<[u8; 32]>(), proptest::option::of("[a-z/]{0,12}"))
+            .prop_map(|(d, hash, p)| Record::Base { doc: DocId(d), hash, path: p.map(Into::into) }),
     ]
 }
 
