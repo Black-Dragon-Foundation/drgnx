@@ -1086,6 +1086,48 @@ fn a_file_of_a_linked_worktree_outside_the_records_folder_stays_out() {
 }
 
 #[test]
+fn only_a_linked_worktree_outside_the_records_folder_is_a_candidate() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &[]).await;
+            let inside = org.join("drgnx/.claude/worktrees/in");
+            let away = eitri::fs::canonicalize(b, fx.home.parent().unwrap())
+                .unwrap()
+                .join("away");
+            for (name, at) in [("in", &inside), ("away", &away)] {
+                eitri::fs::create_dir_all(b, at).unwrap();
+                let entry = org.join("drgnx/.git/worktrees").join(name);
+                eitri::fs::create_dir_all(b, &entry).unwrap();
+                let gitdir = format!("{}\n", at.join(".git").display());
+                eitri::fs::write(b, entry.join("gitdir"), gitdir).unwrap();
+            }
+            let checkouts = super::listed(b, &org).1;
+            assert_eq!(checkouts, Some(vec![org.join("drgnx"), away]));
+
+            // a denied file in the worktree below the folder, and in its main checkout, is known without it
+            let (only, main) = (inside.join("docs/only.md"), org.join("drgnx/docs/main.md"));
+            file(b, &only);
+            file(b, &main);
+            denies(&fx, b, &[only, main]);
+            let ids = [
+                memory(&fx, "only", Scope::Org, &["file:docs/only.md"]).await,
+                memory(&fx, "main", Scope::Org, &["file:docs/main.md"]).await,
+                memory(
+                    &fx,
+                    "by-worktree",
+                    Scope::Org,
+                    &["file:drgnx/.claude/worktrees/in/docs/main.md"],
+                )
+                .await,
+            ];
+            assert_eq!(judged(&fx, b, &ids).await.0, ids.to_vec());
+        })
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_unreadable_list_is_the_reason_given_for_a_home_path() {
     saman::entry(|_| {
         saman::block_on_current(async {
