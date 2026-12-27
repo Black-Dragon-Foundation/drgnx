@@ -8,6 +8,15 @@ use serde_json::json;
 use std::sync::Arc;
 
 fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, String>, Signed)> {
+    run_at(files, args, &hefill::handle::Checkout::main())
+}
+
+/// [`run`] for a call of the checkout AT.
+fn run_at(
+    files: &[(&str, &str)],
+    args: Value,
+    at: &hefill::handle::Checkout,
+) -> villa::Result<(BTreeMap<String, String>, Signed)> {
     let mut all: BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
@@ -17,7 +26,7 @@ fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, S
     let mut out = None;
     saman::entry(|b| {
         let set: Arc<ParserSet> = Arc::new(muninn::parse_worker::test_set(b));
-        out = Some(plan(b, &set, &view, &signature, &[]));
+        out = Some(plan(b, &set, &view, &signature, &[], at));
     })
     .unwrap();
     let (changes, done) = out.unwrap()?;
@@ -109,4 +118,21 @@ fn an_edit_that_the_tool_cannot_prove_changes_nothing() {
     let broken =
         json!({"def": "src/a.rs:1", "edits": [{"add": {"at": 1, "decl": "y: (", "value": "0"}}]});
     assert!(refused(used, broken).contains("does not parse"));
+}
+
+/// The place that a signature change of a linked worktree gives to copy ends in its tag.
+#[test]
+fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
+    let linked = hefill::handle::Checkout::linked("0123456789ab".to_owned());
+    let a = "pub fn helper(_x: u8) {}\n\nfn run() {\n    let f = helper;\n    f(1);\n}\n";
+    let args = json!({"def": "src/a.rs:1", "edits": [{"remove": {"at": 0}}]});
+    let why = run_at(&[("src/a.rs", a)], args, &linked)
+        .map(|(all, _)| all)
+        .unwrap_err()
+        .to_string();
+    let place = format!(
+        "src/a.rs:4@{}~0123456789ab",
+        hefill::handle::line_hash("    let f = helper;")
+    );
+    assert!(why.contains(&place), "{place}: {why}");
 }

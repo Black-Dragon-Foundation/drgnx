@@ -8,6 +8,15 @@ use serde_json::json;
 use std::sync::Arc;
 
 fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, String>, Done)> {
+    run_at(files, args, &hefill::handle::Checkout::main())
+}
+
+/// [`run`] for a call of the checkout AT.
+fn run_at(
+    files: &[(&str, &str)],
+    args: Value,
+    at: &hefill::handle::Checkout,
+) -> villa::Result<(BTreeMap<String, String>, Done)> {
     let mut all: BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
@@ -17,7 +26,7 @@ fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, S
     let mut out = None;
     saman::entry(|b| {
         let set: Arc<ParserSet> = Arc::new(muninn::parse_worker::test_set(b));
-        out = Some(plan(b, &set, &view, &moving, &[]));
+        out = Some(plan(b, &set, &view, &moving, &[], at));
     })
     .unwrap();
     let (changes, done) = out.unwrap()?;
@@ -204,4 +213,31 @@ fn an_item_with_a_super_path_stays_where_it_is() {
     .unwrap_err()
     .to_string();
     assert!(why.contains("`self::` or `super::` path"), "{why}");
+}
+
+/// The place that a move of a linked worktree gives to copy ends in its tag.
+#[test]
+fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
+    let linked = hefill::handle::Checkout::linked("0123456789ab".to_owned());
+    let files = [
+        ("src/a.rs", "pub fn helper() {}\n"),
+        ("src/b.rs", "pub fn other() {}\n"),
+        (
+            "src/c.rs",
+            "use crate::a::helper;\n\nfn go() {\n    debug!(helper);\n}\n",
+        ),
+    ];
+    let why = run_at(
+        &files,
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+        &linked,
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string();
+    let place = format!(
+        "src/c.rs:4@{}~0123456789ab",
+        hefill::handle::line_hash("    debug!(helper);")
+    );
+    assert!(why.contains(&place), "{place}: {why}");
 }

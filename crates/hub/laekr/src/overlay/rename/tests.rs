@@ -16,6 +16,15 @@ fn set() -> Arc<ParserSet> {
 
 /// The texts after ARGS over FILES, and the answer.
 fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, String>, Renamed)> {
+    run_at(files, args, &hefill::handle::Checkout::main())
+}
+
+/// [`run`] for a call of the checkout AT.
+fn run_at(
+    files: &[(&str, &str)],
+    args: Value,
+    at: &hefill::handle::Checkout,
+) -> villa::Result<(BTreeMap<String, String>, Renamed)> {
     let mut all: BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
@@ -23,8 +32,8 @@ fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, S
     let rename = from_args(&args)?;
     let set = set();
     let mut found = None;
-    saman::entry(|b| found = Some(find(b, &set, &Texts(all.clone()), &rename, &[]))).unwrap();
-    let (changes, done) = plan(&all, &found.unwrap()?, &rename)?;
+    saman::entry(|b| found = Some(find(b, &set, &Texts(all.clone()), &rename, &[], at))).unwrap();
+    let (changes, done) = plan(&all, &found.unwrap()?, &rename, at)?;
     let out = hefill::apply::apply(&mut all, &changes, &|_| None);
     assert!(
         out.iter()
@@ -288,4 +297,22 @@ fn a_refusal_lists_at_most_forty_uses() {
         next.contains(&at("src/b.rs", 46, "    v44.go();")),
         "{next}"
     );
+}
+
+/// The places that a rename of a linked worktree gives to copy end in its tag.
+#[test]
+fn the_places_of_the_unproven_uses_of_a_worktree_end_in_its_tag() {
+    let linked = hefill::handle::Checkout::linked("0123456789ab".to_owned());
+    let why = run_at(
+        &MACRO,
+        json!({"def": "src/a.rs:1", "to": "assist"}),
+        &linked,
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string();
+    for (n, line) in [(4, LINE_4), (5, LINE_5)] {
+        let place = format!("{}~0123456789ab", at("src/b.rs", n, line));
+        assert!(why.contains(&place), "{place}: {why}");
+    }
 }

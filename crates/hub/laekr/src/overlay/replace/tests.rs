@@ -24,7 +24,7 @@ fn run_seen(
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
         .collect();
-    let (changes, replaced) = plan(&all, &from_args(&args)?, &set(), seen)?;
+    let (changes, replaced) = plan(&all, &from_args(&args)?, &set(), seen, &MAIN)?;
     let out = hefill::apply::apply(&mut all, &changes, &|_| None);
     assert!(
         out.iter()
@@ -59,7 +59,7 @@ fn a_glob_names_each_matching_file_and_no_other() {
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
         .collect();
-    let (changes, done) = plan(&all, &replace, &set(), &[]).unwrap();
+    let (changes, done) = plan(&all, &replace, &set(), &[], &MAIN).unwrap();
     hefill::apply::apply(&mut all, &changes, &|_| None);
     assert_eq!(all["src/a.rs"], "n\nn\n");
     assert_eq!(all["src/c.rs"], "old\nn\n");
@@ -313,4 +313,22 @@ fn a_place_whose_line_moved_is_refused_and_says_search_again() {
         json!({"handles": ["a.rs:2@35"], "old": "old_name", "new": "n"}),
     );
     assert!(e.contains("not a handle or a place"), "{e}");
+}
+
+/// The handle that a refusal of a linked worktree gives to copy ends in its tag.
+#[test]
+fn the_handle_of_the_other_place_in_a_worktree_ends_in_its_tag() {
+    let linked = hefill::handle::Checkout::linked("0123456789ab".to_owned());
+    let was = "a\nb\nc\nX\nd\ne\nf\n";
+    let now = format!("top\n{was}X\n");
+    let h = Handle::in_file("a.rs", None, was, 4, 4);
+    let args = json!({"handles": [h.text(&MAIN)], "old": "X", "new": "n"});
+    let all = BTreeMap::from([("a.rs".to_owned(), now)]);
+    let why = plan(&all, &from_args(&args).unwrap(), &set(), &[], &linked)
+        .map(|(changes, _)| changes)
+        .unwrap_err()
+        .to_string();
+    let given = why.split("H:a.rs:5-5@").nth(1).unwrap_or_default();
+    let given = given.split(". ").next().unwrap_or_default();
+    assert!(given.ends_with("~0123456789ab"), "{why}");
 }
