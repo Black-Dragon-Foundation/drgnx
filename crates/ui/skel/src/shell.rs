@@ -38,8 +38,9 @@ pub trait Window {
     fn set_buffer(&mut self, l: LayerId, b: BufferId, damage: &[Rect]) -> villa::Result<()>;
     /// Whether the compositor has let go of buffer `b` (it may be drawn into again).
     fn released(&self, b: BufferId) -> bool;
-    /// Every layer's change since the last commit, at once.
-    fn commit(&mut self) -> villa::Result<()>;
+    /// Every layer's change since the last commit, at once. `true`: the commit asked the compositor for a frame
+    /// callback, which `FRAME_READY` follows; `false`: it asked for none (no damage, or layers only), and none comes.
+    fn commit(&mut self) -> villa::Result<bool>;
     /// Layer `l` and the layers under it go at the next commit (not the root).
     fn drop_layer(&mut self, l: LayerId) -> villa::Result<()>;
     /// Layer `l`'s top-left at (`x`, `y`) device px of its parent, from the next commit.
@@ -257,24 +258,28 @@ mod native {
         /// The layers first (sync subsurfaces: their state waits for the root), then the root: its begun buffer, or a
         /// bare commit when only layers changed. A commit with a buffer asks for the next `FRAME_READY`, which comes
         /// at the window's frame callback, on its own output's clock.
-        fn commit(&mut self) -> villa::Result<()> {
+        fn commit(&mut self) -> villa::Result<bool> {
             let (at, scale120) = (self.at, self.scale120());
             let win = self.win()?;
             let layered = win.layers.as_mut().is_some_and(|l| l.commit(scale120));
             match win.pending.take() {
                 Some(damage) => {
-                    self.shell
+                    let asked = self
+                        .shell
                         .present_commit(at, &damage)
                         .map_err(|e| error(e, "show its frame"))?;
                     self.shell
                         .window_dirty(at)
-                        .map_err(|e| error(e, "ask for its next frame"))
+                        .map_err(|e| error(e, "ask for its next frame"))?;
+                    Ok(asked)
                 }
-                None if layered => self
-                    .shell
-                    .present_bare(at)
-                    .map_err(|e| error(e, "show its layers")),
-                None => Ok(()),
+                None if layered => {
+                    self.shell
+                        .present_bare(at)
+                        .map_err(|e| error(e, "show its layers"))?;
+                    Ok(false)
+                }
+                None => Ok(false),
             }
         }
 

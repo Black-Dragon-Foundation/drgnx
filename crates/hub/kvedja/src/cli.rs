@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const USAGE: &str = "usage: drgnx [FILE...]   (open the editor)\n\
+pub const USAGE: &str = "usage: drgnx [PATH] [--wait]   (open the editor; it returns when the window is open, --wait: when it ends)\n\
     \x20      drgnx serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]\n\
     \x20      drgnx ensure [--timeout SECS]\n\
     \x20      drgnx stop [--timeout SECS]\n\

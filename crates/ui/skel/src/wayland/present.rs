@@ -438,7 +438,7 @@ impl Present {
 
     /// Commit `buf` (pool slot `slot`) with `damage` (device pixels): the recorded ack, the recorded state, the
     /// viewport or buffer scale, attach and damage; a frame callback and feedback when the commit shows content.  The
-    /// re-arm after it.
+    /// re-arm after it.  Returns whether the commit showed content, so that a frame callback was asked.
     fn commit_buffer(
         &mut self,
         me: &Arc<Mutex<Present>>,
@@ -446,7 +446,7 @@ impl Present {
         slot: BufferSlot,
         buf: &ShmBuf,
         damage: &[Rect],
-    ) {
+    ) -> bool {
         // a buffer that was never written has no age: the whole of it is new
         let all = if slot.age == 0 {
             vec![Rect::new(Px(0), Px(0), Px(buf.w), Px(buf.h))]
@@ -500,6 +500,7 @@ impl Present {
         self.send_rearm(me, &wire.rqh);
         self.pool.submitted(slot);
         self.parent_shown((buf.w, buf.h));
+        !all.is_empty()
     }
 
     /// A commit with no buffer, viewport or scale: a bare ack goes with it (a content ack waits for a buffer), and the
@@ -808,7 +809,11 @@ impl WaylandShell {
 
     /// Show the begun buffer of window `id`; `damage` is in device pixels.  The surface's recorded state goes right
     /// before the commit.
-    pub(super) fn present_commit_impl(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult {
+    pub(super) fn present_commit_impl(
+        &mut self,
+        id: WindowId,
+        damage: &[Rect],
+    ) -> ShellResult<bool> {
         let present = self.main.present_of(id).ok_or(ShellError::State)?;
         let wire = self.wire()?;
         let mut p = lock(&present);
@@ -817,10 +822,11 @@ impl WaylandShell {
         }
         let slot = p.begun.take().ok_or(ShellError::State)?;
         let buf = p.bufs.remove(&slot.id).ok_or(ShellError::State)?;
-        p.commit_buffer(&present, &wire, slot, &buf, damage);
+        let asked = p.commit_buffer(&present, &wire, slot, &buf, damage);
         p.bufs.insert(slot.id, buf);
         drop(p);
-        self.flush()
+        self.flush()?;
+        Ok(asked)
     }
 
     /// The host has drawn into window `id`: `FRAME_READY` comes when the pacer lets it present.

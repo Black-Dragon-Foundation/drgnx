@@ -409,6 +409,27 @@ ran since it changed. The focus state is mynd's: a selected row of a list has a 
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
 focus of a window that has none.
 
+## The window, its frames and the pointer
+
+The window starts at 1440 x 900 logical px, the size of the approved look. When the compositor leaves the size to the
+window and sends bounds (`xdg_toplevel.configure_bounds`), the shell cuts that size to them in the first configure.
+
+A window draws its next frame only when the last one is done with. It is in flight from the submit to the raster until the
+run loop commits the picture. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
+with damage does, a commit with none (a configure that changed nothing) does not. The app gets that answer with
+`App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
+pacer then posts `FRAME_READY`, and the run loop passes it on only when `window_ready` says that the window may draw. A
+`FRAME_READY` can also say that a commit is owed: the run loop then sends a bare commit (`present_bare`). That is how a
+window asks again for a callback that the compositor never answers, after a configure. Presentation feedback
+(`FrameDone`) is statistics and the first-presented trace: a compositor may discard it or have no `wp_presentation`. The
+editor does not reconnect today: `DISCONNECTED` ends it. No timer takes part.
+
+A frame acks the configure that it was drawn for. A configure that arrives while the raster composes is acked by the next
+frame.
+
+A button record carries the pointer's place, as an enter and a motion do (`skel::event::PointerEv`). Wayland's button
+event has no place, so the shell's reader adds the latest one.
+
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

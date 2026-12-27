@@ -67,6 +67,31 @@ mod pointer {
     }
 
     #[test]
+    fn a_button_carries_the_pointers_place() {
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "mutter");
+            rec.control(b, r#"{"cmd":"scale","value120":180}"#);
+            wait_for(
+                &mut shell,
+                |e| matches!(e.event, ShellEvent::Scale(s) if s.scale120 == 180),
+            );
+            rec.control(b, r#"{"cmd":"pointer","pos":[100,50]}"#);
+            wait_event(&mut shell, Kind::PointerEnter);
+            for state in ["press", "release"] {
+                rec.control(
+                    b,
+                    &format!(r#"{{"cmd":"button","button":272,"state":"{state}"}}"#),
+                );
+                let ev = wait_event(&mut shell, Kind::Button);
+                assert_eq!(ev.window, id);
+                let p = pointer_ev(&ev);
+                assert_eq!((p.x, p.y), (150.0, 75.0), "{state}");
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn value120_with_seat_8() {
         saman::entry(|b| {
             let (rec, mut shell, _) = setup(b, "mutter");
