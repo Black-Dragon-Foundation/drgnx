@@ -582,6 +582,53 @@ case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
     );
 });
 
+// typing that the editor saved and the hub has not read yet is not the agent's
+case!(a_claim_takes_the_journal_first, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.save(b, &mut r);
+    p.session("v0\n1\nA\n", true).await.unwrap();
+    let events = p.events().await;
+    assert!(events.iter().any(|e| e.id.writer == r.w), "{events:?}");
+    for e in events.iter().filter(|e| e.id.writer != r.w) {
+        let added = matches!(&e.op, Op::Insert { text, .. } if text.contains('1'));
+        assert!(!added, "{e:?}");
+    }
+});
+
+impl Proj {
+    fn head(&self, b: &saman::Blocking, text: &str) {
+        eitri::fs::write(b, self.dir.join(".git/HEAD"), text).unwrap();
+    }
+
+    async fn trunk_key(&self, branch: &'static str) -> StreamId {
+        let dir = self.dir.clone();
+        self.svc
+            .call(move |b, st| st.trunk(&crate::streams::sessions::repo_branch(b, &dir, branch)))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+// `HEAD` is read at each write: after a switch in a terminal the change is of the new branch; a detached head keeps the
+// branch that the editor opened
+case!(a_session_writes_to_the_branch_that_head_names_now, b, {
+    let p = proj("v0\n", b).await;
+    p.head(b, "ref: refs/heads/other\n");
+    p.session("on other\n", true).await.unwrap();
+    assert!(!p.has("a.txt").await, "not on main");
+    let other = p.trunk_key("other").await;
+    assert_eq!(
+        read_of(&p.svc, other, "a.txt").await,
+        Ok(Some(b"on other\n".to_vec()))
+    );
+    p.head(b, "0123456789012345678901234567890123456789\n");
+    p.session("detached\n", true).await.unwrap();
+    assert!(p.has("a.txt").await, "the opened branch");
+});
+
 fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ran = crate::proc::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])

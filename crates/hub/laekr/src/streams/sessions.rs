@@ -50,19 +50,19 @@ impl Sessions {
 impl EditHistory for Sessions {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
         let top = Top::of(b, root);
-        let name = self
+        let opened = self
             .svc
             .opened_branch(root)
-            .or_else(|| self.svc.opened_branch(top.dir()))
-            .or_else(|| head_branch(b, top.dir()))?;
-        let branch = repo_branch(b, root, &name);
+            .or_else(|| self.svc.opened_branch(top.dir()));
+        // a checkout with no branch and no editor has no history
+        opened.clone().or_else(|| head_branch(b, top.dir()))?;
         Some(Arc::new(InTree {
             svc: self.svc.clone(),
             ended: self.ended.clone(),
             prefix: top.prefix_of(root).to_path_buf(),
             top,
             dir: root.to_path_buf(),
-            branch,
+            opened,
             born: crate::clock::wall_secs(),
         }))
     }
@@ -171,7 +171,8 @@ struct InTree {
     /// The session's folder, and its path from the top: the session's own paths are from here.
     dir: PathBuf,
     prefix: PathBuf,
-    branch: RepoBranch,
+    /// The branch an editor opened the checkout on: what a detached head keeps.
+    opened: Option<String>,
     /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
     /// older than this was not made by the session.
     born: f64,
@@ -200,6 +201,34 @@ impl InTree {
         )
         .ok()?;
         String::from_utf8(out).ok()
+    }
+
+    /// The trunk's key as the checkout is now: `HEAD` is read at each use, since a terminal switches branches.
+    fn branch(&self, b: &saman::Blocking) -> RepoBranch {
+        let name = head_branch(b, self.top.dir())
+            .or_else(|| self.opened.clone())
+            .unwrap_or_default();
+        repo_branch(b, self.top.dir(), &name)
+    }
+
+    /// The typing that waits in the editors' journals is taken first, so that a session's change is not measured from a
+    /// text that lacks it. The files of `paths` whose journal does not read are left out: their text is not known.
+    fn take_typing(&self, b: &saman::Blocking, paths: &mut Vec<PathBuf>) -> villa::Result<()> {
+        let (_, failed) = self.svc.intake_here(b, self.svc.projects())?;
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let docs: Vec<skra::DocId> = failed.iter().map(|f| f.1).collect();
+        let (branch, top) = (self.branch(b), self.top.clone());
+        let held = self.svc.call_sync(b, move |b, st| -> villa::Result<_> {
+            let s = st.trunk(&branch)?;
+            st.paths(b, s)
+        })??;
+        paths.retain(|p| {
+            !docs.contains(&skra::doc_id_of(&top.join(p)))
+                && !held.get(p).is_some_and(|d| docs.contains(d))
+        });
+        Ok(())
     }
 
     fn live(&self, sid: &str) -> villa::Result<()> {
@@ -256,8 +285,12 @@ impl TreeHistory for InTree {
                 (p.clone(), head, before)
             })
             .collect();
+        self.take_typing(b2, &mut paths)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
         let (branch, top, who) = (
-            self.branch.clone(),
+            self.branch(b2),
             self.top.clone(),
             Agent {
                 sid: sid.to_owned(),
@@ -336,7 +369,7 @@ impl TreeHistory for InTree {
     }
 
     fn boundary(&self, b2: &saman::Blocking, _now: f64) -> villa::Result<i64> {
-        let branch = self.branch.clone();
+        let branch = self.branch(b2);
         let len = self
             .svc
             .call_sync(b2, move |b, st| -> villa::Result<usize> {
@@ -351,7 +384,7 @@ impl TreeHistory for InTree {
         b2: &saman::Blocking,
         since: i64,
     ) -> villa::Result<(String, Vec<String>)> {
-        let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
+        let (branch, len) = (self.branch(b2), usize::try_from(since).unwrap_or(0));
         self.svc.call_sync(b2, move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
             let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
@@ -406,7 +439,14 @@ impl TreeHistory for InTree {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Ok(());
         };
-        let (branch, rel, text) = (self.branch.clone(), self.prefix.join(rel), text.to_owned());
+        let mut rels = vec![self.prefix.join(rel)];
+        self.take_typing(b2, &mut rels)?;
+        // a file whose journal does not read is left out; the write still lands
+        let Some(rel) = rels.pop() else {
+            landing.land(b2);
+            return Ok(());
+        };
+        let (branch, text) = (self.branch(b2), text.to_owned());
         let who = Agent {
             sid: sid.to_owned(),
             root: Some(self.top.dir().to_path_buf()),
