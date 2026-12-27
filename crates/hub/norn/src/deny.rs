@@ -548,6 +548,8 @@ fn overlap(a: &Path, b: &Path) -> bool {
 /// The deny-list as loaded; no setter.
 #[derive(Debug)]
 pub struct DenyList {
+    /// The HOME that the list is for; empty while the list is not known.
+    home: PathBuf,
     org: PathBuf,
     board: PathBuf,
     notes: PathBuf,
@@ -630,6 +632,7 @@ impl DenyList {
         let literal = home.join("org");
         let org = resolve(b, &literal).unwrap_or(literal);
         let mut list = DenyList {
+            home: home.to_owned(),
             board: org.join("board.org"),
             notes: org.join("notes.org"),
             org,
@@ -725,6 +728,11 @@ impl DenyList {
 
     pub fn absent(&self) -> &[PathBuf] {
         &self.absent
+    }
+
+    /// The HOME that `~` means in a path that this list judges; none while the list is not known.
+    pub(crate) fn home(&self) -> Option<&Path> {
+        (!self.home.as_os_str().is_empty()).then_some(&*self.home)
     }
 
     /// PATH's verdict, resolved first (`..`, `//`, links); the hard tier before the opt-ins. PATH is denied when its
@@ -845,6 +853,7 @@ impl DenyList {
     fn unknown(why: &NoList) -> DenyList {
         let why = why.to_string();
         DenyList {
+            home: PathBuf::new(),
             org: PathBuf::new(),
             board: PathBuf::new(),
             notes: PathBuf::new(),
@@ -864,6 +873,7 @@ impl DenyList {
     /// This list with the problem BROKEN.
     fn with(&self, broken: Broken) -> DenyList {
         DenyList {
+            home: self.home.clone(),
             org: self.org.clone(),
             board: self.board.clone(),
             notes: self.notes.clone(),

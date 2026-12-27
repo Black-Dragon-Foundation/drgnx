@@ -34,6 +34,7 @@ struct Told {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct List {
+    home: Name,
     org: Name,
     board: Name,
     notes: Name,
@@ -121,6 +122,7 @@ impl From<&DenyList> for List {
     fn from(list: &DenyList) -> List {
         // each field by its name: a new one does not compile until it crosses too
         let DenyList {
+            home,
             org,
             board,
             notes,
@@ -137,6 +139,7 @@ impl From<&DenyList> for List {
             closed: _,
         } = list;
         List {
+            home: home.as_path().into(),
             org: org.as_path().into(),
             board: board.as_path().into(),
             notes: notes.as_path().into(),
@@ -174,6 +177,7 @@ impl From<&DenyList> for List {
 impl List {
     fn list(self) -> Arc<DenyList> {
         Arc::new(DenyList {
+            home: self.home.into(),
             org: self.org.into(),
             board: self.board.into(),
             notes: self.notes.into(),

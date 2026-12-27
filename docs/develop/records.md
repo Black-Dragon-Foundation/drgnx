@@ -656,6 +656,14 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
   checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
   when an anchor's path ends the file's.
+- **A relative path of a record, and the deny list.** `norn::records_folder` is the one owner of what such a path means
+  below the records' folder (the folder above the `kb/` or `docs/` of a mirror that is not detached): its own file, or
+  that of a repository directly below it. `muninn::anchored` takes the first file that is there; the deny list's
+  judgement (`norn::kept`) takes every one, and a denied one keeps the record out. That meaning is for a record of the
+  hub itself. A record of one project lies under that project's checkout, and a record with neither has no place, so it
+  stays out and the answer says so. The judgement is made at the read, from the store and the disk: a record that is in
+  the store already needs no new import. A `file:` or `symbol:` record is a name that many records share, so the record
+  that names it says where its path lies.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

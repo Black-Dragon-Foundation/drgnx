@@ -75,7 +75,7 @@ Your deny list (`personal-notes-deny.json`) also holds for notes, memories, task
 a file on the list (its source file, a path in its id, its recorded path, or the file it was imported from) is not in
 any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
 records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
-views do not change. An answer that was in the making when you changed the list does not go out: the agent asks
+records it left out and why, and names none. While the list cannot be read, every record with such a tie is left out. Your own
 again. A worker or a reviewer does not start on a task that the list keeps out, and you get a card that says why. A task of a job
 takes its title and its brief from the plan, so a denied plan file keeps out each task of its jobs.
 One window stays: the session brief sends the task's title to the search as its question. A change of the list
@@ -92,6 +92,18 @@ recap and dead ends go with the task, and a huddle with the files of its clash. 
 gets, and neither is the file's name: it is told that some changed files are kept from it. While the list cannot be read,
 it gets none of your edits. The list does not cover what carries no
 tie to a file: messages in an agent's inbox, transcript lines, the output of jobs, rule procedures, the words that back an extension suggestion, and the lists of merges and of flaky tests.
+
+A file that a record names by a relative path must have a place, so that the list can judge it:
+
+- A record of one project (`project:NAME`) means a file in that project's checkout.
+- A record for the whole org (an imported memory, for example) means a file below the folder of your records. The list
+  is asked about every file that the path can mean there: the folder's own file, and the file of each repository directly
+  below it. When the list denies one of them, the record stays out.
+- A `~/…` path means a file in your home folder.
+
+A record stays out when a file that it names has no such place: a path with `..`, a variable or another user's folder
+(`$X/…`, `~name/…`), or a record for the whole org while no plan, spec or research file is imported (only such a file
+says where the folder of your records is). The answer says this apart from the records that your deny list keeps out.
 
 ## The hook
 
