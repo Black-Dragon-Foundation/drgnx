@@ -149,6 +149,23 @@ fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
         .collect()
 }
 
+/// Clicks the text WORD as window WINDOW draws it now.
+fn click_word(app: &mut App, b: &saman::Blocking, window: u64, word: &str) {
+    common::draw(app, b, window);
+    let at = app
+        .window_boxes(window)
+        .into_iter()
+        .find(|x| x.kind == "text" && x.text == word)
+        .unwrap_or_else(|| panic!("window {window} has no {word}"))
+        .rect;
+    common::click(
+        app,
+        b,
+        window,
+        (at.x.0 + at.w.0 / 2.0, at.y.0 + at.h.0 / 2.0),
+    );
+}
+
 tests! {
 
 fn a_file_that_the_editor_is_started_with_opens_in_a_tab_and_shows_its_text(b) {
@@ -1024,6 +1041,42 @@ fn the_group_worked_in_last_has_a_line_on_its_tab_in_each_window(b) {
     app.pin_file_tab(2, &file).unwrap();
     assert_eq!(marked_cards(&mut app, b, 2), Vec::<usize>::new(), "one group alone");
     assert_eq!(marked_cards(&mut app, b, 1), [2], "another window");
+    (stub, app, rt)
+}
+
+// Proves: a file whose read has no answer yet says so in its tab's place, in each window that shows it, with "Try again",
+// which starts a new read, and "Cancel", which closes the tab of that window only.
+fn a_file_that_is_still_read_says_so_and_can_be_tried_again_or_cancelled(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    // no answer is taken: the read stays on its way
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("slow.txt", b"slow\n", false));
+    let waits = format!("Waiting for {}", file.display());
+    let says = |app: &mut App, b: &saman::Blocking, window: u64| {
+        common::draw(app, b, window);
+        let said = app.window_boxes(window);
+        let has = |word: &str| said.iter().any(|x| x.kind == "text" && x.text == word);
+        assert_eq!(has(&waits), has("Try again"));
+        assert_eq!(has(&waits), has("Cancel"));
+        has(&waits)
+    };
+    assert!(says(&mut app, b, 1), "the place says nothing");
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &file).unwrap();
+    assert!(says(&mut app, b, 2), "the second window says nothing");
+
+    let reads = app.pane_reads();
+    click_word(&mut app, b, 1, "Try again");
+    assert_eq!(app.pane_reads(), reads + 1, "no new read");
+    assert!(says(&mut app, b, 1));
+
+    click_word(&mut app, b, 1, "Cancel");
+    assert!(!says(&mut app, b, 1), "the tab is still there");
+    assert!(says(&mut app, b, 2), "the other window lost its tab");
+    read_done(b, &rt, &mut app, &file);
+    common::draw(&mut app, b, 2);
+    assert!(!says(&mut app, b, 2), "after the answer");
     (stub, app, rt)
 }
 
