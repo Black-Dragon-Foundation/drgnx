@@ -525,7 +525,7 @@ fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
 }
 
 /// The records' folders, each with the checkouts below which a path of it is judged (the repositories directly below
-/// it and the linked worktrees of all of them; none when the folder cannot be read) and whether it is certainly the
+/// it and their linked worktrees outside it; none when the folder cannot be read) and whether it is certainly the
 /// records' folder.
 type Folders = Vec<(PathBuf, Option<Vec<PathBuf>>, bool)>;
 
@@ -640,18 +640,23 @@ impl Judged {
     }
 }
 
-/// The records' folder FOLDER as [`Folders`] holds it.
+/// The records' folder FOLDER as [`Folders`] holds it. A linked worktree below FOLDER is no checkout of its own here:
+/// there can be hundreds, and [`Judged::named`] compares the list's entries below FOLDER with no look at the disk.
 fn listed(b: &saman::Blocking, folder: &Path) -> (PathBuf, Option<Vec<PathBuf>>, bool) {
     let repos = records_folder::repos(b, folder);
     let certain = repos
         .as_deref()
         .is_some_and(|repos| records_folder::certain(b, folder, repos));
+    let resolved = |path: PathBuf| crate::deny::resolve(b, &path).unwrap_or(path);
+    let below = resolved(folder.to_owned());
     let checkouts = repos.map(|mut all| {
-        let linked: Vec<PathBuf> = std::iter::once(folder)
+        let outside: Vec<PathBuf> = std::iter::once(folder)
             .chain(all.iter().map(PathBuf::as_path))
             .flat_map(|repo| records_folder::worktrees(b, repo))
+            .map(resolved)
+            .filter(|worktree| !worktree.starts_with(&below))
             .collect();
-        all.extend(linked);
+        all.extend(outside);
         all
     });
     (folder.to_owned(), checkouts, certain)

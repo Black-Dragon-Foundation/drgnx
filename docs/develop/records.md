@@ -669,9 +669,11 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A path of the whole org also stays out when
   an entry of the list at or below the records' folder ends as the path does (`DenyList::names_ending`): no walk of the
   disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
-  (`records_folder::worktrees`) and judged wherever they lie. Limit: a worktree that no repository directly below the
-  records' folder lists (one of a nested repository, or of a repository elsewhere) is judged only where the entry is
-  below that folder. The mirrors' folder is taken as the records' folder only when it is certain
+  (`records_folder::worktrees`), and one that lies outside the records' folder is judged as a checkout of its own. One
+  below the folder is not: there are often hundreds, and the entries below the folder are compared already. Limits: a
+  folder entry that holds a whole worktree below the records' folder does not hide a note that names a file only that
+  worktree has; and a worktree outside the folder that no repository directly below it lists (one of a nested
+  repository, or of a repository elsewhere) is not judged. The mirrors' folder is taken as the records' folder only when it is certain
   (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
