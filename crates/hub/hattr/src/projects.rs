@@ -53,12 +53,20 @@ struct Hub {
 }
 
 fn hub(b: &saman::Blocking) -> Hub {
+    hub_with(b, |door| door)
+}
+
+/// [`hub`] whose settings ask the project table through the door that DOOR makes of the plain one.
+fn hub_with(
+    b: &saman::Blocking,
+    door: impl FnOnce(norn::project::Door) -> norn::project::Door,
+) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
     let s = std::sync::Arc::new(Settings::new());
     let work = norn::store::CoordDb::spawn(b, dir.path().join(norn::schema::FILE));
-    s.bind_projects(norn::project::Door::new(work.clone()));
+    s.bind_projects(door(norn::project::Door::new(work.clone())));
     s.open(dir.path().to_path_buf(), db);
     s.keep_overrides(kept.clone());
     let first = s.clone();
@@ -1020,6 +1028,74 @@ fn a_folder_with_another_repository_is_not_the_old_project() {
         assert_eq!(off(b), true);
         eitri::fs::remove_dir_all(b, a.join(".git")).unwrap();
         repo_from(b, &a, "another");
+        assert_eq!(off(b), false);
+    })
+    .unwrap();
+}
+
+/// What identify says while git cannot answer is not kept: the folder is asked about again.
+#[test]
+fn a_project_named_while_git_could_not_answer_is_asked_again() {
+    saman::entry(|b| {
+        let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = broken.clone();
+        let h = hub_with(b, move |door| {
+            door.with_git(std::sync::Arc::new(
+                move |b: &saman::Blocking, dir: &Path, args: &[&str]| match seen
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    true => Err(villa::Error::timeout("no git")),
+                    false => norn::project::git(b, dir, args),
+                },
+            ))
+        });
+        let work = tempfile::tempdir().unwrap();
+        let (a, tree) = (work.path().join("a"), work.path().join("tree"));
+        repo(b, &a);
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        git(b, &a, &["worktree", "add", "-q", "--detach", "../tree"]);
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&tree)).unwrap().value;
+        broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(off(b), false);
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(off(b), true);
+    })
+    .unwrap();
+}
+
+/// A `.git` file that is written over names another repository, though it is the same file made at the same time.
+#[test]
+fn a_git_file_written_over_is_identified_again() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let apart = |name: &str| {
+            let at = work.path().join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            let kept = work.path().join(format!("{name}.git"));
+            let kept = format!("--separate-git-dir={}", kept.display());
+            git(b, &at, &["init", "-q", "-b", "main", kept.as_str()]);
+            eitri::fs::write(b, at.join("a.txt"), name).unwrap();
+            git(b, &at, &["add", "-A"]);
+            git(b, &at, &["commit", "-q", "-m", name]);
+            at
+        };
+        let (a, other) = (apart("a"), apart("other"));
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
+        assert_eq!(off(b), true);
+        let over = format!(
+            "cat '{}' > '{}'",
+            other.join(".git").display(),
+            a.join(".git").display()
+        );
+        let st = stofn::proc::Command::new("sh")
+            .args(["-c", over.as_str()])
+            .status(b)
+            .unwrap();
+        assert!(st.success());
         assert_eq!(off(b), false);
     })
     .unwrap();

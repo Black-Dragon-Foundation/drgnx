@@ -1396,3 +1396,58 @@ fn a_forged_git_file_is_refused_and_git_is_asked_where_the_files_do_not_say() {
     })
     .unwrap();
 }
+
+/// The worktrees of a bare repository are its own, wherever they are; and git is never run in a folder whose `.git`
+/// claims a repository outside the agent's folder.
+#[test]
+fn a_bare_repository_has_its_worktrees_and_a_claim_outside_home_runs_nothing_there() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        let ctx = |root: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(root.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": []}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let judged = |root: &std::path::Path, given: &std::path::Path| {
+            let ctx = ctx(root);
+            exec.block_on(super::checkout_of_worktree(&ctx, &given.to_string_lossy()))
+                .ok()
+        };
+        let folder = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            at
+        };
+        let seed = folder("seed");
+        git(&seed, &["init", "-q"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&dir, &["clone", "-q", "--bare", "seed", "bare.git"]);
+        let bare = dir.join("bare.git");
+        git(&bare, &["worktree", "add", "-q", "--detach", "../bw"]);
+        assert_eq!(judged(&bare, &dir.join("bw")), Some(dir.join("bw")));
+
+        let home = folder("home");
+        git(&home, &["init", "-q"]);
+        let claims = folder("home/claims");
+        let pointer = format!("gitdir: {}\n", seed.join(".git").display());
+        eitri::fs::write(b, claims.join(".git"), pointer).unwrap();
+        let before = draugr::spawn::started();
+        assert_eq!(judged(&home, &claims), None);
+        assert_eq!(draugr::spawn::started() - before, 1, "only the pinned side");
+    })
+    .unwrap();
+}

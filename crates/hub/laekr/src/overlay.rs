@@ -85,6 +85,8 @@ pub struct Committed {
     pub git: GitDone,
     /// Those of FILES that changed while the commit ran: they stay in the overlay.
     pub stayed: Vec<String>,
+    /// What the user is told of how git ran, when the commit is made all the same.
+    pub notice: Option<String>,
 }
 
 /// What git did of a commit.
@@ -1297,9 +1299,10 @@ impl Service {
         seat: &Seat,
         token: String,
         message: Option<(String, stofn::shell_env::ShellEnv)>,
-        unsaved: muninn::host::EditorTexts,
+        unsaved: impl Future<Output = villa::Result<muninn::host::EditorTexts>>,
         door: impl FnOnce(Vec<String>) -> D,
     ) -> villa::Result<Result<Committed, Refusal>> {
+        let unsaved = unsaved.await?;
         // one step of the store's writer: no change of this session goes in between the check of the token, the texts
         // that are written and the state that says so
         let (seat_at, of, running) = (seat.clone(), token.clone(), self.running.clone());
@@ -1443,6 +1446,7 @@ impl Service {
                 files: written.files,
                 git,
                 stayed,
+                notice: None,
             })),
         }
     }
