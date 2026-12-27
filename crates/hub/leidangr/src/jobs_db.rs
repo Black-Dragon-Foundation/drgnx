@@ -793,33 +793,65 @@ mod tests {
         })
     }
 
-    /// [D] a jobs.db at 18 opens with an empty recording of the disk, and its history rows stay as they were.
+    /// [D] a jobs.db of an installed hub (17, 18) opens with an empty recording of the disk, and its history, its pass records
+    /// and its jobs are what they were, column for column. Catches: a step that fails on a real file, after which urdr starts
+    /// the file empty.
     #[test]
-    fn a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording() {
-        urdr::schema::testing::with_token(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("jobs.db");
-            eitri::create_new(b, &path, 0o600).unwrap();
-            {
-                let c = urdr::open_scratch(&path).unwrap();
-                c.execute_batch(
-                    "create table if not exists meta(key text primary key, value text not null)",
-                )
-                .unwrap();
-                c.execute_batch(include_str!("../schema/jobs.db/18.sql"))
+    fn a_jobs_db_at_17_or_18_opens_with_its_rows_and_an_empty_disk_recording() {
+        const ROWS: [&str; 3] = [
+            "select json_array(key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
+             reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, peak_par, tokens_max, disturbed) \
+             from rq_history order by at",
+            "select json_array(stage, unit, key, job, at, tests, empty) from job_unit_pass order by unit",
+            "select json_array(id, phase, due_at, body, name, stage) from job order by id",
+        ];
+        let rows = |c: &urdr::Connection| -> Vec<String> {
+            ROWS.iter()
+                .flat_map(|sql| {
+                    let mut st = c.prepare(sql).unwrap();
+                    let all = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+                    all.map(Result::unwrap).collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        for (number, dump) in [
+            (17, include_str!("../schema/jobs.db/17.sql")),
+            (18, include_str!("../schema/jobs.db/18.sql")),
+        ] {
+            urdr::schema::testing::with_token(|b| {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("jobs.db");
+                eitri::create_new(b, &path, 0o600).unwrap();
+                let before = {
+                    let c = urdr::open_scratch(&path).unwrap();
+                    c.execute_batch(
+                        "create table if not exists meta(key text primary key, value text not null)",
+                    )
                     .unwrap();
-                c.execute_batch(
-                    "insert into meta(key, value) values ('schema', '18'); \
-                     insert into job(id, phase, due_at, body) values ('xr', 'ready', 800, '{}');",
-                )
-                .unwrap();
-            }
-            super::make(b, dir.path()).unwrap();
-            let c = urdr::open_scratch(&path).unwrap();
-            let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-            assert_eq!(count("select count(*) from job where due_at = 800"), 1);
-            assert_eq!(count("select count(*) from rq_disk"), 0);
-        })
+                    c.execute_batch(dump).unwrap();
+                    c.execute_batch(&format!(
+                        "insert into meta(key, value) values ('schema', '{number}'); \
+                         insert into rq_history(key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, \
+                          cap_mib, reuse, mem_basis, peak_par, tokens_max, disturbed) values \
+                          ('k', 'r1', 1, 60.5, 120.0, 900, 'Pass', 10.0, 70, 2048, 'cold', 1, 6, 8, 0), \
+                          ('k', 'r1', 0, 61.0, 121.0, 950, 'Fail', 20.0, 0, null, 'same-epoch', 1, 0, 0, 1); \
+                         insert into job_unit_pass(stage, unit, key, job, at, tests, empty) values \
+                          ('s', 'u1', 'k', 'xp', 1, 5, 0), ('s', 'u2', 'k', 'xp', 1, 0, 1); \
+                         insert into job(id, phase, due_at, body, name, stage) values \
+                          ('xr', 'ready', 800, '{{}}', 'n', 's');"
+                    ))
+                    .unwrap();
+                    rows(&c)
+                };
+                assert_eq!(before.len(), 5);
+                super::make(b, dir.path()).unwrap();
+                let c = urdr::open_scratch(&path).unwrap();
+                assert_eq!(rows(&c), before, "from {number}");
+                let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+                assert_eq!(one("select value from meta where key = 'schema'"), newest());
+                assert_eq!(one("select cast(count(*) as text) from rq_disk"), "0");
+            })
+        }
     }
 
     /// [D] a jobs.db at 14 opens with the units that ran no test marked `empty`: a record of 0 tests of a job that counted

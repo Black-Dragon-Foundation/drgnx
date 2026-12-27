@@ -6054,7 +6054,7 @@ the store (`Effect::Ended`), which comes also when the runner of a stopped job s
 
 Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`, `the_disk_report_counts_by_the_local_day`,
 `the_days_of_the_disk_report_change_at_the_local_midnight`, `a_job_whose_key_is_refused_ends_with_the_reason`,
-`a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording`.
+`a_jobs_db_at_17_or_18_opens_with_its_rows_and_an_empty_disk_recording`.
 
 **The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the
 first queued job of the highest effective priority) is the job that no pull gave a job to. It keeps its age
