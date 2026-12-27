@@ -177,7 +177,9 @@ impl<T: RichTool> Tool<Ctx> for Rich<T> {
             let (done, note) =
                 match super::kept::judged(run_checked(&self.0, &ctx.0, &ctx.1, args)).await {
                     Ok(out) => out,
-                    Err(moved) => return ToolResult::Err(moved),
+                    Err(moved) => {
+                        return ToolResult::Err(super::kept::said_of_writer(moved, T::NAME));
+                    }
                 };
             match done {
                 Ok(mut a) => {

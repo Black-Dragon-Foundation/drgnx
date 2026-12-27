@@ -94,20 +94,15 @@ impl CoordTool for ReadInbox {
     }
 }
 
-/// The caller's queued and delivered messages, which become read; the rows are as they were read.
+/// The caller's queued and delivered messages, which become read; the rows are as they were read. Only a message that
+/// the answer shows is marked: a held notice stays, and under a list that moved every message stays.
 async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
     let me = who.me()?.to_owned();
     let sid = me.clone();
     let now = coord.now();
     let rows = coord
         .db()
-        .write(who.tx_meta("mcp:read_inbox"), move |tx| {
-            let rows = inbox(tx.sql(), &me, &["queued", "delivered"])?;
-            for m in &rows {
-                mark(tx, m.id, "read", now)?;
-            }
-            Ok(rows)
-        })
+        .read(move |c| Ok(inbox(c, &me, &["queued", "delivered"])?))
         .await
         .map_err(err)?;
     let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
@@ -133,11 +128,22 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
         .filter(|(_, record)| kept.keeps(record))
         .map(|(id, _)| *id)
         .collect();
-    let mut out: Vec<MessageOut> = rows
-        .into_iter()
-        .filter(|m| !held.contains(&m.id))
-        .map(MessageOut::from)
-        .collect();
+    super::kept::stands().await?;
+    let rows: Vec<Message> = rows.into_iter().filter(|m| !held.contains(&m.id)).collect();
+    let shown: Vec<i64> = rows.iter().map(|m| m.id).collect();
+    if !shown.is_empty() {
+        coord
+            .db()
+            .write(who.tx_meta("mcp:read_inbox"), move |tx| {
+                for id in &shown {
+                    mark(tx, *id, "read", now)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(err)?;
+    }
+    let mut out: Vec<MessageOut> = rows.into_iter().map(MessageOut::from).collect();
     // an outside manager's wake: what changed since its last look, from the hub, once (made now, no timer)
     if let Some(text) = coord.hub().inbox_digest(&sid).await {
         out.push(MessageOut {
@@ -265,25 +271,34 @@ async fn read_decisions(
             .await
             .map_err(err)?
     };
-    if let (Some(me), Some(last)) = (me, last)
-        && last != v
-    {
-        coord
-            .db()
-            .write(who.tx_meta("mcp:read_decisions"), move |tx| {
-                set_seen(tx, &me, v)
-            })
-            .await
-            .map_err(err)?;
-    }
     let kept = super::kept::of_answer(coord).await?;
     kept.judge(found.iter().map(|d| format!("decision:{}", d.n)).collect())
         .await
         .map_err(err)?;
-    let found: Vec<_> = found
-        .into_iter()
-        .filter(|d| !kept.keeps(&format!("decision:{}", d.n)))
-        .collect();
+    let held = |n: i64| kept.keeps(&format!("decision:{n}"));
+    // a decision that is not shown is not seen: the version stops before the first of them
+    let upto = last.map(|last| {
+        found
+            .iter()
+            .filter(|d| held(d.n))
+            .filter_map(|d| d.ver.map(|ver| ver as u64))
+            .filter(|ver| *ver > last)
+            .min()
+            .map_or(v, |first| first - 1)
+    });
+    let found: Vec<_> = found.iter().filter(|d| !held(d.n)).cloned().collect();
+    super::kept::stands().await?;
+    if let (Some(me), Some(last), Some(upto)) = (me, last, upto)
+        && last != upto
+    {
+        coord
+            .db()
+            .write(who.tx_meta("mcp:read_decisions"), move |tx| {
+                set_seen(tx, &me, upto)
+            })
+            .await
+            .map_err(err)?;
+    }
     Ok(json_text(&DecisionsOut {
         version: v,
         decisions: decisions_out(&found),
