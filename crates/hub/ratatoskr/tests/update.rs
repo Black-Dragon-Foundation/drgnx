@@ -1284,12 +1284,16 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         );
         assert!(text.contains("Icon=drgnx"), "{text}");
         // the same content again: nothing is written
-        let again = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert!(again.is_empty(), "{again:?}");
-        // a changed entry is written back, and only it
-        eitri::fs::write(b, &entry, "changed").unwrap();
-        let fixed = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert_eq!(fixed, vec![entry.clone()]);
+        let settle = || holl::update::entries::settle(b, &fake.env, &fake.layout).unwrap();
+        assert_eq!(settle(), holl::update::entries::Report::default());
+        // a missing entry is written again, and only it
+        eitri::fs::remove_file(b, &entry).unwrap();
+        let fixed = settle();
+        assert_eq!(fixed.written, vec![entry.clone()]);
+        assert!(
+            fixed.removed.is_empty() && fixed.foreign.is_empty(),
+            "{fixed:?}"
+        );
         assert_eq!(eitri::fs::read_to_string(b, &entry).unwrap(), text);
     })
     .unwrap();
@@ -2693,7 +2697,13 @@ fn a_bin_folder_outside_path_is_said_with_the_line_that_adds_it() {
         );
         // a shell profile is never edited
         assert!(!eitri::fs::present(b, d.path().join("home/.profile")));
-        assert!(!eitri::fs::present(b, d.path().join("home/.bashrc")));
+        let system = stig::places::system(b);
+        let places = stig::places::Places::resolve(&[], system, &fake.env);
+        for shell in ["bash", "zsh"] {
+            let rc = places.user_rc(shell, None).unwrap();
+            assert!(rc.starts_with(d.path().join("home")), "{}", rc.display());
+            assert!(!eitri::fs::present(b, &rc), "{}", rc.display());
+        }
     })
     .unwrap();
 }

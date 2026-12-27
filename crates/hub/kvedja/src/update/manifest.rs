@@ -37,6 +37,11 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The sha256 of BYTES, as the manifest writes one.
+pub(super) fn sha256_of(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 /// The sha256 of the file at PATH, read in chunks.
 fn hash_of(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
     let mut file = eitri::open_read(b, path)?;

@@ -850,20 +850,20 @@ fn summary(v: &Value) -> String {
     out
 }
 
-/// A check running on a thread of its own, awaited by [`BoundedCheck::wait`] for at most what is left of `limit`
+/// A check running on a thread of its own, awaited by [`Bounded::wait`] for at most what is left of `limit`
 /// since it started: the facts it gathers first (`bwrap --version`, up to 2 s) are inside the bound too, and a
 /// check that does not answer is a failed one (GL-T12-1), never a doctor that is late. The thread is not joined: a
 /// hung one ends with the process.
-struct BoundedCheck {
-    rx: std::sync::mpsc::Receiver<Check>,
+struct Bounded<T> {
+    rx: std::sync::mpsc::Receiver<T>,
     started: stund::real::Instant,
     limit: Duration,
 }
 
-fn bounded(
+fn bounded<T: Send + 'static>(
     limit: Duration,
-    f: impl FnOnce(&saman::Blocking) -> Check + Send + 'static,
-) -> BoundedCheck {
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> Bounded<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
     annall::done(
@@ -872,13 +872,20 @@ fn bounded(
         }),
         "thread",
     );
-    BoundedCheck { rx, started, limit }
+    Bounded { rx, started, limit }
 }
 
-impl BoundedCheck {
-    fn wait(self, b: &saman::Blocking) -> Check {
+impl<T> Bounded<T> {
+    /// The answer, when it comes in what is left of the limit.
+    fn answer(&self, b: &saman::Blocking) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        match saman::recv_timeout(b, &self.rx, left) {
+        saman::recv_timeout(b, &self.rx, left)
+    }
+}
+
+impl Bounded<Check> {
+    fn wait(self, b: &saman::Blocking) -> Check {
+        match self.answer(b) {
             Ok(check) => check,
             // we stopped waiting: the check is not decided, and the report says so
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Check::late(self.limit),
@@ -901,6 +908,10 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let left = || deadline.saturating_duration_since(crate::clock::real_now());
     let check = bounded(DOCTOR_CHECK, |own| {
         sandbox::check_blocking(own, Tier::Full, None, DOCTOR_CHECK)
+    });
+    let layout = crate::update::links::layout_of(env);
+    let editor = bounded(DOCTOR_CHECK, move |own| {
+        crate::update::editor::doctor(own, &layout, DOCTOR_CHECK)
     });
     let running = Client::user(b, env, left())
         .and_then(|mut c| {
@@ -952,7 +963,13 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             lock_path.display()
         ));
     }
-    let v = report(b, env, &binary, running, &sandbox);
+    let mut v = report(b, env, &binary, running, &sandbox);
+    if let Some(said) = editor
+        .answer(b)
+        .unwrap_or_else(|_| Some(crate::update::editor::unknown()))
+    {
+        v["editor"] = said;
+    }
     if json_out {
         annall::out_line(&v.to_string());
     } else {
@@ -1140,6 +1157,9 @@ fn text(v: &Value, sandbox: &Check) -> String {
     out.push_str(&watch_lines(&v["watch"]));
     for l in v["commands"]["warnings"].as_array().into_iter().flatten() {
         out.push_str(&format!("\n{}", t(l)));
+    }
+    if let Some(line) = v["editor"]["line"].as_str() {
+        out.push_str(&format!("\n{line}"));
     }
     out.push_str(&pack_lines(&v["packs"]));
     out.push_str(&debug_adapter_lines(&v["debug_adapters"]));
@@ -1625,6 +1645,24 @@ mod tests {
             let v = report(b, &env, Path::new("/b"), None, &working());
             assert_eq!(v["socket_dir"]["ok"], true);
             assert!(v["socket_dir"]["mode"].is_null());
+        })
+        .unwrap();
+    }
+
+    /// The text has the line of an editor that fails, and nothing for one that works.
+    #[test]
+    fn doctor_prints_the_line_of_the_editor() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let home = d.path().to_string_lossy().into_owned();
+            let env = Env::new(&[(stig::HOME_VAR, &home)], 1000);
+            let mut v = report(b, &env, Path::new("/b"), None, &working());
+            v["editor"] = json!({"state": "works"});
+            let fine = text(&v, &working());
+            v["editor"] = json!({"state": "fails", "line": "WARNING: libxkbcommon.so.0"});
+            let said = text(&v, &working());
+            assert_eq!(said.replace("\nWARNING: libxkbcommon.so.0", ""), fine);
+            assert_ne!(said, fine);
         })
         .unwrap();
     }

@@ -8,6 +8,7 @@
 pub mod busy;
 pub mod clean;
 pub mod editor;
+pub mod entries;
 pub mod gate;
 pub mod host;
 pub mod kits;
@@ -270,8 +271,8 @@ pub trait Host {
         layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked>;
-    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed,
-    /// a line says why no editor can start on this machine.
+    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error says that the new
+    /// build is at fault, a line is the warning for an editor that this machine cannot run.
     fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>>;
     /// The names of the registered runners.
     fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>>;
@@ -734,7 +735,7 @@ fn forward(
         if let Err(e) = swap::swap(b, layout, &staged.id) {
             return refused(Step::Swap, 1, e.to_string());
         }
-        let warnings = make_links(b, host, env, layout);
+        let warnings = settle_entries(b, host, env, layout) + make_links(b, host, env, layout);
         return UpdateEnd::Done { warnings };
     }
     let new_bin = staged
@@ -877,9 +878,7 @@ fn forward(
         Ok(None) => {}
         Ok(Some(why)) => {
             warnings += 1;
-            host.say(&format!(
-                "WARNING: the editor cannot start on this machine ({why}). The hub does not need it. To use the editor here, install that library."
-            ));
+            host.say(&why);
         }
         Err(e) => return after.roll_back(b, old_id.as_deref(), &e.to_string()),
     }
@@ -1085,6 +1084,33 @@ impl After<'_> {
     }
 }
 
+/// The editor's desktop entry and icons made to fit the version that `current` names; the number of warnings said.
+fn settle_entries(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layout) -> u32 {
+    match entries::settle(b, env, layout) {
+        Ok(report) => {
+            for (n, what) in [
+                (report.written.len(), "written"),
+                (report.removed.len(), "removed"),
+            ] {
+                if n > 0 {
+                    host.say(&format!(
+                        "  the editor's desktop entry and icons: {n} file(s) {what}"
+                    ));
+                }
+            }
+            let lines = report.warnings();
+            lines.iter().for_each(|l| host.say(l));
+            u32::try_from(lines.len()).unwrap_or(u32::MAX)
+        }
+        Err(e) => {
+            host.say(&format!(
+                "WARNING: the editor's desktop entry and icons are not all in place: {e}"
+            ));
+            1
+        }
+    }
+}
+
 /// The user's command links made to fit the version that `current` names; the number of warnings said.
 fn make_links(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layout) -> u32 {
     let mut warnings = 0;
@@ -1172,33 +1198,7 @@ fn finish(
     mut warnings: u32,
 ) -> UpdateEnd {
     // the desktop entry and the icons point at `current`: written once the new version has passed its checks
-    match editor::install_entries(b, env, layout) {
-        Ok(written) if !written.is_empty() => host.say(&format!(
-            "  the editor's desktop entry and icons: {} file(s) written",
-            written.len()
-        )),
-        Ok(_) => {}
-        Err(e) => {
-            warnings += 1;
-            host.say(&format!(
-                "WARNING: the editor's desktop entry and icons were not written: {e}"
-            ));
-        }
-    }
-    // a hub-only build after one with the editor: the entry would start a program that is not there
-    match editor::remove_entries(b, env, layout) {
-        Ok(gone) if !gone.is_empty() => host.say(&format!(
-            "  this build has no editor: its desktop entry and icons are removed ({} files)",
-            gone.len()
-        )),
-        Ok(_) => {}
-        Err(e) => {
-            warnings += 1;
-            host.say(&format!(
-                "WARNING: the editor's desktop entry and icons were not removed: {e}"
-            ));
-        }
-    }
+    warnings += settle_entries(b, host, env, layout);
     // the user's commands are links in their bin folder to the install's stable paths
     warnings += make_links(b, host, env, layout);
     // the agents' entries run the program of the version that is current now: only its path in them changes

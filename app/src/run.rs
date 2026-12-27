@@ -66,7 +66,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     )?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
     app.say_last_update(runstav::paths::data_dir(&env));
-    app.watch_hub_version(crate::install::OWN_COMMIT);
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|exe| crate::install::own_commit(b, &exe));
+    app.watch_hub_version(own.as_deref());
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
     app.load_grammars(&env)?;

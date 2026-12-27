@@ -233,16 +233,23 @@ from the folder you run the command in, as `update --from DIR` does.
   window and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in
   one line which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the
   message.
-- The editor needs the system's fontconfig, FreeType, xkbcommon and Wayland client libraries, and a font; every Fedora
-  desktop has them. On a machine that lacks one of the libraries (a server) the editor cannot start. The update goes on
-  there, with a warning that names the library. A machine that is only a runner gets no editor: the runner bundle has none.
-- After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
-  `current/bin/drgnx-editor`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
-  a second update of the same editor writes nothing. An update or `--back` to a hub-only build removes the entry and the
-  icons, and the link of the command. An entry that you changed stays.
+- A failure rolls back only when the editor of the version before works on this machine: then the new build is at fault.
+  Where no editor worked before, you lose none and the hub is good. The update stays, with a warning, and `drgnx doctor`
+  says it until the editor works. This is so on a first install, and on a machine without what the editor needs from the
+  system: fontconfig, FreeType, xkbcommon and the Wayland client library, not too old, and a font (every Fedora desktop has
+  them). An editor that does not answer in time counts as not known, never as one that works. `doctor` says that in a plain
+  line, not a warning, and it writes nothing (`doctor --json`: `editor`).
+- The program that is installed judges the update. One from before this rule rolls back on a machine without a library.
+  There, run the new program one time: `DIR/bin/drgnx update --from DIR` (DIR is the build).
+- A machine that is only a runner gets no editor: the runner bundle has none.
+- Then the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
+  `current/bin/drgnx-editor` with one file) and the icons (`<XDG data>/icons/hicolor/`), each only when it differs. The
+  update keeps a record of what it wrote (`<data>/editor-files.json`). A file that is not in the record, or that you
+  changed, is yours: the update names it once, with a warning, and does not change it. To have drgnx's file there, remove yours and
+  run the update again. An update or `--back` to a hub-only build removes the files of the record, and the command's link.
 - The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
   the editor reads it and says one notice for an update that was rolled back: the version and the step.
-- When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
+- When the hub says another version than the editor's own, the editor says one notice that asks you to restart it. It never
   restarts by itself, and it looks at the version only when the hub link becomes ready.
 
 ## Going back: `drgnx update --back`
