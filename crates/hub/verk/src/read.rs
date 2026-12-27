@@ -102,7 +102,7 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
     let now = coord.now();
     let rows = coord
         .db()
-        .read(move |c| Ok(inbox(c, &me, &["queued", "delivered"])?))
+        .read(move |c| inbox(c, &me, &["queued", "delivered"]))
         .await
         .map_err(err)?;
     let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
