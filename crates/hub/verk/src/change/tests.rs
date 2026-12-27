@@ -100,6 +100,15 @@ fn help_says_the_forms_that_def_takes() {
     }
 }
 
+/// A `search` handle with a `#name` is taken only when that name is the definition's: help says so.
+#[test]
+fn help_says_that_the_name_of_a_search_handle_must_be_the_definitions() {
+    for op in ["rename", "signature", "move"] {
+        let text = help_text("change", &OPS, Some(op));
+        assert!(text.contains("and its #name"), "{op}: {text}");
+    }
+}
+
 /// An agent that is told to run no checks must not take `tx check` for a build.
 #[test]
 fn help_of_tx_says_that_check_runs_no_build() {

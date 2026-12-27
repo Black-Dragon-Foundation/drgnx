@@ -1000,6 +1000,69 @@ fn refused_write(
     (d.rule, d.out.unwrap_or_default())
 }
 
+/// A redirect is a word of the shell. An arrow in a heredoc's body or a `>` in a quoted text or a comment is none, so
+/// a write outside the served roots is not refused for it.
+// [D] a fake hub
+#[test]
+fn an_arrow_in_a_heredoc_body_or_a_quoted_text_is_no_redirect() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for cmd in [
+            "cat > /tmp/notes.rs <<'EOF'\nfn n(x: u8) -> u32 {\n    match x { 1 => y, }\n}\nEOF",
+            "cat <<EOF\nit's a -> b\nEOF",
+            "echo \"a > src/held.rs\" <<EOF\nEOF",
+            "cat <<EOF # > src/held.rs\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nsay \"no\" -> b\nEOF\n)\"",
+        ] {
+            let (rule, out) = refused_write(b, &s, &mut serving(&s, &code), cmd);
+            assert!(!rule.starts_with("deny"), "{cmd}: {rule}: {out}");
+        }
+        // a quoted target is a redirect, and so is one of a command inside a quoted text
+        let held = code.join("src/held.rs");
+        let held = held.display();
+        for cmd in [
+            format!("cat > \"{held}\" <<EOF\nfn x() {{}}\nEOF"),
+            format!("echo \"$(cat <<EOF > {held}\nit's\nEOF\n)\""),
+        ] {
+            let (rule, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(rule, "deny-heredoc", "{cmd}: {out}");
+        }
+    })
+    .unwrap();
+}
+
+/// The targets of one heredoc can lie in two checkouts: each is asked about by itself, so the refusal stays.
+// [D] a fake hub
+#[test]
+fn each_target_of_a_shell_write_is_judged_on_its_own_checkout() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let other = s.dir.path().join("other");
+        let mut hub = serving(&s, &code).answering(
+            "search/list",
+            json!({"roots": [{"root": code}, {"root": other}]}),
+        );
+        let cmd = format!(
+            "cat > {} <<EOF > {}\nfn x() {{}}\nEOF",
+            code.join("src/held.rs").display(),
+            other.join("src/held.rs").display()
+        );
+        let (rule, out) = refused_write(b, &s, &mut hub, &cmd);
+        assert_eq!(rule, "deny-heredoc", "{out}");
+        let asked = hub.of("agents/can-answer");
+        assert!(
+            !asked.is_empty()
+                && asked
+                    .iter()
+                    .all(|p| p["paths"].as_array().unwrap().len() == 1),
+            "{asked:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// The two forms of a shell write of FILE, each with the rule that refuses it.
 fn shell_writes(file: &Path) -> [(&'static str, String); 2] {
     let file = file.display();

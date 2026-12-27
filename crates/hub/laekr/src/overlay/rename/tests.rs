@@ -417,6 +417,53 @@ fn a_line_with_two_definitions_is_refused_with_their_handles() {
     }
 }
 
+/// A trait and its method of one name, both named on line 1.
+const NESTED: &str = "pub trait run { fn run(&self);\n}\n";
+
+/// Two definitions of one name begin on one line: the handle of each takes its own.
+#[test]
+fn a_handle_takes_its_own_of_two_definitions_of_one_name_on_a_line() {
+    for (end, want) in [
+        (1, "pub trait run { fn go(&self);\n}\n"),
+        (2, "pub trait go { fn run(&self);\n}\n"),
+    ] {
+        let def = hefill::handle::Handle::in_file("src/a.rs", Some("run"), NESTED, 1, end)
+            .text(&hefill::handle::Checkout::main());
+        let (got, _) = run(&[("src/a.rs", NESTED)], json!({"def": def, "to": "go"})).unwrap();
+        assert_eq!(got["src/a.rs"], want, "{def}");
+    }
+}
+
+/// The place of that line names neither: the refusal gives the handle of each.
+#[test]
+fn a_line_that_begins_two_definitions_of_one_name_is_refused_with_their_handles() {
+    let why = run(
+        &[("src/a.rs", NESTED)],
+        json!({"def": "src/a.rs:1", "to": "go"}),
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string();
+    for name in ["H:src/a.rs#run:1-1@", "H:src/a.rs#run:1-2@"] {
+        assert!(why.contains(name), "no {name}: {why}");
+    }
+}
+
+/// The lines of an `impl` block, with no name, are not the one method that it holds.
+#[test]
+fn the_lines_of_an_impl_block_do_not_name_the_method_in_it() {
+    const BLOCK: &str =
+        "pub struct A;\nimpl A {\n    pub fn new() -> Self {\n        A\n    }\n}\n";
+    let def = hefill::handle::Handle::in_file("src/a.rs", None, BLOCK, 2, 6)
+        .text(&hefill::handle::Checkout::main());
+    let why = run(&[("src/a.rs", BLOCK)], json!({"def": def, "to": "make"}))
+        .map(|(all, _)| all)
+        .unwrap_err()
+        .to_string();
+    let place = at("src/a.rs", 3, "    pub fn new() -> Self {");
+    assert!(why.contains(&place), "no {place}: {why}");
+}
+
 /// A handle of many lines of a file that is not Rust is refused for that.
 #[test]
 fn a_handle_of_a_file_that_is_not_rust_is_refused_for_that() {
