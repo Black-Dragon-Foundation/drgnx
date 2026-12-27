@@ -623,7 +623,7 @@ mod reconnect_cases {
             draw(&mut shell, top, 200, 100);
             // the ids the new connection's objects gave back are free again before the bare surfaces count up: the
             // recorder's `delete_id`s are read
-            shell.roundtrip().unwrap();
+            shell.reader_roundtrip(b2, Duration::from_secs(10)).unwrap();
             let mut closed = [a, b];
             closed.sort_unstable();
             let mut hit = None;
