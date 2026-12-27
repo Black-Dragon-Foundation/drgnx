@@ -515,21 +515,20 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
     .unwrap();
 }
 
-/// The hook's `pre-edit` of FILE for the project FOLDER, through the binary, with the hook's own limit unless WITHIN.
-fn pre_edit(
+/// One run of `agents hook EVENT` with INPUT, for the CLI's project FOLDER: what it prints.
+fn hook(
     b: &saman::Blocking,
     root: &Root,
     folder: &Path,
-    file: &Path,
+    event: &str,
+    input: Value,
     within: Option<&str>,
 ) -> String {
-    let input = root.dir.path().join("t/hook-input.json");
-    let edit = json!({"tool_name": "Edit", "session_id": "s-wt", "cwd": folder,
-                      "tool_input": {"file_path": file, "old_string": "a", "new_string": "b"}});
-    eitri::fs::write(b, &input, edit.to_string()).unwrap();
+    let at = root.dir.path().join("t/hook-input.json");
+    eitri::fs::write(b, &at, input.to_string()).unwrap();
     let mut command = holl::proc::Command::new(crate::support::BIN);
     command
-        .args(["agents", "hook", "pre-edit", "--project"])
+        .args(["agents", "hook", event, "--project"])
         .arg(folder)
         .env_clear()
         .envs(root.vars());
@@ -539,7 +538,7 @@ fn pre_edit(
     let child = command
         .spawn(
             b,
-            holl::proc::Io::file(eitri::fs::open(b, &input).unwrap()),
+            holl::proc::Io::file(eitri::fs::open(b, &at).unwrap()),
             holl::proc::Io::Pipe,
             holl::proc::Io::Null,
         )
@@ -547,6 +546,47 @@ fn pre_edit(
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn pre_edit(
+    b: &saman::Blocking,
+    root: &Root,
+    folder: &Path,
+    file: &Path,
+    within: Option<&str>,
+) -> String {
+    let edit = json!({"tool_name": "Edit", "session_id": "s-wt", "cwd": folder,
+                      "tool_input": {"file_path": file, "old_string": "a", "new_string": "b"}});
+    hook(b, root, folder, "pre-edit", edit, within)
+}
+
+/// Asks `search/index` of PROJ and waits until each of its chunks has its vector.
+fn indexed(b: &saman::Blocking, hub: &Hub, c: &mut Client, proj: &Path) {
+    let started = call(c, 2, "search/index", json!({"root": proj}));
+    assert_eq!(started["result"]["started"], true, "{started}");
+    let mut id = 10;
+    wait_with_hub(
+        hub,
+        b,
+        "every chunk has its vector",
+        SETTLED_AFTER,
+        |last| {
+            id += 1;
+            let s = call(c, id, "search/status", json!({"root": proj}))["result"].clone();
+            *last = s.to_string();
+            (s["lag"]["chunks_behind"] == 0
+                && s["lag"]["chunks_total"].as_u64() > Some(0)
+                && s["tier2"] == "idle")
+                .then_some(())
+        },
+    );
+}
+
+/// The roots of `search/list` with PARAMS.
+fn listed(c: &mut Client, id: u64, params: Value) -> Vec<Value> {
+    let answer = call(c, id, "search/list", params);
+    let roots = answer["result"]["roots"].as_array();
+    roots.unwrap_or_else(|| panic!("{answer}")).clone()
 }
 
 /// The git processes that the trace FILE has: one `start` event each.
@@ -559,10 +599,11 @@ fn gits(b: &saman::Blocking, file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// An agent in an outer folder edits a file in a worktree of a project inside it: the hub answers `agents/can-answer`
-/// with no git process, and the hook refuses the edit inside its own limit.
+/// An agent in an outer folder edits a file in a worktree of a project inside it, on a hub with several indexed
+/// projects: none of what the hook asks the hub runs a git process, and the hook refuses the edit. A count, so a slow
+/// runner gives the same result.
 #[test]
-fn an_edit_in_a_nested_worktree_is_refused_in_the_hooks_time_with_no_git() {
+fn an_edit_in_a_nested_worktree_is_refused_with_no_git_for_any_question() {
     saman::entry(|b| {
         let mut root = Root::new(b);
         let trace = root.dir.path().join("t/git-trace");
@@ -572,6 +613,20 @@ fn an_edit_in_a_nested_worktree_is_refused_in_the_hooks_time_with_no_git() {
         )];
         let outer = root.dir.path().join("h/outer");
         let (proj, _) = project_at(b, outer.join("repo"));
+        for n in 0..20 {
+            eitri::fs::write(b, proj.join("notes.md"), format!("# Note {n}\n")).unwrap();
+            git(b, &proj, &["add", "-A"]);
+            git(b, &proj, &["commit", "-q", "-m", "more"]);
+        }
+        // a first commit of their own: the same one would make them clones of one project
+        let others: Vec<PathBuf> = ["two", "three"]
+            .into_iter()
+            .map(|name| {
+                let (other, _) = project_at(b, root.dir.path().join("h").join(name));
+                git(b, &other, &["commit", "-q", "--amend", "-m", name]);
+                other
+            })
+            .collect();
         git(b, &outer, &["init", "-q"]);
         git(b, &proj, &["worktree", "add", "-q", "-b", "wt", "../../wt"]);
         let worktree = eitri::fs::canonicalize(b, root.dir.path().join("h/wt")).unwrap();
@@ -590,50 +645,79 @@ fn an_edit_in_a_nested_worktree_is_refused_in_the_hooks_time_with_no_git() {
             json!({"kind": "claude", "root": outer, "role": "worker"}),
         );
         assert!(bound["error"].is_null(), "{bound}");
-        let started = call(&mut c, 2, "search/index", json!({"root": proj}));
-        assert_eq!(started["result"]["started"], true, "{started}");
-        let mut id = 10;
-        wait_with_hub(
-            &hub,
-            b,
-            "every chunk has its vector",
-            SETTLED_AFTER,
-            |last| {
-                id += 1;
-                let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
-                *last = s.to_string();
-                (s["lag"]["chunks_behind"] == 0
-                    && s["lag"]["chunks_total"].as_u64() > Some(0)
-                    && s["tier2"] == "idle")
-                    .then_some(())
-            },
-        );
+        for project in others.iter().chain([&proj]) {
+            indexed(b, &hub, &mut c, project);
+        }
         let mut bridge = Bridge::start_as(b, &root, &outer, "claude");
         bridge.handshake(b);
-        // the hook refuses once the hub has the worktree
-        skuld::wait_until("the hook refuses the edit", 60, || {
-            pre_edit(b, &root, &outer, &file, Some("20000"))
-                .contains("\"deny\"")
-                .then_some(())
+
+        // the first calls may meet the hub at work on the worktree; from then on, a hook call runs no git at all
+        let refused = skuld::wait_until("a hook call refuses the edit and runs no git", 60, || {
+            let before = gits(b, &trace).len();
+            let said = pre_edit(b, &root, &outer, &file, Some("20000"));
+            (said.contains("\"deny\"") && gits(b, &trace).len() == before).then_some(said)
         });
+        assert!(refused.contains(&*worktree.to_string_lossy()), "{refused}");
 
-        let before = gits(b, &trace).len();
-        let answer = call(
-            &mut c,
-            1000,
-            "agents/can-answer",
-            json!({"kind": "claude", "session": "", "pids": [std::process::id()], "op": "edit",
-                   "paths": [file], "names": []}),
-        );
-        assert_eq!(answer["result"]["answers"], true, "{answer}");
-        assert_eq!(answer["result"]["worktree"], json!(worktree), "{answer}");
-        assert_eq!(gits(b, &trace)[before..], Vec::<String>::new()[..]);
-
-        let refused = pre_edit(b, &root, &outer, &file, None);
+        // no store's rows are counted for the roots
+        let bare = listed(&mut c, 1000, json!({"counts": false}));
+        assert!(bare.len() >= 3, "{bare:?}");
+        for r in &bare {
+            assert_eq!(
+                (&r["files"], &r["chunks"], &r["bytes"]),
+                (&json!(0), &json!(0), &json!(0)),
+                "{r}"
+            );
+        }
+        let counted = listed(&mut c, 1001, json!({}));
         assert!(
-            refused.contains("\"deny\"") && refused.contains(&*worktree.to_string_lossy()),
-            "{refused}"
+            counted.iter().all(|r| r["files"].as_u64() > Some(0)),
+            "{counted:?}"
         );
+        // held by the open index: a file of the project, not one that it never read
+        eitri::fs::write(b, proj.join("src/never.rs"), "fn never() {}\n").unwrap();
+        let mut held = |id, path: &str| {
+            let params = json!({"root": proj, "path": path, "held": true});
+            call(&mut c, id, "search/why", params)["result"]["verdict"].clone()
+        };
+        assert_eq!(held(1002, "src/retry.rs"), "index");
+        assert_eq!(held(1003, "src/absent.rs"), "ignored");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// After a start of the hub no project is open. The session-start hook has the hub open the project of its folder, so
+/// the first tool calls of the session are judged by its index.
+#[test]
+fn a_session_start_opens_the_project_of_its_folder() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _) = project(b, &root);
+        let start = |b: &saman::Blocking| {
+            let mut hub = Hub::start(b, &root, 1);
+            let socket = root.socket(b);
+            hub.wait_ready(b, &socket);
+            let mut c = Client::open(b, &socket);
+            c.hello(b, &socket);
+            (hub, c)
+        };
+        let (mut hub, mut c) = start(b);
+        c.import_builtin(800);
+        indexed(b, &hub, &mut c, &proj);
+        hub.end(b);
+
+        let (mut hub, mut c) = start(b);
+        let before = listed(&mut c, 1, json!({"counts": false}));
+        assert!(before.iter().all(|r| r["open"] == false), "{before:?}");
+        let input = json!({"session_id": "s-open", "source": "startup", "cwd": proj});
+        hook(b, &root, &proj, "session-start", input, None);
+        let mut id = 10;
+        skuld::wait_until("the project is open", 60, || {
+            id += 1;
+            let now = listed(&mut c, id, json!({"counts": false}));
+            now.iter().any(|r| r["open"] == true).then_some(())
+        });
         hub.end(b);
     })
     .unwrap();

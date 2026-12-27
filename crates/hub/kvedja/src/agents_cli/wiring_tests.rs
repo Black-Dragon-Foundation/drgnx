@@ -264,6 +264,11 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         assert_eq!(why.len(), 1, "{:?}", hub.calls);
         assert_eq!(why[0]["path"], "src/held.rs");
         assert_eq!(why[0]["root"], code.to_str().unwrap());
+        // the cheap questions: from the open index, and no count of any store
+        assert_eq!(why[0]["held"], true, "{:?}", hub.calls);
+        let listed = hub.of("search/list");
+        assert_eq!(listed.len(), 1, "{:?}", hub.calls);
+        assert_eq!(listed[0]["counts"], false);
         // a file it does not hold: allowed, with the same one question
         let mut hub = serving(&s, &code);
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/local.rs", "content")).unwrap();
