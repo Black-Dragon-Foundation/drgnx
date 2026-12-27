@@ -178,7 +178,12 @@ fn a_broken_list_keeps_out_every_record_with_a_tie() {
         saman::block_on_current(async {
             let (fx, _) = fx().await;
             fx.entries(b, "{ not json");
-            assert_eq!(fx.kept(b, &THREE).await, ["note:n-secret", "note:n-open"]);
+            // the list as a door has it: a list that is only read is not closed
+            let deny = crate::deny::SharedDeny::load(b, &fx.home, &fx.config);
+            let kept = kept_out(&fx.db, &deny).await.unwrap();
+            kept.judge(THREE.map(str::to_owned).to_vec()).await.unwrap();
+            let out: Vec<&str> = THREE.into_iter().filter(|id| kept.keeps(id)).collect();
+            assert_eq!(out, ["note:n-secret", "note:n-open"]);
         })
     })
     .unwrap();
