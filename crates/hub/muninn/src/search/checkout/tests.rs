@@ -53,3 +53,53 @@ fn a_worktree_among_many_is_known_with_no_git_process() {
     })
     .unwrap();
 }
+
+/// Where git says something that the files do not show, the checkout is not known: the hook then allows.
+#[test]
+fn a_linked_git_folder_and_a_redirected_tree_are_not_known() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let repo = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            git(b, &at, &["init", "-q"]);
+            at
+        };
+        // `.git` is a symlink to a git folder elsewhere
+        let linked = repo("linked");
+        eitri::fs::rename(b, linked.join(".git"), dir.join("kept")).unwrap();
+        eitri::fs::symlink(b, dir.join("kept"), linked.join(".git")).unwrap();
+        assert_eq!(place(b, &linked.join("a.rs")), None);
+        // `core.worktree` names another tree than the folder that holds `.git`
+        let moved = repo("moved");
+        eitri::fs::create_dir_all(b, dir.join("tree")).unwrap();
+        let tree = dir.join("tree").display().to_string();
+        git(b, &moved, &["config", "core.worktree", tree.as_str()]);
+        assert_eq!(place(b, &moved.join("a.rs")), None);
+        // a submodule has `core.worktree` too, and it names its own folder
+        let inner = repo("inner");
+        git(b, &inner, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let outer = repo("outer");
+        let from = inner.display().to_string();
+        git(
+            b,
+            &outer,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                from.as_str(),
+                "sub",
+            ],
+        );
+        let sub = outer.join("sub");
+        assert_eq!(
+            place(b, &sub.join("a.rs")).map(|p| p.top),
+            Some(sub.clone())
+        );
+    })
+    .unwrap();
+}

@@ -79,6 +79,12 @@ pub trait Backend: Send + Sync {
         params: Value,
     ) -> BoxFuture<'a, Result<Value, Fail>>;
 
+    /// Whether the hub indexes the project whose main checkout is MAIN, for a backend that can say it without reading
+    /// the stores; None: the question is `search/list`'s.
+    fn indexed<'a>(&'a self, _main: &'a Path) -> BoxFuture<'a, Option<bool>> {
+        Box::pin(async { None })
+    }
+
     /// The hash of the text of each of RANGES (a path relative to ROOT, its first and last line) as the files are now:
     /// a range of a file that cannot be read has none. A backend that does not read files answers none. SESSION is the
     /// asking agent: a file that its overlay changed is read as the overlay has it, so that the handle names the text the

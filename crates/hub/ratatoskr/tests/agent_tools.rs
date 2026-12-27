@@ -75,7 +75,10 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, Vec<(&'static str, String)>) {
-    let dir = root.dir.path().join("h/p");
+    project_at(b, root.dir.path().join("h/p"))
+}
+
+fn project_at(b: &saman::Blocking, dir: PathBuf) -> (PathBuf, Vec<(&'static str, String)>) {
     eitri::fs::create_dir_all(b, dir.join("src")).unwrap();
     git(b, &dir, &["init", "-q"]);
     git(b, &dir, &["config", "user.name", "t"]);
@@ -507,6 +510,191 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             ours.sent + ours.answered < sed.sent + sed.answered,
             "{figures}"
         );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The hook's `pre-edit` of FILE for the project FOLDER, through the binary, with the hook's own limit unless WITHIN.
+fn pre_edit(
+    b: &saman::Blocking,
+    root: &Root,
+    folder: &Path,
+    file: &Path,
+    within: Option<&str>,
+) -> String {
+    let input = root.dir.path().join("t/hook-input.json");
+    let edit = json!({"tool_name": "Edit", "session_id": "s-wt", "cwd": folder,
+                      "tool_input": {"file_path": file, "old_string": "a", "new_string": "b"}});
+    eitri::fs::write(b, &input, edit.to_string()).unwrap();
+    let mut command = holl::proc::Command::new(crate::support::BIN);
+    command
+        .args(["agents", "hook", "pre-edit", "--project"])
+        .arg(folder)
+        .env_clear()
+        .envs(root.vars());
+    if let Some(within) = within {
+        command.env("DRGNX_HOOK_ANSWER_MS", within);
+    }
+    let child = command
+        .spawn(
+            b,
+            holl::proc::Io::file(eitri::fs::open(b, &input).unwrap()),
+            holl::proc::Io::Pipe,
+            holl::proc::Io::Null,
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The git processes that the trace FILE has: one `start` event each.
+fn gits(b: &saman::Blocking, file: &Path) -> Vec<String> {
+    eitri::fs::read_to_string(b, file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("\"event\":\"start\""))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// An agent in an outer folder edits a file in a worktree of a project inside it: the hub answers `agents/can-answer`
+/// with no git process, and the hook refuses the edit inside its own limit.
+#[test]
+fn an_edit_in_a_nested_worktree_is_refused_in_the_hooks_time_with_no_git() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let trace = root.dir.path().join("t/git-trace");
+        root.extra = vec![(
+            "GIT_TRACE2_EVENT".to_owned(),
+            trace.to_string_lossy().into_owned(),
+        )];
+        let outer = root.dir.path().join("h/outer");
+        let (proj, _) = project_at(b, outer.join("repo"));
+        git(b, &outer, &["init", "-q"]);
+        git(b, &proj, &["worktree", "add", "-q", "-b", "wt", "../../wt"]);
+        let worktree = eitri::fs::canonicalize(b, root.dir.path().join("h/wt")).unwrap();
+        let file = worktree.join("src/retry.rs");
+
+        let mut hub = Hub::start(b, &root, 1);
+        let socket = root.socket(b);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.import_builtin(800);
+        let bound = call(
+            &mut c,
+            1,
+            "outside/bind",
+            json!({"kind": "claude", "root": outer, "role": "worker"}),
+        );
+        assert!(bound["error"].is_null(), "{bound}");
+        let started = call(&mut c, 2, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 10;
+        wait_with_hub(
+            &hub,
+            b,
+            "every chunk has its vector",
+            SETTLED_AFTER,
+            |last| {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                *last = s.to_string();
+                (s["lag"]["chunks_behind"] == 0
+                    && s["lag"]["chunks_total"].as_u64() > Some(0)
+                    && s["tier2"] == "idle")
+                    .then_some(())
+            },
+        );
+        let mut bridge = Bridge::start_as(b, &root, &outer, "claude");
+        bridge.handshake(b);
+        // the hook refuses once the hub has the worktree
+        skuld::wait_until("the hook refuses the edit", 60, || {
+            pre_edit(b, &root, &outer, &file, Some("20000"))
+                .contains("\"deny\"")
+                .then_some(())
+        });
+
+        let before = gits(b, &trace).len();
+        let answer = call(
+            &mut c,
+            1000,
+            "agents/can-answer",
+            json!({"kind": "claude", "session": "", "pids": [std::process::id()], "op": "edit",
+                   "paths": [file], "names": []}),
+        );
+        assert_eq!(answer["result"]["answers"], true, "{answer}");
+        assert_eq!(answer["result"]["worktree"], json!(worktree), "{answer}");
+        assert_eq!(gits(b, &trace)[before..], Vec::<String>::new()[..]);
+
+        let refused = pre_edit(b, &root, &outer, &file, None);
+        assert!(
+            refused.contains("\"deny\"") && refused.contains(&*worktree.to_string_lossy()),
+            "{refused}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// A native edit that the hook let pass, of a file that the agent's overlay holds: `tx commit` refuses it as changed,
+/// and neither text is lost.
+#[test]
+fn a_native_edit_under_an_overlay_is_refused_at_commit_and_both_texts_stay() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, files) = project(b, &root);
+        let mut hub = Hub::start(b, &root, 1);
+        let socket = root.socket(b);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        let bound = call(
+            &mut c,
+            1,
+            "outside/bind",
+            json!({"kind": "test", "root": proj, "role": "worker"}),
+        );
+        assert!(bound["error"].is_null(), "{bound}");
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut agent = Agent {
+            bridge,
+            id: 100,
+            cost: Cost::default(),
+        };
+        let replaced = agent.ask(
+            b,
+            "change",
+            json!({"op": "replace", "args": {"handles": ["src/retry.rs:all"], "old": OLD, "new": NEW, "word": true}}),
+        );
+        assert!(replaced.starts_with("replaced"), "{replaced}");
+        let checked = agent.ask(b, "tx", json!({"op": "check"}));
+        let token = checked
+            .lines()
+            .find_map(|l| l.strip_prefix("token: "))
+            .unwrap_or_else(|| panic!("{checked}"))
+            .to_owned();
+        let native = format!("{}// the native edit\n", files[0].1);
+        eitri::fs::write(b, proj.join("src/retry.rs"), &native).unwrap();
+
+        agent.bridge.send(
+            json!({"jsonrpc": "2.0", "id": 500, "method": "tools/call",
+                   "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": token}}}}),
+        );
+        let answer = agent.bridge.answer(b, 500, FAILED_AFTER).unwrap();
+        let text = tool_text(&answer);
+        assert!(text.contains("the disk changed: src/retry.rs"), "{text}");
+        assert_eq!(disk(b, &proj, "src/retry.rs"), native);
+        // the agent's text is still in its overlay
+        let read = agent.ask(
+            b,
+            "code",
+            json!({"op": "read", "args": {"path": "src/retry.rs"}}),
+        );
+        assert!(read.contains(NEW), "{read}");
         hub.end(b);
     })
     .unwrap();

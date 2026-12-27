@@ -928,6 +928,10 @@ impl Index for ScriptedIndex {
         });
         ready(self.or(serde_json::from_value(answer).unwrap()))
     }
+    fn indexed<'a>(&'a self, main: &'a Path) -> Boxed<'a, Option<bool>> {
+        self.note(("indexed", main));
+        ready(Some(self.script.yes))
+    }
     fn state(&self) -> Boxed<'_, IndexState> {
         self.note("state");
         let project =
@@ -1059,6 +1063,7 @@ async fn each_index_answer(index: &dyn Index, s: &Script) -> Vec<String> {
         names: vec![text.clone()],
     };
     out.push(format!("{:?}", index.can_answer(q).await));
+    out.push(format!("{:?}", index.indexed(at).await));
     out.push(format!("{:?}", index.state().await));
     out.push(format!("{:?}", index.open(at).await));
     out.push(format!("{:?}", index.events(&text, epoch).await.is_some()));
@@ -1129,6 +1134,7 @@ fn a_search_that_is_not_there_says_so() {
         let parts = state.degraded.iter().map(|d| (&*d.part, &*d.kind));
         assert_eq!(parts.collect::<Vec<_>>(), [("search", "down")]);
         assert!(far.open(at).await.is_err());
+        assert_eq!(far.indexed(at).await, None, "not known, never `no`");
         assert!(far.events("p1", 1).await.is_none());
         assert!(!far.add_tree("p1", 1, TreeSpec::main(at)).await);
         assert_eq!(far.local_models().await, LocalModels::default());

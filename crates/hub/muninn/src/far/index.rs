@@ -146,6 +146,10 @@ impl Index for FarIndex {
         Box::pin(async move { told.await.map_err(|e| e.message)? })
     }
 
+    fn indexed<'a>(&'a self, _main: &'a Path) -> Boxed<'a, Option<bool>> {
+        Box::pin(async { None })
+    }
+
     fn state(&self) -> Boxed<'_, IndexState> {
         let told = ask(&*self.wire, STATE, ());
         Box::pin(async move {

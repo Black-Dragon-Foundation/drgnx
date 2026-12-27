@@ -1274,3 +1274,64 @@ fn a_worktree_is_judged_with_no_git_process() {
     })
     .unwrap();
 }
+
+/// A hub that says from its open projects whether a checkout is indexed, and whose stores may not be read for it.
+struct Knows(bool);
+
+impl Backend for Knows {
+    fn query<'a>(&'a self, _p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
+        panic!("no query")
+    }
+    fn call<'a>(
+        &'a self,
+        method: &'static str,
+        _params: Value,
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
+        panic!("{method}: the stores are not read")
+    }
+    fn indexed<'a>(&'a self, _main: &'a std::path::Path) -> BoxFuture<'a, Option<bool>> {
+        let known = self.0;
+        Box::pin(async move { Some(known) })
+    }
+}
+
+/// A worktree of a project inside the agent's folder is judged from what the hub holds, with no `search/list`.
+#[test]
+fn a_nested_worktree_is_judged_without_reading_the_stores() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let home = dir.join("org");
+        let main = home.join("repo");
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        for (at, args) in [
+            (&home, &["init", "-q"][..]),
+            (&main, &["init", "-q"]),
+            (&main, &["commit", "-q", "--allow-empty", "-m", "one"]),
+            (&main, &["worktree", "add", "-q", "--detach", "../../w"]),
+        ] {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let linked = dir.join("w");
+        let exec = saman::Executor::new(1).unwrap();
+        for known in [true, false] {
+            let ctx = SearchCtx {
+                root: home.clone(),
+                home: Some(home.clone()),
+                backend: Arc::new(Knows(known)),
+                handles: None,
+                session: None,
+            };
+            let found = exec.block_on(super::checkout_of_worktree(&ctx, &linked.to_string_lossy()));
+            assert_eq!(found.is_ok(), known);
+        }
+    })
+    .unwrap();
+}
