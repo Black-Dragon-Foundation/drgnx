@@ -267,7 +267,7 @@ async fn seed(w: &World) -> Ids {
     let (finding, lane) =
         w.f.writer
             .db
-            .write(TxMeta::new("user", Class::User, "canary"), {
+            .write(TxMeta::new("user", urdr::graph::Class::User, "canary"), {
                 let (task, plan) = (task.clone(), plan.clone());
                 move |tx| {
                     let caller = norn::lifecycle::caller_of(tx);
@@ -390,49 +390,52 @@ async fn seed_others(
     let others =
         w.f.writer
             .db
-            .write(TxMeta::new("hub", Class::System, "canary"), move |tx| {
-                let words = |text: &str| CommentNew {
-                    text: format!("{MARK} {text}"),
-                    author: "user".into(),
-                    at: 1.0,
-                };
-                let comment = new_comment(tx, words("comment"), &on, json!({}))?;
-                let reply = new_reply(tx, words("reply"), &comment)?;
-                let caller = norn::lifecycle::caller_of(tx);
-                let (note, _) = norn::write::notes::add(
-                    tx,
-                    &caller,
-                    norn::write::notes::NewNote {
-                        about: &about,
-                        kind: "progress",
-                        text: &format!("{MARK} note"),
-                        sources: None,
-                        at: None,
-                    },
-                )?;
-                let mut made = vec![comment, reply, note];
-                for kind in BARE {
-                    let id = format!("{kind}:canary-{kind}");
-                    entity::create(
+            .write(
+                TxMeta::new("hub", urdr::graph::Class::System, "canary"),
+                move |tx| {
+                    let words = |text: &str| CommentNew {
+                        text: format!("{MARK} {text}"),
+                        author: "user".into(),
+                        at: 1.0,
+                    };
+                    let comment = new_comment(tx, words("comment"), &on, json!({}))?;
+                    let reply = new_reply(tx, words("reply"), &comment)?;
+                    let caller = norn::lifecycle::caller_of(tx);
+                    let (note, _) = norn::write::notes::add(
                         tx,
-                        EntityNew {
-                            id: id.clone(),
-                            kind: (*kind).to_owned(),
-                            home: Home::project(project),
-                            title: Some(format!("{MARK} {kind}")),
-                            status: None,
-                            body: Some(format!("{MARK} {kind} body")),
-                            priority: None,
-                            assignee: None,
-                            data: json!({"records": {"file": tied}, "text": MARK}),
-                            origin: Origin::Recorded,
-                            source: None,
+                        &caller,
+                        norn::write::notes::NewNote {
+                            about: &about,
+                            kind: "progress",
+                            text: &format!("{MARK} note"),
+                            sources: None,
+                            at: None,
                         },
                     )?;
-                    made.push(id);
-                }
-                Ok(made)
-            })
+                    let mut made = vec![comment, reply, note];
+                    for kind in BARE {
+                        let id = format!("{kind}:canary-{kind}");
+                        entity::create(
+                            tx,
+                            EntityNew {
+                                id: id.clone(),
+                                kind: (*kind).to_owned(),
+                                home: Home::project(project),
+                                title: Some(format!("{MARK} {kind}")),
+                                status: None,
+                                body: Some(format!("{MARK} {kind} body")),
+                                priority: None,
+                                assignee: None,
+                                data: json!({"records": {"file": tied}, "text": MARK}),
+                                origin: Origin::Recorded,
+                                source: None,
+                            },
+                        )?;
+                        made.push(id);
+                    }
+                    Ok(made)
+                },
+            )
             .await
             .unwrap();
 
