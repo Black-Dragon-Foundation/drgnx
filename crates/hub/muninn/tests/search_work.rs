@@ -76,7 +76,7 @@ impl Source for Stops {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if self.down.load(Ordering::SeqCst) {
                 return Err(EmbedError("the engine stopped".into()));
             }

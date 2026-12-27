@@ -2002,8 +2002,9 @@ fn f3e_dropping_the_engine_during_its_start_kills_the_process() {
             let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
             let e = r.engine();
             let one = texts(&["a"]);
+            let doc_gate = gate();
             let pid = {
-                let mut req = std::pin::pin!(e.embed_docs(&one, &gate()));
+                let mut req = std::pin::pin!(e.embed_docs(&one, &doc_gate));
                 let started = async {
                     loop {
                         if let EngineState::Starting { pid: Some(p) } = e.state() {

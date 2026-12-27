@@ -206,7 +206,7 @@ impl Source for Gated {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         self.calls.send_modify(|n| *n += 1);
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if let Some(h) = &self.hold {
                 h.acquire().await.unwrap().forget();
             }

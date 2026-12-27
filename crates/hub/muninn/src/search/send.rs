@@ -37,10 +37,12 @@ pub enum NotOfFiles {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held(pub String);
 
-/// The leave of one request to carry its text out. Only [`Gate::may`] makes one; the function that writes the request
-/// takes it by value.
+/// The leave of one request to carry its text out. Only [`Gate::may`] makes one. It holds nothing and nothing at the
+/// wire reads it: the sender asks and writes next, and `#[must_use]` names a look whose answer is thrown away.
 #[must_use]
-pub struct Permit(());
+pub struct Permit {
+    _by_a_gate: (),
+}
 
 /// What a text's sender asks before each request. Cheap to clone: it goes with the text through every queue.
 #[derive(Clone)]
@@ -88,7 +90,7 @@ impl Gate {
             }
             sends.may().await?;
         }
-        Ok(Permit(()))
+        Ok(Permit { _by_a_gate: () })
     }
 }
 
@@ -114,7 +116,7 @@ mod tests {
         for entry in eitri::fs::read_dir(b, dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if path.is_dir() {
+            if eitri::fs::is_dir(b, &path) {
                 sources(b, &path, out);
             } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
                 out.push(path);
@@ -129,7 +131,7 @@ mod tests {
             let mut files = Vec::new();
             for krate in eitri::fs::read_dir(b, &hub).unwrap() {
                 let src = krate.unwrap().path().join("src");
-                if src.is_dir() {
+                if eitri::fs::is_dir(b, &src) {
                     sources(b, &src, &mut files);
                 }
             }

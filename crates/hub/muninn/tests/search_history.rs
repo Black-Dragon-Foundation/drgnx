@@ -270,7 +270,7 @@ impl Source for Gated {
                     permit.forget();
                 }
             }
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             let marker = *saman::lock(&self.holds);
             if marker.is_some_and(|m| items.iter().any(|(_, _, t)| t.contains(m))) {
@@ -2409,7 +2409,7 @@ impl Source for Faulty {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             self.answer(items)
         })
     }
@@ -2420,7 +2420,7 @@ impl Source for Faulty {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
-            gate.may().await.map_err(|held| EmbedError(held.0))?;
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             self.answer(items).map_err(|error| Failed {
                 error,
                 not_the_text: matches!(self.fault, Fault::Certain),
