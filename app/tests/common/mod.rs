@@ -55,8 +55,8 @@ struct Asked {
     /// The input method's texts the app has not taken, by their ids; the last id given out.
     composed: Vec<(u32, String)>,
     named: u32,
-    /// Where an input method may compose, as the app said it.
-    text_inputs: Vec<(u64, bool)>,
+    /// What the app told the input method, in order.
+    told: Vec<Told>,
 }
 
 thread_local! {
@@ -86,7 +86,15 @@ impl Desktop for Recording {
     }
 
     fn text_input(&mut self, window: u64, on: bool) {
-        ASKED.with_borrow_mut(|r| r.text_inputs.push((window, on)));
+        ASKED.with_borrow_mut(|r| r.told.push(Told::On(window, on)));
+    }
+
+    fn text_surrounding(&mut self, window: u64, text: &str) {
+        ASKED.with_borrow_mut(|r| r.told.push(Told::Text(window, text.to_owned())));
+    }
+
+    fn text_cursor(&mut self, window: u64, rect: [i32; 4]) {
+        ASKED.with_borrow_mut(|r| r.told.push(Told::Caret(window, rect)));
     }
 }
 
@@ -113,9 +121,41 @@ pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: 
     turn(app, b, id);
 }
 
+/// One thing the app told the input method of a window.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Told {
+    On(u64, bool),
+    Text(u64, String),
+    Caret(u64, [i32; 4]),
+}
+
+/// What the app told the input method since the last call of this or of [`text_inputs`].
+pub fn told() -> Vec<Told> {
+    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.told))
+}
+
 /// Where an input method may compose, as the app said it since the last call.
 pub fn text_inputs() -> Vec<(u64, bool)> {
-    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.text_inputs))
+    told()
+        .into_iter()
+        .filter_map(|t| match t {
+            Told::On(w, on) => Some((w, on)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An input method deletes BEFORE and AFTER bytes around the cursor of window ID's field, in through `App::step`; then
+/// the turn.
+pub fn delete_surrounding(app: &mut App, b: &saman::Blocking, id: u64, before: u32, after: u32) {
+    let ev = TextEv {
+        before,
+        after,
+        ..TextEv::default()
+    };
+    app.step(Record::new(ShellEvent::DeleteSurrounding(ev), id, 0))
+        .expect("the delete");
+    turn(app, b, id);
 }
 
 /// What the desktop was asked to do with windows and the clipboard since the last call.

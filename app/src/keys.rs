@@ -85,6 +85,11 @@ impl App {
         }
     }
 
+    /// How many fields hold an input method's composition (a test reads it).
+    pub fn held_preedits(&mut self) -> usize {
+        self.docs.documents().preedits()
+    }
+
     /// The keys and the texts that came since the last call are done, in order.
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;

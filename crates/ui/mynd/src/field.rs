@@ -15,6 +15,11 @@ impl Documents {
         self.inp.preedit.get(&b).map(String::as_str)
     }
 
+    /// How many fields hold a composition (a test reads it).
+    pub fn preedits(&self) -> usize {
+        self.inp.preedit.len()
+    }
+
     /// The state field B edits.
     fn field_state(&self, b: BlockId) -> Option<State<String>> {
         match self.tree.get(b).map(|n| &n.kind) {

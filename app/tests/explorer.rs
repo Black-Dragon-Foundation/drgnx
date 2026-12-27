@@ -698,6 +698,8 @@ fn an_input_methods_text_comes_into_the_explorers_filter(b) {
     let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
     app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
     common::turn(&mut app, b, 1);
+    // the turn after the field's first frame lets the input method compose
+    common::turn(&mut app, b, 1);
     let all = lines(&mut app);
     common::compose(&mut app, b, 1, false, "fr");
     assert_eq!(lines(&mut app), all, "the preedit is not the filter's value");
@@ -707,6 +709,41 @@ fn an_input_methods_text_comes_into_the_explorers_filter(b) {
         kept.iter().any(|l| l.contains("frame.rs")) && !kept.iter().any(|l| l.contains("gateway.rs")),
         "{kept:?}"
     );
+    (stub, app, rt)
+}
+
+// Proves: a composition stays with the field it began in. When the focus goes to another field the input method is
+// turned off and on again and the old field's preedit goes; a commit of the old composition reaches no other field.
+fn an_input_methods_composition_does_not_follow_the_focus_to_another_field(b) {
+    use crate::common::Told;
+    use lykill::{KeyCode, KeyEvent, Named};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::turn(&mut app, b, 1);
+    let all = lines(&mut app);
+    common::compose(&mut app, b, 1, false, "x");
+    assert_eq!(app.held_preedits(), 1);
+    common::told();
+
+    common::key(&mut app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
+    common::turn(&mut app, b, 1);
+    let switched: Vec<bool> = common::told()
+        .iter()
+        .filter_map(|t| match t {
+            Told::On(1, on) => Some(*on),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(switched, [false, true]);
+    assert_eq!(app.held_preedits(), 0, "the filter's preedit is stale");
+
+    // Esc closes the palette and the filter has the focus again, then the palette's commit arrives
+    app.queue_key(1, KeyEvent::plain(KeyCode::Named(Named::Escape)));
+    common::compose(&mut app, b, 1, true, "zz");
+    assert_eq!(lines(&mut app), all, "the palette's composition ended in the filter");
     (stub, app, rt)
 }
 

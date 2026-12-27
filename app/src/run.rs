@@ -226,6 +226,27 @@ impl Desktop for ShellDesk<'_> {
             tracing::debug!("the window {window} has no input method: {e:?}");
         }
     }
+
+    fn text_surrounding(&mut self, window: u64, text: &str) {
+        let end = text.chars().count();
+        let around = skel::ime::Surrounding {
+            text: text.to_owned(),
+            cursor: end,
+            anchor: end,
+        };
+        // the text is what the user typed: the log gets the error only
+        if let Err(e) = self.shell.backend().text_input_surrounding(window, &around) {
+            tracing::debug!("the window {window}'s input method got no text: {e:?}");
+        }
+    }
+
+    fn text_cursor(&mut self, window: u64, rect: [i32; 4]) {
+        let [x, y, w, h] = rect;
+        let sent = self.shell.backend().text_input_cursor(window, x, y, w, h);
+        if let Err(e) = sent {
+            tracing::debug!("the window {window}'s input method got no caret: {e:?}");
+        }
+    }
 }
 
 /// The hub link's options: `drgnx ensure` is the `drgnx` beside this binary, when there is one and NO_ENSURE is not

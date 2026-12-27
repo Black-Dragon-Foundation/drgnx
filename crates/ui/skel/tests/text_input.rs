@@ -298,6 +298,38 @@ mod text_input {
         .unwrap();
     }
 
+    /// A key that the input method did not take reaches the host once, as a key: no text record doubles it.
+    #[test]
+    fn a_key_the_input_method_did_not_take_comes_once() {
+        saman::entry(|b| {
+            let (rec, mut shell, _) = focused(b);
+            rec.ok(
+                b,
+                r#"{"cmd":"keymap","rmlvo":{"rules":"evdev","model":"pc105","layout":"us","variant":"","options":""}}"#,
+            );
+            rec.ok(b, r#"{"cmd":"key","text":"a"}"#);
+            // a commit of the input method, sent after the key: it ends the wait for more records
+            rec.ok(b, r#"{"cmd":"text_input","commit":"end"}"#);
+            let (mut typed, mut composed) = (Vec::new(), Vec::new());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while (typed.len() < 2 || composed.is_empty()) && Instant::now() < deadline {
+                readable_within(shell.wake_fd(), 100);
+                while let Some(ev) = shell.next_event().unwrap() {
+                    match ev.event {
+                        ShellEvent::Key(k) => typed.push((k.pressed, k.utf8[0])),
+                        ShellEvent::CommitText(t) => {
+                            composed.push(shell.take_text(t.id).unwrap());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(typed, [(1, b'a'), (0, b'a')]);
+            assert_eq!(composed, [b"end".to_vec()]);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn leave_clears_preedit() {
         saman::entry(|b| {

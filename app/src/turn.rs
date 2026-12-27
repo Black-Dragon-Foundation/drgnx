@@ -15,6 +15,10 @@ pub trait Desktop {
     fn text(&mut self, id: u32) -> Option<String>;
     /// Let an input method compose in window WINDOW (ON), or not.
     fn text_input(&mut self, window: u64, on: bool);
+    /// The text of the field that has window WINDOW's text input; the cursor is at its end. It is never logged.
+    fn text_surrounding(&mut self, window: u64, text: &str);
+    /// Where that field's caret is, RECT (x, y, width, height) in the window's surface pixels.
+    fn text_cursor(&mut self, window: u64, rect: [i32; 4]);
 }
 
 impl App {
