@@ -167,6 +167,26 @@ fn keep_mine_asks_when_the_streams_text_is_not_the_disks() {
     });
 }
 
+/// The user's change on disk after the agent's last step, with no typing that the streams hold beyond that step: the
+/// revert merges it, and asks nothing.
+#[test]
+fn keep_mine_merges_a_change_on_disk_after_the_last_step() {
+    run(async {
+        let f = fx("").await;
+        crate::clock::blocking(move |b| {
+            let first = f.step(b, 1, "a\nb\nc\nd\ne\n");
+            f.step(b, 3, "A\nb\nc\nd\ne\n");
+            eitri::fs::write(b, f.cwd.join("a.txt"), "A\nb\nc\nd\nE\n").unwrap();
+            let plan = f.plan(b, first);
+            assert!(plan.overlaps.is_empty(), "{plan:?}");
+            let merged: Vec<&str> = plan.merges.iter().map(|m| m.text.as_str()).collect();
+            assert_eq!(merged, ["a\nb\nc\nd\nE\n"]);
+        })
+        .await
+        .unwrap();
+    });
+}
+
 #[test]
 fn keep_mine_that_fails_asks_for_each_file() {
     run(async {
