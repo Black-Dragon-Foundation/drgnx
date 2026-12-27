@@ -6,6 +6,7 @@
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
+use skel::event::{FrameDoneEv, Record, ShellEvent};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -317,6 +318,78 @@ fn the_start_page_of_the_window_that_asked_says_that_it_opens_and_cancel_ends_it
     crate::common::settle(&mut app, b);
     assert_eq!(app.project().map(|p| p.root()), Some(other.as_path()));
     assert!(!says_opening(&mut app, b, W, "notes"), "after the answer");
+    (app, rt)
+}
+
+// Proves: the start page and the status bar say what a window opens only after a frame drawn after the ask was shown,
+// and a frame is asked for that answer even when nothing else changed.
+fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "billing"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    app.add_window(2, (1440, 900), 120);
+    crate::common::configure(&mut app, 2, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    crate::common::draw(&mut app, b, 2);
+    let says = |app: &App, window: u64| {
+        app.window_boxes(window)
+            .iter()
+            .any(|x| x.kind == "text" && x.text == "Cancel")
+    };
+    // every frame is shown, until no window draws one
+    let shown = |app: &mut App, b: &saman::Blocking| loop {
+        let mut windows = Vec::new();
+        while let Some(frame) = app.commit(b) {
+            windows.push(frame.window);
+        }
+        if windows.is_empty() {
+            break;
+        }
+        for window in windows {
+            app.step(Record::new(
+                ShellEvent::FrameDone(FrameDoneEv::default()),
+                window,
+                0,
+            ))
+            .expect("the frame done");
+        }
+    };
+    // on the start page, the row of the recent folder
+    let (row, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.run_start().unwrap();
+    let frame = app.commit(b).expect("a frame for the ask");
+    assert!(!says(&app, W), "said before the first frame of the ask was shown");
+    app.step(Record::new(
+        ShellEvent::FrameDone(FrameDoneEv::default()),
+        frame.window,
+        0,
+    ))
+    .expect("the frame done");
+    shown(&mut app, b);
+    assert!(says(&app, W), "not said after the frame");
+    crate::common::press(&mut app, b, W, "open.cancel", None);
+    crate::common::settle(&mut app, b);
+
+    // in a project's status bar
+    app.open_now(b, &one).unwrap();
+    crate::common::draw(&mut app, b, W);
+    crate::common::draw(&mut app, b, 2);
+    let path = two.to_str().unwrap();
+    app.open_command(2, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    let frame = app.commit(b).expect("a frame for the ask");
+    assert!(!says(&app, 2), "said before the first frame of the ask was shown");
+    app.step(Record::new(
+        ShellEvent::FrameDone(FrameDoneEv::default()),
+        frame.window,
+        0,
+    ))
+    .expect("the frame done");
+    shown(&mut app, b);
+    assert!(says(&app, 2), "not said after the frame");
     (app, rt)
 }
 

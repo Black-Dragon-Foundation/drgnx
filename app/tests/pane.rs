@@ -1102,6 +1102,34 @@ fn try_again_keeps_two_reads_of_a_path_at_most(b) {
     assert_eq!(app.pane_state(&file), Some("ready"));
     (stub, app, rt)
 }
+
+// Proves: the words of a wait show only after a frame that was drawn after the ask: a read that answers at once never
+// flashes "Waiting for".
+fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let says = |app: &App| app.window_boxes(1).iter().any(|x| x.text == "Try again");
+    let frame = app.commit(b).expect("a frame for the new tab");
+    assert!(!says(&app), "said before the first frame of the ask was shown");
+    app.step(Record::new(
+        ShellEvent::FrameDone(FrameDoneEv::default()),
+        frame.window,
+        0,
+    ))
+    .expect("the frame done");
+    assert!(app.commit(b).is_some(), "no frame with the words");
+    assert!(says(&app), "not said after the frame");
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.
