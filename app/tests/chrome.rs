@@ -53,13 +53,13 @@ fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
     eitri::fs::create_dir(b, &project).unwrap();
     app.open_now(b, &project).unwrap();
     app.commit(b);
-    crate::common::shown(&mut app, W);
+    crate::common::shown(app, W);
     dir
 }
 
 /// The next frame of APP (its last one is shown first).
 fn next_frame(b: &saman::Blocking, app: &mut App) -> Frame {
-    crate::common::shown(&mut app, W);
+    crate::common::shown(app, W);
     app.commit(b).expect("a frame")
 }
 
@@ -620,7 +620,8 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         assert!(changed.redraws(), "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
         assert!(app.notices().is_empty(), "nothing is posted before a frame");
-        next_frame(b, &mut app);
+        // the save lands after this frame is drawn, and nothing that it draws changed: no frame goes out
+        assert!(app.commit(b).is_none());
         assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
         assert_eq!(app.notices().len(), 1, "the failed write is one notice");
         next_frame(b, &mut app);

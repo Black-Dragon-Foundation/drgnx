@@ -116,7 +116,7 @@ fn a_window_waits_for_the_callback_of_its_frame_and_not_for_its_feedback() {
         app.step(frame_ready()).unwrap();
         assert!(app.frame_in_flight(W), "the frame is not committed yet");
         app.committed(W, true);
-        crate::common::shown(&mut app, W);
+        app.step(frame_done()).unwrap();
         assert!(
             app.frame_in_flight(W),
             "a presented feedback frees no window"
@@ -872,7 +872,7 @@ mod window {
         let (w, h) = size;
         serial(&rec.control(
             b,
-            &format!(r#"{{"cmd":"configure","surface":"toplevel","size":[{w},{h}],"states":[]}}"#),
+            &format!(r#"{{"cmd":"configure","surface":"focused","size":[{w},{h}],"states":[]}}"#),
         ))
     }
 

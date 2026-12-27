@@ -9,7 +9,7 @@ use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
 use kvardi::Scale;
 use mot::{Theme, Token};
-use skel::event::{ConfigureEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
 
 const W: u64 = 7;
 
@@ -124,7 +124,8 @@ fn a_theme_change_redraws_the_live_window_at_once() {
 fn an_unchanged_window_commits_no_frame() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
-        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+        let done = Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0);
+        assert_eq!(app.step(done).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
         // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
         // title row changes its name, and the status row below the cards keeps its words

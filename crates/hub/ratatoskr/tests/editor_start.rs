@@ -153,18 +153,19 @@ fn an_editor_that_a_signal_ends_is_said_with_the_shells_code() {
     .unwrap();
 }
 
-/// The fake editor stops `drgnx` while it writes, so that everything waits in the pipes at once.
+/// The fake editor stops `drgnx` while it writes, so that everything waits in the pipes at once: more than one read of
+/// `drgnx` (4,096 bytes), and less than what [`run`] keeps of a stderr (`draugr::spawn::STDERR_TAIL_CHARS`).
 #[test]
 fn all_that_the_editor_wrote_before_its_window_reaches_the_terminal() {
     saman::entry(|b| {
         let (d, program, script) = fake(
             b,
-            "kill -STOP $PPID\nhead -c 20000 /dev/zero | tr '\\0' x >&2\necho END >&2\n\
+            "kill -STOP $PPID\nhead -c 7000 /dev/zero | tr '\\0' x >&2\necho END >&2\n\
              echo 'drgnx: window open'\nkill -CONT $PPID\nsleep 5\n",
         );
         let (code, out, err) = run(b, d.path(), &program, &[&script]);
         assert_eq!(code, Some(0), "{out}\n{err}");
-        assert_eq!(err.len(), 20_000 + "END\n".len(), "{out}");
+        assert_eq!(err.len(), 7000 + "END\n".len(), "{out}");
         assert!(err.ends_with("END\n"));
     })
     .unwrap();
