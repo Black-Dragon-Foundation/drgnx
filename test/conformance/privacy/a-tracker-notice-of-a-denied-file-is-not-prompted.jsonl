@@ -14,3 +14,4 @@
 {"do": "file", "path": "$ROOT/a.log", "contains": "SHOWNMARK", "within_ms": 30000}
 {"do": "file_grep", "paths": ["$ROOT/a.log"], "absent": "DENIEDMARK"}
 {"do": "sql_expect", "sql": "select state from message where id = 9001", "rows": [["queued"]]}
+{"do": "sql_expect", "sql": "select count(*) from card where title like '%was not sent%'", "rows": [[1]], "within_ms": 30000}

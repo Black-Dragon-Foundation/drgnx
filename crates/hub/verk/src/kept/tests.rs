@@ -217,6 +217,19 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // the held notice was not shown, so it was not read: it waits for a list that lets it go
+        let state: String = coord
+            .db()
+            .read(|c| {
+                Ok(c.query_row(
+                    "select state from message where recipient = 's1'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(state, "queued");
     })
 }
 
