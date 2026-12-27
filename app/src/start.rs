@@ -444,7 +444,7 @@ impl crate::frame::App {
             out = match self.open_command(
                 0,
                 "project.forget-recent",
-                serde_json::json!({ "path": root }),
+                serde_json::json!({ "path": runstav::path_text::encode(&root) }),
             ) {
                 Ok(c) => c,
                 Err(e) => self.command_failed("project.forget-recent", &e),

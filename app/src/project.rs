@@ -5,10 +5,11 @@
 //! at once. The project's id is the hub's (it mints it when it first sees the root), so the editor keeps none.
 //!
 //! [`Recent`] is the one writer of `recent.toml` (`schema = 1`, one `[[project]]` row with a `path` per root, the newest
-//! first). The file is read again at every call, so it never has a second copy in memory. A write keeps a last-good copy
+//! first). A `path` is path text (`runstav::path_text`), which keeps every byte of a name. The file is read again at every call, so it never has a second copy in memory. A write keeps a last-good copy
 //! beside it (`recent.toml.good`): a file that is not TOML reads from that copy, and a file of another schema is refused
 //! with its line, never replaced.
 
+use runstav::path_text;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -247,12 +248,13 @@ pub enum Open {
 }
 
 impl Open {
-    /// The action an opening command's handler returned.
+    /// The action an opening command's handler returned. Its `path` is path text (`runstav::path_text`).
     pub fn parse(v: &Value) -> villa::Result<Open> {
+        let path = |p| PathBuf::from(path_text::decode(p));
         match v["open"].as_str() {
             Some("project" | "file") => v["path"]
                 .as_str()
-                .map(|p| Open::Path(PathBuf::from(p)))
+                .map(|p| Open::Path(path(p)))
                 .ok_or_else(|| villa::Error::invalid("An open action names no path.")),
             Some("recent") => v["index"]
                 .as_u64()
@@ -261,7 +263,7 @@ impl Open {
                 .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
             Some("forget") => v["path"]
                 .as_str()
-                .map(|p| Open::Forget(PathBuf::from(p)))
+                .map(|p| Open::Forget(path(p)))
                 .ok_or_else(|| villa::Error::invalid("A forget action names no path.")),
             _ => Err(villa::Error::invalid("An open action names no kind.")),
         }
@@ -355,7 +357,7 @@ fn parse(text: &str, file: &Path) -> villa::Result<Vec<PathBuf>> {
                 file.display()
             )));
         };
-        out.push(PathBuf::from(path));
+        out.push(PathBuf::from(path_text::decode(path)));
     }
     Ok(out)
 }
@@ -367,7 +369,7 @@ fn write(b: &saman::Blocking, file: &Path, rows: &[PathBuf]) -> villa::Result<()
     let mut tables = toml_edit::ArrayOfTables::new();
     for r in rows {
         let mut t = toml_edit::Table::new();
-        t["path"] = toml_edit::value(r.to_string_lossy().as_ref());
+        t["path"] = toml_edit::value(path_text::encode(r));
         tables.push(t);
     }
     if !tables.is_empty() {

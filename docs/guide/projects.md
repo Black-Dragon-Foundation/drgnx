@@ -48,7 +48,8 @@ the filter.
 ## The recent list
 
 The editor keeps the recent projects in `recent.toml` in its state folder (`schema = 1`, one `[[project]]` row with a
-`path` per project, the newest first, at most 50). The editor is the only program that writes it.
+`path` per project, the newest first, at most 50). The editor is the only program that writes it. In a `path`, a byte of
+a name that is not UTF-8 is a NUL and two hex digits, which the file writes as `\u0000E9`.
 
 - Opening a project puts it first. A project that is in the list moves to the front.
 - The editor keeps a copy of the last good list in `recent.toml.good`. When `recent.toml` is not TOML any more, the
