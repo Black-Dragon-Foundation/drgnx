@@ -1228,6 +1228,12 @@ impl App {
         self.frame_layers(b, id, size, scale, Some(theme))
     }
 
+    /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, so a
+    /// `FrameDone` follows ([`skel::shell::Window::commit`]). Without one, the window waits for nothing.
+    pub fn committed(&mut self, id: u64, asked: bool) {
+        let _the_stub_keeps_the_window_waiting = (id, asked);
+    }
+
     /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
     /// compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {

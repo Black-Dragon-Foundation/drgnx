@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// A project in DIR over a stub hub, its root answered with ROOT_IS, listed and drawn. The test answers every later
 /// request itself.
-fn opened(
+pub(crate) fn opened(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -37,7 +37,7 @@ fn opened(
 }
 
 /// A listing with the folders DIRS and then the files FILES.
-fn tree(dirs: &[&str], files: &[&str]) -> Value {
+pub(crate) fn tree(dirs: &[&str], files: &[&str]) -> Value {
     let entry = |n: &&str, folder| json!({"name": n, "folder": folder});
     let entries: Vec<Value> = dirs
         .iter()

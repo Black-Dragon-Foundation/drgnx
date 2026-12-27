@@ -76,6 +76,31 @@ fn a_frame_waits_for_the_last_one_to_be_shown() {
 }
 
 #[test]
+fn a_commit_with_no_frame_to_follow_frees_only_its_own_window() {
+    saman::entry(|b| {
+        const OTHER: u64 = 8;
+        let mut app = App::new(b).unwrap();
+        for id in [W, OTHER] {
+            app.add_window(id, (640, 480), 120);
+            crate::common::configure(&mut app, id, (640, 480));
+        }
+        let first: Vec<u64> = std::iter::from_fn(|| app.commit(b).map(|f| f.window)).collect();
+        assert_eq!(first.len(), 2, "both windows' first frames");
+        app.committed(W, false);
+        assert!(
+            !app.frame_in_flight(W),
+            "a commit with no callback waits for none"
+        );
+        assert!(app.frame_in_flight(OTHER), "the other window still waits");
+        app.step(configure(2, 0)).unwrap();
+        assert_eq!(app.commit(b).map(|f| f.window), Some(W), "it draws again");
+        app.committed(W, true);
+        assert!(app.frame_in_flight(W), "a commit that asked waits");
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_suspended_window_commits_nothing() {
     saman::entry(|b| {
         let mut app = shown(b);
@@ -531,6 +556,243 @@ mod window {
                     f.display()
                 );
             }
+        })
+        .unwrap();
+    }
+
+    /// The window size the editor starts at (the approved look, 1440 x 900).
+    const START: (i32, i32) = (1440, 900);
+
+    /// The middle (logical px) of the block that says TEXT in a window at the start size, with a project open that has
+    /// the folder `src`: the editor draws the same window, so this is where the pointer goes.
+    fn place(b: &saman::Blocking, text: &str) -> (f32, f32) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::explorer::pool();
+        let (stub, mut app, _) =
+            crate::explorer::opened(b, &rt, dir.path(), crate::explorer::tree(&["src"], &[]));
+        let at = crate::common::middle(&mut app, 1, text);
+        drop(app);
+        drop(stub);
+        at
+    }
+
+    /// The editor on a fresh recorder with a project that has the folder `src`, and a stub hub that holds its listings.
+    struct Started {
+        rec: Recorder,
+        ed: raun::proc::TestChild,
+        stub: erindi::stub::Stub,
+        rt: saman::Executor,
+        root: PathBuf,
+        _dirs: (tempfile::TempDir, tempfile::TempDir),
+    }
+
+    impl Started {
+        fn new(b: &saman::Blocking, profile: &str) -> Started {
+            let dir = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let root = dir.path().join("proj");
+            eitri::fs::create_dir_all(b, root.join("src")).unwrap();
+            let root = eitri::fs::canonicalize(b, &root).unwrap();
+            let socket = runstav::paths::socket_path(
+                b,
+                &stig::Env::new(&[(stig::HOME_VAR, home.path().to_str().unwrap())], 0),
+            );
+            let rt = crate::explorer::pool();
+            let stub = rt.drive(erindi::stub::Stub::start_at(&socket, false));
+            stub.hold("explorer/list");
+            let rec = Recorder::start(profile);
+            let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
+            rec.wait_buffer_commits(b, 1);
+            Started {
+                rec,
+                ed,
+                stub,
+                rt,
+                root,
+                _dirs: (dir, home),
+            }
+        }
+
+        /// The next listing of the folder DIR that the editor asks for; 10 s only ends an editor that never asks.
+        fn asked(&mut self, dir: &Path) -> serde_json::Value {
+            let want = dir.to_string_lossy().into_owned();
+            let stub = &mut self.stub;
+            self.rt.drive(async {
+                stund::real::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let r = stub.next().await;
+                        if r["method"] == "explorer/list" && r["params"]["dir"] == want.as_str() {
+                            return r;
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("the editor never asked for the listing of {want}"))
+            })
+        }
+
+        /// The root's listing, answered with the folder `src`.
+        fn list_root(&mut self) {
+            let root = self.root.clone();
+            let request = self.asked(&root);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            self.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+        }
+
+        fn close(self, b: &saman::Blocking) {
+            close(b, &self.rec, self.ed);
+            drop(self.stub);
+            drop(self.rt);
+        }
+    }
+
+    impl Recorder {
+        /// How many toplevel commits with a buffer the log has.
+        fn buffers(&self, b: &saman::Blocking) -> usize {
+            self.toplevel_commits(b)
+                .iter()
+                .filter(|c| !c["buffer"].is_null())
+                .count()
+        }
+
+        /// The focus, as GNOME gives it after the first frame: keyboard focus, then a configure of the same size; the
+        /// editor's commit that acks it.
+        fn focus_configure(&self, b: &saman::Blocking) {
+            self.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            let sent = self.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","states":["activated"]}"#,
+            );
+            let serial = serial(&sent);
+            self.control(
+                b,
+                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+            );
+        }
+
+        fn click(&self, b: &saman::Blocking, at: (f32, f32)) {
+            self.control(
+                b,
+                &format!(r#"{{"cmd":"pointer","pos":[{},{}]}}"#, at.0, at.1),
+            );
+            for state in ["press", "release"] {
+                self.control(
+                    b,
+                    &format!(r#"{{"cmd":"button","button":272,"state":"{state}"}}"#),
+                );
+            }
+        }
+
+        /// Wait for the N-th toplevel commit with a buffer; 10 s only ends a window that draws nothing.
+        fn next_frame(&self, b: &saman::Blocking, n: usize, what: &str) {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
+            writeln!(
+                s,
+                r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":10000}}"#
+            )
+            .unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "no frame {what}: {line}");
+        }
+    }
+
+    fn first_size(b: &saman::Blocking, profile: &str) -> (i64, i64) {
+        let t = Started::new(b, profile);
+        let first = t
+            .rec
+            .toplevel_commits(b)
+            .into_iter()
+            .find(|c| !c["buffer"].is_null())
+            .expect("a buffer");
+        t.close(b);
+        let n = |k: &str| first["buffer"][k].as_i64().expect("a size");
+        (n("w"), n("h"))
+    }
+
+    #[test]
+    fn the_window_starts_at_the_looks_size() {
+        saman::entry(|b| assert_eq!(first_size(b, "mutter"), (1440, 900))).unwrap();
+    }
+
+    #[test]
+    fn the_window_starts_inside_the_compositors_bounds() {
+        saman::entry(|b| assert_eq!(first_size(b, "mutter-bounds"), (1280, 760))).unwrap();
+    }
+
+    #[test]
+    fn a_key_after_the_focus_configure_is_drawn() {
+        saman::entry(|b| {
+            let t = Started::new(b, "mutter");
+            t.rec.focus_configure(b);
+            let n = t.rec.buffers(b);
+            // Ctrl+P: quick open
+            for (code, state) in [
+                (29, "press"),
+                (25, "press"),
+                (25, "release"),
+                (29, "release"),
+            ] {
+                t.rec.control(
+                    b,
+                    &format!(r#"{{"cmd":"key","keycode":{code},"state":"{state}"}}"#),
+                );
+            }
+            t.rec.next_frame(b, n + 1, "after Ctrl+P");
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_listing_that_arrives_after_the_focus_configure_is_drawn() {
+        saman::entry(|b| {
+            let mut t = Started::new(b, "mutter");
+            t.rec.focus_configure(b);
+            let n = t.rec.buffers(b);
+            t.list_root();
+            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_click_presses_the_button_at_its_place() {
+        saman::entry(|b| {
+            let at = place(b, "Maximise");
+            let t = Started::new(b, "mutter");
+            // the keyboard focus alone: no configure comes with it
+            t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            t.rec.click(b, at);
+            t.rec.control(
+                b,
+                r#"{"cmd":"wait","for":"input","req":"xdg_toplevel.set_maximized","since":0,"timeout_ms":10000}"#,
+            );
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_click_opens_the_explorer_row_at_its_place() {
+        saman::entry(|b| {
+            let at = place(b, "src");
+            let mut t = Started::new(b, "mutter");
+            // the request came, so the link is ready and its frames are drawn: the next one has the rows
+            let root = t.root.clone();
+            let request = t.asked(&root);
+            let n = t.rec.buffers(b);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            t.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            t.rec.click(b, at);
+            let src = t.root.join("src");
+            t.asked(&src);
+            t.close(b);
         })
         .unwrap();
     }

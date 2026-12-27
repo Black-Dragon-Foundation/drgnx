@@ -331,7 +331,7 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
     let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
     copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
-    win.commit()
+    win.commit().map(drop)
 }
 
 /// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.

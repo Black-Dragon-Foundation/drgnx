@@ -42,7 +42,7 @@ fn a_file_starts_the_editor_beside_the_program() {
         let script = script.to_str().unwrap();
         let (code, out, err) = run(b, d.path(), &program, &[script, "a", "b"]);
         assert_eq!(code, Some(7), "{out}\n{err}");
-        assert_eq!(out, format!("{script} a b\n"), "{err}");
+        assert_eq!(out, format!("{script} a b --announce-window\n"), "{err}");
     })
     .unwrap();
 }
@@ -54,6 +54,80 @@ fn a_build_with_no_editor_says_so() {
         let (code, out, err) = run(b, d.path(), &program, &["notes.txt"]);
         assert_eq!(code, Some(1), "{out}\n{err}");
         assert!(err.contains("drgnx: this build has no editor"), "{err}");
+    })
+    .unwrap();
+}
+
+/// The session of the process that reads FILE's line of `/proc/PID/stat`.
+fn session(stat: &str) -> String {
+    let after = stat.rsplit_once(')').map_or(stat, |(_, rest)| rest);
+    after
+        .split_whitespace()
+        .nth(3)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A `drgnx-editor` that is `/bin/sh` and a script of BODY; the folder, the program and the script's path.
+fn fake(b: &saman::Blocking, body: &str) -> (tempfile::TempDir, PathBuf, String) {
+    let (d, program) = folder(b);
+    eitri::fs::symlink(b, "/bin/sh", d.path().join("drgnx-editor")).unwrap();
+    let script = d.path().join("s.sh");
+    eitri::fs::write(b, &script, body).unwrap();
+    let script = script.to_str().unwrap().to_owned();
+    (d, program, script)
+}
+
+#[test]
+fn drgnx_returns_when_the_window_is_open_and_the_editor_has_its_own_session() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(
+            b,
+            "cut -d' ' -f6 /proc/$$/stat > session\necho 'drgnx: window open'\nsleep 5\nexit 9\n",
+        );
+        let (code, out, err) = run(b, d.path(), &program, &[&script]);
+        assert_eq!(code, Some(0), "drgnx waited for the editor: {out}\n{err}");
+        assert_eq!(out, "", "{err}");
+        let editor = eitri::read_string(b, d.path().join("session"), 64).unwrap();
+        let mine = eitri::read_string(b, "/proc/self/stat", 4096).unwrap();
+        assert_ne!(editor.trim(), session(&mine));
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_error_before_the_window_reaches_the_terminal_with_its_code() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(b, "echo boom >&2\nexit 7\n");
+        let (code, out, err) = run(b, d.path(), &program, &[&script]);
+        assert_eq!(code, Some(7), "{out}\n{err}");
+        assert!(err.contains("boom"), "{err}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn wait_keeps_the_terminal_until_the_editor_ends() {
+    saman::entry(|b| {
+        let (d, program, script) = fake(
+            b,
+            "echo 'drgnx: window open'\nsleep 1\necho late >&2\nexit 9\n",
+        );
+        let (code, out, err) = run(b, d.path(), &program, &["--wait", &script]);
+        assert_eq!(code, Some(9), "{out}\n{err}");
+        assert!(err.contains("late"), "{err}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_scene_stays_in_the_foreground() {
+    saman::entry(|b| {
+        let (d, program, _) = fake(b, "");
+        eitri::fs::write(b, d.path().join("scene"), "echo \"$0 $@\"\nexit 5\n").unwrap();
+        let (code, out, err) = run(b, d.path(), &program, &["scene"]);
+        assert_eq!(code, Some(5), "{out}\n{err}");
+        assert_eq!(out, "scene\n", "{err}");
     })
     .unwrap();
 }
