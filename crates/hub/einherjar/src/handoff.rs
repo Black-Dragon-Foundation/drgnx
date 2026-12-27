@@ -164,7 +164,7 @@ pub async fn gather(
     let (s, t) = (sid.to_owned(), task.map(str::to_owned));
     // the summary is the next agent's prompt: what the deny list keeps out is not in it, and nothing of the graph is
     // when the list cannot be asked
-    let kept = match front.tools().graph() {
+    let judge = match front.tools().graph() {
         Some(g) => norn::kept::kept_out(&front.writer().db, &g.deny)
             .await
             .map_err(|e| tracing::warn!(sid, "handoff: the deny list could not be asked: {e}"))
@@ -172,7 +172,7 @@ pub async fn gather(
         None => None,
     };
     let no_list = || norn::store::CoordError::Refused("the deny list could not be asked".into());
-    let read = match &kept {
+    let read = match &judge {
         None => Err(no_list()),
         Some(judged) => judged.read(&front.writer().db, move |c, deny| {
             // a step names its session by entity id
@@ -250,7 +250,7 @@ pub async fn gather(
             (Vec::new(), None, (None, None, None))
         }
     };
-    let report = match kept.as_ref().and_then(norn::kept::KeptOut::note) {
+    let report = match judge.as_ref().and_then(norn::kept::KeptOut::note) {
         Some(note) => Some(match report {
             Some(r) => format!("{r}\n{note}"),
             None => note,

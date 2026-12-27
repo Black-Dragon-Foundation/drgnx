@@ -42,7 +42,7 @@ impl CoordTool for LaneRead {
                     .into_iter()
                     .flatten()
             };
-            let shown = |l: &lanes::Lane| ids(l).filter(|id| kept.keeps(id)).count() == 0;
+            let shown = |l: &lanes::Lane| !ids(l).any(|id| kept.keeps(&id));
             if let Some(id) = args.lane {
                 let text = coord.hub().lane_brief(id.clone()).await?;
                 let lane = coord

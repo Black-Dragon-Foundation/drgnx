@@ -114,7 +114,6 @@ fn a_task_of_a_denied_file_is_in_no_answer_of_the_task_tools() {
                     format!("{text} {}", structured.unwrap_or(Value::Null))
                 }
                 ToolResult::Err(fail) => fail.to_string(),
-                _ => panic!("{tool} {args}: no answer"),
             };
             assert!(!text.contains(CANARY), "{tool} {args}: {text}");
             assert!(
