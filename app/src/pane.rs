@@ -914,6 +914,12 @@ impl App {
             if let Some(t) = self.panes.tabs.get_mut(&id) {
                 t.quiet = asked;
             }
+        } else if let Some(commits) = self.windows.get(&os).map(|w| w.commits)
+            && let Some(t) = self.panes.tabs.get_mut(&id)
+            && t.quiet.is_some_and(|(w, _)| w != os)
+        {
+            // the tab moved to another window: that one's frames say its wait
+            t.quiet = Some((os, commits));
         }
         self.show_tab(id);
     }

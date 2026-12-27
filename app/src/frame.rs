@@ -1013,7 +1013,10 @@ impl App {
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
                 w.dirty |= self.docs.documents().hover(ev.window, None);
-                if let Some(key) = lykill::KeyEvent::from_skel(&k) {
+                // a held Enter activates nothing: each press of a row or a button is a press of the key
+                if let Some(key) = lykill::KeyEvent::from_skel(&k)
+                    && !(k.repeat != 0 && key.key == lykill::KeyCode::Named(lykill::Named::Enter))
+                {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);
@@ -1177,9 +1180,9 @@ impl App {
         // the compositor says when a frame was shown only for a frame with damage
         if waited
             && commits.iter().all(|c| c.damage.is_empty())
-            && let Some(root) = commits.iter_mut().find(|c| c.kind == LayerKind::Root)
+            && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
         {
-            root.damage.push(Rect::new(Px(0), Px(0), Px(1), Px(1)));
+            content.damage.push(Rect::new(Px(0), Px(0), Px(1), Px(1)));
         }
         // a floating layer commits its place each time (it is cheap, and a move has no scene)
         let idle = commits
