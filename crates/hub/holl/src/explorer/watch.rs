@@ -205,6 +205,9 @@ fn add(
     };
     let (tx, asked, repos) = (tx.clone(), dir.clone(), repos.clone());
     let watch = watch_with(spec, move |e: Event| {
+        if e.kinds.intersects(Kinds::REMOVE_SELF) {
+            repos.removed(conn, &asked);
+        }
         repos.wrote(conn, &asked);
         if !e.kinds.intersects(NAMES.union(Kinds::OVERFLOW)) {
             return;

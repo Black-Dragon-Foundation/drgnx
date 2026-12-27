@@ -75,6 +75,8 @@ struct World {
     /// What `git status` of each top would say now.
     truth: BTreeMap<PathBuf, Status>,
     changes: usize,
+    /// The tops whose last read failed.
+    failed: BTreeSet<PathBuf>,
 }
 
 type Made = Arc<Mutex<Vec<(PathBuf, u64, Receiver<Heard>)>>>;
@@ -82,6 +84,7 @@ type Made = Arc<Mutex<Vec<(PathBuf, u64, Receiver<Heard>)>>>;
 impl World {
     fn adopt(&mut self, made: &Made) {
         for (top, id, rx) in saman::lock(made).drain(..) {
+            self.failed.remove(&top);
             self.tasks.push(Task {
                 top,
                 id,
@@ -128,6 +131,7 @@ impl World {
         task.owed = false;
         assert!(repos.begin(&task.top, task.id), "a live task has its entry");
         task.running = Some(truth);
+        self.failed.remove(top);
         true
     }
 
@@ -142,6 +146,9 @@ impl World {
             Err(villa::Error::io("git failed"))
         };
         repos.end(&task.top, task.id, read);
+        if !ok {
+            self.failed.insert(top.to_path_buf());
+        }
     }
 }
 
@@ -219,6 +226,7 @@ fn a_write_in_an_ignored_folder_starts_nothing() {
     let ignored = Status::from([("a".to_owned(), Mark::Ignored)]);
     repos.end(&top, id, Ok(ignored));
     repos.hold(1, &folders[1], Some(&at(&folders[1])));
+    assert_eq!(rx.try_recv(), Ok(Heard::Listed), "a listing is no change");
     repos.wrote(1, &folders[1]);
     assert!(rx.try_recv().is_err(), "nothing for the ignored folder");
     repos.wrote(1, &outer);
@@ -246,11 +254,13 @@ proptest! {
                 Op::List(conn, f) => {
                     let key = (conn, folders[f].clone());
                     repos.hold(conn, &folders[f], at[f].as_ref());
-                    if let Some(at) = &at[f]
-                        && world.held.insert(key, at.top.clone()).is_none()
-                    {
+                    if let Some(at) = &at[f] {
+                        let new = world.held.insert(key, at.top.clone()).is_none();
                         world.adopt(&made);
-                        world.owe(&at.top);
+                        // a listing after a failed read asks for one
+                        if new || world.failed.contains(&at.top) {
+                            world.owe(&at.top);
+                        }
                     }
                 }
                 Op::Unlist(conn, f) => {
@@ -368,4 +378,31 @@ fn a_folder_that_becomes_a_repository_tells_the_folders_below_it() {
     })
     .unwrap();
     assert_eq!(*saman::lock(&told), [deep]);
+}
+
+/// A folder whose `.git` went gives its folders back: the next read ends the entry and tells them, and listed again
+/// they belong to the outer repository.
+#[test]
+fn a_folder_that_stops_being_a_repository_tells_its_folders() {
+    let (_dir, folders) = repositories();
+    let (outer, inner) = (folders[0].clone(), folders[2].clone());
+    let told: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let heard = told.clone();
+    let made = Made::default();
+    let repos = repos_telling(
+        &made,
+        Arc::new(move |d: &Path| saman::lock(&heard).push(d.to_path_buf())),
+    );
+    saman::entry(|b| {
+        repos.hold(1, &outer, innermost(b, &outer).as_ref());
+        repos.hold(1, &inner, innermost(b, &inner).as_ref());
+        let (top, id, _rx) = saman::lock(&made).pop().expect("the inner task");
+        eitri::fs::remove_dir_all(b, inner.join(".git")).unwrap();
+        assert!(!repos.read(b, &top, id), "the task ends");
+        assert_eq!(*saman::lock(&told), [inner.clone()]);
+        repos.hold(1, &inner, innermost(b, &inner).as_ref());
+    })
+    .unwrap();
+    let held = BTreeSet::from([(1, outer.clone()), (1, inner)]);
+    assert_eq!(repos.held(), BTreeMap::from([(outer, held)]));
 }

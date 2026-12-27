@@ -3847,10 +3847,17 @@ row: the editor owns the open folders, the order it shows and its compact folder
     connections; one thread alone reads it, so one read of a repository runs at a time. The read is the trusted, read-only
     git (no optional locks, so it writes no index; no hooks, no fsmonitor program), with a limit of 10 s. When it fails,
     the entries have no mark, and the next event reads again (`crates/hub/holl/src/explorer/repos.rs`).
-  - **What starts a read.** A folder that was not watched before; a change of git's own files (the git dir's index, `HEAD`
-    and `packed-refs`, and the common dir's `refs`), so a commit, a checkout or a `git add` in a terminal; a finished write
-    or a new or removed name in a watched folder that git does not ignore. A listing of a folder that is watched already
-    starts none. A write in a folder that no editor watches changes the mark of the folder above it only at the next read.
+  - **What starts a read.** A folder that was not watched before, or was removed and made again; a change of git's own
+    files (the git dir's index, `HEAD` and `packed-refs`, and the common dir's `refs`), so a commit, a checkout or a
+    `git add` in a terminal; a finished write or a new or removed name in a watched folder that git does not ignore. A
+    listing of a folder that is watched already starts none, unless the last read failed or a watch of git's files could
+    not be made: then it reads and tries the watch again. A change of those files' attributes alone starts none (with a
+    split index git sets the time of a file at each read).
+  - **What no event tells.** A write in a folder that no editor watches changes the mark of the folder above it only at
+    the next read. So does `chmod +x`: git counts it as a change, and it is no write.
+  - **A repository that comes or goes.** When a listing finds a new `.git`, the watched folders below it are told and
+    move to it. A repository that git is still making has its marks when its `HEAD` is there. One whose `.git` is gone
+    tells its folders, which move to the repository outside it.
   - **Limits of a burst** (`crates/hub/holl/src/repo_watch.rs`). A burst is read once it is quiet for 50 ms. For git's
     events: at the latest 250 ms after the first one, and while git holds a lock that it took, when the lock goes, at the
     latest 2 s after the first one. For writes: at the latest 2 s after the first one, and no sooner after the last read

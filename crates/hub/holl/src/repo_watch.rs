@@ -11,6 +11,7 @@
 //! says each change and never "the burst is over".
 
 use eitri::watch::{Event, Kinds, Spec, Watch, watch_with};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +43,8 @@ pub(crate) enum Heard {
     Lock(PathBuf, bool),
     /// A watched git dir is gone: its watches must be set again.
     Lost,
+    /// A folder of the repository was listed again.
+    Listed,
     Stop,
 }
 
@@ -102,7 +105,7 @@ impl Settle {
                 }
             }
             Heard::Lost => self.lost = true,
-            Heard::Stop => {}
+            Heard::Listed | Heard::Stop => {}
         }
     }
 
@@ -177,7 +180,8 @@ pub(crate) fn run(
 }
 
 /// The git dir and the common dir of the repository at ROOT: `.git` itself, or for a linked worktree the folder its
-/// `.git` file names and that folder's `commondir`; none when ROOT is not the top of a repository.
+/// `.git` file names and that folder's `commondir`; none when ROOT is not the top of a repository. A repository that git
+/// is still making has them already; it is ready once its git dir holds `HEAD`.
 pub(crate) fn git_dirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot = root.join(".git");
     let (gitdir, common) = if eitri::fs::is_dir(b, &dot) {
@@ -190,16 +194,36 @@ pub(crate) fn git_dirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, Pat
             .unwrap_or_else(|_| gitdir.clone());
         (gitdir, common)
     };
-    eitri::fs::present(b, gitdir.join("HEAD")).then_some((gitdir, common))
+    eitri::fs::is_dir(b, &gitdir).then_some((gitdir, common))
 }
 
-/// The watches of the repository at ROOT: its git dir (index, HEAD, packed-refs), the common dir, and the common dir's
-/// refs (a linked worktree's branch moves from anywhere). Each folder is a subscriber of the process's one OS watch,
-/// which gives the events of all of them in the order the kernel made them.
-fn watches(b: &saman::Blocking, root: &Path, tx: &Sender<Heard>) -> Vec<Watch> {
+/// The changes of git's files that ask for a read. Not their attributes: with a split index, each read of git sets the
+/// time of `.git/sharedindex.*`, and a status must not wake its own watch.
+const GIT_FILES: Kinds = Kinds::CREATE
+    .union(Kinds::MODIFY)
+    .union(Kinds::MOVED_IN)
+    .union(Kinds::MOVED_OUT)
+    .union(Kinds::REMOVE)
+    .union(Kinds::REMOVE_SELF);
+
+/// The folders to watch for the repository at ROOT, each with whether its whole tree: its git dir (index, HEAD,
+/// packed-refs), the common dir, and the common dir's refs (a linked worktree's branch moves from anywhere).
+fn folders(b: &saman::Blocking, root: &Path) -> Vec<(PathBuf, bool)> {
     let Some((gitdir, common)) = git_dirs(b, root) else {
         return Vec::new();
     };
+    let refs = common.join("refs");
+    let mut folders = vec![(gitdir.clone(), false)];
+    if common != gitdir {
+        folders.push((common, false));
+    }
+    folders.push((refs, true));
+    folders
+}
+
+/// The watches of the repository at ROOT, one for each of its [`folders`] that can be watched. Each is a subscriber of
+/// the process's one OS watch, which gives the events of all of them in the order the kernel made them.
+fn watches(b: &saman::Blocking, root: &Path, tx: &Sender<Heard>) -> Vec<Watch> {
     let tx = tx.clone();
     let on_event = Arc::new(move |ev: Event| {
         let send = |heard: Heard| {
@@ -223,18 +247,13 @@ fn watches(b: &saman::Blocking, root: &Path, tx: &Sender<Heard>) -> Vec<Watch> {
         }
         send(Heard::Changed);
     });
-    let mut folders = vec![(gitdir.clone(), false)];
-    if common != gitdir {
-        folders.push((common.clone(), false));
-    }
-    folders.push((common.join("refs"), true));
-    folders
+    folders(b, root)
         .into_iter()
         .filter_map(|(path, recursive)| {
             let on_event = on_event.clone();
             let spec = Spec {
                 path,
-                kinds: Kinds::CHANGES,
+                kinds: GIT_FILES,
                 recursive,
             };
             watch_with(spec, move |ev| on_event(ev))
@@ -254,18 +273,34 @@ pub(crate) fn watch_repo(
     rx: &Receiver<Heard>,
     mut read: impl FnMut() -> bool,
 ) {
-    let mut held = watches(b, root, tx);
+    let set = || {
+        let held = watches(b, root, tx);
+        let whole = !held.is_empty() && held.len() == folders(b, root).len();
+        (held, whole)
+    };
+    let (mut held, first) = set();
+    // whether each folder has its watch: one that could not be made is tried again before each read
+    let whole = Cell::new(first);
     run(
         // the watcher's thread waits for the file system, outside the hub: real time, whatever clock the hub runs on
         crate::clock::real_now,
-        |left| match left {
-            Some(left) => saman::recv_timeout(b, rx, left),
-            None => saman::recv(b, rx).map_err(|_| RecvTimeoutError::Disconnected),
+        |left| {
+            let heard = match left {
+                Some(left) => saman::recv_timeout(b, rx, left),
+                None => saman::recv(b, rx).map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            // a listing is no change: it asks for a read only where a watch is missing, to try it again
+            heard.map(|heard| match heard {
+                Heard::Listed if !whole.get() => Heard::Asked,
+                heard => heard,
+            })
         },
         |lost| {
-            if lost || held.is_empty() {
-                held.clear();
-                held.extend(watches(b, root, tx));
+            if lost || !whole.get() {
+                // the new watches stand before the old ones go
+                let (new, all) = set();
+                drop(std::mem::replace(&mut held, new));
+                whole.set(all);
             }
             read()
         },

@@ -25,8 +25,8 @@ pub(crate) struct At {
     pub dir: PathBuf,
 }
 
-/// The innermost repository that holds DIR: the one of the nearest folder, DIR or one above it, that holds a `.git`.
-/// None when there is no such folder, or when that `.git` is no repository's.
+/// The innermost repository that holds DIR: the one of the nearest folder, DIR or one above it, that holds a `.git`,
+/// also one that git is still making. None when there is no such folder, or when that `.git` is no repository's.
 pub(crate) fn innermost(b: &saman::Blocking, dir: &Path) -> Option<At> {
     let dir = eitri::fs::canonicalize(b, dir).unwrap_or_else(|_| dir.to_path_buf());
     let top = dir
@@ -64,12 +64,22 @@ impl State {
     }
 }
 
+/// A watched folder of a repository.
+struct Folder {
+    /// Its true name.
+    dir: PathBuf,
+    /// Its path from the top.
+    rel: String,
+    /// It was removed since its last listing: the next one is of a folder that is new here.
+    gone: bool,
+}
+
 struct Entry {
     /// Which task this entry's is: a task whose entry went writes nothing.
     id: u64,
     state: State,
-    /// Each (connection, folder as it asked) that is watched here, with the folder's path from the top.
-    folders: BTreeMap<(u64, PathBuf), String>,
+    /// Each (connection, folder as it asked) that is watched here.
+    folders: BTreeMap<(u64, PathBuf), Folder>,
     /// The words to the entry's task.
     tx: Sender<Heard>,
 }
@@ -114,14 +124,7 @@ fn on_a_thread(repos: Weak<Repos>, top: &Path, id: u64) -> villa::Result<Sender<
     let (watch_tx, top) = (tx.clone(), top.to_path_buf());
     saman::spawn_thread("explorer-git", move |b| {
         watch_repo(b, &top, &watch_tx, &rx, || {
-            let Some(repos) = repos.upgrade() else {
-                return false;
-            };
-            if !repos.begin(&top, id) {
-                return false;
-            }
-            repos.end(&top, id, marks::read(b, &top));
-            true
+            repos.upgrade().is_some_and(|repos| repos.read(b, &top, id))
         });
     })?;
     Ok(tx)
@@ -142,13 +145,20 @@ impl Repos {
     }
 
     /// CONN's watched folder DIR is in the repository AT from now; with none, in no repository (or no longer watched).
-    /// A folder that is new here asks for a read; one that was here does not (a listing is no change).
+    /// A folder that is new here, or was removed since its last listing, asks for a read; one that was here does not (a
+    /// listing is no change), unless the last read failed. The held folders below a top that is new here are told: they
+    /// were another repository's until now.
     pub(crate) fn hold(self: &Arc<Self>, conn: u64, dir: &Path, at: Option<&At>) {
         let key = (conn, dir.to_path_buf());
         let mut entries = saman::lock(&self.entries);
         for (top, entry) in entries.iter_mut() {
-            if at.is_none_or(|at| at.top != *top) {
-                entry.folders.remove(&key);
+            if at.is_none_or(|at| at.top != *top)
+                && entry.folders.remove(&key).is_some()
+                && at.is_some_and(|at| top.starts_with(&at.top))
+            {
+                // the folder went out to an outer repository: this one may be none any more, which its task finds
+                entry.tell(Heard::Lost);
+                entry.tell(Heard::Asked);
             }
         }
         drop_unheld(&mut entries);
@@ -160,19 +170,32 @@ impl Repos {
             .strip_prefix(&at.top)
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let folder = Folder {
+            dir: at.dir.clone(),
+            rel: rel.clone(),
+            gone: false,
+        };
         if let Some(entry) = entries.get_mut(&at.top) {
-            if entry.folders.insert(key, rel.clone()).is_none() {
+            let failed = matches!(entry.state, State::Failed { .. });
+            if entry.folders.insert(key, folder).is_none_or(|old| old.gone) {
                 entry.written(&rel);
             }
+            entry.tell(if failed { Heard::Asked } else { Heard::Listed });
             return;
         }
+        let below: BTreeSet<PathBuf> = entries
+            .values()
+            .flat_map(|e| &e.folders)
+            .filter(|(_, f)| f.dir.starts_with(&at.top))
+            .map(|((_, asked), _)| asked.clone())
+            .collect();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         match (self.start)(Arc::downgrade(self), &at.top, id) {
             Ok(tx) => {
                 let entry = Entry {
                     id,
                     state: State::Reading { last: None },
-                    folders: BTreeMap::from([(key, rel)]),
+                    folders: BTreeMap::from([(key, folder)]),
                     tx,
                 };
                 entry.tell(Heard::Asked);
@@ -180,6 +203,55 @@ impl Repos {
             }
             // the marks decorate the listing: it goes on without them, and the next one tries again
             Err(e) => tracing::warn!("no git marks for {}: {e}", at.top.display()),
+        }
+        drop(entries);
+        for dir in below {
+            (self.tell)(&dir);
+        }
+    }
+
+    /// CONN's watched folder DIR was removed: its next listing is of a new folder.
+    pub(crate) fn removed(&self, conn: u64, dir: &Path) {
+        let key = (conn, dir.to_path_buf());
+        for entry in saman::lock(&self.entries).values_mut() {
+            if let Some(folder) = entry.folders.get_mut(&key) {
+                folder.gone = true;
+            }
+        }
+    }
+
+    /// One read by the task ID of TOP; false when the task is to end. A top that is no repository any more ends its
+    /// entry and tells its folders, which, listed again, move to the repository that holds them now.
+    pub(super) fn read(&self, b: &saman::Blocking, top: &Path, id: u64) -> bool {
+        let Some((gitdir, _)) = git_dirs(b, top) else {
+            self.dissolve(top, id);
+            return false;
+        };
+        // git is still making it: the event of its HEAD asks again
+        if !eitri::fs::present(b, gitdir.join("HEAD")) {
+            return true;
+        }
+        if !self.begin(top, id) {
+            return false;
+        }
+        self.end(top, id, marks::read(b, top));
+        true
+    }
+
+    fn dissolve(&self, top: &Path, id: u64) {
+        let gone = {
+            let mut entries = saman::lock(&self.entries);
+            match entries.get(top) {
+                Some(entry) if entry.id == id => entries.remove(top),
+                _ => None,
+            }
+        };
+        let tell: BTreeSet<PathBuf> = gone
+            .iter()
+            .flat_map(|e| e.folders.keys().map(|(_, dir)| dir.clone()))
+            .collect();
+        for dir in tell {
+            (self.tell)(&dir);
         }
     }
 
@@ -197,8 +269,8 @@ impl Repos {
         let key = (conn, dir.to_path_buf());
         let entries = saman::lock(&self.entries);
         for entry in entries.values() {
-            if let Some(rel) = entry.folders.get(&key) {
-                entry.written(rel);
+            if let Some(folder) = entry.folders.get(&key) {
+                entry.written(&folder.rel);
             }
         }
     }
