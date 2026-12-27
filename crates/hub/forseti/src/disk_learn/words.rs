@@ -69,11 +69,17 @@ fn missing(out: &mut Vec<String>, runs: &[Run]) {
         ),
         (
             Missing::NotMeasured,
-            "their runner measured no minutes (the pressure triggers of this machine are not armed, or it is an older runner)",
+            "their runner measured no minutes (the pressure triggers of this machine are not armed, or the runner has another \
+             version)",
         ),
         (
-            Missing::NoResult,
-            "no figures came (killed or lost with their runner, or an end that the hub did not hear)",
+            Missing::NotCovered,
+            "their minutes do not cover their time (for example, the machine slept)",
+        ),
+        (
+            Missing::NoFigures,
+            "there is no figure of them (killed or lost with their runner, an end that the hub did not hear, or a runner that \
+             measured no minutes of a job that moved nothing)",
         ),
     ] {
         let n = why.iter().filter(|w| **w == reason).count();
@@ -99,21 +105,27 @@ fn full_disk(out: &mut Vec<String>, runs: &[Run], span: &Span<'_>) {
     let rule = DiskFreeze::default();
     let last = rule.windows as usize;
     out.push(format!(
-        "  a full disk ({:.0} % or more in a window of 2 s, while two or more jobs run): {} of {} windows, on {} days.",
+        "  a full disk ({:.0} % or more in a window of 2 s, with two or more jobs that run and no user at the machine): {} full \
+         windows on {} recorded days.",
         rule.over,
         n.full,
-        n.all,
         days.len()
     ));
     for (need, name) in [(last, "today's rule"), (12, "not in use")] {
-        let starts = machine.starts(need, last);
+        let held = machine.held(need, last);
         out.push(format!(
-            "    {need} of the last {last} windows ({name}): it would start to hold {starts} times, {:.1} a day.",
-            starts as f64 / days.len() as f64
+            "    {need} of the last {last} windows ({name}): it would start to hold {} times, {:.1} a day, and hold in {} \
+             full windows.",
+            held.starts,
+            held.starts as f64 / days.len() as f64,
+            held.full
         ));
     }
     out.push(
-        "    Compare how often, not how long: a real pause by today's rule changes the windows after it.".into(),
+        "    A start is not a pause: a rule can hold and find no job to pause. The second rule can show fewer starts and still act \
+         more, because it holds on where the first one starts again: read the full windows too. They are no exact comparison: \
+         a real pause by today's rule changes the windows after it."
+            .into(),
     );
     if n.paused > 0 {
         out.push(format!(

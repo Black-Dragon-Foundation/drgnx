@@ -91,10 +91,18 @@ impl Of {
 /// The recorded minutes of a machine, by their end.
 pub(super) struct Machine(BTreeMap<u64, Of>);
 
+/// What a rule for a full disk would have done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Held {
+    /// How often it would start to hold.
+    pub starts: usize,
+    /// The full windows in which it would hold, the one of the start too.
+    pub full: usize,
+}
+
 /// What the windows of a machine are, all together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Count {
-    pub all: usize,
     pub full: usize,
     /// Left out: a job was paused in it, or the runner had just begun to record.
     pub paused: usize,
@@ -139,7 +147,6 @@ impl Machine {
                 n.unlike += 1;
             } else {
                 for w in o.windows.iter() {
-                    n.all += 1;
                     match w {
                         DiskWindow::Full => n.full += 1,
                         DiskWindow::Paused => n.paused += 1,
@@ -151,11 +158,11 @@ impl Machine {
         n
     }
 
-    /// How often a rule would start to hold that needs NEED full windows of the last LAST. A row of windows goes on over the
+    /// What a rule would have done that needs NEED full windows of the last LAST. A row of windows goes on over the
     /// end of a minute; a pause, a minute that is missing or not known, and one whose end is not known end it.
-    pub(super) fn starts(&self, need: usize, last: usize) -> usize {
+    pub(super) fn held(&self, need: usize, last: usize) -> Held {
         let mut row: VecDeque<bool> = VecDeque::new();
-        let (mut holds, mut starts) = (false, 0);
+        let (mut holds, mut out) = (false, Held::default());
         // the end of the minute whose windows the row goes on from
         let mut from = None;
         for (at, o) in &self.0 {
@@ -177,11 +184,12 @@ impl Machine {
                     row.pop_front();
                 }
                 let now = row.iter().filter(|full| **full).count() >= need;
-                starts += usize::from(now && !holds);
+                out.starts += usize::from(now && !holds);
+                out.full += usize::from(now && w == DiskWindow::Full);
                 holds = now;
             }
         }
-        starts
+        out
     }
 }
 
@@ -215,7 +223,7 @@ mod tests {
     }
 
     fn starts(runs: &[Run], need: usize, last: usize) -> usize {
-        Machine::of(runs).starts(need, last)
+        Machine::of(runs).held(need, last).starts
     }
 
     // [D] the windows come back in their order; a long calm one stands for the windows of its time, a long full one for one,
@@ -237,7 +245,7 @@ mod tests {
         assert_eq!(of(&[Full; 33]), Windows::TOO_MANY);
         let full = job(1, &[of(&[Full; 33]), of(&[Calm])]);
         let count = Machine::of(std::slice::from_ref(&full)).count();
-        assert_eq!((count.too_many, count.all), (1, 1));
+        assert_eq!((count.too_many, count.full), (1, 0));
         assert_eq!(starts(&[full], 15, 15), 0);
     }
 
@@ -270,7 +278,7 @@ mod tests {
         let one = job(1, &[full, calm]);
         let runs = [one.clone(), one.clone(), job(1, &[of(&[Full; 9])])];
         let count = Machine::of(&runs).count();
-        assert_eq!((count.all, count.full, count.unlike), (21, 20, 0));
+        assert_eq!((count.full, count.unlike), (20, 0));
         assert_eq!(starts(&runs, 15, 15), 1);
         for other in [job(1, &[of(&[Calm; 9])]), job(1, &[of(&[Full; 9]), calm])] {
             for runs in [[one.clone(), other.clone()], [other, one.clone()]] {
@@ -293,5 +301,18 @@ mod tests {
         let calm = of(&[Calm; 15]);
         let twice = [job(1, &[row, row, calm, row, calm])];
         assert_eq!((starts(&twice, 15, 15), starts(&twice, 12, 15)), (2, 2));
+    }
+
+    // [D] the wider rule can start less often and hold longer: it holds on over one calm window, where the row of fifteen starts
+    // again; so the full windows in which each one holds are counted too
+    #[test]
+    fn the_wider_rule_holds_longer_with_fewer_starts() {
+        let mut row = vec![Full; 15];
+        row.push(Calm);
+        row.extend([Full; 15]);
+        let machine = Machine::of(&[job(1, &[of(&row), of(&[Calm])])]);
+        let (strict, wide) = (machine.held(15, 15), machine.held(12, 15));
+        assert_eq!((strict.starts, strict.full), (2, 2));
+        assert_eq!((wide.starts, wide.full), (1, 19));
     }
 }
