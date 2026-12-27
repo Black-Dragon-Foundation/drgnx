@@ -453,7 +453,9 @@ fn a_closed_file_is_given_to_the_one_that_drops_it_elsewhere(b) {
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
     read_done(b, &rt, &mut app, &file);
     let (tx, rx) = std::sync::mpsc::channel();
-    app.set_closer(move |held| saman::delivered(tx.send(held), "the test"));
+    app.set_closer(move |held| {
+        saman::delivered(tx.send(held), "the test");
+    });
     app.close_file_tab(1, &file).unwrap();
     assert!(rx.try_recv().is_ok(), "the closed file was let go on this thread");
     (stub, app, rt)
