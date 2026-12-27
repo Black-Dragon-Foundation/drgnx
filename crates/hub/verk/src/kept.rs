@@ -53,6 +53,30 @@ pub(crate) async fn of_answer(coord: &Coord) -> Result<Arc<KeptOut>, Fail> {
         .unwrap_or(kept))
 }
 
+/// MOVED as the caller of the tool NAME hears it: a tool that writes has written, whatever became of its answer.
+pub(crate) fn said_of_writer(mut moved: Fail, name: &str) -> Fail {
+    let writes = super::table::row_of(name).is_some_and(|r| r.writes != super::table::Writes::None);
+    if writes {
+        moved.message = format!(
+            "{}; what this call wrote stays written: read it before you send the call again",
+            moved.message
+        );
+    }
+    moved
+}
+
+/// Before a read is marked as made: an error when the list moved since the call's judgement, so that the answer will
+/// not leave and nothing may count as shown.
+pub(crate) async fn stands() -> Result<(), Fail> {
+    if let Ok(Some((deny, generation))) =
+        ANSWER.try_with(|cell| cell.get().and_then(|j| j.list.clone()))
+        && deny.moved_since(generation).await
+    {
+        return Err(Fail::retry(norn::deny::LIST_MOVED));
+    }
+    Ok(())
+}
+
 /// CALL's result, with the line that says how many records its answer lacks (none when it lacks none). The list is
 /// asked again before the answer leaves: under another list the answer does not leave.
 pub(crate) async fn judged<T>(call: impl Future<Output = T>) -> Result<(T, Option<String>), Fail> {

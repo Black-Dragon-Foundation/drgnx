@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use stjorn::cleared::Out;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, TxMeta};
 
@@ -551,7 +552,7 @@ async fn planned(f: &dyn Host, file: &Path) -> Vec<String> {
 
 /// TEXT to session S for comment ID: a prompt when it is free (so an idle writer answers now), else a steer ahead of
 /// its queued prompts.  Neither cancels a turn.
-fn deliver(s: &dyn stjorn::host::AgentSession, text: String, id: &str) {
+fn deliver(s: &dyn stjorn::host::AgentSession, text: Out, id: &str) {
     if s.is_free()
         && s.prompt_keyed(
             text.clone(),
@@ -565,6 +566,38 @@ fn deliver(s: &dyn stjorn::host::AgentSession, text: String, id: &str) {
     s.steer_in(text);
 }
 
+/// TEXT of the thread ROOT on RECORD, as an agent may be given it. Held, it waits, and the user is told why, once for
+/// the thread.
+async fn cleared(f: &dyn Host, root: &str, record: &str, text: String) -> Option<Out> {
+    let facts = stjorn::cleared::Facts {
+        records: vec![record.to_owned(), root.to_owned()],
+        ..Default::default()
+    };
+    if let Some(out) = stjorn::cleared::judged(f, facts, text).await {
+        return Some(out);
+    }
+    let id = root.to_owned();
+    let first = f
+        .writer()
+        .db
+        .write(hub_meta("comments/held"), move |tx| {
+            let held =
+                urdr::graph::entity::by_id(tx.sql(), &id)?.is_some_and(|e| e.data["held"] == true);
+            if !held {
+                w::comment_patch(tx, &id, json!({"held": true}))?;
+            }
+            Ok(!held)
+        })
+        .await;
+    if matches!(first, Ok(true)) {
+        let title = format!(
+            "your comment {root} waits: your deny list keeps something in it from agents, or it cannot be asked"
+        );
+        stjorn::cleared::say_held(f, title, json!({"comment": root})).await;
+    }
+    None
+}
+
 /// Steer the thread ROOT (on RECORD, at ANCHOR) to its record's writer with TEXT, and note where it went; none when
 /// no agent is writing the record.  A steer goes ahead of the session's queued prompts and never cancels its turn.
 async fn send(
@@ -575,21 +608,14 @@ async fn send(
     text: &str,
 ) -> Option<String> {
     let r = record_of(&f.writer().db, record).await.ok()?;
-    // the text quotes the record's title and the thread
-    let ids = vec![record.to_owned(), root.to_owned()];
-    let held = match f.tools().graph() {
-        Some(g) => norn::kept::held_of(&f.writer().db, &g.deny, ids).await,
-        None => ids.into_iter().collect(),
-    };
-    if !held.is_empty() {
-        return None;
-    }
     let file = r.file.clone()?;
     let edits = newest_writes(f, &file).await;
     let planned = planned(f, &file).await;
     let sid = writer(&edits, &planned)?;
     let s = f.agents().find(&sid).ok()?;
-    deliver(&*s, steer_text(&r.title, anchor, text, root), root);
+    // the text quotes the record's title and the thread
+    let out = cleared(f, root, record, steer_text(&r.title, anchor, text, root)).await?;
+    deliver(&*s, out, root);
     let (id, to) = (root.to_owned(), sid.clone());
     let noted = f
         .writer()
@@ -661,7 +687,10 @@ pub async fn reply(f: &dyn Host, _: &Caller, p: ReplyParams) -> Result<Comment, 
                     .await
                     .map(|r| r.title)
                     .unwrap_or_default();
-                deliver(&*s, steer_text(&title, &t.anchor, &p.text, &root), &id);
+                let text = steer_text(&title, &t.anchor, &p.text, &root);
+                if let Some(out) = cleared(f, &root, &t.record, text).await {
+                    deliver(&*s, out, &id);
+                }
             }
             None => {
                 send(f, &root, &t.record, &t.anchor, &p.text).await;

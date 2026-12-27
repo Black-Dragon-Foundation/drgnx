@@ -140,6 +140,7 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
             origin: Origin::Hub,
             steer: false,
             key: Some("wake:x1".into()),
+            facts: Default::default(),
         };
         let mut r = Row::new();
         r.rev = 1;

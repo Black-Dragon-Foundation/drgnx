@@ -18,6 +18,7 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use stjorn::cleared::{Facts, Out, judged};
 
 /// `messages/retract`: the user's message taken back while it is still `queued`; once anyone was given it, the answer
 /// says `retracted: false` and the state it has.
@@ -47,9 +48,9 @@ fn notice_changes(ch: Vec<decisions::Decision>) -> Vec<NoticeChange> {
         .collect()
 }
 
-/// What session S of JOB is behind on: the log's version, what it last read and the notice's changes (none: it is
-/// not behind).
-async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>)> {
+/// What session S of JOB is behind on: the log's version, what it last read, the notice's changes (none: it is not
+/// behind) and the records whose lines they are.
+async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>, Vec<String>)> {
     let (sid, job) = (s.id.clone(), job.to_string());
     let got = s
         .coord()
@@ -76,12 +77,13 @@ async fn behind(s: &Session, job: &str) -> Option<(u64, u64, Vec<NoticeChange>)>
         },
         None => ids.into_iter().collect(),
     };
-    let shown = got
+    let shown: Vec<_> = got
         .2
         .into_iter()
         .filter(|d| !held.contains(&format!("decision:{}", d.n)))
         .collect();
-    Some((got.0, got.1, notice_changes(shown)))
+    let records = shown.iter().map(|d| format!("decision:{}", d.n)).collect();
+    Some((got.0, got.1, notice_changes(shown), records))
 }
 
 /// The freshness gate: a job's agent asks to edit, delete, move or run something while it is behind the decision log.
@@ -98,15 +100,19 @@ pub async fn gate(s: &Arc<Session>, tool: Option<&Value>) -> bool {
     let Some(job) = s.job_id().map(str::to_string) else {
         return false;
     };
-    let Some((v, seen, changes)) = behind(s, &job).await else {
+    let Some((v, seen, changes, records)) = behind(s, &job).await else {
         return false;
     };
-    if s.gate_told(v) {
+    if s.gate_told(v)
+        && let Some(front) = s.front()
+    {
         let text = format!(
             "{}\nYour last tool call was refused because you had not read these.",
             messages::notice(v, &job, &changes, seen)
         );
-        s.steer_in(text);
+        if let Some(out) = judged(front.as_ref(), of_records(records), text).await {
+            s.steer_in(out);
+        }
     }
     true
 }
@@ -126,17 +132,20 @@ fn hub_caller() -> Caller {
     }
 }
 
-/// Whether message ID is a notice about a record that must not go to an agent now.
-async fn notice_held(front: &dyn Host, id: i64) -> bool {
-    let about = front
+/// The record that message ID is a notice about, none for a message of the user or of an agent.
+async fn notice_record(front: &dyn Host, id: i64) -> villa::Result<Option<String>> {
+    front
         .writer()
         .db
         .read(move |c| Ok(norn::write::notices::about(c, id)?))
-        .await;
-    match (about, front.tools().graph()) {
-        (Ok(None), _) => false,
-        (Ok(Some(record)), Some(g)) => norn::kept::held(&front.writer().db, &g.deny, &record).await,
-        _ => true,
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))
+}
+
+fn of_records(records: Vec<String>) -> Facts {
+    Facts {
+        records,
+        ..Default::default()
     }
 }
 
@@ -173,12 +182,26 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         if !s.is_free() {
             continue;
         }
-        if notice_held(front, m.id).await {
+        // a notice about a record that the list keeps out, or that cannot be read, waits
+        let Ok(about) = notice_record(front, m.id).await else {
             continue;
-        }
+        };
         let origin = match m.sender.as_deref() {
             None | Some("user") => Origin::User,
             Some(from) => Origin::Peer(from.to_string()),
+        };
+        let text = messages::message_prompt(&m, q.as_ref());
+        let out = match (about, &origin) {
+            (Some(record), _) => judged(front, of_records(vec![record]), text).await,
+            (None, Origin::User) => Some(Out::user(text)),
+            (None, _) => Some(Out::relayed(text)),
+        };
+        let Some(out) = out else {
+            // the message stays queued: the user is told why, once
+            if told.insert(format!("held:{}", m.id), 0).is_none() {
+                stjorn::cleared::held_card(front, &s.id).await;
+            }
+            continue;
         };
         // `sending` first, then the prompt (queued and kept on disk), then read: a hub that dies in between finds the
         // message `sending` at the next start and [`recover`] asks the session whether it got the prompt
@@ -192,13 +215,7 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         if !matches!(moved, Ok(true)) {
             continue;
         }
-        if s.prompt_keyed(
-            messages::message_prompt(&m, q.as_ref()),
-            origin,
-            Some(message_key(id)),
-        )
-        .is_err()
-        {
+        if s.prompt_keyed(out, origin, Some(message_key(id))).is_err() {
             annall::done(
                 front
                     .writer()
@@ -237,12 +254,12 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         if told.get(&s.id).copied().unwrap_or(0) >= version || !s.is_free() {
             continue;
         }
-        if let Some((v, seen, changes)) = behind(s, job).await {
+        if let Some((v, seen, changes, records)) = behind(s, job).await {
             told.insert(s.id.clone(), v);
-            annall::done(
-                s.prompt(messages::notice(v, job, &changes, seen), Origin::Hub),
-                "deliver",
-            );
+            let text = messages::notice(v, job, &changes, seen);
+            if let Some(out) = judged(front, of_records(records), text).await {
+                annall::done(s.prompt(out, Origin::Hub), "deliver");
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ fn wake(job: &str) -> Event {
             origin: Origin::Hub,
             steer: false,
             key: Some(format!("wake:{job}")),
+            facts: Default::default(),
         },
     }
 }

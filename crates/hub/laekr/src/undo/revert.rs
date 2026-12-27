@@ -1206,22 +1206,27 @@ async fn steps(
 /// The manager P's session is a worker of, told what the user's revert did (a message from the hub, queued behind
 /// its turn when it is busy).  A manager that is not running is not told: the revert is in its worker's record.
 fn tell_manager(f: &dyn Host, p: &Plan, out: &w::Applied) {
+    use stjorn::cleared::Id;
     let Some(m) = &p.manager else { return };
-    let conversation = match &out.conversation {
+    // ids and numbers only: no file and no word of the worker
+    let words = match &out.conversation {
         w::ConversationRestore::Restored => {
-            "its conversation went back to that step too".to_owned()
+            "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
+             decisions and findings after it were withdrawn; its conversation went back to that step too. The revert \
+             is commit {}."
         }
-        w::ConversationRestore::NotRestored { label } => label.clone(),
+        w::ConversationRestore::NotRestored { .. } => {
+            "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
+             decisions and findings after it were withdrawn; its conversation did not go back. The revert is commit {}."
+        }
     };
-    let text = format!(
-        "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
-         decisions and findings after it were withdrawn; {conversation}.{}",
-        p.sid,
-        p.seq,
-        out.commit
-            .as_deref()
-            .map(|c| format!(" The revert is commit {c}."))
-            .unwrap_or_default()
+    let text = stjorn::cleared::Out::fixed(
+        words,
+        &[
+            Id::record(&p.sid),
+            Id::number(p.seq),
+            Id::record(out.commit.as_deref().unwrap_or("none")),
+        ],
     );
     if let Err(e) = f.agent_hub().prompt(m, text, fylgja::queue::Origin::Hub) {
         tracing::info!(

@@ -573,7 +573,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
             }),
         }
     }
-    tell_agent(f, &sid, seq, &out);
+    tell_agent(f, &sid, seq, &out).await;
     f.broadcast(
         "history/applied",
         json!({"op": out.op, "paths": out.written, "worktree": cwd}),
@@ -583,7 +583,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
 
 /// The session's agent told what the user's redo did (a message from the hub, queued behind its turn when it is
 /// busy); a session not running is not told: the redo is in its record.
-fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
+async fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
     if out.written.is_empty() {
         return;
     }
@@ -608,7 +608,33 @@ fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
             .map(|c| format!(" The redo is commit {c}."))
             .unwrap_or_default()
     );
-    if let Err(e) = f.agent_hub().prompt(sid, text, Origin::Hub) {
+    // the text names files of the session's tree: the deny list is asked about them
+    let roots = match f.agents().worktree(sid) {
+        Some(dir) => stjorn::cleared::roots(f, &dir).await,
+        None => None,
+    };
+    let files = out
+        .written
+        .iter()
+        .cloned()
+        .chain(out.skipped.iter().map(|s| s.path.clone()))
+        .collect();
+    let cleared = match roots {
+        Some(roots) => {
+            let facts = stjorn::cleared::Facts {
+                files,
+                roots,
+                ..Default::default()
+            };
+            stjorn::cleared::judged(f, facts, text).await
+        }
+        None => None,
+    };
+    let Some(cleared) = cleared else {
+        stjorn::cleared::held_card(f, sid).await;
+        return;
+    };
+    if let Err(e) = f.agent_hub().prompt(sid, cleared, Origin::Hub) {
         tracing::info!(sid, "the agent is not told of the redo: {}", e.message);
     }
 }

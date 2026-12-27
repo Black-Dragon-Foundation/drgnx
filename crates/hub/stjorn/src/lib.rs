@@ -43,6 +43,7 @@ pub mod brief;
 pub mod budget;
 pub mod budget_detail;
 pub mod checkout;
+pub mod cleared;
 pub mod flakes;
 pub mod forecast;
 pub mod graph;

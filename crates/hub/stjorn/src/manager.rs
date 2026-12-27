@@ -297,22 +297,21 @@ pub fn digest(
     )?;
     let rows = st.query_map((since_tx, upto, skip), |r| {
         Ok((
-            format!(
-                "card {}: {} {} ({})",
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?
-            ),
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
             r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for r in rows {
-        let (line, task) = r?;
-        // a card's title quotes its task
-        if task.is_some_and(|t| kept.keeps(&crate::brief::record_of_task(&t))) {
-            continue;
-        }
+        let (id, kind, title, state, task) = r?;
+        // a card's title quotes its task; with no task nothing says what it quotes, so the line goes without it
+        let line = match task {
+            Some(t) if kept.keeps(&crate::brief::record_of_task(&t)) => continue,
+            Some(_) => format!("card {id}: {kind} {title} ({state})"),
+            None => format!("card {id}: {kind} ({state})"),
+        };
         lines.push(line);
     }
     lines.extend(ends.iter().cloned());
@@ -341,13 +340,18 @@ fn fit(lines: Vec<String>) -> String {
 }
 
 /// The digest for manager SID since its last look; marks it looked at.  (Text, whether there is anything.)
-async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
+async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> (String, Vec<String>) {
     digest_for(f, sid, sid, back).await
 }
 
 /// [`digest_now`] for the manager KEY whose own writes carry SKIP in their session (a binding's key is its id, its writes
 /// are its process's `ext:` id).
-async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> String {
+async fn digest_for(
+    f: &dyn Host,
+    sid: &str,
+    skip: &str,
+    back: Option<i64>,
+) -> (String, Vec<String>) {
     let since = {
         let mut st = f.manager().st();
         let m = st.seen.entry(sid.to_owned()).or_insert(Mgr {
@@ -371,14 +375,14 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
     let skip = skip.to_owned();
     // the digest goes into a manager agent's context: judged by the deny list, and empty when it cannot be asked
     let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
-        return String::new();
+        return (String::new(), Vec::new());
     };
     let number = deny.number();
     let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
         Ok(kept) => kept,
         Err(e) => {
             tracing::warn!("a manager's digest was not made: {e}");
-            return String::new();
+            return (String::new(), Vec::new());
         }
     };
     let read = kept
@@ -396,7 +400,7 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
         .await;
     // not marked as looked at: the next look makes it under the new list
     if deny.moved_since(number).await {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     match read {
         Ok((text, upto)) => {
@@ -406,11 +410,11 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
                 m.since_tx = upto;
                 m.last = Some(stund::Pace::sent_at(crate::clock::now()));
             }
-            text
+            (text, kept.passed())
         }
         Err(e) => {
             tracing::warn!(sid, "no digest: {e}");
-            String::new()
+            (String::new(), Vec::new())
         }
     }
 }
@@ -485,15 +489,16 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
             wait = Some(wait.map_or(d, |w| w.min(d)));
             continue;
         }
-        let text = digest_now(f, s.id(), None).await;
+        let (text, records) = digest_now(f, s.id(), None).await;
         if !text.is_empty() {
-            annall::done(
-                s.prompt(
-                    format!("[graph changes since your last turn]\n{text}"),
-                    Origin::Hub,
-                ),
-                "manager",
-            );
+            let facts = crate::cleared::Facts {
+                records,
+                ..Default::default()
+            };
+            let text = format!("[graph changes since your last turn]\n{text}");
+            if let Some(out) = crate::cleared::judged(f, facts, text).await {
+                annall::done(s.prompt(out, Origin::Hub), "manager");
+            }
         }
     }
     wait
@@ -503,7 +508,7 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
 
 /// What a fresh manager is told: its brief, its workers, its decisions and the recent digest.
 pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
-    let text = digest_now(f, sid, Some(LOOKBACK_TX)).await;
+    let (text, _) = digest_now(f, sid, Some(LOOKBACK_TX)).await;
     let (kids, decisions) = remembered(f, sid).await;
     let mut out = String::from(BRIEF);
     if !kids.is_empty() {
@@ -1030,7 +1035,7 @@ async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa
                 owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
             gate_o(f, o, Action::AgentsControl, None, &facts).await?;
             w.prompt(
-                a.text.as_str().to_owned(),
+                crate::cleared::Out::relayed(a.text.as_str().to_owned()),
                 Origin::Peer(format!("manager {sid}")),
             )
             .map_err(|e| e.message)
@@ -1088,11 +1093,15 @@ async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa
             }
             .map_err(|e| e.message)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let r = runner::effects::reports_get_in(f, scope, a)
+            let (r, note) = runner::effects::reports_get_in(f, scope, a)
                 .await
                 .map_err(|e| e.message)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            Ok(json!(r).to_string())
+            let mut text = json!(r).to_string();
+            if let Some(note) = note {
+                text = format!("{text}\n{note}");
+            }
+            Ok(text)
         }
         "transcript_slice" => {
             let a: SliceParams = serde_json::from_value(args)
@@ -1278,7 +1287,7 @@ pub async fn end_orphan_workers(f: &dyn Host, gone: Gone<'_>) -> Vec<(String, Wo
 /// the manager tools, or when nothing changed. The digest is made now, when it asks: the hub cannot start its turn.
 pub async fn outside_digest(f: &dyn Host, sid: &str) -> Option<String> {
     let owner = outside_owner(f, sid).await.ok()?;
-    let text = digest_for(f, owner.id(), sid, None).await;
+    let (text, _) = digest_for(f, owner.id(), sid, None).await;
     (!text.is_empty()).then_some(text)
 }
 
@@ -1388,6 +1397,12 @@ async fn agent_start(
                 .map_err(|e| villa::Error::invalid(e.to_string()))?
         }
     };
+    let task = a.task.as_ref().map(|t| t.to_string());
+    if let Some(t) = &task
+        && let Some(why) = crate::brief::task_held(f, t).await
+    {
+        return Err(villa::Error::invalid(why));
+    }
     let name = format!("w{}", &runstav::proof::nonce()?[..8]);
     let tree = f
         .runs()
@@ -1395,12 +1410,6 @@ async fn agent_start(
         .task_worktree(&repo, &ref_key(sid), &name, &base)
         .await
         .map_err(|e| villa::Error::invalid(format!("no worktree: {}", e.stderr)))?;
-    let task = a.task.as_ref().map(|t| t.to_string());
-    if let Some(t) = &task
-        && let Some(why) = crate::brief::task_held(f, t).await
-    {
-        return Err(villa::Error::invalid(why));
-    }
     // 5. what it may do, recorded before it starts: its launch and first tool call are already under it
     let wsid = session::new_sid()
         .map_err(|e| e.message)
@@ -1476,7 +1485,14 @@ async fn agent_start(
             "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
              own). Commit your work and report when done."
         );
-        annall::done(f.agents().prompt(&wsid, prompt, Origin::Hub), "manager");
+        let facts = crate::cleared::Facts {
+            records: vec![crate::brief::record_of_task(t)],
+            ..Default::default()
+        };
+        match crate::cleared::judged(f, facts, prompt).await {
+            Some(out) => annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager"),
+            None => crate::cleared::held_card(f, &wsid).await,
+        }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
 }

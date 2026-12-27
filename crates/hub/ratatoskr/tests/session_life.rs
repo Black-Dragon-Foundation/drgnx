@@ -246,6 +246,7 @@ fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
         origin,
         steer: false,
         key,
+        facts: Default::default(),
     }
 }
 

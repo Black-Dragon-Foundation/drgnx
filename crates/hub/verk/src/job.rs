@@ -587,6 +587,19 @@ async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<St
         .await
         .map_err(err)?;
     if let Some((with, path)) = clash {
+        // the other task's id and the shared path are record words: judged before the refusal says them
+        let records =
+            [&args.task, &with].map(|t| format!("task:{}", t.trim_start_matches("task:")));
+        let kept = super::kept::of_answer(coord).await?;
+        kept.judge(records.to_vec()).await.map_err(err)?;
+        let [mine, theirs] = records.each_ref().map(|r| kept.keeps(r));
+        if mine || theirs {
+            return Err(Fail::conflict(format!(
+                "{} overlaps another task (both own a file that your deny list keeps from agents): take another task \
+                 or wait",
+                args.task
+            )));
+        }
         return Err(Fail::conflict(format!(
             "{} overlaps {with} (both own {path}): it is held by another agent; take another task or wait for it",
             args.task

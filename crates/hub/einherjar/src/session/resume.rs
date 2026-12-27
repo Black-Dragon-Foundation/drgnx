@@ -506,7 +506,7 @@ impl SessionCell {
                     e.message
                 );
                 // the summary handoff (Task 26): a new session on the same hub id, told what the old one left
-                let handoff = super::super::handoff::summary(
+                let (handoff, _) = super::super::handoff::summary(
                     front,
                     &sid,
                     Path::new(&cwd),
@@ -617,6 +617,7 @@ impl SessionCell {
             origin: Origin::Hub,
             steer: false,
             key: None,
+            facts: Default::default(),
         });
         let Some(first) = s.landed(epoch, told, hold) else {
             // a stop or a kill reached the session while its agent launched: the session has ended, and the process

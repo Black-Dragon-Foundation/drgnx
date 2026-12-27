@@ -959,6 +959,10 @@ pub fn card_actions(kind: &str, data: &Value) -> Value {
             if data.get("gate").is_some_and(|g| !g.is_null()) {
                 v.extend(a(&[("edits", "Open its edits")]));
             }
+            // a review that did not start
+            if data.get("review").is_some_and(|g| !g.is_null()) {
+                v.extend(a(&[("review", "Review now")]));
+            }
             v.extend(a(&[
                 ("accept", "Merge as it is"),
                 ("retry", "Back to an agent"),

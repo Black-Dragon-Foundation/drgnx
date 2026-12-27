@@ -20,6 +20,7 @@ fn user(text: &str) -> Queued {
         origin: Origin::User,
         steer: false,
         key: None,
+        facts: Default::default(),
     }
 }
 
@@ -102,6 +103,7 @@ fn a_second_resume_while_resuming_launches_nothing() {
             origin: Origin::Hub,
             steer: false,
             key: Some(format!("wake:{job}")),
+            facts: Default::default(),
         },
     };
     let first = step(&mut r, &mut core, wake("x1"), &p);

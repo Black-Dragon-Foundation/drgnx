@@ -2,6 +2,7 @@
 //! the shutdown.
 
 use super::*;
+use stjorn::cleared::Out;
 
 impl Session {
     /// The reader task: the agent's updates, requests and exit.
@@ -443,14 +444,14 @@ impl Session {
     /// A prompt from ORIGIN, through the session's one door ([`SessionCell::prompt`]).  Idle, it goes behind whatever a
     /// Stop held back and the queue is delivered; during a turn it waits in the queue (ahead of the ordinary ones when
     /// the profile's mode is `steer`).  It never cancels: `interrupt` mode queues too, and only Stop cancels.
-    pub fn prompt(self: &Arc<Self>, text: String, origin: Origin) -> Result<(), Error> {
+    pub fn prompt(self: &Arc<Self>, text: Out, origin: Origin) -> Result<(), Error> {
         self.prompt_keyed(text, origin, None)
     }
 
     /// [`Session::prompt`] for a prompt the hub knows by KEY ([`Session::holds_key`]).
     pub fn prompt_keyed(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
     ) -> Result<(), Error> {
@@ -459,22 +460,24 @@ impl Session {
 
     /// [`Session::prompt`] only when the session is free ([`TurnCore::is_free`]): `false`, and nothing queued, steered or
     /// sent, when it is not.  Checked and taken under one lock, so a turn cannot start in between.
-    pub fn prompt_if_free(self: &Arc<Self>, text: String, origin: Origin) -> Result<bool, Error> {
+    pub fn prompt_if_free(self: &Arc<Self>, text: Out, origin: Origin) -> Result<bool, Error> {
         self.prompt_with(text, origin, None, true)
     }
 
     pub(super) fn prompt_with(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
+        let (text, facts) = text.into_parts();
         let item = Queued {
             text,
             origin,
             steer: false,
             key,
+            facts,
         };
         self.cell.prompt(item, only_free)
     }
@@ -498,6 +501,26 @@ impl Session {
         // once that step is written, it could already hold the turn's first write.  The prompt is still the queue's
         // while git runs: a Stop, an exit or the hub's end takes the turn back at once
         let before = self.tree_before().await;
+        // the list is asked again now that the prompt leaves the queue: it may have waited for long, over a restart too
+        if let Some(facts) = &item.facts {
+            let front = self.front();
+            let held = match &front {
+                Some(f) => stjorn::cleared::held_kept(f.as_ref(), facts).await,
+                None => true,
+            };
+            if held {
+                let stepped = self.locked().proc_step(TurnEvent::Withheld { turn });
+                let withheld = stepped.fx.contains(&TurnEffect::PutBack { turn });
+                self.after_turn_event(stepped);
+                if withheld {
+                    self.flush_transcript();
+                    if let Some(f) = front {
+                        stjorn::cleared::held_card(f.as_ref(), &self.id).await;
+                    }
+                }
+                return;
+            }
+        }
         let send = {
             let mut st = self.locked();
             let stepped = st.proc_step(TurnEvent::Sending { turn });

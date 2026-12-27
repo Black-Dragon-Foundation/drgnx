@@ -1084,6 +1084,7 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
                 origin: Origin::User,
                 steer: false,
                 key: None,
+                facts: Default::default(),
             },
             steer_mode: false,
             if_free: false,
