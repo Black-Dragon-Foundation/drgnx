@@ -89,6 +89,15 @@ impl App {
         if self.palette.mode(&mut self.engine) != Mode::Files {
             return;
         }
+        // `:N` asks for a line of the file that shows, not for a file
+        if let Some(number) = self.palette_query().strip_prefix(':') {
+            let line = number.parse::<u64>().ok().filter(|n| *n > 0);
+            // the files' rows are made again when the text asks for files again
+            self.quick.held = None;
+            self.palette.set_line(&mut self.engine, line);
+            self.dirty(os);
+            return;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
             self.quick_held("No project is open.".to_owned());
             return;

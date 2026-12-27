@@ -33,7 +33,7 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
     }
-    if name.starts_with("file") {
+    if name.starts_with("file") || name.starts_with("goto-line") {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
         open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
         open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;

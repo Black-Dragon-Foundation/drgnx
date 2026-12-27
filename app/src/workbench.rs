@@ -310,6 +310,9 @@ impl App {
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
+        let file = crate::nav::shown_tab(parts, None)
+            .map(|tab| self.file_status(tab))
+            .unwrap_or_default();
         ChromeParts {
             title: TitleRow {
                 project,
@@ -323,6 +326,11 @@ impl App {
                 hub_tone: tone.to_owned(),
                 index,
                 needs_you: attention,
+                cursor: file.cursor,
+                indent: file.indent,
+                encoding: file.encoding,
+                eol: file.eol,
+                language: file.language,
                 ..StatusBar::default()
             },
             crumbs: self.crumbs(parts),
@@ -404,6 +412,10 @@ impl App {
         }
         // the click sets the focus and the selection, then gives its command
         let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
+        if moved {
+            // the status bar says where the cursor is
+            self.sync_chrome();
+        }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return if moved {
                 self.all_dirty()

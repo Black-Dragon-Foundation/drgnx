@@ -67,6 +67,17 @@ impl App {
                 return self.all_dirty();
             }
         }
+        // a key that would change the text of a view only says why it does not
+        if (typed(&ev).is_some()
+            || plain
+                && matches!(
+                    ev.key,
+                    KeyCode::Named(Named::Backspace | Named::Delete | Named::Enter)
+                ))
+            && let Some(changed) = self.refuse_edit(os)
+        {
+            return changed;
+        }
         // quick open: Enter on a text with no answer yet waits for it, and any other key ends that wait
         self.quick.enter = false;
         if plain && ev.key == KeyCode::Named(Named::Enter) && self.quick_waits(os) {
@@ -90,7 +101,10 @@ impl App {
             };
         }
         // 3. the keymap
-        if let Resolution::Command(id) = self.keymap.resolve(&[ev], &KeyContext::new()) {
+        // the keys of a file's view work when no field takes the keys
+        let view = !self.docs.docs().text_focused(os) && self.palette.at.is_none();
+        let cx = KeyContext::new().with_flag("fileView", view);
+        if let Resolution::Command(id) = self.keymap.resolve(&[ev], &cx) {
             return self.run_id(b, os, &id, Value::Null);
         }
         // 4. Enter runs what has the focus
@@ -184,6 +198,7 @@ impl App {
             }
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
+            i if i.starts_with("view.") => self.view_command(os, i, &args),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {

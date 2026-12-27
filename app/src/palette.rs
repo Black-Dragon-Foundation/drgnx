@@ -187,6 +187,8 @@ pub struct Models {
     pub(crate) at: Option<u64>,
     /// The rows looked at or copied to keep the lists (a test counts the work, not the time).
     work: u64,
+    /// The line that quick open's one row goes to, while its field says `:N`.
+    line: Option<u64>,
     /// The command waiting for the file the user picks, and the window it was chosen in.
     pub(crate) picking: Option<(String, u64)>,
 }
@@ -236,6 +238,7 @@ impl Models {
             ran: Vec::new(),
             at: None,
             work: 0,
+            line: None,
             picking: None,
         }
     }
@@ -342,6 +345,7 @@ impl Models {
         note: String,
     ) {
         self.set_mode(e, Mode::Files);
+        self.line = None;
         let obj = self.obj;
         e.write(Origin::Model, |w| {
             obj.update(w, |m| {
@@ -402,6 +406,20 @@ impl Models {
     }
 
     /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
+    /// Quick open's list for a field that says `:`: one row that goes to line LINE, or no row and what to type.
+    pub(crate) fn set_line(&mut self, e: &mut Engine, line: Option<u64>) {
+        let rows: Vec<PathBuf> = line
+            .map(|n| PathBuf::from(format!("Go to line {n}")))
+            .into_iter()
+            .collect();
+        let note = match line {
+            Some(_) => String::new(),
+            None => "Type the number of a line.".to_owned(),
+        };
+        self.set_files(e, None, &rows, false, note);
+        self.line = line;
+    }
+
     pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {
         let asked = std::mem::take(&mut *self.chosen.borrow_mut());
         if asked.is_empty() {
@@ -418,10 +436,10 @@ impl Models {
                     .find(|(o, _)| o.erase() == a)
                     .map(|(_, c)| Chosen::Command(c.id.clone()))
                     .or_else(|| {
-                        files
-                            .iter()
-                            .find(|(o, _)| o.erase() == a)
-                            .map(|(_, f)| Chosen::File(PathBuf::from(&f.path)))
+                        files.iter().find(|(o, _)| o.erase() == a).map(|(_, f)| {
+                            self.line
+                                .map_or_else(|| Chosen::File(PathBuf::from(&f.path)), Chosen::Line)
+                        })
                     })
             })
             .collect()
@@ -433,6 +451,7 @@ impl Models {
 pub enum Chosen {
     Command(String),
     File(PathBuf),
+    Line(u64),
 }
 
 impl App {
@@ -536,12 +555,17 @@ impl App {
 
     /// The field of window OS's palette says nothing again.
     fn palette_clear_field(&mut self, os: u64) {
+        self.palette_set_field(os, "");
+    }
+
+    /// The field of window OS's palette says TEXT.
+    pub(crate) fn palette_set_field(&mut self, os: u64, text: &str) {
         let Some(instance) = self.docs.palette_root(os) else {
             return;
         };
         let docs = self.docs.documents();
         if let Some(root) = docs.root(instance) {
-            docs.set_input_text(&mut self.engine, root, "");
+            docs.set_input_text(&mut self.engine, root, text);
         }
     }
 
@@ -560,7 +584,8 @@ impl App {
     pub(crate) fn quick_waits(&mut self, os: u64) -> bool {
         let query = self.palette_query();
         let root = self.project.as_ref().map(|p| p.root());
-        let fresh = self.quick.fresh(root, &query);
+        // a line's row is made at once: nothing is waited for
+        let fresh = query.starts_with(':') || self.quick.fresh(root, &query);
         let waits = self.palette_mode(os) == Some(Mode::Files) && !fresh;
         self.quick.enter = waits;
         waits
@@ -661,6 +686,7 @@ impl App {
                     self.palette_run(b, os, &id)
                 }
                 Chosen::File(path) => self.run_id(b, os, "file.open", json!({ "path": path })),
+                Chosen::Line(line) => self.run_id(b, os, "view.goto-line", json!({ "line": line })),
             };
             out = if ran == Changed::Nothing { closed } else { ran };
         }

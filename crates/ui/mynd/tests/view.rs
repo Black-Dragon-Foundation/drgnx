@@ -18,7 +18,8 @@ use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
-    Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, TextEv, Ui,
+    Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
+    TextEv, Ui, Wheel,
 };
 use skjal::{Document, ExcerptPos, Excerpts, Sel};
 use skra::{DocId, WriterId};
@@ -790,6 +791,88 @@ fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_pars
             let old = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
             assert!(!old.is_empty() && old.iter().all(|r| r.0 != kw), "{old:?}");
         });
+    })
+    .unwrap();
+}
+
+/// A view with line numbers over N lines in a W×H pane, drawn once.
+fn numbered(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    (docs, e, w): (&mut Documents, &mut Engine, &mut common::Win),
+    n: usize,
+) -> (InstanceId, Obj<ViewModel>, Vec<Prim>) {
+    let doc = docs.open_text(document(b, sb, "long.txt", &lines(n)));
+    let (i, v) = editor(docs, e, doc, 800.0, 600.0, |ui, v| {
+        ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+    });
+    let prims = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+    (i, v, prims)
+}
+
+/// The scroll bar's thumbs among PRIMS: 12 px less 3 px on each side.
+fn thumbs(prims: &[Prim]) -> usize {
+    prims
+        .iter()
+        .filter(|p| matches!(p, Prim::Quad { rect, .. } if rect.w == 6))
+        .count()
+}
+
+#[test]
+fn a_view_scrolls_by_lines_pages_and_the_wheel_and_stops_at_its_ends() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
+        assert!(!docs.scroll_view(v, ScrollBy::Lines(-1)), "above the start");
+        assert!(docs.scroll_view(v, ScrollBy::Pages(1)));
+        assert_eq!(docs.top_line(v), Some(rows - 1));
+        assert!(docs.scroll_view(v, ScrollBy::Bottom));
+        assert_eq!(docs.top_line(v), Some(100 - rows));
+        assert!(!docs.scroll_view(v, ScrollBy::Lines(1)), "below the end");
+        assert!(docs.scroll_view(v, ScrollBy::Top));
+        assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::Rows(3.0)));
+        assert_eq!(docs.top_line(v), Some(3));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, prims) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert_eq!(thumbs(&prims), 1);
+        let lh = line_h(b2, &w) as f32;
+        assert!(docs.click_focus(&mut e, 1, (Lp(53.0), Lp(3.0 * lh + 5.0))));
+        assert_eq!(docs.view_cursor(v), Some((3, 0)));
+        assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
+        docs.click_focus(&mut e, 1, (Lp(794.0), Lp(598.0)));
+        let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
+        assert_eq!(docs.top_line(v), Some(100 - rows));
+        assert_eq!(
+            docs.view_cursor(v),
+            Some((3, 0)),
+            "the bar moved the cursor"
+        );
+        docs.goto_line(&mut e, v, 0, 0);
+        assert_eq!(docs.top_line(v), Some(0), "the line did not come into view");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_that_fits_its_view_has_no_scroll_bar() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, _, prims) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 3);
+        assert_eq!(thumbs(&prims), 0);
     })
     .unwrap();
 }

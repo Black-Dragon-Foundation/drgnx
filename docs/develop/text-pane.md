@@ -24,6 +24,29 @@ dropped.
 The file is mapped and read only (`skjal::Document::view_file`). A file with a zero byte in its first 8 KiB is not
 text.
 
+## Keys and the pointer
+
+`app/src/nav.rs` holds the commands. They act on the file that shows in the focused group.
+
+| Command | VS Code | Emacs |
+|---|---|---|
+| `view.scroll-up`, `view.scroll-down` | `up`, `down`, `ctrl+up`, `ctrl+down` | `up`, `down`, `C-p`, `C-n` |
+| `view.page-up`, `view.page-down` | `pageup`, `pagedown` | `M-v`, `C-v` |
+| `view.top`, `view.bottom` | `ctrl+home`, `ctrl+end` | `M-<`, `M->` |
+| `view.goto-line` | `ctrl+g` | `M-g g` |
+| `view.keep` | `ctrl+k enter` | no key |
+
+The editor takes one key at a time now, so a chord of two keys does not work yet: use the palette.
+
+The key rows have `when = "fileView"`: they work when no field takes the keys. A focused list takes its own keys first.
+
+`view.goto-line` with no number opens quick open with `:` typed; `:42` shows one row, "Go to line 42"
+(`app/src/quick.rs`, `quick_sync`).
+
+A press in the text puts the cursor at the nearest character. A press on the scroll bar shows that part of the file;
+the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
+they scroll. A key that would change the text says that the file is read only, one time for each tab.
+
 ## Colours
 
 The grammars come from the same files as the hub's (`skald::registry::grammar_paths`). A parse runs on its own pool

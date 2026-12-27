@@ -18,7 +18,7 @@ use tafl::AnyObj;
 use vefr::Buffer;
 
 use super::deco::Range;
-use super::{Deco, Drawn, Pane, Source, Texts};
+use super::{Deco, Drawn, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
@@ -66,8 +66,20 @@ fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
         | (sub & 3)
 }
 
-/// The piece of a row that is its line number.
+/// The piece of a row that is its line number, and the piece that is the surface of the caret's line.
 const NUMBER: u64 = 0xff;
+const CURRENT: u64 = 0xfe;
+
+/// The row that the scroll bar's thumb is filed under: no text has this many rows.
+const BAR_ROW: u64 = 0x1f_ffff;
+
+/// The scroll bar, logical px (the look's `.sbar`): its width, the room beside the thumb, its corner and the thumb's
+/// least height; and the thumb's share of the text colour's opacity (20 %).
+const BAR: f32 = 12.0;
+const BAR_INSET: f32 = 3.0;
+const THUMB_RADIUS: f32 = 3.0;
+const THUMB_LEAST: f32 = 24.0;
+const THUMB_ALPHA: u8 = 51;
 
 /// The gutter of a view with line numbers, logical px (the look's `.ln`): the change bar, the number's column, and the
 /// room between the number and the text.
@@ -267,7 +279,15 @@ impl Emit<'_> {
             0
         };
         let whole = r;
-        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter), Px(r.h));
+        // the rows that are whole in the view, and the bar of a text that has more of them
+        let total = (buf.lines() - usize::from(ends_in_newline(buf))).max(1) as u64;
+        let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
+        let bar = if numbers && total > fit {
+            Lp(BAR).to_px(s).0.min(r.w - gutter)
+        } else {
+            0
+        };
+        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter - bar), Px(r.h));
         let cfg = DisplayCfg {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
@@ -297,6 +317,15 @@ impl Emit<'_> {
             .ok()
             .and_then(|v| v.first().map(|s| s.head));
         sync_map(p, buf, view, cfg, caret)?;
+        p.seen = Some(Seen {
+            rows: fit,
+            total,
+            line_h: lh as f32 / eff,
+            cell: cell_px / eff,
+            x: r.x as f32 / eff,
+            y: r.y as f32 / eff,
+            bar_x: (bar > 0).then(|| (r.x + r.w) as f32 / eff),
+        });
         let p = &*p;
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
@@ -350,11 +379,26 @@ impl Emit<'_> {
                 }
             }
         }
+        // the line of the user's caret has a surface, across the gutter too
+        let current = carets
+            .iter()
+            .find(|(w, _)| numbers && *w == me)
+            .map(|(_, head)| map.to_display(buf, *head).row)
+            .filter(|row| shown(*row));
         let cell = |col: u32| (col as f32 * cell_px).round() as i32;
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
         let mut drawn = Drawn::default();
         let mut quads: Vec<Prim> = Vec::new();
+        if let Some(row) = current {
+            quads.push(Prim::Quad {
+                id: piece_id(name, row, CURRENT, 0),
+                rect: Rect::new(Px(whole.x), Px(y_of(row)), Px(whole.w - bar), Px(lh))
+                    .intersect(&clip),
+                radius: 0.0,
+                fill: self.theme.colour(Token::CurrentLine).to_argb(),
+            });
+        }
         for bk in &backs {
             let (a, z) = (map.to_display(buf, bk.from), map.to_display(buf, bk.to));
             for row in a.row..=z.row {
@@ -483,6 +527,26 @@ impl Emit<'_> {
             drawn
                 .rows
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
+        }
+        if bar > 0 {
+            let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
+            let least = Lp(THUMB_LEAST).to_px(s).0.min(track.h);
+            let part = |rows: u64| (track.h as u64 * rows / total) as i32;
+            let high = part(fit).clamp(least, track.h);
+            let room = track.h - high;
+            let last = total - fit;
+            let top = top.min(last);
+            let y = track.y + (room as u64 * top / last.max(1)) as i32;
+            let inset = Lp(BAR_INSET).to_px(s).0;
+            let mut ink = self.theme.colour(Token::Fg);
+            ink.a = THUMB_ALPHA;
+            self.push_content(Prim::Quad {
+                id: piece_id(name, BAR_ROW, 0, 0),
+                rect: Rect::new(Px(track.x + inset), Px(y), Px(bar - 2 * inset), Px(high))
+                    .intersect(&clip),
+                radius: Lp(THUMB_RADIUS).to_px_f32(s),
+                fill: ink.to_argb(),
+            });
         }
         for p in overlay {
             self.push_float(float, p);
@@ -709,6 +773,12 @@ fn sync_map(
         _ => map.clear_inlay(),
     }
     Ok(())
+}
+
+/// Whether the text ends with a newline: the empty place after it is not a line.
+fn ends_in_newline(buf: &Buffer) -> bool {
+    let len = buf.len_chars();
+    len > 0 && buf.slice(len - 1..len) == "\n"
 }
 
 /// R (device px) in logical px at EFF.

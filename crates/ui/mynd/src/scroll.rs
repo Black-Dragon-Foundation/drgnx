@@ -149,6 +149,13 @@ impl Documents {
         let Some(hit) = self.hit(window, at) else {
             return false;
         };
+        if let Some(v) = hit.blocks.iter().find_map(|b| self.view_at_block(*b)) {
+            let (px, lines) = match by {
+                Wheel::Px(px) => (px, 0.0),
+                Wheel::Rows(n) => (0.0, n),
+            };
+            return self.wheel_view(v, px, lines);
+        }
         let found = hit
             .blocks
             .iter()

@@ -63,11 +63,13 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.cursor end, { style = "small" })
       end)
     end)
-    ui.when(function() return s.indent ~= "" end, function(ui)
-      seg(ui, { drop = 1 }, function(ui)
-        ui.text(function() return s.indent .. "  " .. s.encoding .. "  " .. s.eol .. "  " .. s.language end,
-                { style = "small" })
+    -- the file's own words, one segment each
+    for _, name in ipairs({ "indent", "encoding", "eol", "language" }) do
+      ui.when(function() return s[name] ~= "" end, function(ui)
+        seg(ui, { drop = 1 }, function(ui)
+          ui.text(function() return s[name] end, { style = "small" })
+        end)
       end)
-    end)
+    end
   end)
 end)

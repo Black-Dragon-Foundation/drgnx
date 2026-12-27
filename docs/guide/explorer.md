@@ -12,7 +12,9 @@ is listed when you open it. When files change on disk, the rows change too.
 | `Up`, `Down` | moves the selected row, also from a row that `Tab` stands on |
 | the wheel | scrolls the rows under the pointer |
 
-The tab shows the file's text ([text pane](../develop/text-pane.md) says how).
+The tab shows the file's text ([text pane](../develop/text-pane.md) says how). You can scroll it with the wheel, the
+arrow keys and `PageUp` and `PageDown`; a click puts the cursor, `ctrl+g` goes to a line, and `view.keep` in the
+palette keeps the preview tab. The arrow keys scroll; they do not move the cursor yet.
 
 A letter at the end of a row is the file's git state: `M` changed, `A` added, `U` not tracked, `D` deleted, `R`
 renamed, `C` in conflict. A folder that holds changes has a dot. A file that git ignores is dim.

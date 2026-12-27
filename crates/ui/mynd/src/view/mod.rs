@@ -14,6 +14,7 @@ mod a11y;
 mod deco;
 mod excerpts;
 mod ime;
+mod nav;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -30,6 +31,7 @@ use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
+pub use nav::ScrollBy;
 pub(crate) use rows::ViewIn;
 
 use crate::block::{BlockId, Kind, Size, Tree};
@@ -58,6 +60,25 @@ pub(crate) struct Pane {
     /// What the map was made for (a new width or cell makes it again).
     pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
+    /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
+    pub seen: Option<Seen>,
+    /// The part of a line that a touchpad's scroll has not moved yet.
+    pub wheel_rest: f32,
+}
+
+/// What a view's last frame drew, logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Seen {
+    /// The rows that are whole in the view, and all the rows of the text.
+    pub rows: u64,
+    pub total: u64,
+    pub line_h: f32,
+    pub cell: f32,
+    /// The left edge of the text's first column, and the view's top.
+    pub x: f32,
+    pub y: f32,
+    /// The left edge of the scroll bar, when the view has one.
+    pub bar_x: Option<f32>,
 }
 
 /// One excerpt set: its model and the store's number of it.
@@ -282,6 +303,8 @@ impl Documents {
                 map: None,
                 cfg: None,
                 preedit: None,
+                seen: None,
+                wheel_rest: 0.0,
             },
         );
         Ok(obj)

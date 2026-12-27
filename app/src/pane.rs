@@ -267,6 +267,23 @@ impl App {
         }
     }
 
+    /// The view of tab TAB, once its file is ready.
+    pub(crate) fn view_of_tab(&self, tab: TabId) -> Option<Obj<ViewModel>> {
+        self.panes.tabs.get(&tab.0)?.view.get()
+    }
+
+    /// The document of the file of tab TAB, once it is ready.
+    pub(crate) fn doc_of_tab(&self, tab: TabId) -> Option<DocId> {
+        match self
+            .panes
+            .files
+            .get(self.panes.tabs.get(&tab.0)?.path.as_ref()?)?
+        {
+            File::Ready(doc) => Some(*doc),
+            _ => None,
+        }
+    }
+
     /// Every place and file is let go: the documents were made again, and the views of the old ones are gone with them.
     pub(crate) fn reset_panes(&mut self) {
         let old = std::mem::take(&mut self.panes.tabs);
@@ -404,8 +421,17 @@ impl App {
             Some(Some(File::Ready(doc))) => {
                 let doc = *doc;
                 if view.get().is_none() {
-                    match self.docs.documents().open_view(&mut self.engine, doc) {
-                        Ok(v) => view.set(Some(v)),
+                    let docs = self.docs.documents();
+                    match docs.open_view(&mut self.engine, doc) {
+                        Ok(v) => {
+                            // the cursor starts at the first character: its line has a surface
+                            let at = skjal::Sel { anchor: 0, head: 0 };
+                            let me = docs.user_writer();
+                            if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[at]) {
+                                tracing::warn!("the cursor of a view was not set: {e}");
+                            }
+                            view.set(Some(v));
+                        }
                         Err(e) => tracing::warn!("a view of a file was not opened: {e}"),
                     }
                 }

@@ -870,6 +870,24 @@ fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b)
     (stub, app, rt)
 }
 
+fn a_kept_tab_is_not_replaced_by_the_next_preview(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (one, two) = (root.join("one.rs"), root.join("two.rs"));
+    eitri::fs::write(b, &one, "one").unwrap();
+    eitri::fs::write(b, &two, "two").unwrap();
+    click_row(b, &mut app, "one.rs");
+    rt.block_on(read_done(b, &mut app, &one));
+    app.run_id(b, 1, "view.keep", Value::Null);
+    common::draw(&mut app, b, 1);
+    click_row(b, &mut app, "two.rs");
+    rt.block_on(read_done(b, &mut app, &two));
+    assert_eq!(app.pane_state(&one), Some("ready"), "the kept tab is gone");
+    assert_eq!(app.window_rows(1), ["two"]);
+    (stub, app, rt)
+}
+
 fn another_project_ends_the_watches_of_the_old_one(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

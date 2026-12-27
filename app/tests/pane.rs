@@ -101,4 +101,91 @@ fn a_file_that_is_not_text_says_so_and_shows_no_text(b) {
     (stub, app, rt)
 }
 
+fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (0..200).map(|i| format!("    let x{i} = {i};\n")).collect();
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("long.rs", text.as_bytes(), false));
+    rt.block_on(read_done(b, &mut app, &file));
+    let said = app.window_text(1);
+    for word in ["Ln 1, Col 1", "Spaces 4", "UTF-8", "LF", "Rust"] {
+        assert!(said.contains(word), "no {word}: {said}");
+    }
+    let press = |app: &mut App, name, ctrl| {
+        let ev = lykill::KeyEvent {
+            ctrl,
+            ..lykill::KeyEvent::plain(lykill::KeyCode::Named(name))
+        };
+        common::key(app, b, 1, ev);
+        common::draw(app, b, 1);
+        app.window_rows(1)
+    };
+    assert_eq!(press(&mut app, lykill::Named::Down, false)[0], "    let x1 = 1;");
+    assert_eq!(press(&mut app, lykill::Named::Up, false)[0], "    let x0 = 0;");
+    assert_ne!(press(&mut app, lykill::Named::PageDown, false)[0], "    let x1 = 1;");
+    let end = press(&mut app, lykill::Named::End, true);
+    assert_eq!(end.last().map(String::as_str), Some("    let x199 = 199;"));
+    app.run_id(b, 1, "view.goto-line", serde_json::json!({ "line": 100 }));
+    common::draw(&mut app, b, 1);
+    assert!(app.window_text(1).contains("Ln 100, Col 1"), "{}", app.window_text(1));
+    assert!(app.window_rows(1).contains(&"    let x99 = 99;".to_owned()));
+    (stub, app, rt)
+}
+
+fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
+    rt.block_on(read_done(b, &mut app, &file));
+    common::click(&mut app, b, 1, (700.0, 300.0));
+    common::draw(&mut app, b, 1);
+    common::type_keys(&mut app, b, 1, "xy");
+    common::draw(&mut app, b, 1);
+    let said = app.window_text(1);
+    assert_eq!(said.matches("This file is read only").count(), 1, "{said}");
+    assert_eq!(app.window_rows(1), ["fn a() {}"]);
+    (stub, app, rt)
+}
+
+fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("long.txt", text.as_bytes(), false));
+    rt.block_on(read_done(b, &mut app, &file));
+    let ask = |app: &mut App| {
+        let ev = lykill::KeyEvent {
+            ctrl: true,
+            ..lykill::KeyEvent::ch('g')
+        };
+        common::key(app, b, 1, ev);
+        common::draw(app, b, 1);
+    };
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    ask(&mut app);
+    let asked = app.palette_text(1);
+    assert!(asked.contains("Type the number of a line."), "{asked}");
+    common::type_keys(&mut app, b, 1, "150");
+    common::draw(&mut app, b, 1);
+    assert!(app.palette_text(1).contains("Go to line 150"), "{}", app.palette_text(1));
+    common::key(&mut app, b, 1, enter);
+    common::draw(&mut app, b, 1);
+    assert!(app.window_text(1).contains("Ln 150, Col 1"), "{}", app.window_text(1));
+    // past the end it is the last line
+    ask(&mut app);
+    common::type_keys(&mut app, b, 1, "9999");
+    common::draw(&mut app, b, 1);
+    common::key(&mut app, b, 1, enter);
+    common::draw(&mut app, b, 1);
+    assert!(app.window_text(1).contains("Ln 200, Col 1"), "{}", app.window_text(1));
+    // no number, no row
+    ask(&mut app);
+    common::type_keys(&mut app, b, 1, "0");
+    common::draw(&mut app, b, 1);
+    assert!(!app.palette_text(1).contains("Go to line"), "{}", app.palette_text(1));
+    (stub, app, rt)
+}
+
 }

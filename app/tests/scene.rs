@@ -51,7 +51,10 @@ fn every_scene_renders_at_s1_and_s2() {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
-                let shown = if name.starts_with("explorer") || name.starts_with("file") {
+                let shown = if ["explorer", "file", "goto-line"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                {
                     3
                 } else {
                     1
@@ -119,6 +122,16 @@ fn a_file_scene_shows_the_text_of_its_file() {
         let rows = r.facts["rows"].to_string();
         assert!(rows.contains("//! The gateway"), "{rows}");
         assert!(rows.contains("    let mut gateway"), "{rows}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_goto_line_scene_asks_for_its_line() {
+    saman::entry(|b| {
+        let r = render(b, "goto-line-dark", 1, None).unwrap();
+        let text = r.facts["boxes"].to_string();
+        assert!(text.contains("Go to line 42"), "{text}");
     })
     .unwrap();
 }

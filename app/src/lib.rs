@@ -19,6 +19,7 @@ pub mod keys;
 pub mod link;
 pub mod markup;
 pub mod models;
+pub mod nav;
 pub mod palette;
 pub mod pane;
 pub mod project;
