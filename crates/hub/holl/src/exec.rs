@@ -73,9 +73,9 @@ impl ReturnedHistory for Histories {
         let Some(svc) = self.front().and_then(|f| laekr::streams::service_of(&f)) else {
             return Ok(());
         };
-        let Some(branch) = svc
-            .opened_branch(tree)
-            .or_else(|| laekr::streams::sessions::head_branch(b, tree))
+        // the branch that `HEAD` names now: a `git switch` since the editor opened the tree is followed
+        let Some(branch) =
+            laekr::streams::sessions::head_branch(b, tree).or_else(|| svc.opened_branch(tree))
         else {
             return Ok(());
         };
