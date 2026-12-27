@@ -3,7 +3,7 @@
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
-//! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
+//! statement about the live window. [`SCENES`] names them.
 
 mod kit;
 mod made;
@@ -23,8 +23,9 @@ use std::process::ExitCode;
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
+/// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 32] = [
+pub const SCENES: [(&str, &str); 35] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -54,6 +55,9 @@ pub const SCENES: [(&str, &str); 32] = [
     ("explorer-paused", "dark"),
     ("explorer-more", "dark"),
     ("explorer-changed", "dark"),
+    ("file-dark", "dark"),
+    ("file-light", "light"),
+    ("file-hc", "high-contrast"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -185,7 +189,7 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "kit"]
+    let made_up = ["start", "explorer", "file", "kit"]
         .iter()
         .any(|p| name.starts_with(p));
     let mut app = if made_up {
@@ -212,8 +216,14 @@ pub fn render(
         app
     };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
-    if name.starts_with("start") || name.starts_with("explorer") {
+    if ["start", "explorer", "file"]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
         made::state(&mut app, name)?;
+    }
+    if name.starts_with("file") {
+        colour(b, &mut app, &theme)?;
     }
     if name.starts_with("kit") {
         app.docs.documents().register("kit", |ui, _| {
@@ -282,9 +292,29 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        // the rows of text that the views drew
+        "rows": app.window_rows(WINDOW),
         "boxes": boxes(&mut app),
     });
     Ok(Rendered { size, px, facts })
+}
+
+/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of the text, and the parse is
+/// waited for (5 s at most). With no grammars the text stays plain.
+fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+    let env = stig::Env::process().with_profile(stig::profile());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake = std::sync::Arc::new(move || {
+        saman::delivered(tx.send(()), "the parse of a scene");
+    });
+    if app.load_grammars_now(b, &env, wake)? {
+        app.scene_frame(b, WINDOW, theme)?;
+        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+        while rx.try_recv().is_err() && stund::Instant::now() < deadline {
+            stund::sleep_blocking(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(())
 }
 
 /// The scene as a PNG.

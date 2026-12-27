@@ -350,6 +350,12 @@ impl Document {
         ))
     }
 
+    /// A read-only document that is the file PATH with the text TEXT: nothing is read (a made-up state of a picture).
+    pub fn made(path: &Path, text: &str) -> Document {
+        let buffer = Buffer::from_bytes(text.as_bytes());
+        Document::of_file(path, buffer, Some(ReadOnlyWhy::Mapped), None)
+    }
+
     /// The document of the file PATH whose text is BUFFER.
     fn of_file(
         path: &Path,

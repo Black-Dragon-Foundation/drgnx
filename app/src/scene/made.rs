@@ -1,4 +1,4 @@
-//! The made-up state of the `start` and `explorer` scenes, put into the app's own stores (the hub's answers as the link
+//! The made-up state of the `start`, `explorer` and `file` scenes, put into the app's own stores (the hub's answers as the link
 //! would post them): nothing is read from disk and no hub is asked.
 
 use crate::explorer::Item;
@@ -31,12 +31,93 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
         explorer(app, name);
     }
     if name == "explorer-tab" {
-        let file = std::path::Path::new(ROOT).join("Cargo.toml");
-        app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
+        open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
+    }
+    if name.starts_with("file") {
+        open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
+        open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
+        open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;
     }
     app.sync_chrome();
     Ok(())
 }
+
+/// The file NAME of the project, with the text TEXT, in a tab (HOW).
+fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Result<()> {
+    let file = std::path::Path::new(ROOT).join(name);
+    app.hold_made(file.clone(), skjal::Document::made(&file, text));
+    app.open_tab(super::WINDOW, &file, how)?;
+    Ok(())
+}
+
+const MANIFEST: &str = "[package]\nname = \"aurora\"\nversion = \"0.3.0\"\nedition = \"2024\"\n";
+
+/// The source file of the `file` scenes: comments, strings, numbers, a line longer than the card and lines with tabs.
+const SOURCE: &str = r#"//! The gateway: one reply for each request, oldest first.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// How long a reply may wait before it is dropped.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// The largest reply, in bytes.
+const LIMIT: usize = 16 * 1024 * 1024;
+
+fn main() {
+	let mut gateway = Gateway::default();
+	for id in 0..3 {
+		let body = "ok\n".repeat(2);
+		let weight = 0.5 * f64::from(id as u32);
+		if let Err(why) = gateway.push(Reply { id, body, weight }) {
+			eprintln!("{why}");
+		}
+	}
+	while let Some(reply) = gateway.next() {
+		println!("{}: {:?}", reply.id, PATIENCE);
+	}
+}
+
+impl Gateway {
+    /// Queue a reply. A reply over the limit is refused.
+    pub fn push(&mut self, reply: Reply) -> Result<(), String> {
+        if reply.body.len() > LIMIT {
+            return Err(format!("the reply {} has {} bytes, which is more than the limit of {LIMIT} bytes, so it is refused", reply.id, reply.body.len()));
+        }
+        self.pending.push_back(reply);
+        Ok(())
+    }
+
+    /* The sender takes one reply at a time,
+       so that a slow client holds up only itself. */
+    pub fn next(&mut self) -> Option<Reply> {
+        let reply = self.pending.pop_front()?;
+        self.sent += 1;
+        Some(reply)
+    }
+
+    pub fn summary(&self) -> String {
+        match (self.sent, self.pending.len()) {
+            (0, 0) => "nothing yet".to_string(),
+            (sent, 0) => format!("{sent} sent"),
+            (sent, left) => format!("{sent} sent, {left} waiting"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Reply {
+    pub id: u64,
+    pub body: String,
+    pub weight: f64,
+}
+
+#[derive(Default)]
+pub struct Gateway {
+    pending: VecDeque<Reply>,
+    sent: u64,
+}
+"#;
 
 /// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
 /// path does not fit.

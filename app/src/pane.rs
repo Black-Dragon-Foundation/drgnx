@@ -102,6 +102,14 @@ impl Panes {
     }
 }
 
+/// The lock and the folder of the grammars that ENV's folders name.
+fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
+    skald::registry::grammar_paths(
+        &runstav::paths::config_dir(env),
+        &runstav::paths::data_dir(env),
+    )
+}
+
 /// The document of tab TAB's place.
 fn source_name(tab: u64) -> String {
     format!("source:{tab}")
@@ -162,10 +170,7 @@ impl App {
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
         self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
-        let (lock, grammars) = skald::registry::grammar_paths(
-            &runstav::paths::config_dir(env),
-            &runstav::paths::data_dir(env),
-        );
+        let (lock, grammars) = grammar_paths(env);
         let (tx, post) = (self.panes.tx.clone(), self.post.clone());
         drop(saman::spawn_thread(
             "app:grammars",
@@ -180,6 +185,34 @@ impl App {
             },
         )?);
         Ok(())
+    }
+
+    /// Load the grammars now, on this thread, for a picture: WAKE is what a finished parse calls. Whether they loaded;
+    /// with none, the text of the picture has no colour.
+    pub(crate) fn load_grammars_now(
+        &mut self,
+        b: &saman::Blocking,
+        env: &runstav::paths::Env,
+        wake: mynd::view::Wake,
+    ) -> villa::Result<bool> {
+        let (lock, grammars) = grammar_paths(env);
+        match Grammars::load_lock(b, &lock, &grammars) {
+            Ok(g) => {
+                self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+                self.colour_with(g, wake);
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::warn!("the grammars were not loaded, so the picture has no colour: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
+    pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
+        let id = self.docs.documents().open_text(doc);
+        self.panes.files.insert(path, File::Ready(id));
     }
 
     /// Open the file that the editor was started with (`drgnx PATH`) in a tab of window OS, when it was a file.
@@ -394,7 +427,10 @@ impl App {
     pub(crate) fn take_read(&mut self) {
         while let Ok(read) = self.panes.rx.try_recv() {
             match read {
-                Read::Grammars(g) => self.colour_with(*g),
+                Read::Grammars(g) => {
+                    let post = self.post.clone();
+                    self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
+                }
                 Read::File { path, ticket, doc } => {
                     if !matches!(self.panes.files.get(&path), Some(File::Loading(t)) if *t == ticket)
                     {
@@ -420,7 +456,7 @@ impl App {
         }
     }
 
-    fn colour_with(&mut self, grammars: Grammars) {
+    fn colour_with(&mut self, grammars: Grammars, wake: mynd::view::Wake) {
         let Some(pool) = self.panes.parsers.as_ref().map(|p| p.handle()) else {
             return;
         };
@@ -428,12 +464,11 @@ impl App {
             .settings()
             .get::<i64>("view.highlight-above")
             .map_or(0, |n| u64::try_from(n).unwrap_or(0));
-        let post = self.post.clone();
         let h = mynd::Highlighting {
             grammars: Arc::new(grammars),
             pool,
             limit,
-            wake: Arc::new(move || post.send(Msg::Pane)),
+            wake,
         };
         self.panes.highlighting = Some(h.clone());
         self.docs.documents().set_highlighting(h);

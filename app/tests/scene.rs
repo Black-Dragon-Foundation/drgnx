@@ -51,7 +51,11 @@ fn every_scene_renders_at_s1_and_s2() {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
-                let shown = if name.starts_with("explorer") { 3 } else { 1 };
+                let shown = if name.starts_with("explorer") || name.starts_with("file") {
+                    3
+                } else {
+                    1
+                };
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
@@ -101,6 +105,20 @@ fn a_start_or_explorer_scene_shows_its_state() {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(shown), "{name} does not say {shown}: {text}");
         }
+    })
+    .unwrap();
+}
+
+/// A `file` scene shows its source: the first line and a line with tabs, with or without colours.
+#[test]
+fn a_file_scene_shows_the_text_of_its_file() {
+    saman::entry(|b| {
+        let r = render(b, "file-dark", 1, None).unwrap();
+        let text = r.facts["text"].to_string();
+        assert!(text.contains("main.rs"), "{text}");
+        let rows = r.facts["rows"].to_string();
+        assert!(rows.contains("//! The gateway"), "{rows}");
+        assert!(rows.contains("    let mut gateway"), "{rows}");
     })
     .unwrap();
 }

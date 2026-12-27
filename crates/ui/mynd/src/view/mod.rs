@@ -23,7 +23,8 @@ use kvardi::Lp;
 use skjal::{Document, Excerpts, Sel};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
-use skuggsja::highlight::{Highlighter, Wake};
+use skuggsja::highlight::Highlighter;
+pub use skuggsja::highlight::Wake;
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 

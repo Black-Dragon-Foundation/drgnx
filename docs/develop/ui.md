@@ -75,6 +75,8 @@ with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast);
 it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
+are there.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.

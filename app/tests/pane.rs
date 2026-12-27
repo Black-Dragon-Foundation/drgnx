@@ -32,7 +32,7 @@ fn started(
     dir: &Path,
     (name, text, gone): (&str, &[u8], bool),
 ) -> (Wire, App, PathBuf) {
-    let mut stub = Wire::start(rt);
+    let stub = Wire::start(rt);
     stub.hold("explorer/list");
     let root = dir.join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
