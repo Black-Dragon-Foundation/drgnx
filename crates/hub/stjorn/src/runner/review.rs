@@ -499,8 +499,8 @@ impl PlanHooks {
         if count(data, "nudged", tid) == 0 {
             set_count(front, job, "nudged", tid, Some(1)).await?;
             let text = crate::cleared::Out::fixed(
-                "[drgnx] Your turn ended but task {} is not finished. Finish it and call complete_task; if \
-                 something blocks you, say what and call update_task with needs-input.",
+                "[drgnx] Your turn ended but task {} is not finished. Finish it and call work op=job_complete; if \
+                 something blocks you, say what and call work op=job_update with needs-input.",
                 &[crate::cleared::Id::record(tid)],
             );
             front.agents().prompt(&s.id, text, Origin::Hub)?;
@@ -511,7 +511,7 @@ impl PlanHooks {
                 job,
                 Some(tid),
                 "stalled",
-                "its agent's turns end without complete_task",
+                "its agent's turns end without work op=job_complete",
                 json!({}),
             )
             .await?;
@@ -2152,10 +2152,10 @@ async fn act(
             let note = match kind {
                 "merge-conflict" => Some(format!(
                     "Merging your branch into job/{job} conflicted ({title}). Merge job/{job} into your branch, resolve \
-                     the conflicts, commit, then call complete_task."
+                     the conflicts, commit, then call work op=job_complete."
                 )),
                 "gate" => Some(format!(
-                    "The hub's gates hold your merge ({title}). Fix what they name, commit, then call complete_task."
+                    "The hub's gates hold your merge ({title}). Fix what they name, commit, then call work op=job_complete."
                 )),
                 _ => None,
             };
@@ -2345,7 +2345,7 @@ async fn settle_clash(front: &dyn Host, l: &Loaded, card: &Card, side: &str) -> 
                 if let Some(t) = card.task.as_deref() {
                     let note = format!(
                         "Your branch changes what decision #{} says will not be built ({subject}): revert your \
-                         changes to {}, commit, then call complete_task.",
+                         changes to {}, commit, then call work op=job_complete.",
                         decision_of(first).unwrap_or(0),
                         files.join(", ")
                     );

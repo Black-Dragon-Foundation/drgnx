@@ -539,7 +539,7 @@ async fn reruns(
                 .map(|(t, r)| {
                     let note = format!(
                         "The affected groups {} fail with your tip alone on job/{job}: {}. Fix them, commit, then \
-                         call complete_task.",
+                         call work op=job_complete.",
                         names.join(", "),
                         r.join(", ")
                     );
@@ -551,7 +551,7 @@ async fn reruns(
             let others: Vec<&str> = tips.iter().map(String::as_str).filter(|t| *t != back).collect();
             let note = format!(
                 "Your tip and {} each pass the affected groups {} alone on job/{job}, but fail together. Once they \
-                 merged, merge job/{job} into your branch, make both work, commit, then call complete_task.",
+                 merged, merge job/{job} into your branch, make both work, commit, then call work op=job_complete.",
                 others.join(", "),
                 names.join(", ")
             );

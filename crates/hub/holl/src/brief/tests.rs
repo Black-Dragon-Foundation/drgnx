@@ -200,7 +200,7 @@ fn brief_has_the_findings_paragraph() {
         .1;
     assert_eq!(
         f,
-        "When you establish a fact that changes what you do next, record it with `note_add` kind `finding`, naming its sources. When you choose between ways, use `record_decision`, as before."
+        "When you establish a fact that changes what you do next, record it with `work op=note` kind `finding`, naming its sources. When you choose between ways, use `work op=decide`, as before."
     );
     assert!(text.contains(f.as_str()));
 })

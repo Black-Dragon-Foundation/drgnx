@@ -75,7 +75,7 @@ pub struct ForkArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LiveArgs {
-    /// From debug_read sessions
+    /// From debug op=read
     pub debug_session: String,
     /// evaluate (EXPR), continue, next, step-in, step-out
     pub op: String,

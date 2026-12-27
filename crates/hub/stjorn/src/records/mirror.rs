@@ -1874,7 +1874,7 @@ async fn resolved(
         Resolution::Mine => {
             if row.kind == DECISION {
                 return Err(villa::Error::refused(format!(
-                    "{} is a decision's mirror: a decision changes through its tools (record_decision)",
+                    "{} is a decision's mirror: a decision changes through its tools (work op=decide)",
                     path.display()
                 )));
             }
