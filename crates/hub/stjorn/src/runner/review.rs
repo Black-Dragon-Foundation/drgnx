@@ -813,7 +813,16 @@ impl PlanHooks {
         let tid = t.row.id.as_str();
         // judged first: the task's title is in the reviewer's prompt
         if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
-            raise_card(front, &service(), job, Some(tid), "review", why, json!({})).await?;
+            raise_card(
+                front,
+                &service(),
+                job,
+                Some(tid),
+                "review",
+                why,
+                json!({"review": true}),
+            )
+            .await?;
             return Ok(());
         }
         let profile = profile
@@ -873,7 +882,24 @@ impl PlanHooks {
         };
         match crate::cleared::judged(front.as_ref(), facts, prompt).await {
             Some(out) => front.agents().prompt(&sid, out, Origin::Hub)?,
-            None => crate::cleared::held_card(front.as_ref(), &sid).await,
+            None => {
+                // held between the judgement and the prompt: no reviewer waits for words that do not come
+                self.st().reviewers.remove(tid);
+                annall::done(front.agents().kill(&sid).await, "review");
+                let why =
+                    "no reviewer: the deny list keeps this task from agents, or it cannot be asked";
+                raise_card(
+                    front,
+                    &service(),
+                    job,
+                    Some(tid),
+                    "review",
+                    why,
+                    json!({"review": true}),
+                )
+                .await?;
+                return Ok(());
+            }
         }
         changed(front, job).await;
         Ok(())
