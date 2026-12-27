@@ -66,6 +66,14 @@ changed, a source read long ago behind an accepted spec, weakly grounded records
 writes each finding as a note on its record. With `--recall FILE` (lines of `{"question": …, "expected": [ids]}`) it
 prints recall@5, the share of expected memories found in the first five answers.
 
+## The deny list
+
+Your deny list (`personal-notes-deny.json`) also holds for notes, memories, tasks and specs. A record that is tied to
+a file on the list (its source file, a path in its id, its recorded path, or the file it was imported from) is not in
+any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
+records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
+views do not change. The list cannot find a file that a note or a memory only quotes or names in its text.
+
 ## The hook
 
 `drgnx agents setup` adds three more events:
