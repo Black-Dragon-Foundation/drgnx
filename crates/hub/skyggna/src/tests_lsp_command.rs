@@ -17,8 +17,8 @@ fn the_debuggers_server_is_ready_at_service_ready() {
         step(&start, &notice).readiness()
     };
     assert_eq!(said("Starting"), Readiness::Loading);
-    assert_eq!(said("ServiceReady"), Readiness::Ready);
-    assert_eq!(said("Started"), Readiness::Ready);
+    assert_eq!(said("ServiceReady"), Readiness::Ready { proved: true });
+    assert_eq!(said("Started"), Readiness::Ready { proved: true });
 }
 
 fn vars(tools: &Path) -> Vars {

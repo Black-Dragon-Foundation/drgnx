@@ -33,7 +33,8 @@ fn run(rule: &Rule, notices: &[Notice]) -> Vec<Readiness> {
 
 #[test]
 fn ready_is_the_last_status_and_new_work_takes_it_back() {
-    use Readiness::{Loading, Ready};
+    use Readiness::Loading;
+    let ready = || Readiness::Ready { proved: true };
     let status = |quiet: bool| notice("x/status", json!({"quiescent": quiet, "health": "ok"}));
     assert_eq!(State::new(&status_rule()).readiness(), Loading);
     assert_eq!(
@@ -47,7 +48,7 @@ fn ready_is_the_last_status_and_new_work_takes_it_back() {
                 status(true),
             ]
         ),
-        [Loading, Ready, Ready, Loading, Ready]
+        [Loading, ready(), ready(), Loading, ready()]
     );
     let progress = |token: u32, kind: &str| {
         notice(
@@ -67,7 +68,7 @@ fn ready_is_the_last_status_and_new_work_takes_it_back() {
                 progress(3, "begin"),
             ]
         ),
-        [Loading, Loading, Loading, Loading, Ready, Loading]
+        [Loading, Loading, Loading, Loading, ready(), Loading]
     );
 }
 
@@ -81,7 +82,8 @@ fn a_server_that_says_it_failed_is_not_ready() {
 }
 
 #[test]
-fn a_server_with_no_word_of_ready_is_ready_after_initialize() {
-    assert_eq!(State::new(&Rule::Initialized).readiness(), Readiness::Ready);
-    assert_eq!(State::new(&Rule::Progress).readiness(), Readiness::Ready);
+fn a_server_with_no_word_of_ready_is_ready_and_that_is_not_proved() {
+    let unproved = Readiness::Ready { proved: false };
+    assert_eq!(State::new(&Rule::Initialized).readiness(), unproved);
+    assert_eq!(State::new(&Rule::Progress).readiness(), unproved);
 }

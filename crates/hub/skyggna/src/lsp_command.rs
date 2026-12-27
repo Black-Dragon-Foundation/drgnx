@@ -574,7 +574,7 @@ impl LspLauncher {
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
             return Err(villa::Error::invalid(format!("{program}: no stdio")));
         };
-        Ok((child, Client::new(stdout, stdin)))
+        Ok((child, Client::new(stdout, stdin, ready_rule())))
     }
 
     async fn start(&self) -> villa::Result<Connected> {
@@ -677,12 +677,12 @@ impl LspLauncher {
             .await
             .map_err(step("initialize")).map_err(|e| villa::Error::invalid(e.to_string()))?;
         client
-            .notify("initialized", json!({}))
+            .notify("initialized", json!({}), self.within.init)
             .await
             .map_err(step("initialized"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         client
-            .wait_ready(&ready_rule(), self.within.ready)
+            .wait_first_ready(self.within.ready)
             .await
             .map_err(step("start"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -700,6 +700,7 @@ impl LspLauncher {
                 .notify(
                     "textDocument/didOpen",
                     json!({"textDocument": {"uri": file_uri(file), "languageId": open.language_id, "version": 1, "text": text}}),
+                    self.within.command,
                 )
                 .await
                 .map_err(step("didOpen")).map_err(|e| villa::Error::invalid(e.to_string()))?;

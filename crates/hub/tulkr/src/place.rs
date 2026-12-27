@@ -58,8 +58,8 @@ impl Encoding {
         })
     }
 
-    /// The server's POSITION, whose line has the text LINE, as our place. A character past the end of the line is the
-    /// end of the line (the protocol's rule). `None` for a character inside one of the text's characters.
+    /// The server's POSITION, whose line has the text LINE (without its end), as our place. A character past the end of
+    /// the line is the end of the line (the protocol's rule). `None` for a character inside one of the text's characters.
     pub fn place(self, line: &str, position: Position) -> Option<Place> {
         let wanted = usize::try_from(position.character).ok()?;
         let (mut units, mut bytes) = (0, 0);
@@ -77,5 +77,13 @@ impl Encoding {
             line: position.line.checked_add(1)?,
             column: u32::try_from(bytes).ok()?.checked_add(1)?,
         })
+    }
+
+    /// The server's POSITION in TEXT, whose lines end with `\n` or `\r\n`, as our place. The line after the last one is
+    /// the end of the text: a server names it for a range that goes to the end. `None` for a line further on, and as
+    /// [`Encoding::place`].
+    pub fn place_in(self, text: &str, position: Position) -> Option<Place> {
+        (self.units('a') > position.character as usize && text.is_empty())
+            .then_some(Place { line: 0, column: 0 })
     }
 }

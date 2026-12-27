@@ -36,3 +36,17 @@ fn a_column_after_an_emoji_is_right_in_each_encoding() {
     };
     assert_eq!(Encoding::Utf16.position(line, inside), None);
 }
+
+#[test]
+fn a_place_is_found_in_a_whole_text_with_either_line_end() {
+    let at = |line, character| Position { line, character };
+    let ours = |line, column| Some(Place { line, column });
+    for text in ["ab\ncd", "ab\r\ncd"] {
+        let place = |position| Encoding::Utf16.place_in(text, position);
+        assert_eq!(place(at(0, 99)), ours(1, 3), "{text:?}");
+        assert_eq!(place(at(1, 1)), ours(2, 2), "{text:?}");
+        // the line after the last one is the end of the text
+        assert_eq!(place(at(2, 0)), ours(3, 3), "{text:?}");
+        assert_eq!(place(at(3, 0)), None, "{text:?}");
+    }
+}

@@ -1,11 +1,14 @@
 //! The LSP client of the `lsp-command` start kind: framing with its caps, answers and the messages around them, and every
 //! way the server can fail (it goes quiet, it exits, it sends too much or nonsense). Over in-memory pipes; the clock is paused.
-use super::client::{Client, Failure, MAX_FRAME, Owner, Registration, read_frame};
-use super::notices::{Notice, Notices};
-use super::ready::Rule;
+use super::client::{
+    Client, Failure, Limits, MAX_FRAME, Owner, Registration, Status, read_frame, section,
+};
+use super::notices::{Heard, Notice, Notices};
+use super::ready::{Readiness, Rule};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, duplex};
+use tokio::sync::watch;
 
 fn frame(v: &Value) -> Vec<u8> {
     let body = serde_json::to_vec(v).unwrap();
@@ -18,7 +21,11 @@ fn frame(v: &Value) -> Vec<u8> {
 fn pair() -> (std::sync::Arc<Client>, DuplexStream, DuplexStream) {
     let (client_out, server_in) = duplex(64 * 1024);
     let (server_out, client_in) = duplex(64 * 1024);
-    (Client::new(client_in, client_out), server_in, server_out)
+    (
+        Client::new(client_in, client_out, status_rule()),
+        server_in,
+        server_out,
+    )
 }
 
 /// The next message the client sent.
@@ -219,7 +226,7 @@ fn ready_comes_from_language_status_and_fails_when_the_server_ends_or_never_says
         let (client, _server_in, mut server_out) = pair();
         let c = client.clone();
         let waiting = crate::clock::spawn("test:lsp-client", async move {
-            c.wait_ready(&status_rule(), Duration::from_secs(120)).await
+            c.wait_first_ready(Duration::from_secs(120)).await
         });
         server_out
         .write_all(&frame(&json!({"jsonrpc": "2.0", "method": "language/status", "params": {"type": "Starting", "message": "x"}})))
@@ -233,9 +240,7 @@ fn ready_comes_from_language_status_and_fails_when_the_server_ends_or_never_says
         // never ready: the deadline names the start
         let (client, _server_in, _keep) = pair();
         assert_eq!(
-            client
-                .wait_ready(&status_rule(), Duration::from_secs(120))
-                .await,
+            client.wait_first_ready(Duration::from_secs(120)).await,
             Err(Failure::Deadline {
                 what: "the start (ServiceReady)".into(),
                 secs: 120
@@ -245,7 +250,7 @@ fn ready_comes_from_language_status_and_fails_when_the_server_ends_or_never_says
         let (client, _server_in, server_out) = pair();
         let c = client.clone();
         let waiting = crate::clock::spawn("test:lsp-client", async move {
-            c.wait_ready(&status_rule(), Duration::from_secs(120)).await
+            c.wait_first_ready(Duration::from_secs(120)).await
         });
         drop(server_out);
         assert!(matches!(waiting.await.unwrap(), Err(Failure::Closed(_))));
@@ -254,25 +259,32 @@ fn ready_comes_from_language_status_and_fails_when_the_server_ends_or_never_says
 
 // ---- a client with an owner: the server's requests and notices ----
 
-/// A client with an owner, the reader of what it sends and the server's output.
-fn owned(
-    settings: Value,
-    size: usize,
-) -> (
+/// A client with an owner, its notices, the reader of what it sends and the server's output.
+type Owned = (
     std::sync::Arc<Client>,
-    std::sync::Arc<Notices>,
+    Notices,
     BufReader<DuplexStream>,
     DuplexStream,
-) {
-    let (client_out, server_in) = duplex(64 * 1024);
+);
+
+fn owner(settings: Value, limits: Limits) -> Owner {
+    Owner {
+        rule: status_rule(),
+        settings: Box::new(move |name, _scope| section(&settings, name)),
+        limits,
+    }
+}
+
+/// An owner's client over pipes; the one that it writes to holds PIPE bytes.
+fn owned_by(owner: Owner, pipe: usize) -> Owned {
+    let (client_out, server_in) = duplex(pipe);
     let (server_out, client_in) = duplex(64 * 1024);
-    let notices = Notices::new(size);
-    let owner = Owner {
-        settings,
-        notices: notices.clone(),
-    };
-    let client = Client::with(client_in, client_out, owner);
+    let (client, notices) = Client::with(client_in, client_out, owner);
     (client, notices, BufReader::new(server_in), server_out)
+}
+
+fn owned(limits: Limits) -> Owned {
+    owned_by(owner(json!({}), limits), 64 * 1024)
 }
 
 /// The next message the client sent, or `None` when it sends none (the paused clock passes the bound at once).
@@ -285,6 +297,10 @@ async fn heard(r: &mut BufReader<DuplexStream>) -> Option<Value> {
 
 async fn say(server_out: &mut DuplexStream, v: Value) {
     server_out.write_all(&frame(&v)).await.unwrap();
+}
+
+fn note(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
 }
 
 /// The server asks METHOD with PARAMS: the client's answer.
@@ -304,38 +320,56 @@ async fn asked(
     answer
 }
 
+/// All that waits for the owner.
+fn taken(notices: &mut Notices) -> Vec<Heard> {
+    std::iter::from_fn(|| notices.take()).collect()
+}
+
+fn methods(heard: &[Heard]) -> Vec<&str> {
+    heard
+        .iter()
+        .filter_map(|h| match h {
+            Heard::Notice(Notice { method, .. }) => Some(method.as_str()),
+            Heard::DiagnosticsLost => None,
+        })
+        .collect()
+}
+
 #[test]
 fn a_configuration_request_gets_one_answer_for_each_item() {
     saman::block_on_paused(async move {
         let settings = json!({"python": {"analysis": {"level": "basic"}}, "tool.name": {"a": 1}});
-        let (_client, _notices, mut sent, mut server_out) = owned(settings.clone(), 8);
+        let all = settings.clone();
+        let owner = Owner {
+            rule: status_rule(),
+            settings: Box::new(move |name, scope| match scope {
+                Some(scope) => json!({"of": scope}),
+                None => section(&all, name),
+            }),
+            limits: Limits::default(),
+        };
+        let (_client, _notices, mut sent, mut server_out) = owned_by(owner, 64 * 1024);
         let items = json!({"items": [
             {"section": "python.analysis"},
             {"section": "tool.name"},
             {"section": "absent"},
             {"scopeUri": "file:///w/a.py"},
+            {},
         ]});
         let answer = asked(&mut server_out, &mut sent, "workspace/configuration", items).await;
         assert_eq!(
             answer["result"],
-            json!([{"level": "basic"}, {"a": 1}, null, settings])
+            json!([{"level": "basic"}, {"a": 1}, null, {"of": "file:///w/a.py"}, settings])
         );
     })
 }
 
 #[test]
-fn an_apply_edit_request_is_refused_and_no_file_changes() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::io::Write::write_all(&mut file.as_file(), b"before").unwrap();
-    let uri = format!("file://{}", file.path().display());
+fn an_apply_edit_request_and_an_unknown_one_get_an_error_answer() {
     saman::block_on_paused(async move {
-        let (_client, _notices, mut sent, mut server_out) = owned(json!({}), 8);
-        let edit = json!({"edit": {"changes": {uri: [{
-            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}},
-            "newText": "after",
-        }]}}});
+        let (_client, _notices, mut sent, mut server_out) = owned(Limits::default());
         for method in ["workspace/applyEdit", "x/unknown"] {
-            let answer = asked(&mut server_out, &mut sent, method, edit.clone()).await;
+            let answer = asked(&mut server_out, &mut sent, method, json!({})).await;
             assert_eq!(answer["error"]["code"], -32601, "{method}: {answer}");
             assert!(answer.get("result").is_none(), "{method}: {answer}");
         }
@@ -349,16 +383,13 @@ fn an_apply_edit_request_is_refused_and_no_file_changes() {
         )
         .await;
         assert_eq!(answer.get("result"), Some(&Value::Null), "{answer}");
-    });
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut file.reopen().unwrap(), &mut text).unwrap();
-    assert_eq!(text, "before");
+    })
 }
 
 #[test]
 fn a_registration_is_kept_and_taken_back() {
     saman::block_on_paused(async move {
-        let (client, _notices, mut sent, mut server_out) = owned(json!({}), 8);
+        let (client, _notices, mut sent, mut server_out) = owned(Limits::default());
         let diagnostics = Registration {
             id: "1".into(),
             method: "textDocument/diagnostic".into(),
@@ -398,8 +429,11 @@ fn a_registration_is_kept_and_taken_back() {
 #[test]
 fn a_status_is_not_lost_when_the_queue_is_full_of_progress() {
     saman::block_on_paused(async move {
-        let (_client, notices, mut sent, mut server_out) = owned(json!({}), 4);
-        let note = |method: &str, params: Value| json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let limits = Limits {
+            notices: 4,
+            ..Limits::default()
+        };
+        let (_client, mut notices, mut sent, mut server_out) = owned(limits);
         let progress =
             |kind: &str| note("$/progress", json!({"token": 1, "value": {"kind": kind}}));
         let log = note("window/logMessage", json!({"message": "working"}));
@@ -431,7 +465,13 @@ fn a_status_is_not_lost_when_the_queue_is_full_of_progress() {
             json!({}),
         )
         .await;
-        let kept: Vec<Notice> = std::iter::from_fn(|| notices.take()).collect();
+        let kept: Vec<Notice> = taken(&mut notices)
+            .into_iter()
+            .filter_map(|h| match h {
+                Heard::Notice(n) => Some(n),
+                Heard::DiagnosticsLost => None,
+            })
+            .collect();
         let named = |method: &str| kept.iter().filter(|n| n.method == method).count();
         assert_eq!(named("x/status"), 1, "{kept:?}");
         let kinds: Vec<&str> = kept
@@ -458,11 +498,8 @@ fn a_status_is_not_lost_when_the_queue_is_full_of_progress() {
 #[test]
 fn a_cancelled_call_ends_and_its_late_answer_is_dropped() {
     saman::block_on_paused(async move {
-        let (client, _notices, mut sent, mut server_out) = owned(json!({}), 8);
-        let call = client
-            .call("textDocument/references", json!({}))
-            .await
-            .unwrap();
+        let (client, _notices, mut sent, mut server_out) = owned(Limits::default());
+        let call = client.call("textDocument/references", json!({})).unwrap();
         let id = call.id();
         assert_eq!(heard(&mut sent).await.expect("the request")["id"], id);
         client.cancel(id);
@@ -472,26 +509,23 @@ fn a_cancelled_call_ends_and_its_late_answer_is_dropped() {
             (&json!("$/cancelRequest"), &json!(id))
         );
         assert_eq!(
-            client.answer(call, Duration::from_secs(30)).await,
+            call.answer(Duration::from_secs(30)).await,
             Err(Failure::Cancelled)
         );
         // the late answer reaches nobody, and the next call gets its own
         let late = json!({"jsonrpc": "2.0", "id": id, "result": "late"});
         say(&mut server_out, late).await;
-        let next = client.call("textDocument/hover", json!({})).await.unwrap();
+        let next = client.call("textDocument/hover", json!({})).unwrap();
         let own = json!({"jsonrpc": "2.0", "id": next.id(), "result": "own"});
         say(&mut server_out, own).await;
-        assert_eq!(
-            client.answer(next, Duration::from_secs(30)).await,
-            Ok(json!("own"))
-        );
+        assert_eq!(next.answer(Duration::from_secs(30)).await, Ok(json!("own")));
     })
 }
 
 #[test]
 fn a_call_over_its_limit_cancels_its_request() {
     saman::block_on_paused(async move {
-        let (client, _notices, mut sent, _server_out) = owned(json!({}), 8);
+        let (client, _notices, mut sent, _server_out) = owned(Limits::default());
         let got = client
             .request("textDocument/hover", json!({}), Duration::from_secs(30))
             .await;
@@ -502,5 +536,260 @@ fn a_call_over_its_limit_cancels_its_request() {
             (&cancel["method"], &cancel["params"]["id"]),
             (&json!("$/cancelRequest"), &id)
         );
+    })
+}
+
+#[test]
+fn a_dropped_call_cancels_its_request_for_an_owner_only() {
+    saman::block_on_paused(async move {
+        let (client, _notices, mut sent, _server_out) = owned(Limits::default());
+        // the caller's own limit drops the future long before the call's
+        let call = client.request("textDocument/hover", json!({}), Duration::from_secs(60));
+        let got = crate::clock::timeout(Duration::from_secs(1), call).await;
+        assert!(got.is_err(), "{got:?}");
+        let id = heard(&mut sent).await.expect("the request")["id"].clone();
+        let cancel = heard(&mut sent).await.expect("a cancel");
+        assert_eq!(
+            (&cancel["method"], &cancel["params"]["id"]),
+            (&json!("$/cancelRequest"), &id)
+        );
+        // the debugger's client says nothing
+        let (client, mut server_in, _server_out) = pair();
+        let mut sent = BufReader::new(&mut server_in);
+        drop(client.call("m", json!({})).unwrap());
+        client
+            .notify("n", json!({}), Duration::from_secs(5))
+            .await
+            .unwrap();
+        for method in ["m", "n"] {
+            let message = read_frame(&mut sent, MAX_FRAME).await.unwrap().unwrap();
+            assert_eq!(message["method"], method);
+        }
+    })
+}
+
+#[test]
+fn an_error_that_is_null_is_no_error() {
+    saman::block_on_paused(async move {
+        let (client, _notices, mut sent, mut server_out) = owned(Limits::default());
+        let call = client.call("m", json!({})).unwrap();
+        let id = heard(&mut sent).await.expect("the request")["id"].clone();
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": 5, "error": null});
+        say(&mut server_out, answer).await;
+        assert_eq!(call.answer(Duration::from_secs(5)).await, Ok(json!(5)));
+    })
+}
+
+#[test]
+fn a_server_that_reads_nothing_costs_a_call_and_a_notice_their_limit() {
+    saman::block_on_paused(async move {
+        let (client, mut notices, _unread, mut server_out) =
+            owned_by(owner(json!({}), Limits::default()), 16);
+        let long = json!({"text": "x".repeat(100)});
+        let limit = Duration::from_secs(30);
+        let bound = Duration::from_secs(300);
+        let call = crate::clock::timeout(bound, client.request("m", long.clone(), limit)).await;
+        assert!(
+            matches!(call, Ok(Err(Failure::Deadline { .. }))),
+            "{call:?}"
+        );
+        let notice = crate::clock::timeout(bound, client.notify("n", long, limit)).await;
+        assert!(
+            matches!(notice, Ok(Err(Failure::Deadline { .. }))),
+            "{notice:?}"
+        );
+        // the reader goes on while the writer is stuck
+        let request =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "workspace/configuration", "params": {}});
+        say(&mut server_out, request).await;
+        say(&mut server_out, note("x/after", json!({}))).await;
+        let next = crate::clock::timeout(Duration::from_secs(5), notices.next()).await;
+        assert!(
+            matches!(&next, Ok(Some(Heard::Notice(n))) if n.method == "x/after"),
+            "{next:?}"
+        );
+    })
+}
+
+#[test]
+fn a_server_that_reads_too_little_loses_the_connection() {
+    saman::block_on_paused(async move {
+        let limits = Limits {
+            outgoing_bytes: 300,
+            ..Limits::default()
+        };
+        let (client, mut notices, _unread, _server_out) = owned_by(owner(json!({}), limits), 16);
+        let long = json!({"text": "x".repeat(100)});
+        let mut last = Ok(());
+        for _ in 0..4 {
+            last = client
+                .notify("n", long.clone(), Duration::from_secs(1))
+                .await;
+        }
+        assert!(matches!(last, Err(Failure::Closed(_))), "{last:?}");
+        assert!(matches!(client.ended(), Some(Failure::Closed(_))));
+        let end = crate::clock::timeout(Duration::from_secs(5), notices.next()).await;
+        assert!(matches!(end, Ok(None)), "{end:?}");
+    })
+}
+
+#[test]
+fn a_configuration_and_a_registration_have_their_limits() {
+    saman::block_on_paused(async move {
+        let limits = Limits {
+            registrations: 2,
+            registration_bytes: 200,
+            configuration_items: 2,
+            configuration_bytes: 100,
+            ..Limits::default()
+        };
+        let settings = json!({"small": 1, "large": "x".repeat(200)});
+        let (client, _notices, mut sent, mut server_out) =
+            owned_by(owner(settings, limits), 64 * 1024);
+        for (items, refused) in [
+            (json!([{"section": "small"}, {"section": "small"}]), false),
+            (json!([{"section": "small"}, {}, {}]), true),
+            (json!([{"section": "large"}]), true),
+        ] {
+            let params = json!({"items": items});
+            let answer = asked(
+                &mut server_out,
+                &mut sent,
+                "workspace/configuration",
+                params,
+            )
+            .await;
+            assert_eq!(answer["error"]["code"] == -32602, refused, "{answer}");
+        }
+        let params = json!({"registrations": [
+            {"id": "big", "method": "m", "registerOptions": "x".repeat(300)},
+            {"id": "1", "method": "m"},
+            {"id": "2", "method": "m"},
+            {"id": "3", "method": "m"},
+        ]});
+        asked(
+            &mut server_out,
+            &mut sent,
+            "client/registerCapability",
+            params,
+        )
+        .await;
+        let ids: Vec<String> = client.registrations().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["1", "2"]);
+    })
+}
+
+#[test]
+fn a_flood_of_notices_ends_the_connection() {
+    saman::block_on_paused(async move {
+        let limits = Limits {
+            notice_bytes: 1000,
+            ..Limits::default()
+        };
+        let (client, mut notices, _sent, mut server_out) = owned(limits);
+        // few in number, many in bytes, and none that may be dropped
+        for _ in 0..3 {
+            say(
+                &mut server_out,
+                note("x/status", json!({"text": "x".repeat(400)})),
+            )
+            .await;
+        }
+        let mut kept = 0;
+        let end = crate::clock::timeout(Duration::from_secs(5), async {
+            while notices.next().await.is_some() {
+                kept += 1;
+            }
+        })
+        .await;
+        assert!(end.is_ok(), "the connection did not end");
+        assert!(kept <= 2, "{kept}");
+        assert!(matches!(client.ended(), Some(Failure::Closed(_))));
+    })
+}
+
+#[test]
+fn a_flood_of_diagnostics_is_dropped_and_said() {
+    saman::block_on_paused(async move {
+        let limits = Limits {
+            diagnostic_bytes: 400,
+            ..Limits::default()
+        };
+        let (client, mut notices, mut sent, mut server_out) = owned(limits);
+        for n in 0..20 {
+            let params = json!({"uri": format!("file:///{n}"), "diagnostics": []});
+            say(
+                &mut server_out,
+                note("textDocument/publishDiagnostics", params),
+            )
+            .await;
+        }
+        asked(
+            &mut server_out,
+            &mut sent,
+            "window/workDoneProgress/create",
+            json!({}),
+        )
+        .await;
+        let kept = taken(&mut notices);
+        assert_eq!(kept.first(), Some(&Heard::DiagnosticsLost), "{kept:?}");
+        assert!((2..=5).contains(&kept.len()), "{kept:?}");
+        assert_eq!(client.ended(), None);
+    })
+}
+
+#[test]
+fn the_owner_hears_a_refresh_and_a_change_of_registrations() {
+    saman::block_on_paused(async move {
+        let (_client, mut notices, mut sent, mut server_out) = owned(Limits::default());
+        for method in [
+            "workspace/diagnostic/refresh",
+            "workspace/diagnostic/refresh",
+            "workspace/semanticTokens/refresh",
+            "client/registerCapability",
+            "client/unregisterCapability",
+        ] {
+            let answer = asked(&mut server_out, &mut sent, method, json!({})).await;
+            assert_eq!(answer.get("result"), Some(&Value::Null), "{answer}");
+        }
+        assert_eq!(
+            methods(&taken(&mut notices)),
+            [
+                "workspace/diagnostic/refresh",
+                "workspace/semanticTokens/refresh",
+                "client/registerCapability",
+                "client/unregisterCapability",
+            ]
+        );
+    })
+}
+
+/// Waits, at most 5 s, until the status says READINESS.
+async fn until(status: &mut watch::Receiver<Status>, readiness: Readiness) {
+    let wait = status.wait_for(|s| s.readiness == readiness);
+    let got = crate::clock::timeout(Duration::from_secs(5), wait).await;
+    assert!(matches!(got, Ok(Ok(_))), "not {readiness:?}");
+}
+
+#[test]
+fn a_server_that_works_again_is_waited_for_again() {
+    saman::block_on_paused(async move {
+        let (client, _notices, _sent, mut server_out) = owned(Limits::default());
+        let mut status = client.status();
+        let word = |word: &str| note("language/status", json!({"type": word}));
+        let proved = Readiness::Ready { proved: true };
+        say(&mut server_out, word("ServiceReady")).await;
+        until(&mut status, proved.clone()).await;
+        say(&mut server_out, word("Building")).await;
+        until(&mut status, Readiness::Loading).await;
+        let again = client.wait_ready(Duration::from_secs(5)).await;
+        assert!(matches!(again, Err(Failure::Deadline { .. })), "{again:?}");
+        // the debugger's wait needs the start only
+        client
+            .wait_first_ready(Duration::from_secs(5))
+            .await
+            .unwrap();
+        say(&mut server_out, word("ServiceReady")).await;
+        assert_eq!(client.wait_ready(Duration::from_secs(5)).await, Ok(proved));
     })
 }

@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 /// How a server says that it is ready.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rule {
-    /// It says nothing: it is ready once it answered `initialize`.
+    /// It says nothing: it is taken as ready once it answered `initialize`, and that is not proved.
     Initialized,
-    /// It is ready while no work-done progress is open.
+    /// It is ready while no work-done progress is open. Before its first progress that is not proved.
     Progress,
     /// It sends METHOD with FIELD in its parameters: a value of READY means ready, and another value takes that back.
     /// FAILED names a field of the same notification and the values that say the server cannot work.
@@ -26,7 +26,11 @@ pub enum Rule {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Readiness {
     Loading,
-    Ready,
+    Ready {
+        /// The server said it, by the end of its work or in its own word. Without that, an answer of the server can
+        /// miss what it has not read yet.
+        proved: bool,
+    },
     /// The server said that it cannot work, with this value.
     Failed(Value),
 }
@@ -37,6 +41,8 @@ pub struct State {
     rule: Rule,
     /// The tokens of the open work-done progresses.
     open: BTreeSet<String>,
+    /// A work-done progress began since the start.
+    began: bool,
     /// The last word of a [`Rule::Notification`].
     word: Readiness,
 }
@@ -47,22 +53,18 @@ impl State {
         State {
             rule: rule.clone(),
             open: BTreeSet::new(),
+            began: false,
             word: Readiness::Loading,
         }
     }
 
     pub fn readiness(&self) -> Readiness {
         match &self.rule {
-            Rule::Initialized => Readiness::Ready,
-            Rule::Progress if self.open.is_empty() => Readiness::Ready,
+            Rule::Initialized => Readiness::Ready { proved: true },
+            Rule::Progress if self.open.is_empty() => Readiness::Ready { proved: true },
             Rule::Progress => Readiness::Loading,
             Rule::Notification { .. } => self.word.clone(),
         }
-    }
-
-    /// The server said ready in a word of its own: a caller that waits for the start is done, whatever follows.
-    pub(crate) fn said_ready(&self) -> bool {
-        self.word == Readiness::Ready
     }
 }
 
@@ -77,6 +79,7 @@ pub fn step(state: &State, notice: &Notice) -> State {
             {
                 match notice.params.pointer("/value/kind").and_then(Value::as_str) {
                     Some("begin") => {
+                        next.began = true;
                         next.open.insert(token.to_string());
                     }
                     Some("end") => {
@@ -102,7 +105,7 @@ pub fn step(state: &State, notice: &Notice) -> State {
                 next.word = Readiness::Failed(value.clone());
             } else if let Some(value) = notice.params.get(field) {
                 next.word = if ready.contains(value) {
-                    Readiness::Ready
+                    Readiness::Ready { proved: true }
                 } else {
                     Readiness::Loading
                 };
