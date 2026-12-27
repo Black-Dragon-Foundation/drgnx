@@ -575,6 +575,8 @@ case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
     let mut p = proj("v0\n", b).await;
     let mut r = p.open(b, 7);
     p.type_text(b, &mut r, "1\n");
+    // the hub has the `Base` before the file changes
+    p.intake().await;
     r.text.push_str("and text of no event\n");
     p.save(b, &mut r);
     p.intake().await;
