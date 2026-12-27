@@ -536,6 +536,7 @@ fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
         declared: Arc::new(|t| (t.0 == 7).then(|| vec!["src/*.rs".to_string()])),
         note: Arc::new(move |v| saman::lock(&notes).push(v.clone())),
         quarantined: Arc::new(|_| {}),
+        ..Hooks::default()
     }
 }
 
@@ -1222,6 +1223,7 @@ fn two_forks_of_one_writer_both_reach_the_trunk() {
             declared: Arc::new(|_| Some(vec!["src/*.rs".to_string()])),
             note: Arc::new(|_| {}),
             quarantined: Arc::new(|_| {}),
+            ..Hooks::default()
         });
         let trunk = trunk_of(&svc, d.path()).await;
         let mut forks = Vec::new();

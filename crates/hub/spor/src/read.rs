@@ -322,7 +322,9 @@ impl Store {
             .owned
             .conn()
             .query_row(
-                "select exists(select 1 from quarantine where doc = ?1 and why = ?2)",
+                // the quarantine is by the journal's document, which its `Base` row ties to the stream's
+                "select exists(select 1 from quarantine q where q.why = ?2 and (q.doc = ?1 or exists(\
+                 select 1 from journal_base j where j.root = q.root and j.doc = q.doc and j.stream_doc = ?1)))",
                 (doc.0 as i64, DIVERGED),
                 |r| r.get(0),
             )
@@ -334,7 +336,7 @@ impl Store {
             .owned
             .conn()
             .prepare(
-                "select why from journal_base j where doc = ?1 and why is not null and not exists(\
+                "select why from journal_base j where stream_doc = ?1 and why is not null and not exists(\
                  select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
                  and (k.segment, k.offset) > (j.segment, j.offset))",
             )

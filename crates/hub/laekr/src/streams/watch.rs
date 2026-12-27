@@ -14,7 +14,6 @@ use eitri::watch::{Event, Kinds, Spec, Watch as OsWatch, watch_with};
 use skra::StreamId;
 
 use super::Service;
-use super::intake::intake_all;
 use super::worktrees::{agent_of, check_inner};
 
 /// The words the OS watch has queued for the consumer at most; more than this is one lost word.
@@ -214,14 +213,8 @@ impl Service {
                 }
             }
         }
-        if intake {
-            let (projects, noted) = (self.projects(), self.noted.clone());
-            let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
-            if let Err(e) = self.call_sync(b, move |b, st| {
-                intake_all(b, st, &projects, &noted, &waits, &*told)
-            }) {
-                tracing::warn!("streams: a pass over the journals failed: {}", e.message());
-            }
+        if intake && let Err(e) = self.intake_here(b, self.projects()) {
+            tracing::warn!("streams: a pass over the journals failed: {}", e.message());
         }
         let hooks = self.hooks();
         for (id, rels) in changed {

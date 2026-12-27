@@ -16,6 +16,8 @@ pub struct JournalBase {
     pub offset: u64,
     pub hash: [u8; 32],
     pub stream: StreamId,
+    /// The stream's document that the events after the `Base` are of; the journal names it by the editor's id.
+    pub stream_doc: DocId,
     /// The version that the typed events after the `Base` stand on; none: the hub has no version with the text.
     pub anchor: Option<Version>,
     /// Why the document's text is not known; none: it is.
@@ -50,7 +52,7 @@ impl Store {
             .owned
             .conn()
             .prepare(
-                "select segment, offset, hash, stream, anchor, why, unsaved, rel, replaces from journal_base \
+                "select segment, offset, hash, stream, anchor, why, unsaved, rel, replaces, stream_doc from journal_base \
                  where root = ?1 and doc = ?2 order by segment, offset",
             )
             .map_err(db)?;
@@ -66,6 +68,7 @@ impl Store {
                     r.get::<_, bool>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    r.get::<_, i64>(9)?,
                 ))
             })
             .map_err(db)?
@@ -73,12 +76,13 @@ impl Store {
             .map_err(db)?;
         rows.into_iter()
             .map(
-                |(segment, offset, hash, stream, anchor, why, unsaved, rel, replaces)| {
+                |(segment, offset, hash, stream, anchor, why, unsaved, rel, replaces, of)| {
                     Ok(JournalBase {
                         segment,
                         offset: offset as u64,
                         hash,
                         stream: StreamId(stream as u64),
+                        stream_doc: DocId(of as u64),
                         anchor: anchor.as_deref().map(read_version).transpose()?,
                         why,
                         unsaved,
@@ -101,7 +105,7 @@ impl Store {
             .conn()
             .execute(
                 "insert or replace into journal_base(root, doc, segment, offset, hash, stream, anchor, why, unsaved, \
-                 rel, replaces) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 rel, replaces, stream_doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 (
                     root.to_string_lossy().as_ref(),
                     doc.0 as i64,
@@ -114,6 +118,7 @@ impl Store {
                     row.unsaved,
                     row.rel.as_ref().map(|p| p.to_string_lossy().into_owned()),
                     row.replaces.as_ref().map(id_str),
+                    row.stream_doc.0 as i64,
                 ),
             )
             .map_err(db)?;

@@ -98,7 +98,16 @@ The hub takes a document's typing from the editor's journal and puts it on the v
 - With no such version, the typed events stay out of the stream, each whole in a quarantine row, and the document's text
   is not known. A reader gets an error, never another text. The next `Base` or save whose text the hub finds ends this.
 - Typing that the stream has and a newer `Base` does not hold marks the text as not known until the user chooses.
-- A file above the limit, or on the deny list, is not read. The deny list is not wired to the daemon yet.
+- A file above the limit, or on the deny list, is not read: the hub asks its one deny list before it reads. While the
+  list has a problem no file is read, the document says why it is not known, the journal stays where it is, and the
+  change that ends the problem runs the intake again.
+- The files are read on the caller's thread, not on the store's: the store's thread says which files it needs, and the
+  intake runs again when they are read.
+- **One document for one path.** The editor names a document by a hash of its full path; a tool's new file has another
+  id. At each `Base` record the intake takes the stream's document at that path, or the editor's id when the stream has
+  none, and keeps the choice in the row of that record (`journal_base.doc` is the editor's id, `stream_doc` the
+  stream's). That row is the way back from a stream's document to the editor's: quarantine rows and notices already
+  carry the editor's id.
 - A journal with no `Base` is taken as it is.
 
 ## The extension API's view of documents

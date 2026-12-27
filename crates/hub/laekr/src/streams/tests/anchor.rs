@@ -5,8 +5,14 @@
 //! the quarantine holds.
 
 use super::*;
+use crate::streams::Hooks;
+use crate::streams::door::tool_writer;
+use crate::streams::edit::{By, whole_text_events};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
+use skra::BadWhy;
+use spor::{Cause, TakeFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A project with one file, the hub's service and a clock for the events.
 struct Proj {
@@ -520,9 +526,17 @@ case!(a_large_changed_file_gets_no_anchor_and_says_why, b, {
 
 case!(a_denied_file_is_not_read, b, {
     let mut p = proj("v0\n", b).await;
-    p.svc.set_denied(|path| {
-        path.ends_with("a.txt")
-            .then(|| "it is on the deny list".to_owned())
+    p.svc.set_hooks(Hooks {
+        refusals: Arc::new(|paths| {
+            Ok(paths
+                .iter()
+                .map(|p| {
+                    p.ends_with("a.txt")
+                        .then(|| "it is on the deny list".to_owned())
+                })
+                .collect())
+        }),
+        ..Hooks::default()
     });
     let mut r = p.open(b, 7);
     p.type_text(b, &mut r, "1");
@@ -599,6 +613,203 @@ case!(
             rows.iter().all(|row| row.version != after(&one)),
             "{rows:?}"
         );
+    }
+);
+
+case!(
+    a_list_with_a_problem_holds_the_journal_until_it_is_right,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let broken = Arc::new(AtomicBool::new(true));
+        let told = broken.clone();
+        p.svc.set_hooks(Hooks {
+            refusals: Arc::new(move |paths| {
+                if told.load(Ordering::SeqCst) {
+                    Err(villa::Error::unavailable("the list is broken"))
+                } else {
+                    Ok(vec![None; paths.len()])
+                }
+            }),
+            ..Hooks::default()
+        });
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "1");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("the list is broken")),
+            "{got:?}"
+        );
+        assert_eq!(p.events().await, Vec::new(), "nothing is placed");
+        assert_eq!(p.rows().await, Vec::new(), "and nothing is set aside");
+        broken.store(false, Ordering::SeqCst);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    }
+);
+
+// ---- one document for one path ----
+
+impl Proj {
+    /// A tool changes `path` in the trunk (none: it removes it); the file on disk stays. The path's document after it.
+    async fn tool(&self, path: &'static str, text: Option<&'static str>) -> Option<DocId> {
+        let (s, root) = (self.trunk, self.d.path().to_path_buf());
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, "test", &root).unwrap();
+                let evs =
+                    whole_text_events(b, st, s, By(w, None), Path::new(path), text, None).unwrap();
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+                st.paths(b, s).unwrap().get(Path::new(path)).copied()
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The stream renames the document at `from` to `to`.
+    async fn rename(&self, from: &'static str, to: &'static str) {
+        let (s, root) = (self.trunk, self.d.path().to_path_buf());
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, "rename", &root).unwrap();
+                let ev = Event {
+                    id: EventId {
+                        writer: w,
+                        seq: st.next_seq(w).unwrap(),
+                    },
+                    parents: Version::of(st.path_parents(b, s).unwrap()),
+                    task: None,
+                    time_ms: 0,
+                    op: Op::Rename {
+                        from: from.into(),
+                        to: to.into(),
+                    },
+                };
+                st.take(b, s, &[ev], &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The document of a typed event in the stream.
+    async fn doc_of(&self, id: EventId) -> DocId {
+        match self.event(id).await.op {
+            Op::Insert { doc, .. } => doc,
+            op => panic!("not an insert: {op:?}"),
+        }
+    }
+}
+
+case!(typing_in_a_file_that_a_tool_made_is_of_its_document, b, {
+    let mut p = proj("v0\n", b).await;
+    let made = p.tool("a.txt", Some("v0\n")).await.unwrap();
+    assert_ne!(made, p.doc(), "the tool's id is another");
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    assert_eq!(p.doc_of(one.id).await, made);
+    assert_eq!(p.rows().await, Vec::new());
+});
+
+case!(a_removed_document_at_the_path_does_not_count, b, {
+    let mut p = proj("v0\n", b).await;
+    let gone = p.tool("a.txt", Some("old\n")).await.unwrap();
+    p.tool("a.txt", None).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
+    let doc = p.doc_of(one.id).await;
+    assert_eq!(doc, p.doc());
+    assert_ne!(doc, gone);
+});
+
+case!(a_new_file_at_the_old_path_gets_no_open_typing, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    p.rename("a.txt", "b.txt").await;
+    let new = p.tool("a.txt", Some("new\n")).await.unwrap();
+    let two = p.type_text(b, &mut r, "2");
+    p.intake().await;
+    assert_eq!(p.doc_of(two.id).await, p.doc_of(one.id).await);
+    assert_ne!(p.doc_of(two.id).await, new);
+    assert_eq!(p.read().await, Ok(Some("new\n".to_owned())));
+});
+
+case!(a_crash_after_the_choice_gives_the_same_document, b, {
+    let mut p = proj("v0\n", b).await;
+    let made = p.tool("a.txt", Some("v0\n")).await.unwrap();
+    let mut r = p.open(b, 7);
+    let one = p.type_text(b, &mut r, "1");
+    p.crash_next(spor::Crash::AfterBase).await;
+    p.intake().await;
+    // the row alone decides from now on
+    p.rename("a.txt", "b.txt").await;
+    p.intake().await;
+    assert_eq!(p.doc_of(one.id).await, made);
+});
+
+/// The user types in a new file that is not on disk.
+fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {
+    eitri::fs::remove_file(b, p.file()).unwrap();
+    let j = p.journal(b);
+    j.base(b, p.doc(), hash(""), Some(&p.file())).unwrap();
+    j.sync(b).unwrap();
+    let mut r = Run {
+        w: run_writer(7),
+        seq: 0,
+        parent: None,
+        text: String::new(),
+        dirty: false,
+        stale: false,
+    };
+    p.type_text(b, &mut r, "u")
+}
+
+case!(
+    a_tool_file_made_after_typing_in_a_new_file_mixes_nothing,
+    b,
+    {
+        let mut p = proj("", b).await;
+        let typed = typed_in_a_new_file(b, &mut p);
+        p.intake().await;
+        let made = p.tool("a.txt", Some("tool\n")).await.unwrap();
+        assert_ne!(made, p.doc());
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("tool\n".to_owned())));
+        let rows = p.rows().await;
+        assert!(
+            rows.iter()
+                .any(|k| matches!(&k.why, BadWhy::Unanchored { event } if event.id == typed.id)),
+            "the typing is kept: {rows:?}"
+        );
+    }
+);
+
+case!(
+    a_tool_file_made_before_the_intake_of_that_typing_mixes_nothing,
+    b,
+    {
+        let mut p = proj("", b).await;
+        let typed = typed_in_a_new_file(b, &mut p);
+        p.tool("a.txt", Some("tool\n")).await;
+        p.intake().await;
+        // the editor holds a text that the hub does not have: no reader gets the tool's as the whole truth
+        let got = p.read().await;
+        assert!(got.is_err(), "{got:?}");
+        let rows = p.rows().await;
+        assert!(
+            rows.iter()
+                .any(|k| matches!(&k.why, BadWhy::Unanchored { event } if event.id == typed.id)),
+            "the typing is kept: {rows:?}"
+        );
+        assert!(p.events().await.iter().all(|e| e.id != typed.id));
     }
 );
 

@@ -18,12 +18,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use skra::{
-    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, StreamId, TaskId,
+    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, Op, StreamId, TaskId,
     content_hash,
 };
 use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
-use super::anchor::{self, ANCHOR_LIMIT, Files, is_text};
+use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
 use super::{Quarantined, Service};
 
 /// Events one document may have waiting for a parent, by default.
@@ -36,8 +36,8 @@ const HOLD_LIMIT: Duration = Duration::from_secs(30);
 pub(super) struct Waits {
     bounds: Mutex<(usize, Duration)>,
     seen: Mutex<BTreeMap<(PathBuf, DocId, EventId), u64>>,
-    /// What the intake may read of a project's files.
-    files: Mutex<Files>,
+    /// A file above this size is not read.
+    limit: Mutex<u64>,
 }
 
 impl Default for Waits {
@@ -45,25 +45,18 @@ impl Default for Waits {
         Waits {
             bounds: Mutex::new((HOLD_MAX, HOLD_LIMIT)),
             seen: Mutex::new(BTreeMap::new()),
-            files: Mutex::new(Files {
-                limit: ANCHOR_LIMIT,
-                denied: None,
-            }),
+            limit: Mutex::new(ANCHOR_LIMIT),
         }
     }
 }
 
 impl Waits {
-    pub(super) fn files(&self) -> Files {
-        *saman::lock(&self.files)
+    pub(super) fn limit(&self) -> u64 {
+        *saman::lock(&self.limit)
     }
 
     pub(super) fn set_limit(&self, limit: u64) {
-        saman::lock(&self.files).limit = limit;
-    }
-
-    pub(super) fn set_denied(&self, why: fn(&Path) -> Option<String>) {
-        saman::lock(&self.files).denied = Some(why);
+        *saman::lock(&self.limit) = limit;
     }
 
     pub(super) fn set(&self, max: usize, limit: Duration) {
@@ -217,7 +210,20 @@ struct Project<'a> {
     branch: &'a str,
 }
 
+/// The document an event is of.
+fn doc_of(op: &mut Op) -> Option<&mut DocId> {
+    match op {
+        Op::Create { doc, .. }
+        | Op::Insert { doc, .. }
+        | Op::Delete { doc, .. }
+        | Op::Remove { doc }
+        | Op::Conflict { doc, .. } => Some(doc),
+        _ => None,
+    }
+}
+
 /// One document's journal (of project P) into the store.
+#[allow(clippy::too_many_arguments)]
 fn intake_doc(
     b2: &saman::Blocking,
     st: &mut Store,
@@ -225,6 +231,7 @@ fn intake_doc(
     doc: DocId,
     cause: &Cause,
     waits: &Waits,
+    files: &Files,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
     let Project { root, dir, branch } = p;
@@ -240,11 +247,6 @@ fn intake_doc(
     if events.is_empty() && marks.is_empty() && pos == from {
         return Ok(sum);
     }
-    let of = anchor::Doc {
-        project: dir,
-        id: doc,
-        files: waits.files(),
-    };
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
     // and an event that was quarantined is not taken when a later pass reads it again
     let known: Vec<BadRecord> = st.quarantined(root, doc)?;
@@ -285,6 +287,16 @@ fn intake_doc(
             .unzip();
         next = end;
         let last = i == marks.len();
+        // the journal names its document by the editor's id: the events go to the stream's document of its `Base`
+        if let Some(row) = &base {
+            for ev in &mut part {
+                if let Some(of) = doc_of(&mut ev.op)
+                    && *of == doc
+                {
+                    *of = row.stream_doc;
+                }
+            }
+        }
         if !part.is_empty() || last {
             let (anchored, out) = match &base {
                 Some(row) => anchor::stand(row, &mut part),
@@ -418,6 +430,7 @@ fn intake_doc(
                 if let Some(row) = rows
                     .iter()
                     .find(|r| (r.segment, r.offset) == (mark.segment, mark.offset))
+                    .filter(|r| !r.why.as_deref().is_some_and(|w| w.starts_with(NO_LIST)))
                 {
                     base = Some(row.clone());
                     continue;
@@ -425,6 +438,17 @@ fn intake_doc(
                 // the stream of the typing that follows
                 let task = events.get(mark.at).and_then(|e| e.task);
                 let s = st.stream_for(b2, task, branch)?;
+                // one document for one path: a file that the stream holds (a tool made it, or a rename brought it) is
+                // that document, whatever the editor calls it
+                let at = match path.as_deref().and_then(|p| p.strip_prefix(dir).ok()) {
+                    Some(rel) => st.paths(b2, s)?.get(rel).copied().unwrap_or(doc),
+                    None => doc,
+                };
+                let of = anchor::Doc {
+                    project: dir,
+                    id: at,
+                    files,
+                };
                 // whether typing that no file holds is missing from the text of this `Base`
                 let mut left_out = match &base {
                     Some(prev) => prev.unsaved && prev.hash != *hash,
@@ -432,10 +456,10 @@ fn intake_doc(
                 };
                 if left_out && base.is_none() {
                     let v = st.stream_version(b2, s)?;
-                    let text: String = st.doc_at_any(b2, s, doc, &v)?.text.iter().collect();
+                    let text: String = st.doc_at_any(b2, s, at, &v)?.text.iter().collect();
                     left_out = content_hash(text.as_bytes()) != *hash;
                 }
-                let mut row = anchor::resolve(
+                let Some(mut row) = anchor::resolve(
                     b2,
                     st,
                     &of,
@@ -445,7 +469,15 @@ fn intake_doc(
                     path.as_deref(),
                     s,
                     branch,
-                )?;
+                )?
+                else {
+                    return Ok(sum);
+                };
+                // nothing is read and nothing after this record is placed; the next pass looks at it again
+                if row.why.as_deref().is_some_and(|w| w.starts_with(NO_LIST)) {
+                    st.put_journal_base(root, doc, &row)?;
+                    return Ok(sum);
+                }
                 if let Some(prev) = &base
                     && prev.unsaved
                     && prev.hash == *hash
@@ -479,6 +511,7 @@ fn intake_doc(
                     });
                 }
                 st.put_journal_base(root, doc, &row)?;
+                st.crash_point(Crash::AfterBase)?;
                 base = Some(row);
             }
             MarkWhat::Saving { upto, hash, done } => {
@@ -500,11 +533,18 @@ fn intake_doc(
                         done: *done,
                         typed,
                     };
-                    if anchor::saved(b2, st, &of, row, &save)? {
-                        st.put_journal_base(root, doc, row)?;
-                    } else {
+                    let of = anchor::Doc {
+                        project: dir,
+                        id: row.stream_doc,
+                        files,
+                    };
+                    match anchor::saved(b2, st, &of, row, &save)? {
+                        Saved::Placed => st.put_journal_base(root, doc, row)?,
                         // only the last record of the journal can still be under way
-                        held_save = mark.at == events.len() && i + 1 == marks.len();
+                        Saved::NotYet => {
+                            held_save = mark.at == events.len() && i + 1 == marks.len();
+                        }
+                        Saved::NotRead => return Ok(sum),
                     }
                 }
             }
@@ -518,36 +558,35 @@ fn intake_doc(
     Ok(sum)
 }
 
-/// Every journal of every project in `projects` (journal folder, branch) into the store. A document whose journal the store
-/// refuses is told and left; the others go on. The batches of a journal carry the cause a session noted for it, which the
-/// first batch with events uses up.
-pub(super) fn intake_all(
-    b: &saman::Blocking,
-    st: &mut Store,
-    projects: &[(PathBuf, String, PathBuf)],
-    noted: &Mutex<BTreeMap<PathBuf, Cause>>,
-    waits: &Waits,
-    told: &(dyn Fn(&Quarantined) + Send + Sync),
-) -> Taken {
-    intake_reporting(b, st, projects, noted, waits, told).0
-}
-
 /// A document whose journal was not taken: its journal folder, its id and why.
 type NotTaken = (PathBuf, DocId, String);
 
-/// [`intake_all`], with the documents whose journal the store refused.
-fn intake_reporting(
+/// What one round of an intake did.
+pub(super) struct Round {
+    pub taken: Taken,
+    failed: Vec<NotTaken>,
+    /// The projects whose noted cause a batch carried.
+    caused: Vec<PathBuf>,
+    pub files: Files,
+}
+
+/// Every journal of every project in `projects` (journal folder, branch) into the store, as far as `files` lets it. A
+/// document whose journal the store refuses is told and left; the others go on. The batches of a journal carry the cause
+/// a session noted for it.
+pub(super) fn intake_round(
     b: &saman::Blocking,
     st: &mut Store,
     projects: &[(PathBuf, String, PathBuf)],
-    noted: &Mutex<BTreeMap<PathBuf, Cause>>,
+    causes: &BTreeMap<PathBuf, Cause>,
     waits: &Waits,
+    files: Files,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
-) -> (Taken, Vec<NotTaken>) {
+) -> Round {
     let mut sum = Taken::default();
     let mut failed = Vec::new();
+    let mut caused = Vec::new();
     for (root, branch, dir) in projects {
-        let cause = saman::lock(noted).get(root).cloned().unwrap_or_default();
+        let cause = causes.get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
             Err(e) => {
@@ -563,11 +602,12 @@ fn intake_reporting(
                 doc,
                 &cause,
                 waits,
+                &files,
                 told,
             ) {
                 Ok(t) => {
                     if t.added > 0 {
-                        saman::lock(noted).remove(root);
+                        caused.push(root.clone());
                     }
                     sum.added += t.added;
                     sum.duplicates += t.duplicates;
@@ -584,17 +624,102 @@ fn intake_reporting(
             }
         }
     }
-    (sum, failed)
+    Round {
+        taken: sum,
+        failed,
+        caused,
+        files,
+    }
+}
+
+/// What the rounds of one intake did together.
+#[derive(Default)]
+struct Rounds {
+    taken: Taken,
+    failed: Vec<NotTaken>,
+    caused: Vec<PathBuf>,
+}
+
+impl Rounds {
+    /// Adds a round; the files to read before the next one, if it asked for any.
+    fn add(&mut self, round: Round) -> Option<Files> {
+        self.taken.added += round.taken.added;
+        self.taken.duplicates += round.taken.duplicates;
+        self.taken.version = self.taken.version.max(round.taken.version);
+        self.caused.extend(round.caused);
+        // the last round says it: an earlier one can have left a journal for a file that was not read
+        self.failed = round.failed;
+        round.files.asks().then_some(round.files)
+    }
 }
 
 impl Service {
+    /// A noted cause is used up by the intake that carried it, after its last round.
+    fn used_up(&self, caused: &[PathBuf]) {
+        let mut noted = saman::lock(&self.noted);
+        for root in caused {
+            noted.remove(root);
+        }
+    }
+
+    /// The intake of `projects` on this thread: the store's thread does the store's part, and this one reads the files
+    /// that it asks for, under the deny list. So a slow or large file never holds the store's thread.
+    pub(super) fn intake_here(
+        &self,
+        b: &saman::Blocking,
+        projects: Vec<(PathBuf, String, PathBuf)>,
+    ) -> villa::Result<Taken> {
+        let causes = saman::lock(&self.noted).clone();
+        let mut done = Rounds::default();
+        let mut files = Files::default();
+        loop {
+            let (projects, causes) = (projects.clone(), causes.clone());
+            let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
+            let round = self.call_sync(b, move |b, st| {
+                intake_round(b, st, &projects, &causes, &waits, files, &*told)
+            })?;
+            let Some(mut asked) = done.add(round) else {
+                break;
+            };
+            asked.fetch(b, self.waits.limit(), &*self.hooks().refusals);
+            files = asked;
+        }
+        self.used_up(&done.caused);
+        Ok(done.taken)
+    }
+
+    /// [`Service::intake_here`] for a caller on the runtime.
+    async fn intake_of(
+        &self,
+        projects: Vec<(PathBuf, String, PathBuf)>,
+    ) -> villa::Result<(Taken, Vec<NotTaken>)> {
+        let causes = saman::lock(&self.noted).clone();
+        let mut done = Rounds::default();
+        let mut files = Files::default();
+        loop {
+            let (projects, causes) = (projects.clone(), causes.clone());
+            let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
+            let round = self
+                .call(move |b, st| intake_round(b, st, &projects, &causes, &waits, files, &*told))
+                .await?;
+            let Some(mut asked) = done.add(round) else {
+                break;
+            };
+            let (limit, refusals) = (self.waits.limit(), self.hooks().refusals);
+            files = crate::clock::blocking(move |b| {
+                asked.fetch(b, limit, &*refusals);
+                asked
+            })
+            .await?;
+        }
+        self.used_up(&done.caused);
+        Ok((done.taken, done.failed))
+    }
+
     /// Reads every journal of every project an editor opened, each from its position in the store, and takes the new events;
     /// the take, its cause and the new position commit together, so a crash takes nothing twice. What it took.
     pub async fn intake_once(&self) -> villa::Result<Taken> {
-        let (projects, noted) = (self.projects(), self.noted.clone());
-        let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
-        self.call(move |b, st| intake_all(b, st, &projects, &noted, &waits, &*told))
-            .await
+        Ok(self.intake_of(self.projects()).await?.0)
     }
 }
 
@@ -658,18 +783,13 @@ impl Service {
         let branch = self.branch_at(root).await.ok_or_else(|| {
             villa::Error::invalid(format!("{} is on no branch the hub knows", root.display()))
         })?;
-        let (noted, waits, told) = (
-            self.noted.clone(),
-            self.waits.clone(),
-            self.hooks().quarantined,
-        );
+        let taking: Vec<(PathBuf, String, PathBuf)> = unsaved
+            .iter()
+            .map(|(journals, project, _)| (journals.clone(), branch.clone(), project.clone()))
+            .collect();
+        let (_, mut failed) = self.intake_of(taking).await?;
         let checkout = root.to_path_buf();
         self.call(move |b, st| -> villa::Result<_> {
-            let taking: Vec<(PathBuf, String, PathBuf)> = unsaved
-                .iter()
-                .map(|(journals, project, _)| (journals.clone(), branch.clone(), project.clone()))
-                .collect();
-            let (_, mut failed) = intake_reporting(b, st, &taking, &noted, &waits, &*told);
             failed.splice(0..0, unread);
             let trunk = st.trunk(&branch)?;
             let known = st.paths(b, trunk)?;
@@ -679,11 +799,17 @@ impl Service {
             for (journals, project, docs) in &unsaved {
                 for &doc in docs {
                     // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
+                    // the document that the intake placed the journal's typing on
+                    let of = st.journal_bases(journals, doc)?.pop().map(|r| r.stream_doc);
                     let placed: Vec<_> = known
                         .iter()
-                        .filter(|(rel, d)| **d == doc || skra::doc_id_of(&project.join(rel)) == doc)
+                        .filter(|(rel, d)| {
+                            **d == doc
+                                || Some(**d) == of
+                                || skra::doc_id_of(&project.join(rel)) == doc
+                        })
                         .collect();
-                    let marked = st.why_not_known(doc)?;
+                    let marked = st.why_not_known(of.unwrap_or(doc))?;
                     if placed.is_empty() {
                         // a file that no document of the trunk has, with typing whose text the hub does not know
                         let rel = st.journal_bases(journals, doc)?.pop().and_then(|r| r.rel);
