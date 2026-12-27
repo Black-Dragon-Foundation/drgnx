@@ -11,11 +11,12 @@
 //! checkout of the record's own project, so a removed worktree changes nothing. A record with a relative path and no
 //! project root is kept out, and so is a `~` path.
 //!
-//! A job's task also takes the ties of the job's plan: its title and brief are the plan's text.
+//! A record that names a task, a job or a plan in its `data` takes their ties too, a task the ties of its job's plan: a
+//! job's task and its brief are the plan's text.
 //!
 //! **A tie through another record goes one step**: a comment takes the judgement of the record it is on
 //! (`comments_on`), a note of what it is `about`, a memory or a finding of what it `anchors`, a finding of what it
-//! `cites`, and what quotes its task (a review package, an implementer's report, a recap, a dead end, a report) of
+//! `cites` or is a `finding_of`, a run of what it `ran_for`, and what quotes its task (a review package, an implementer's report, a recap, a dead end, a report) of
 //! that task. A huddle takes the files of its clash card. One case needs two: a reply (`replies_to`) takes that of its thread's first comment, which takes that of
 //! the record. Nothing else is followed.
 //!
@@ -36,7 +37,8 @@ use crate::store::{CoordDb, CoordError, Tx};
 
 /// The links a judgement follows from a record to the one whose ties it takes too.
 const FOLLOWED: &str = "'comments_on', 'replies_to', 'about', 'anchors', 'cites', \
-                        'package_of', 'impl_report_of', 'recap_of', 'dead_end_of', 'report_of'";
+                        'package_of', 'impl_report_of', 'recap_of', 'dead_end_of', 'report_of', \
+                        'finding_of', 'ran_for'";
 
 /// The records an answer must not carry.
 #[derive(Default)]
@@ -263,13 +265,45 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
     Ok(out)
 }
 
-/// The ties of R: its own, and for a job's task those of the job's plan, whose text the task's title and brief are.
+/// The ties of R: its own, and those of what it names in `data`: its task (with that task's job), its job and its plan,
+/// whose text a title and a brief are.
 fn all_ties(c: &Tx, r: &Row) -> Result<Vec<Tied>, CoordError> {
     let mut tied = ties(r);
-    let job = r.data.get("job").and_then(Value::as_str);
-    let Some(job) = job.filter(|_| r.id.starts_with("task:")) else {
-        return Ok(tied);
-    };
+    let named = |key: &str| r.data.get(key).and_then(Value::as_str);
+    if let Some(task) = named("task") {
+        let id = crate::write::tasks::entity_id(task.trim_start_matches("task:"));
+        if let Some(task) = by_id(c, &id)? {
+            tied.extend(ties(&task));
+            if let Some(job) = task.data.get("job").and_then(Value::as_str) {
+                tied.extend(job_ties(c, job)?);
+            }
+        }
+    }
+    if let Some(job) = named("job") {
+        tied.extend(job_ties(c, job)?);
+    }
+    if let Some(plan) = named("plan") {
+        tied.extend(plan_ties(c, plan, r.root.as_deref())?);
+    }
+    Ok(tied)
+}
+
+/// The record with ID, when the store has it.
+fn by_id(c: &Tx, id: &str) -> Result<Option<Row>, CoordError> {
+    let mut st = c.prepare(&format!("{ROW} where e.id = ?1"))?;
+    Ok(st.query_map([id], row)?.next().transpose()?)
+}
+
+/// The ties of PLAN, a plan's id or its file (relative: under ROOT).
+fn plan_ties(c: &Tx, plan: &str, root: Option<&str>) -> Result<Vec<Tied>, CoordError> {
+    Ok(match by_id(c, plan)? {
+        Some(record) => ties(&record),
+        None => vec![under(Path::new(plan), root)],
+    })
+}
+
+/// The ties of the plan of JOB.
+fn job_ties(c: &Tx, job: &str) -> Result<Vec<Tied>, CoordError> {
     let mut st = c.prepare("select plan, repo from job where id = ?1")?;
     let found = st
         .query_map([job], |j| {
@@ -280,16 +314,10 @@ fn all_ties(c: &Tx, r: &Row) -> Result<Vec<Tied>, CoordError> {
         })?
         .next()
         .transpose()?;
-    let Some((Some(plan), repo)) = found else {
-        return Ok(tied);
-    };
-    // the plan of a job is a file, or a plan of the graph by its id
-    let mut graph = c.prepare(&format!("{ROW} where e.id = ?1"))?;
-    match graph.query_map([&plan], row)?.next().transpose()? {
-        Some(record) => tied.extend(ties(&record)),
-        None => tied.push(under(Path::new(&plan), repo.as_deref())),
+    match found {
+        Some((Some(plan), repo)) => plan_ties(c, &plan, repo.as_deref()),
+        _ => Ok(Vec::new()),
     }
-    Ok(tied)
 }
 
 /// The files of the clash card that the huddle with DATA is about; none for a huddle that the user started on two
