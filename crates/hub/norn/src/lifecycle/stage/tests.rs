@@ -148,7 +148,7 @@ fn changing_a_feature_to_trivial_needs_the_user() {
         set_kind(tx, &id, WorkKind::Trivial, &agent)
     });
     assert_eq!(got, Err(Refused::UserOnly { event: "set_kind" }));
-    assert_eq!(kind_of(&fx.c, &id).unwrap(), WorkKind::Feature);
+    assert_eq!(current(&fx.c, &id).unwrap().1, WorkKind::Feature);
     let user = fx.user(fx.a);
     assert_eq!(
         as_(&mut fx, &user, |tx| set_kind(
@@ -159,7 +159,7 @@ fn changing_a_feature_to_trivial_needs_the_user() {
         )),
         Ok(WorkKind::Trivial)
     );
-    assert_eq!(kind_of(&fx.c, &id).unwrap(), WorkKind::Trivial);
+    assert_eq!(current(&fx.c, &id).unwrap().1, WorkKind::Trivial);
     let e = entity::by_id(&fx.c, &id).unwrap().unwrap();
     assert_eq!(e.data["kind_override"]["by"], "user");
     assert_eq!(e.data["kind_override"]["from"], "feature");

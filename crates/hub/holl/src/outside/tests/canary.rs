@@ -12,7 +12,9 @@ use norn::write::decisions::{Decide, decide};
 use norn::write::jobs::{NewJob, NewTask, job_create};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::process as proc_;
-use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
+use norn::write::research::{
+    FindingFields, Grade, ReadHow, ResearchFields, finding_add, research_write,
+};
 use norn::write::tasks::{ClaimResult, claim};
 use norn::write::work::{CommentNew, new_comment, new_reply};
 use runstav::registry::Class;
@@ -30,6 +32,8 @@ const JOB: &str = "canaryjob";
 
 /// In every text field of every record of the fixture.
 const MARK: &str = "CANARY7q";
+/// What the history of a record holds when it is answered.
+const VERSIONS: &str = "\"versions\":[{";
 
 /// The kinds that [`seed`] makes with their own writers.
 const WRITTEN: &[&str] = &[
@@ -139,6 +143,7 @@ const SHOWS: &[&str] = &[
     "record_conflict_read ",
     "read_inbox ",
     "lane_read ",
+    "work_next ",
     "task_read find",
     "task_status ",
     "work_status ",
@@ -152,14 +157,13 @@ const NO_MARK: &[(&str, &str)] = &[
     ("hello ", "a greeting, no record"),
     ("graph_read neighbors", "the walk of each id is asked below"),
     ("graph_read path", "names the ids on a path"),
-    ("graph_read history", "the walk of each id is asked below"),
+    (
+        "graph_read history",
+        "a version names the fields that changed, no text; the walk of each id is asked below",
+    ),
     (
         "graph_read who_touched",
         "names the ids that touched a file",
-    ),
-    (
-        "work_next ",
-        "a task with no stage; the open task below has one",
     ),
 ];
 
@@ -509,6 +513,7 @@ async fn seed(w: &World) -> Ids {
             .await
             .expect("seed: the plan's task");
     let tied = secret.clone();
+    let slug = w.mine.trim_start_matches("project:").to_owned();
     let (finding, lane, memory) =
         w.f.writer
             .db
@@ -540,13 +545,32 @@ async fn seed(w: &World) -> Ids {
                         &caller,
                     )?
                     .id;
+                    // a finding has its research's project: one with none is for every project, a stub to an agent
+                    let (research, _) = research_write(
+                        tx,
+                        ResearchFields {
+                            title: "canary research".into(),
+                            question: None,
+                            method: None,
+                            head: String::new(),
+                            sources: Vec::new(),
+                            tail: String::new(),
+                            no_final_newline: false,
+                            scope: MemScope::Project(slug),
+                            path: None,
+                            for_ids: Vec::new(),
+                            asked_words: None,
+                            read_how: ReadHow::Extracted,
+                        },
+                        &caller,
+                    )?;
                     let finding = finding_add(
                         tx,
                         FindingFields {
                             claim: format!("{MARK} finding of the canary"),
                             grade: Grade::Vendor,
                             evidence: Vec::new(),
-                            research: None,
+                            research: Some(research),
                             number: None,
                             supports: Vec::new(),
                             contradicts: Vec::new(),
@@ -785,7 +809,7 @@ async fn seed_open_task(w: &World, secret: &Path) -> String {
                         "task",
                         "open task",
                         None,
-                        json!({"stage": {"word": "build"}}),
+                        json!({"kind": "feature", "stage": {"word": "build"}}),
                     ),
                     (
                         "ruling:open".to_owned(),
@@ -955,59 +979,59 @@ async fn seed_others(
             .expect("seed: the project of the other records")
     };
     let (tied, on, about) = (secret.to_path_buf(), spec.to_owned(), task.to_owned());
+    // a note has its writer's project
+    let mut meta = TxMeta::new("hub", urdr::graph::Class::System, "canary");
+    meta.project = Some(project);
     let others =
         w.f.writer
             .db
-            .write(
-                TxMeta::new("hub", urdr::graph::Class::System, "canary"),
-                move |tx| {
-                    let words = |text: &str| CommentNew {
-                        text: format!("{MARK} {text}"),
-                        author: "user".into(),
-                        at: 1.0,
-                    };
-                    let comment = new_comment(tx, words("comment"), &on, json!({}))?;
-                    let reply = new_reply(tx, words("reply"), &comment)?;
-                    let caller = norn::lifecycle::caller_of(tx);
-                    let (note, _) = norn::write::notes::add(
-                        tx,
-                        &caller,
-                        norn::write::notes::NewNote {
-                            about: &about,
-                            kind: "progress",
-                            text: &format!("{MARK} note"),
-                            sources: None,
-                            at: None,
-                        },
-                    )?;
-                    // a report of the denied task with no tie of its own: it goes with its task
-                    let report = "report:canary-of-the-task".to_owned();
-                    let n = entity::create(
-                        tx,
-                        EntityNew {
-                            id: report.clone(),
-                            kind: "report".to_owned(),
-                            home: Home::project(project),
-                            title: Some(format!("{MARK} report")),
-                            status: None,
-                            body: None,
-                            priority: None,
-                            assignee: None,
-                            data: json!({"differences": format!("{MARK} differences")}),
-                            origin: Origin::Recorded,
-                            source: None,
-                        },
-                    )?;
-                    let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
-                    link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
-                    let mut made = vec![comment, reply, note, report];
-                    // a stream's record is written by the streams' own methods alone: it has its own write below
-                    for kind in BARE.iter().filter(|k| **k != "stream") {
-                        made.push(bare(tx, kind, project, &tied)?);
-                    }
-                    Ok(made)
-                },
-            )
+            .write(meta, move |tx| {
+                let words = |text: &str| CommentNew {
+                    text: format!("{MARK} {text}"),
+                    author: "user".into(),
+                    at: 1.0,
+                };
+                let comment = new_comment(tx, words("comment"), &on, json!({}))?;
+                let reply = new_reply(tx, words("reply"), &comment)?;
+                let caller = norn::lifecycle::caller_of(tx);
+                let (note, _) = norn::write::notes::add(
+                    tx,
+                    &caller,
+                    norn::write::notes::NewNote {
+                        about: &about,
+                        kind: "progress",
+                        text: &format!("{MARK} note"),
+                        sources: None,
+                        at: None,
+                    },
+                )?;
+                // a report of the denied task with no tie of its own: it goes with its task
+                let report = "report:canary-of-the-task".to_owned();
+                let n = entity::create(
+                    tx,
+                    EntityNew {
+                        id: report.clone(),
+                        kind: "report".to_owned(),
+                        home: Home::project(project),
+                        title: Some(format!("{MARK} report")),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({"differences": format!("{MARK} differences")}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
+                link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
+                let mut made = vec![comment, reply, note, report];
+                // a stream's record is written by the streams' own methods alone: it has its own write below
+                for kind in BARE.iter().filter(|k| **k != "stream") {
+                    made.push(bare(tx, kind, project, &tied)?);
+                }
+                Ok(made)
+            })
             .await
             .expect("seed: the comment, the reply, the note, the report and the bare records");
     let mut others = others;
@@ -1185,7 +1209,7 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
         reports.map_or_else(|e| e.message, |r| json!(r).to_string()),
     ));
     let asked = json!({"task": ids.task});
-    let told = stjorn::manager::tool(&*w.f, &sid, "reports_get", asked).await;
+    let told = stjorn::manager::tool(&*w.f, &sid, "report_read", asked).await;
     out.push((
         "reports, as the manager tool answers".into(),
         told.unwrap_or_else(|e| e.to_string()),
@@ -1231,8 +1255,8 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
             }
             for id in &ids.every {
                 let name = format!("history of {id}");
-                let shown = open.iter().any(|(n, t)| *n == name && t.contains(MARK));
-                assert!(shown, "{name}: no mark with nothing denied: {open:?}");
+                let shown = open.iter().any(|(n, t)| *n == name && t.contains(VERSIONS));
+                assert!(shown, "{name}: no version with nothing denied: {open:?}");
             }
 
             let entries: Vec<Value> = ids
@@ -1252,6 +1276,15 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
                 notice(&w, &a.who, &ids).await;
                 let mut said = answers(&w, &a.who, &ids).await;
                 said.extend(writes(&w, &a.who, &ids).await);
+                // a version names no text, so the walk of a denied record is judged by its answer
+                for id in &ids.every {
+                    let name = format!("history of {id}");
+                    let walked = said.iter().find(|(n, _)| *n == name);
+                    assert!(
+                        walked.is_some_and(|(_, t)| !t.contains(VERSIONS)),
+                        "with {state}: {walked:?}"
+                    );
+                }
                 // the open task is not hidden by what is under it
                 let of_open = said.iter().find(|(n, _)| n == "work_next of the open task");
                 assert!(

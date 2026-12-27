@@ -554,6 +554,8 @@ for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle:
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
 A `review_package` is built from the hub's runs and the test-file edits made after the red run, never from the
 implementer's words.
+A task with no stage, one made by hand, is at the first stage of its kind (the kind that its text says, else a feature):
+`work op=next` answers it there and `work op=ruling` records on it (`lifecycle::stage::current`, which writes nothing).
 
 ## Writing specs and decisions
 
