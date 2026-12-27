@@ -574,3 +574,62 @@ fn the_hubs_end_waits_for_a_clean_up_whose_caller_is_gone() {
     })
     .unwrap();
 }
+
+/// A start's row is on the disk before its agent is up, and the hub's start pass runs while the hub serves. The pass
+/// must make no second session of that row: the second one took the table from the first, and the first one's end then
+/// wrote `Exited` over the row, so that no next hub brought the session back.
+#[test]
+fn the_start_pass_leaves_a_session_that_is_starting() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::open().await;
+        let (work, dir) = (fx.work(), fx.dir.path().to_path_buf());
+        let (reached, release) = (work.join("reached"), work.join("release"));
+        let (at, go) = (reached.clone(), release.clone());
+        // a profile whose first agent says that it is there and waits; the agents after it do not wait
+        crate::clock::blocking(move |b| {
+            let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
+            for fifo in [&at, &go] {
+                let made = crate::proc::Command::new("mkfifo").arg(fifo).status(b);
+                assert!(made.unwrap().success(), "mkfifo");
+            }
+            let script = format!(
+                "mkdir {first:?} 2>/dev/null && {{ : >{at:?}; cat {go:?} >/dev/null; }}; \
+                 exec {mock:?} acp --as claude --state {state:?} --log {log:?}",
+                first = work.join("first"),
+                state = dir.join("state"),
+                log = dir.join("gated.log"),
+            );
+            let (file, text) = settings(b, &dir, None);
+            let env = format!("CLAUDE_CONFIG_DIR={}", dir.join("home/.claude").display());
+            let line = format!(
+                "agents.profiles.mock-gated = {{ provider = \"claude\", command = [\"/bin/sh\", \"-c\", {}], \
+                 env = [{}] }}",
+                json!(script),
+                json!(env),
+            );
+            settings_file(b, &file, format!("{text}{line}\n"));
+        })
+        .await
+        .unwrap();
+        fx.front.refresh_settings().await;
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-gated", "cwd": fx.work()})).unwrap();
+        let agents = &fx.front.core.agents;
+        let user = crate::runner::user();
+        let pass = async {
+            // ends when the first agent runs: the start's row is written and its launch waits
+            eitri::fs::read_to_string_async(&reached).await.unwrap();
+            agents.resume_all(&fx.front).await;
+            eitri::fs::write_async(&release, "").await.unwrap();
+        };
+        let (started, ()) = tokio::join!(agents.start(&fx.front, p, &user), pass);
+        started.expect("a session");
+        let made = fx.logged("gated.log", "session/new").await;
+        let resumed = fx.logged("gated.log", "session/resume").await;
+        assert_eq!(
+            (made.len(), resumed.len()),
+            (1, 0),
+            "the start pass made a second session of the one that was starting"
+        );
+    });
+}
