@@ -1,6 +1,8 @@
 # The text pane
 
-A file's tab shows the file's text with line numbers and syntax colour. The user can only read it.
+A file's tab shows the file's text with line numbers and syntax colour. The user can only read it: open a file, scroll it,
+go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing, saving and a drag of the
+scroll bar come later.
 
 ## Who owns what
 

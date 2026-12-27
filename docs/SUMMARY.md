@@ -8,6 +8,7 @@
 - [drgnx's folders](guide/folders.md)
 - [Projects and files](guide/projects.md)
 - [The Explorer](guide/explorer.md)
+- [Read a file](guide/reading-files.md)
 - [Large files](guide/large-files.md)
 - [The palette and quick open](guide/palette.md)
 - [Settings](guide/settings.md)
