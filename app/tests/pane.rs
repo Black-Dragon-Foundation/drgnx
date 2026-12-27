@@ -44,6 +44,45 @@ fn started(
     (stub, app, file)
 }
 
+/// The texts inside the card NTH of window WINDOW, in reading order: the Explorer's card is the first, then the centre's
+/// groups.
+fn said_in_card(app: &mut App, window: u64, nth: usize) -> Vec<String> {
+    let card = app.cards(window)[nth];
+    app.window_boxes(window)
+        .into_iter()
+        .filter(|x| {
+            x.kind == "text"
+                && x.rect.x.0 >= card.x.0
+                && x.rect.x.0 < card.x.0 + card.w.0
+                && x.rect.y.0 >= card.y.0
+                && x.rect.y.0 < card.y.0 + card.h.0
+        })
+        .map(|x| x.text)
+        .collect()
+}
+
+/// Card NTH of window WINDOW has a breadcrumb that says the folder YES, and none that says a folder of NO.
+fn crumbs_are(app: &mut App, window: u64, nth: usize, yes: &str, no: &[&str]) {
+    let said = said_in_card(app, window, nth);
+    assert!(
+        said.iter().any(|t| t == yes),
+        "card {nth} has no {yes}: {said:?}"
+    );
+    assert!(
+        !said.iter().any(|t| no.contains(&t.as_str())),
+        "card {nth} says the folder of another: {said:?}"
+    );
+}
+
+/// The tops of the files' views of window WINDOW, one for each group.
+fn view_tops(app: &mut App, window: u64) -> Vec<f32> {
+    app.window_boxes(window)
+        .into_iter()
+        .filter(|x| x.kind == "view")
+        .map(|x| x.rect.y.0)
+        .collect()
+}
+
 macro_rules! tests {
     ($(fn $name:ident($b:ident) $body:block)*) => {
         $(
@@ -188,42 +227,6 @@ fn a_split_window_keeps_to_the_group_worked_in_last(b) {
     assert!(rows.contains(&"one 0".to_owned()), "the first group scrolled: {rows:?}");
     assert!(rows.contains(&"two 99".to_owned()), "{rows:?}");
     (stub, app, rt)
-}
-
-/// The texts inside the card NTH of window WINDOW, in reading order: the Explorer's card is the first, then the centre's
-/// groups.
-fn said_in_card(app: &mut App, window: u64, nth: usize) -> Vec<String> {
-    let card = app.cards(window)[nth];
-    app.window_boxes(window)
-        .into_iter()
-        .filter(|x| {
-            x.kind == "text"
-                && x.rect.x.0 >= card.x.0
-                && x.rect.x.0 < card.x.0 + card.w.0
-                && x.rect.y.0 >= card.y.0
-                && x.rect.y.0 < card.y.0 + card.h.0
-        })
-        .map(|x| x.text)
-        .collect()
-}
-
-/// Card NTH of window WINDOW has a breadcrumb that says the folder YES, and none that says a folder of NO.
-fn crumbs_are(app: &mut App, window: u64, nth: usize, yes: &str, no: &[&str]) {
-    let said = said_in_card(app, window, nth);
-    assert!(said.iter().any(|t| t == yes), "card {nth} has no {yes}: {said:?}");
-    assert!(
-        !said.iter().any(|t| no.contains(&t.as_str())),
-        "card {nth} says the folder of another: {said:?}"
-    );
-}
-
-/// The tops of the files' views of window WINDOW, one for each group.
-fn view_tops(app: &mut App, window: u64) -> Vec<f32> {
-    app.window_boxes(window)
-        .into_iter()
-        .filter(|x| x.kind == "view")
-        .map(|x| x.rect.y.0)
-        .collect()
 }
 
 // Proves: each group that shows a file has the breadcrumb of its own file, whatever has the focus, so that the first row
