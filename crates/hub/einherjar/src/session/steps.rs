@@ -626,6 +626,7 @@ pub async fn claim_steps(
     while let Some(c) = rx.recv().await {
         if let (true, Some(hub)) = (c.open.may_write(), &found) {
             let named = named_rels(&ctx.cwd, &c).await;
+            let reports = reports(&ctx.cwd, &c).await;
             let cause = spor::Cause {
                 session: Some(ctx.session.clone()),
                 step: Some(c.open.key.to_string()),
@@ -639,6 +640,7 @@ pub async fn claim_steps(
                     b,
                     crate::history::StepClaim {
                         named: &named,
+                        reports: &reports,
                         plain_git,
                         sid: &sid,
                         cause,
@@ -673,26 +675,61 @@ pub(super) async fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
     let mut rels: Vec<String> = Vec::new();
     let root = resolve_async(cwd).await;
     for p in named {
-        let p = Path::new(p);
-        let rel = if p.is_absolute() {
-            match resolve_async(p).await.strip_prefix(&root) {
-                Ok(r) => r.to_path_buf(),
-                Err(_) => continue,
-            }
-        } else {
-            p.to_path_buf()
-        };
-        let inside = rel
-            .components()
-            .all(|k| matches!(k, std::path::Component::Normal(_)));
-        if let (true, Some(r)) = (inside, rel.to_str())
-            && !r.is_empty()
-            && !rels.iter().any(|x| x == r)
+        if let Some(r) = rel_of(&root, p).await
+            && !rels.contains(&r)
         {
-            rels.push(r.to_owned());
+            rels.push(r);
         }
     }
     rels
+}
+
+/// PATH relative to ROOT (resolved); none when it is outside.
+async fn rel_of(root: &Path, p: &str) -> Option<String> {
+    let p = Path::new(p);
+    let rel = if p.is_absolute() {
+        resolve_async(p)
+            .await
+            .strip_prefix(root)
+            .ok()?
+            .to_path_buf()
+    } else {
+        p.to_path_buf()
+    };
+    let inside = rel
+        .components()
+        .all(|k| matches!(k, std::path::Component::Normal(_)));
+    let r = rel.to_str()?;
+    (inside && !r.is_empty()).then(|| r.to_owned())
+}
+
+/// What the diffs of step C said, a file and a version at a time.
+async fn reports(cwd: &Path, c: &ClosedStep) -> Vec<crate::history::Report> {
+    let root = resolve_async(cwd).await;
+    let mut out = Vec::new();
+    let versions = c
+        .earlier
+        .iter()
+        .map(|d| (d, false))
+        .chain([(&c.diffs, true)]);
+    for (diffs, last) in versions {
+        let mut files: std::collections::BTreeMap<String, Vec<(Option<String>, String)>> =
+            Default::default();
+        for (path, old, new) in diffs {
+            if let Some(rel) = rel_of(&root, path).await {
+                files
+                    .entry(rel)
+                    .or_default()
+                    .push((old.clone(), new.clone()));
+            }
+        }
+        out.extend(
+            files
+                .into_iter()
+                .map(|(path, edits)| crate::history::Report { path, edits, last }),
+        );
+    }
+    out
 }
 
 /// The newest record of the edit history this session caused at or before END: what a revert to the step restores the

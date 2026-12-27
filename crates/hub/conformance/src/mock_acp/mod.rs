@@ -1056,19 +1056,31 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
+                // as a real agent's edit tool reports it: the old and the new text of what it changed
+                let old = eitri::fs::read_to_string(b2, &path).ok();
                 let r = crate::append_to(b2, &path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),
                     Err(e) => format!("cannot edit: {e}"),
                 };
-                self.tool(
+                let tid = self.tool_id(turn);
+                self.update(
                     sid,
-                    turn,
-                    "edit",
-                    &format!("Edit {rest}"),
-                    json!({"path": rest}),
-                    &out,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": tid, "title": format!("Edit {rest}"),
+                    "kind": "edit", "status": "pending", "rawInput": {"path": rest}}),
+                );
+                let mut content =
+                    vec![json!({"type": "content", "content": {"type": "text", "text": out}})];
+                if let Ok(new) = eitri::fs::read_to_string(b2, &path) {
+                    content.push(
+                        json!({"type": "diff", "path": rest, "oldText": old, "newText": new}),
+                    );
+                }
+                self.update(
+                    sid,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
+                    "content": content}),
                 );
             }
             // a subagent, in the shape only Claude sends

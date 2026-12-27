@@ -742,14 +742,16 @@ fn a_long_shell_step_is_its_own_edit() {
             "the write and the shell step are each a step with takes"
         );
         let l = Live { fx, sid, target };
+        // the shell call named no file, so the change can be the user's too: the card asks, with both texts
         let card = l.preview().await;
+        assert_eq!(card.overlaps.len(), 1, "it asks");
         apply(
             &l.fx.front,
             &user(),
             w::RevertApplyParams {
                 preview_id: card.preview_id,
                 mode: None,
-                choices: vec![],
+                choices: vec![w::RevertChoice::TakeReverted],
                 message: None,
             },
         )

@@ -2457,6 +2457,7 @@ async fn claimed(
             einherjar::history::StepClaim {
                 named: &names,
                 plain_git: false,
+                reports: &[],
                 sid: &sid,
                 cause: spor::Cause::default(),
                 end: 0.0,

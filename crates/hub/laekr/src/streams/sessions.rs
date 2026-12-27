@@ -9,7 +9,7 @@
 //! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
 use bru::Top;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -281,6 +281,7 @@ impl TreeHistory for InTree {
 
     fn claim(&self, b2: &saman::Blocking, step: StepClaim<'_>) -> villa::Result<()> {
         let StepClaim {
+            reports,
             named,
             plain_git,
             sid,
@@ -291,6 +292,7 @@ impl TreeHistory for InTree {
         self.live(sid)?;
         // a session names a file from its folder; git names one from the top, as a stream does
         let mut paths: Vec<PathBuf> = named.iter().map(|p| self.prefix.join(p)).collect();
+        let by_name: BTreeSet<PathBuf> = paths.iter().cloned().collect();
         if plain_git {
             paths.extend(differing_from_head(b2, self.top.dir())?);
         }
@@ -309,12 +311,11 @@ impl TreeHistory for InTree {
         let started: BTreeMap<PathBuf, Option<String>> = start
             .map(|start| self.texts_at(b2, start, &paths))
             .unwrap_or_default();
-        // without a tree from before the call, or for a file that is not in it, the changes can be the user's too
-        let cause = Cause {
-            unsure: start.is_none_or(|s| !s.before_run)
-                || paths.iter().any(|p| !started.contains_key(p)),
-            ..cause
-        };
+        let before_run = start.is_some_and(|s| s.before_run);
+        let reports: Vec<(PathBuf, einherjar::history::Report)> = reports
+            .iter()
+            .map(|r| (self.prefix.join(&r.path), r.clone()))
+            .collect();
         let mark = start.map_or(0, |s| usize::try_from(s.mark).unwrap_or(0));
         // a file the stream lacks has a text the agent's change is measured from: the disk's own when it is older than the
         // session (the user's, never the agent's), else the head's (git) when the tree is plain git
@@ -344,7 +345,7 @@ impl TreeHistory for InTree {
         self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
             let w = agent_writer(st, &who)?;
-            let mut cause = cause;
+            let mut moved_on = BTreeSet::new();
             let mut rest = Vec::new();
             let then = st.version_at(b, s, mark)?;
             for (p, head, before) in bases {
@@ -355,8 +356,9 @@ impl TreeHistory for InTree {
                         Some(d) => !st.events(b, s, Some(d), &then)?.is_empty(),
                         None => false,
                     };
-                    // the stream has a change that the tree does not: whose the difference is, is not known
-                    cause.unsure |= moved;
+                    if moved {
+                        moved_on.insert(p.clone());
+                    }
                     if !moved && (doc.is_some() || text.is_some()) && !st.not_known_at(s, &p)? {
                         let disk = tool_writer(st, DISK_BASE, top.dir())?;
                         let by = By(disk, None);
@@ -402,7 +404,33 @@ impl TreeHistory for InTree {
                 }
                 rest.push(p);
             }
-            bru::take_disk_dir(b, st, s, &top, &rest, w, &cause)?;
+            // a change is the agent's alone where the call named the file and either its report is the whole change, or the
+            // tree from before the call has the file and the stream has not moved; every other can be the user's too
+            let (mut sure, mut unsure) = (Vec::new(), Vec::new());
+            for p in rest {
+                let mut alone = before_run && started.contains_key(&p) && !moved_on.contains(&p);
+                if !alone && by_name.contains(&p) {
+                    let before = st.text(b, s, &p)?.and_then(|t| String::from_utf8(t).ok());
+                    let now = eitri::fs::read_to_string(b, top.join(&p)).ok();
+                    alone = reports
+                        .iter()
+                        .any(|(at, r)| *at == p && r.explains(before.as_deref(), now.as_deref()));
+                }
+                match alone && !cause.unsure {
+                    true => sure.push(p),
+                    false => unsure.push(p),
+                }
+            }
+            if !sure.is_empty() {
+                bru::take_disk_dir(b, st, s, &top, &sure, w, &cause)?;
+            }
+            if !unsure.is_empty() {
+                let cause = Cause {
+                    unsure: true,
+                    ..cause
+                };
+                bru::take_disk_dir(b, st, s, &top, &unsure, w, &cause)?;
+            }
             Ok(())
         })?
     }

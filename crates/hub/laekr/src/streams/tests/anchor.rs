@@ -604,6 +604,8 @@ case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
 case!(a_claim_takes_the_journal_first, b, {
     let mut p = proj("v0\n", b).await;
     let mut r = p.open(b, 7);
+    // the hub has read the open file, and not yet the typing and its save
+    p.intake().await;
     p.type_text(b, &mut r, "1\n");
     p.save(b, &mut r);
     p.session("v0\n1\nA\n", true).await.unwrap();
@@ -704,6 +706,7 @@ async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: boo
             StepClaim {
                 named: &named,
                 plain_git: false,
+                reports: &[],
                 sid: "a1",
                 cause,
                 end: 0.0,
@@ -766,6 +769,7 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
         let step = StepClaim {
             named: &named,
             plain_git: false,
+            reports: &[],
             sid: "a1",
             cause,
             end: 0.0,
@@ -781,6 +785,50 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
         .unwrap()
         .unwrap();
     assert!(kept[Path::new("a.txt")].unsure);
+});
+
+// with no tree, an edit tool's report that is the whole change makes the claim the agent's alone; one that is not, does
+// not
+case!(a_report_that_is_the_whole_change_needs_no_tree, b, {
+    for (now, unsure) in [("v1\nagent\n", false), ("v1\nagent\nmine\n", true)] {
+        let p = proj("v1\n", b).await;
+        p.tool_text("v1\n").await;
+        let (svc, dir) = (p.svc.clone(), p.dir.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .unwrap();
+            eitri::fs::write(b, dir.join("a.txt"), now).unwrap();
+            let named = ["a.txt".to_string()];
+            let report = einherjar::history::Report {
+                path: "a.txt".into(),
+                edits: vec![(Some("v1\n".into()), "v1\nagent\n".into())],
+                last: true,
+            };
+            let step = StepClaim {
+                named: &named,
+                reports: std::slice::from_ref(&report),
+                plain_git: false,
+                sid: "a1",
+                cause: Cause {
+                    session: Some("a1".into()),
+                    step: Some("3".into()),
+                    ..Cause::default()
+                },
+                end: 0.0,
+                start: None,
+            };
+            tree.claim(b, step).unwrap();
+        })
+        .await
+        .unwrap();
+        let svc = p.svc.clone();
+        let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept[Path::new("a.txt")].unsure, unsure, "{now:?}");
+    }
 });
 
 // with no tree from before the call, the claim says so, and keep mine does not decide alone
@@ -850,6 +898,7 @@ case!(
                 StepClaim {
                     named: &named,
                     plain_git: false,
+                    reports: &[],
                     sid: "a1",
                     cause: Cause::default(),
                     end: 0.0,
@@ -864,6 +913,7 @@ case!(
                 StepClaim {
                     named: &[],
                     plain_git: true,
+                    reports: &[],
                     sid: "a1",
                     cause: Cause::default(),
                     end: 0.0,
@@ -1858,6 +1908,7 @@ impl Proj {
                     StepClaim {
                         named: &named,
                         plain_git: false,
+                        reports: &[],
                         sid: "a1",
                         cause: Cause::default(),
                         end: 0.0,
@@ -1905,6 +1956,7 @@ impl Proj {
                 StepClaim {
                     named: &named,
                     plain_git: false,
+                    reports: &[],
                     sid: "a1",
                     cause,
                     end: 0.0,
