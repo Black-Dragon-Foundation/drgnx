@@ -1015,6 +1015,79 @@ fn a_chosen_focus_that_is_nowhere_stays_so_under_an_overlay() {
     .unwrap();
 }
 
+/// Proves: the focus that an overlay holds back follows a part that is built again under it, as the focus itself does.
+#[test]
+fn the_focus_under_an_overlay_follows_a_part_that_is_built_again() {
+    saman::entry(|b2| {
+        for chosen in [false, true] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let slab = e.slab(InstanceKey {
+                doc: "test".into(),
+                path: Vec::<u32>::new().into(),
+            });
+            let n = e.state(slab, 0u32);
+            docs.register("page", move |ui, _| {
+                ui.column(move |ui| {
+                    // the first row asks only after the change: at first the third row has the focus
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, n| {
+                            let mut row = ui.row(|ui| {
+                                ui.label("first");
+                            });
+                            row.press("x.first", None);
+                            if *n > 0 {
+                                row.autofocus();
+                            }
+                        },
+                    );
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, _| {
+                            ui.row(|ui| {
+                                ui.label("third");
+                            })
+                            .press("x.third", None)
+                            .autofocus();
+                        },
+                    );
+                });
+                Ok(())
+            });
+            docs.register("over", move |ui, _| {
+                ui.label("over");
+                Ok(())
+            });
+            let page = docs
+                .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            let mut roots = vec![page];
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            if chosen {
+                // round the two rows, back to the third
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+            }
+            let over = docs
+                .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            docs.open_overlay(1, over);
+            roots.push(over);
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            e.write(Origin::User, |wr| n.set(wr, 1));
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            docs.close(&mut e, over);
+            roots.pop();
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            let on = docs.focus_press(1).map(|(id, _)| id.to_string());
+            assert_eq!(on.as_deref(), Some("x.third"), "chosen: {chosen}");
+        }
+    })
+    .unwrap();
+}
+
 /// Proves: `autofocus` lands on the first block inside it that does something with Enter, and on a `show` block only
 /// when nothing inside does.
 #[test]

@@ -446,6 +446,65 @@ fn a_folder_that_goes_during_its_look_is_told_as_gone(b) {
     (app, rt)
 }
 
+// Proves: the keys go back to the folder that asked, not to its place: the list of the page changes in another window.
+fn a_failed_open_keeps_the_keys_on_its_folder_when_the_list_changes(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, three) = (
+        folder(b, dir.path(), "one"),
+        folder(b, dir.path(), "two"),
+        folder(b, dir.path(), "three"),
+    );
+    // `three` is the newest; `two` stands second, and its folder is gone, so its open fails
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two, &three], &[&two]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    app.add_window(2, (1440, 900), 120);
+    crate::common::configure(&mut app, 2, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    let at = crate::common::middle(&mut app, W, "two");
+    crate::common::click(&mut app, b, W, at);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "two"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert!(!says_opening(&mut app, b, W, "two"), "after the failure");
+    let (first, _) = app.start_rows().remove(0);
+    app.press(2, "welcome.forget", Some(first.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.start_rows().len(), 2);
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "two"), "{:?}", words(&mut app, b, W));
+    (app, rt)
+}
+
+// Proves: a number opens only the row that a shown frame has at that place.
+fn a_number_opens_nothing_before_the_changed_list_is_shown(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    // the first row leaves the list, and no frame has shown that yet
+    let (first, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.forget", Some(first.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.start_rows().len(), 1);
+    app.queue_key(W, lykill::KeyEvent::ch('1'));
+    app.run_keys(b).unwrap();
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert!(app.project().is_none(), "a number opened a row that was not shown at its place");
+    crate::common::key(&mut app, b, W, lykill::KeyEvent::ch('1'));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(one.as_path()));
+    (app, rt)
+}
+
 // Proves: a root whose name is not UTF-8 opens from its row and from a command's path text, and its X takes it out.
 fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
     let rt = saman::Executor::new(1).unwrap();
