@@ -299,8 +299,9 @@ pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Cha
     got
 }
 
-/// Runs STEP with the file calls on PATH held, and says whether this thread made one. STEP must not wait for another
-/// thread: a call of another thread stays held until STEP has returned. One held path at a time in a process.
+/// Runs STEP with the file calls on PATH held, and says whether this thread made one, wherever it stands among the calls
+/// of the others: they all stay held until STEP has returned, so a call of this thread stops it. STEP must not wait for
+/// another thread (a STEP that does ends at the bound and counts as a call). One held path at a time in a process.
 pub fn calls_here(b: &saman::Blocking, path: &std::path::Path, step: impl FnOnce()) -> bool {
     let gate = std::sync::Arc::new(eitri::fs::disk::slow(path));
     let here = std::thread::current().id();

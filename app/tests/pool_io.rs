@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::common::calls_here;
 use crate::common::settle;
 use drgnx::frame::App;
 use drgnx::link::Msg;
@@ -156,24 +157,15 @@ fn a_run_start_does_not_wait_for_its_file_read() {
 }).unwrap();
 }
 
-/// Runs STEP with the file calls on PATH held, and says whether this thread, which draws, made such a call (the first one
-/// or the last one). A watcher lets a held call go, so a STEP that reads here ends too, and fails the assertion.
-fn reads_here(b: &saman::Blocking, path: &Path, step: impl FnOnce()) -> bool {
-    let gate = Arc::new(eitri::fs::disk::slow(path));
-    let here = std::thread::current().id();
-    let at = gate.clone();
-    let watcher = saman::spawn_thread("test:watch", move |_| {
-        at.reached();
-        let first = at.waits_on(here);
-        at.release();
-        first
-    })
-    .expect("the watcher");
-    step();
-    // ends the watcher's wait when STEP made no call on PATH at all
-    gate.release();
-    let first = saman::join(b, watcher).expect("the watcher ended");
-    first || gate.waits_on(here)
+/// The answers that the jobs sent so far have posted are taken as the frame thread takes them, with PATH held; whether
+/// that read PATH. Then whatever those answers started ends.
+fn taking_reads(b: &saman::Blocking, app: &mut App, path: &Path) -> bool {
+    app.flush_io();
+    let read = calls_here(b, path, || {
+        app.poll_hub(b).unwrap();
+    });
+    settle(app, b);
+    read
 }
 
 /// Proves: an open (by the command, by the start page and by the file chooser) and a forget read no file on the thread
@@ -191,11 +183,11 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
         let (mut app, _work) = app_in(b, d.path(), &ex);
         app.add_window(1, (1024, 768), 120);
 
-        let here = reads_here(b, &three, || {
+        let here = calls_here(b, &three, || {
             app.open_command(1, "project.open", json!({ "path": three }))
                 .unwrap();
-            settle(&mut app, b);
         });
+        let here = here | taking_reads(b, &mut app, &three);
         assert!(!here, "project.open read the folder on the frame thread");
         assert_eq!(app.project().expect("a project").root(), three);
 
@@ -205,29 +197,29 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
             .find(|(_, r)| r.name == "one")
             .expect("the row")
             .0;
-        let here = reads_here(b, &one, || {
+        let here = calls_here(b, &one, || {
             app.press(1, "welcome.open-recent", Some(row.erase()));
             app.run_start().unwrap();
-            settle(&mut app, b);
         });
+        let here = here | taking_reads(b, &mut app, &one);
         assert!(!here, "a recent row read the folder on the frame thread");
         assert_eq!(app.project().expect("a project").root(), one);
 
         app.press(1, "file.open-folder", None);
         let request = app.take_chooser().expect("the chooser was asked for");
         request.answer(skel::dialog::Answer::Chosen(two.clone()));
-        let here = reads_here(b, &two, || {
+        let here = calls_here(b, &two, || {
             app.poll_hub(b).unwrap();
-            settle(&mut app, b);
         });
+        let here = here | taking_reads(b, &mut app, &two);
         assert!(!here, "a chosen folder was read on the frame thread");
         assert_eq!(app.project().expect("a project").root(), two);
 
-        let here = reads_here(b, &file, || {
+        let here = calls_here(b, &file, || {
             app.open_command(1, "project.forget-recent", json!({ "path": three }))
                 .unwrap();
-            settle(&mut app, b);
         });
+        let here = here | taking_reads(b, &mut app, &file);
         assert!(!here, "a forget read the recent list on the frame thread");
         assert_eq!(app.recent(b).unwrap(), vec![two, one]);
     })
