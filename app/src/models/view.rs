@@ -21,6 +21,9 @@ tafl::model! {
         pub axis: String,
         pub weight: u64,
         pub focused: bool,
+        /// The group the window's words are of, the one worked in last ([`crate::nav::shown_group`]): it keeps them
+        /// while a dock has the focus.
+        pub current: bool,
         pub group: Option<Obj<Group>>,
         pub kids: List<Slot>,
     }
@@ -66,6 +69,7 @@ pub enum SlotSpec {
     Group {
         id: u64,
         focused: bool,
+        current: bool,
     },
     Split {
         axis: &'static str,
@@ -94,12 +98,18 @@ pub struct ViewSpec {
     pub tree: SlotSpec,
 }
 
-fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
+/// The group GROUP of a window with FOCUS, whose words are those of CURRENT.
+fn spec_group(group: GroupId, focus: &Focus, current: Option<GroupId>) -> SlotSpec {
+    SlotSpec::Group {
+        id: group.0,
+        focused: *focus == Focus::Center(group),
+        current: current == Some(group),
+    }
+}
+
+fn spec_node(n: &Node, focus: &Focus, current: Option<GroupId>) -> SlotSpec {
     match n {
-        Node::Leaf(g) => SlotSpec::Group {
-            id: g.0,
-            focused: *focus.base() == Focus::Center(*g),
-        },
+        Node::Leaf(g) => spec_group(*g, focus.base(), current),
         Node::Split {
             axis,
             children,
@@ -112,22 +122,24 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
             kids: children
                 .iter()
                 .zip(weights)
-                .map(|(c, w)| ((*w * 1000.0).round().max(1.0) as u64, spec_node(c, focus)))
+                .map(|(c, w)| {
+                    (
+                        (*w * 1000.0).round().max(1.0) as u64,
+                        spec_node(c, focus, current),
+                    )
+                })
                 .collect(),
         },
     }
 }
 
-/// The view of window W in DRAFT (none: no such window).
-pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
+/// The view of window W in DRAFT (none: no such window), whose words are those of the group CURRENT.
+pub fn spec_of(draft: &Draft, w: WinId, current: Option<GroupId>) -> Option<ViewSpec> {
     let win = draft.window(w)?;
     let focus = win.focus.base().clone();
     let tree = match win.center.full_size {
-        Some(g) => SlotSpec::Group {
-            id: g.0,
-            focused: focus == Focus::Center(g),
-        },
-        None => spec_node(&win.center.tree, &focus),
+        Some(g) => spec_group(g, &focus, current),
+        None => spec_node(&win.center.tree, &focus, current),
     };
     Some(ViewSpec {
         rail: draft.rail_shown(w),
@@ -367,12 +379,17 @@ fn write_tree(
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
-                SlotSpec::Group { id, focused } => w.insert_in(
+                SlotSpec::Group {
+                    id,
+                    focused,
+                    current,
+                } => w.insert_in(
                     slab,
                     Slot {
                         axis: String::new(),
                         weight,
                         focused: *focused,
+                        current: *current,
                         group: groups.get(id).copied(),
                         kids: own,
                     },
@@ -399,6 +416,7 @@ fn write_tree(
                             axis: (*axis).to_owned(),
                             weight,
                             focused: false,
+                            current: false,
                             group: None,
                             kids: own,
                         },

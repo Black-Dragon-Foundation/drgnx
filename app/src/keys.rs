@@ -73,6 +73,15 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// The keys resolve through the rows of the shipped profile NAME from now on: for a test.
+    #[doc(hidden)]
+    pub fn use_profile(&mut self, name: &str) -> villa::Result<()> {
+        let profile = Profile::builtin(name)
+            .ok_or_else(|| villa::Error::not_found(format!("There is no key profile {name}.")))?;
+        self.keymap = Keymap::from_profile(&profile);
+        Ok(())
+    }
+
     /// A key of window OS waits for the run loop ([`App::run_keys`]).
     pub fn queue_key(&mut self, os: u64, ev: KeyEvent) {
         self.keys_in.push((os, Input::Key(ev)));

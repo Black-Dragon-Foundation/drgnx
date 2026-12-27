@@ -312,7 +312,8 @@ impl App {
                 left: self.chrome.left().obj(),
                 right: self.chrome.right().obj(),
             };
-            if let Some(mut spec) = spec_of(&draft, w) {
+            let current = crate::nav::shown_group(snap.parts(), w);
+            if let Some(mut spec) = spec_of(&draft, w, current) {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only

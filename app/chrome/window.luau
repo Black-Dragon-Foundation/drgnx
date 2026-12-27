@@ -21,7 +21,7 @@ local function centre(ui, s, axis, v)
     if axis ~= nil and ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
-      if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end
+      if ui.field(s, "current") then ui.show(ui.field(v, "crumbs")) end
       -- the place of the tab that shows: the document `source:<tab>` (`app/src/pane.rs`)
       local function place()
         for i = 1, #group.tabs do

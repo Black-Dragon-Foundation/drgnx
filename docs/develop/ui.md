@@ -506,7 +506,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the
   file's words and the maximise button are that window's. The file that a window shows is the one of the centre group
   worked in last, also with the focus in a dock; when that group has no tab, of its first group
-  (`app::nav::shown_tab`); never a file of another window. The
+  (`app::nav::shown_group`); never a file of another window. The breadcrumb stands in that group's card
+  (`Slot::current`), so it stays when a dock takes the focus; the ring of a split is where the focus is. The
   selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
   Explorer are one list for the project, so a closed folder is marked for the file of any window.
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never

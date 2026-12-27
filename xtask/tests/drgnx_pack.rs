@@ -411,9 +411,15 @@ fn the_scenes_stage_draws_with_the_grammars() {
     let e = p.entry("scenes").unwrap();
     assert!(e.uses.iter().any(|u| u.artifact == "hub-grammars"));
     let run = strs(&p.resolve("scenes").unwrap(), "run");
-    assert_eq!(run[3..], ["sh", "{art:hub-grammars}", "{rows}"]);
-    assert!(run[2].contains("g=$1; shift; eval"), "{}", run[2]);
-    assert!(run[2].contains("[ -n \"$DRGNX_PACK_LOCK\" ]"), "{}", run[2]);
+    // the resolved command has the pack's own words first: the script and its arguments are the end of it
+    let (head, args) = run.split_at(run.len() - 3);
+    assert_eq!(args, ["sh", "{art:hub-grammars}", "{rows}"]);
+    let [.., flag, script] = head else {
+        panic!("no script: {run:?}");
+    };
+    assert_eq!(flag, "-c");
+    assert!(script.contains("g=$1; shift; eval"), "{script}");
+    assert!(script.contains("[ -n \"$DRGNX_PACK_LOCK\" ]"), "{script}");
 }
 
 /// [D] pure: the `full` pipeline names every stage that a full run of `tooling/drgnx-check.sh` has. The shell has no

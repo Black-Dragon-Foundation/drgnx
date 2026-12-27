@@ -224,7 +224,7 @@ fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
     };
 
     let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
-    assert_eq!(listed(b), [odd.clone()]);
+    assert_eq!(listed(b), std::slice::from_ref(&odd));
     let (row, _) = app.start_rows().remove(0);
     app.press(W, "welcome.forget", Some(row.erase()));
     app.run_start().unwrap();

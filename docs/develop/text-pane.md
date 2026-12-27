@@ -41,6 +41,8 @@ is read into memory (`skjal::Document::view_bytes`), so no file stays open for i
 
 The editor takes one key at a time now, so a chord of two keys does not work yet: use the palette.
 
+The editor uses the `vscode` profile; nothing in it chooses the other one yet.
+
 The key rows have `when = "fileView"`: they work when no field takes the keys. A focused list takes its own keys first.
 
 `view.goto-line` with no number opens quick open with `:` typed; `:42` shows one row, "Go to line 42"

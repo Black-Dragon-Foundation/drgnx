@@ -30,22 +30,25 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
 
 /// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
-/// window that was never built again. It fails here, in words, instead.
+/// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
+/// whichever changed: each frame drawn on the way is shown too, for its own window.
 pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
     assert!(
         !app.frame_in_flight(id),
         "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
     );
-    let drawn = app.commit(b).is_some();
-    if drawn {
+    while let Some(frame) = app.commit(b) {
         app.step(Record::new(
             ShellEvent::FrameDone(FrameDoneEv::default()),
-            id,
+            frame.window,
             0,
         ))
         .expect("the frame done");
+        if frame.window == id {
+            return true;
+        }
     }
-    drawn
+    false
 }
 
 /// What the tests' desktop was asked, on this test's thread.
@@ -67,7 +70,7 @@ thread_local! {
     static ASKED: RefCell<Asked> = RefCell::default();
 }
 
-pub(crate) struct Recording;
+struct Recording;
 
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
@@ -276,24 +279,6 @@ pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f6
     app.step(Record::new(ShellEvent::Scroll(scroll), id, 0))
         .expect("the wheel");
     turn(app, b, id);
-}
-
-/// Draws until no window of IDS has a frame to draw: [`App::commit`] draws one window a call, whichever changed.
-pub fn draw_all(app: &mut App, b: &saman::Blocking, ids: &[u64]) {
-    loop {
-        // a frame done for each first: an earlier call may have left a window's frame in flight
-        for &id in ids {
-            app.step(Record::new(
-                ShellEvent::FrameDone(FrameDoneEv::default()),
-                id,
-                0,
-            ))
-            .expect("the frame done");
-        }
-        if app.commit(b).is_none() {
-            return;
-        }
-    }
 }
 
 /// The user clicks the left button at AT (window px) in window ID, and the turn runs. The answer is the release's.

@@ -921,7 +921,7 @@ fn a_second_window_shares_the_git_marks_and_their_watch(b) {
     }));
     app.add_window(2, (1440, 900), 120);
     common::configure(&mut app, 2, (1440, 900));
-    common::draw_all(&mut app, b, &[1, 2]);
+    common::draw(&mut app, b, 2);
     assert!(letter(&mut app, "M"), "{}", app.window_text(2));
     app.window_closed(1);
     let asked_root = root.to_string_lossy().into_owned();
@@ -930,15 +930,14 @@ fn a_second_window_shares_the_git_marks_and_their_watch(b) {
             "store": "explorer", "instance_id": "i1", "version": version,
             "delta": {"kind": "folders", "dirs": [asked_root.as_str()]}}}));
         rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
-        app.turn(b, &mut common::Recording).expect("the turn");
+        common::turn(&mut app, b, 2);
         let request = rt.drive(take(&mut stub, "the listing after the change", |r| {
             r["method"] == "explorer/list" && r["params"]["dir"] == asked_root.as_str()
         }));
         assert_eq!(request["params"]["watch"], true);
         stub.push(&json!({"id": request["id"], "result": marked(git)}));
         rt.drive(told(b, &mut app, is_listed));
-        app.turn(b, &mut common::Recording).expect("the turn");
-        common::draw_all(&mut app, b, &[2]);
+        common::turn(&mut app, b, 2);
         assert!(letter(&mut app, shows), "{}", app.window_text(2));
     }
     // one listing for each change: the second window asked for none, and no watch was ended
@@ -1153,6 +1152,37 @@ fn a_file_in_a_closed_folder_marks_the_folder_and_leaves_it_closed(b) {
     read_done(b, &rt, &mut app, &outside);
     common::draw(&mut app, b, 1);
     assert_eq!(app.selected_explorer_row(1), None);
+    assert!(app.marked_folder_rows().is_empty());
+    (stub, app, rt)
+}
+
+// Proves: a file that shows before its row exists is marked when the row comes with no word from the hub (a folder
+// whose listing was kept opens again), and each window marks its own file.
+fn a_row_that_comes_from_a_kept_listing_is_marked_in_each_window(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["docs"], &["one.rs"]));
+    let docs = root.join("docs");
+    eitri::fs::create_dir_all(b, &docs).unwrap();
+    let (first, second) = (docs.join("a.rs"), docs.join("b.rs"));
+    for file in [&first, &second] {
+        eitri::fs::write(b, file, "x").unwrap();
+    }
+    click_row(b, &mut app, "docs");
+    answered(b, &rt, &mut stub, &mut app, &docs, Some(tree(&[], &["a.rs", "b.rs"])));
+    click_row(b, &mut app, "docs");
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": first }));
+    read_done(b, &rt, &mut app, &first);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "file.open", serde_json::json!({ "path": second }));
+    read_done(b, &rt, &mut app, &second);
+    assert_eq!(app.marked_folder_rows(), ["docs"]);
+    // the folder opens from its kept listing: no message of the hub follows
+    click_row(b, &mut app, "docs");
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("a.rs"));
+    assert_eq!(app.selected_explorer_row(2).as_deref(), Some("b.rs"));
     assert!(app.marked_folder_rows().is_empty());
     (stub, app, rt)
 }

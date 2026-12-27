@@ -236,7 +236,7 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
     let other = root.join("other.txt");
     eitri::fs::write(b, &odd, "odd text\n").unwrap();
     eitri::fs::write(b, &other, "other text\n").unwrap();
-    stub.answer("explorer/list", listing(&["f\u{0}E9.txt"]));
+    stub.answer("explorer/list", listing(&["f\u{0}E9.txt", "other.txt"]));
     stub.hold("search/files");
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
@@ -290,7 +290,7 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
     common::draw(&mut app, b, 2);
     let row = common::middle(&mut app, 2, name);
     common::click(&mut app, b, 2, row);
-    common::draw_all(&mut app, b, &[1, 2]);
+    common::draw(&mut app, b, 2);
     assert_eq!(app.window_rows(2), ["odd text"]);
     assert_eq!(app.selected_explorer_row(2).as_deref(), Some(name));
     // the row, the tab and the breadcrumb say the name
@@ -343,6 +343,38 @@ fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
     common::draw(&mut app, b, 1);
     assert!(app.window_text(1).contains("Ln 100, Col 1"), "{}", app.window_text(1));
     assert!(app.window_rows(1).contains(&"    let x99 = 99;".to_owned()));
+    (stub, app, rt)
+}
+
+// Proves: `M-<` and `M->` of the emacs profile, as the shell gives them (the sign that the layout made, with Alt, and
+// with Shift where the layout needs it), show the end and the start of the file.
+fn the_emacs_top_and_bottom_keys_work_as_the_shell_gives_them(b) {
+    use skel::event::{KeyEv, NHSHELL_MOD_ALT, NHSHELL_MOD_SHIFT, Record, ShellEvent};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("long.txt", text.as_bytes(), false));
+    read_done(b, &rt, &mut app, &file);
+    app.use_profile("emacs").unwrap();
+    let press = |app: &mut App, keysym, mods| {
+        let ev = KeyEv {
+            keysym,
+            mods,
+            pressed: 1,
+            ..KeyEv::default()
+        };
+        app.step(Record::new(ShellEvent::Key(ev), 1, 0))
+            .expect("the key");
+        common::turn(app, b, 1);
+        common::draw(app, b, 1);
+        app.window_rows(1)
+    };
+    let end = press(&mut app, 0x3e, NHSHELL_MOD_ALT | NHSHELL_MOD_SHIFT);
+    assert_eq!(end.last().map(String::as_str), Some("line 199"), "{end:?}");
+    // a layout with `<` on a key of its own gives it with no Shift
+    let start = press(&mut app, 0x3c, NHSHELL_MOD_ALT);
+    assert_eq!(start.first().map(String::as_str), Some("line 0"), "{start:?}");
     (stub, app, rt)
 }
 
