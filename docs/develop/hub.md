@@ -131,6 +131,10 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
   again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
   deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
+- **A question before a tool call runs no git** (`agents/can-answer`; the hook waits 100 ms). The checkout of a path,
+  the main checkout of a worktree and whether the repository points back to it come from git's own files
+  (`muninn::search::checkout`), read at each question, so nothing is kept that could go stale. An open project is found
+  by its main checkout, with no identify.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held

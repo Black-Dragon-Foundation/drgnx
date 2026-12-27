@@ -15,8 +15,56 @@ pub struct Place {
 }
 
 /// The checkout that AT, a path that need not exist, is in.
-pub fn place(_b: &saman::Blocking, _at: &Path) -> Option<Place> {
+pub fn place(b: &saman::Blocking, at: &Path) -> Option<Place> {
+    let there = at
+        .ancestors()
+        .find_map(|a| eitri::fs::canonicalize(b, a).ok())?;
+    for top in there.ancestors() {
+        let dot = top.join(".git");
+        let Ok(kind) = eitri::fs::symlink_metadata(b, &dot) else {
+            continue;
+        };
+        // git's own folder is in no checkout
+        if there.strip_prefix(top).is_ok_and(|r| r.starts_with(".git")) {
+            return None;
+        }
+        let found = stofn::gitdirs::git_dirs(b, top)
+            .filter(|(own, _)| eitri::fs::is_file(b, own.join("HEAD")));
+        match found {
+            Some((own, common)) => return linked(b, top, &own, common),
+            // git goes on past a folder that is no repository, and stops at a pointer that leads nowhere
+            None if kind.is_dir() => {}
+            None => return None,
+        }
+    }
     None
+}
+
+/// TOP with its git folder OWN in COMMON. A linked worktree is one only when the repository points back to it, as
+/// `git worktree list` does: a `.git` file is written by whoever writes the folder.
+fn linked(b: &saman::Blocking, top: &Path, own: &Path, common: PathBuf) -> Option<Place> {
+    let own = eitri::fs::canonicalize(b, own).ok()?;
+    let main = if own == common {
+        top.to_path_buf()
+    } else {
+        if own.parent() != Some(common.join("worktrees").as_path()) {
+            return None;
+        }
+        let back = eitri::fs::read_to_string(b, own.join("gitdir")).ok()?;
+        let back = eitri::fs::canonicalize(b, own.join(back.trim())).ok()?;
+        if back != top.join(".git") {
+            return None;
+        }
+        match common.parent() {
+            Some(main) if common.ends_with(".git") => main.to_path_buf(),
+            _ => common.clone(),
+        }
+    };
+    Some(Place {
+        top: top.to_path_buf(),
+        main,
+        common,
+    })
 }
 
 #[cfg(test)]
