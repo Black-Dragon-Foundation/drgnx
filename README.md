@@ -392,6 +392,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `skald` | The language pack format |
 | `spegill` | The hub's mirror: recording a run and replaying it |
 | `skyggna` | The hub's debugger, over the Debug Adapter Protocol |
+| `tulkr` | The hub's client of language servers |
 | `bok`, `brokkr`, `kanna` | Jupyter notebooks, the plugin host and the agent's browser |
 
 **`crates/ext`: the extension API and its hosts**

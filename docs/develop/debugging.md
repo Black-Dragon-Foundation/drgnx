@@ -226,7 +226,7 @@ to find it and how to start it:
 ### The `lsp_command` start kind
 
 Some adapters are started by a language server, not by a command line: java-debug runs inside jdtls. An adapter with
-`start = { lsp_command = { … } }` (`debug/lsp_command.rs`, `debug/lsp_client.rs`) is launched in these steps, each with
+`start = { lsp_command = { … } }` (`debug/lsp_command.rs`; the client of the server is the crate `tulkr`) is launched in these steps, each with
 a deadline and a named error (never a hang): spawn `server` (stdio LSP, as its own process group); `initialize` with
 `init_options` (the debug plugin's `bundles`); `initialized`; wait for `language/status` `ServiceReady`; when `open_file`
 is set, `textDocument/didOpen` of the launch's file; `workspace/executeCommand` of `debug_command`, whose answer is the DAP

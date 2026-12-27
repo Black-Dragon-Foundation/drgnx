@@ -1,6 +1,6 @@
 //! The `lsp-command` start kind (language packs Task 10j; design `docs/specs/drgnx/2026-11-14-lsp-command-adapters.md`):
 //! an adapter that lives inside a language server. The hub starts the server (java-debug in jdtls), talks LSP to it
-//! ([`super::lsp_client`]), runs the pack's `:debug-command`, whose answer is the TCP port of a DAP server the server
+//! ([`tulkr::client`]), runs the pack's `:debug-command`, whose answer is the TCP port of a DAP server the server
 //! opened, and connects DAP there. Before the DAP `launch` goes out, the pack's `:fill` steps ask the server for what the
 //! launch needs (`mainClass`, `classPaths`, …) and write the answers into the launch arguments.
 //!
@@ -10,7 +10,6 @@
 //! The server and everything it starts are one process group (its pid), ended together; the check that the listener
 //! belongs to that group is [`super::blocked::wait_owned`]'s, as for every TCP adapter.
 
-use super::lsp_client::{Client, Failure};
 use super::session::{Proc, Sig};
 use super::{BoxFut, Connected, Launcher};
 use serde_json::{Map, Value, json};
@@ -21,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tulkr::client::{Client, Failure};
 
 /// How long the server has to answer `initialize`, to become ready (the first start imports the project), to answer
 /// the debug command and each fill command, and how long the DAP server has to listen once its port is known.

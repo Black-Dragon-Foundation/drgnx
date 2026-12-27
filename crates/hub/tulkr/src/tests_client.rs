@@ -1,6 +1,6 @@
 //! The LSP client of the `lsp-command` start kind: framing with its caps, answers and the messages around them, and every
 //! way the server can fail (it goes quiet, it exits, it sends too much or nonsense). Over in-memory pipes; the clock is paused.
-use super::lsp_client::{Client, Failure, MAX_FRAME, read_frame};
+use super::client::{Client, Failure, MAX_FRAME, read_frame};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, duplex};

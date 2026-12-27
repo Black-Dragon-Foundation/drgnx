@@ -27,6 +27,7 @@ kanna = { path = "../kanna", version = "0.1.0" }  # the adapters' downloads (ins
 dromi = { path = "../dromi", version = "0.1.0" }  # a sealed fork's sandbox
 runstav = { path = "../runstav", version = "0.1.0" }
 vor = { path = "../vor", version = "0.1.0" }  # the Debug Adapter Protocol's client
+tulkr = { path = "../tulkr", version = "0.1.0" }  # the language server's client (the `lsp-command` start kind)
 draugr = { path = "../draugr", version = "0.1.0" }
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the inline values' grammars (hrafn::structural::language)

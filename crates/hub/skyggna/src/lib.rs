@@ -50,10 +50,7 @@ pub mod inline;
 pub mod install;
 pub mod launch;
 pub mod launchers;
-pub mod lsp_client;
 pub mod lsp_command;
-#[cfg(feature = "test-hooks")]
-pub mod lsp_mock;
 pub mod marks;
 pub mod origin;
 pub mod origin_wire;
@@ -108,8 +105,6 @@ mod tests_keychain;
 mod tests_launch;
 #[cfg(test)]
 mod tests_live_adapters;
-#[cfg(test)]
-mod tests_lsp_client;
 #[cfg(test)]
 mod tests_lsp_command;
 #[cfg(test)]
