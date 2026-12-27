@@ -7,7 +7,7 @@
 //!
 //! **A record's ties** are its own paths: its source, a path in its id (the whole of a `file:` id), `data.path`, an
 //! imported record's file, `data.paths`, `data.locator` (a research source), `data.sources[].path` (a finding, a
-//! decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane). A relative path lies under the main
+//! decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane) and `data.owned` (a task). A relative path lies under the main
 //! checkout of the record's own project, so a removed worktree changes nothing. A record with a relative path and no
 //! project root is kept out, and so is a `~` path.
 //!
@@ -171,6 +171,15 @@ impl KeptOut {
             }
             self.judge(asked.into_iter().collect()).await?;
         }
+    }
+
+    /// The records that were judged and may go: what a text made from them comes from.
+    pub fn passed(&self) -> Vec<String> {
+        saman::lock(&self.known)
+            .iter()
+            .filter(|(_, out)| !**out)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// How many records this answer left out so far.
@@ -398,8 +407,11 @@ fn ties(r: &Row) -> Vec<Tied> {
                 .map(literal),
         );
     }
-    if let Some(owns) = r.data.get("owns").and_then(Value::as_array) {
-        paths.extend(owns.iter().filter_map(Value::as_str).map(literal));
+    // a lane's `owns`, a task's `owned`
+    for key in ["owns", "owned"] {
+        if let Some(owns) = r.data.get(key).and_then(Value::as_array) {
+            paths.extend(owns.iter().filter_map(Value::as_str).map(literal));
+        }
     }
     for list in ["sources", "test_edits"] {
         if let Some(items) = r.data.get(list).and_then(Value::as_array) {
