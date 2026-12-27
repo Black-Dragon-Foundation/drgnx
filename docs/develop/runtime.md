@@ -107,6 +107,14 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   owner of every agent session and the gateway.
 - **The login shell's environment** reaches it as `env/set` (`shell_env.rs`): an overlay in the hub's memory that every
   process it starts next takes.
+- **The user's git commands** (`stofn/src/git.rs`, `As::User`) do not wait for an editor. `stofn/src/user_env.rs` reads
+  `$SHELL -l -i -c` once for each command of the user (no cache): no terminal, a session of its own, killed as a group at
+  10 s or on a stop. It takes only the `env -0` output between two marks, with the filter of `env/set`. When the read
+  fails, git runs with the hub's environment and a git error says why. Two things that `env/set` keeps out reach the
+  user's git: the shell's `SSH_AUTH_SOCK`, and its `GIT_CONFIG_COUNT` group, whole or not at all (git stops every
+  command at half a group). What a startup file leaves in the shell's group is killed after the read; an agent that
+  detaches itself is not reached. A `tx commit` with a message reads the shell before it writes, and writes nothing
+  when the read fails.
 - **The editor's background jobs** (grammars, mermaid, the browser, local AI servers, onboarding installs) are the hub's
   `exec/*` jobs; a server that stays up for days starts with `no_timebox`
   ([hub.md](hub.md#jobs-exec)).

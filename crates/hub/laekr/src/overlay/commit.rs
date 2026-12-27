@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use stofn::shell_env::ShellEnv;
 use stofn::user_env::UserEnv;
 
 /// The files of the worktree, as `commit` reaches them. Production is [`Disk`]; a test replaces it to make a disk that loses
@@ -317,11 +316,9 @@ pub fn git_commit(
     root: &Path,
     paths: &[String],
     message: &str,
-    shell: &ShellEnv,
+    env: &UserEnv,
 ) -> villa::Result<Option<String>> {
     use stofn::git::{As, COMMIT, LOCAL, git};
-    // one command of the user, so one read for both of its git calls
-    let env = UserEnv::read(b, shell, None);
     let with_paths = |head: &[&str]| -> Vec<String> {
         head.iter()
             .map(|s| (*s).to_owned())
@@ -342,7 +339,7 @@ pub fn git_commit(
     run(
         with_paths(&["commit", "-q", "-F", "-", "--only"]),
         Some(message.as_bytes()),
-        As::User(env),
+        As::User(env.clone()),
         COMMIT,
     )?;
     let id = run(

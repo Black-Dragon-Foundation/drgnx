@@ -365,7 +365,7 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
             },
         )
         .unwrap();
-        let id = git_commit(b, &root, &w.files, "change by handle", &no_login())
+        let id = git_commit(b, &root, &w.files, "change by handle", &no_login_env(b))
             .unwrap()
             .unwrap();
         assert_eq!(sh(b, &root, "git rev-parse HEAD").trim(), id);
@@ -403,7 +403,7 @@ fn a_git_commit_whose_id_cannot_be_read_is_still_made() {
              && chmod +x .git/hooks/post-commit",
         );
         put(b, &root, "a.rs", "fn a2() {}\n");
-        let id = git_commit(b, &root, &["a.rs".to_owned()], "change", &no_login()).unwrap();
+        let id = git_commit(b, &root, &["a.rs".to_owned()], "change", &no_login_env(b)).unwrap();
         assert_eq!(id, None);
         let log = sh(
             b,
@@ -518,9 +518,9 @@ fn a_file_whose_editor_text_is_not_known_refuses_only_a_commit_that_writes_it() 
     .unwrap();
 }
 
-/// A shell environment with no login shell to read: git runs with the test's own environment.
-fn no_login() -> stofn::shell_env::ShellEnv {
+/// The user's environment with no login shell to read: git runs with the test's own.
+fn no_login_env(b: &saman::Blocking) -> stofn::user_env::UserEnv {
     let shell = stofn::shell_env::ShellEnv::default();
     shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
-    shell
+    stofn::user_env::UserEnv::read(b, &shell, None)
 }

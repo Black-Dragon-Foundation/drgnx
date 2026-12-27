@@ -37,7 +37,7 @@ const USER_OVERRIDES: [&str; 6] = [
 ];
 
 /// Variables a git hook or a calling git sets, which would point this git at another repository.
-const LEAKS: [&str; 6] = [
+pub(crate) const LEAKS: [&str; 6] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -105,6 +105,7 @@ pub fn git(
 ) -> Result<Vec<u8>, GitError> {
     let program = git_program(b).map_err(|e| villa::Error::refused(e.to_string()))?;
     let mut cmd = crate::proc::Command::new(&program.path);
+    let mut unread = None;
     match how {
         As::Reader => {
             let call = GitCall {
@@ -122,10 +123,32 @@ pub fn git(
                 .args(USER_OVERRIDES)
                 .args(args)
                 .env("GIT_TERMINAL_PROMPT", "0");
+            for name in OVER_THE_OVERRIDES {
+                cmd.env_remove(name);
+            }
+            unread = env.unread().map(str::to_owned);
         }
     }
-    run(b, cmd, root, stdin, deadline, cancel)
+    run(b, cmd, root, stdin, deadline, cancel).map_err(|e| match &unread {
+        // never a silent change: git ran without the variables, and its failure may be for that
+        Some(why) => {
+            let said = format!(
+                "{}\nThe login shell's variables were not read: {why}.",
+                e.message()
+            );
+            villa::Error::new(e.kind(), said)
+        }
+        None => e,
+    })
 }
+
+/// Variables that would win over [`USER_OVERRIDES`].
+const OVER_THE_OVERRIDES: [&str; 4] = [
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_ALLOW_PROTOCOL",
+];
 
 /// CMD in ROOT: see [`git`].
 pub fn run(

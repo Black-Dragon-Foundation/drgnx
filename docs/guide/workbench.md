@@ -301,3 +301,11 @@ what the hub runs).
 
 An overlay has no time limit. It ends with `tx commit` or `tx discard`. When the agent's session ends, the overlay
 stays with its texts.
+
+## Your shell and git
+
+Before a git command of yours (stage, commit, push, and the like), drgnx reads the variables of your login shell, so
+that your hooks and filters find the programs they need, with your agent socket (`SSH_AUTH_SOCK`) and your
+`GIT_CONFIG_COUNT` variables. When it cannot read them, git runs without them, and a failed command says so. A
+`tx commit` with a message is refused then, before any file is written. A program that a startup file leaves running
+is ended after the read; a program that detaches itself, as `ssh-agent` does, stays.

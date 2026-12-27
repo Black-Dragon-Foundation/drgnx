@@ -136,13 +136,17 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   (`muninn::search::checkout`), read at each question, so nothing is kept that could go stale. An open project is found
   by its main checkout, with no identify. Whether a project inside the agent's folder is indexed comes from the open
   projects (`Index::indexed`), with no store read; a search that cannot say it, and a checkout that the files do not show
-  (a `.git` that is a link, a `core.worktree`), give "no", and the hook allows.
+  (a `.git` that is a link, a `core.worktree`, a config with an include or one that is not UTF-8), give "no", and the
+  hook allows. Whoever writes a folder writes its `.git` file, so a checkout is known only when the git folder says
+  that the folder is its tree (it points back, or `core.worktree` names it). The `code`, `change` and `tx` tools ask
+  `git worktree list` where the files of a repository do not say; so `--separate-git-dir` and the like still work.
 - **Each other question of a hook is as cheap.** A hook asks several things before one tool call, each within 100 ms.
-  - `search/why {held: true}` reads the rows of the open index: no rule, no git. A project that is not open holds
-    nothing.
+  - `search/why {held: true}` reads the rows of the open index, in the view of the checkout it names (a worktree's
+    own once it is seeded, the base's until then): no rule, no git. A project that is not open holds nothing.
   - `search/list {counts: false}` gives the roots and counts no store's rows or bytes.
-  - `settings/get` for a folder that the project table holds as a checkout, of a served project, identifies nothing
-    (`Door::checkout_blocking`). Identify runs five git processes, one of them a walk of the history.
+  - `settings/get` identifies a folder with git once. After that it compares the `.git` entry that the folder is under
+    (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
+    Identify runs five git processes, one of them a walk of the history.
   - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
     `Index::can_answer` does.
   A ratatoskr test counts the git processes of a whole `pre-edit` call: none.

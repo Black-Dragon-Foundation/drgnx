@@ -289,7 +289,7 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .overlay_commit(
                 &s,
                 v.token,
-                Some(("message".to_owned(), no_login())),
+                Some(("message".to_owned(), plain_login(d.path()).await)),
                 Default::default(),
                 allow,
             )
@@ -742,6 +742,22 @@ mod states;
 fn no_login() -> stofn::shell_env::ShellEnv {
     let shell = stofn::shell_env::ShellEnv::default();
     shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
+    shell
+}
+
+/// A shell environment whose login shell is read and adds nothing: a script in DIR.
+async fn plain_login(dir: &Path) -> stofn::shell_env::ShellEnv {
+    let at = dir.join("login-shell");
+    let (script, path) = (at.clone(), at.to_string_lossy().into_owned());
+    crate::clock::blocking(move |b| {
+        use std::io::Write as _;
+        let mut f = eitri::create_exclusive(b, &script, 0o755).unwrap();
+        f.write_all(b"#!/bin/sh\nexec /bin/sh -c \"$4\"\n").unwrap();
+    })
+    .await
+    .unwrap();
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), path)]);
     shell
 }
 

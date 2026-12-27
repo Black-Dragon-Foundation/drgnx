@@ -1915,7 +1915,9 @@ impl Hub {
     async fn why(&self, host: &dyn Host, a: w::WhyParams) -> Result<w::WhyAnswer, Error> {
         check_rel(&a.path, "path")?;
         if a.held == Some(true) {
-            let held = self.holds(Path::new(a.root.as_str()), &a.path).await?;
+            let held = self
+                .holds(host, Path::new(a.root.as_str()), &a.path)
+                .await?;
             return Ok(held_answer(held));
         }
         let (main, said) = OfProject::at(host, Path::new(a.root.as_str())).await?;

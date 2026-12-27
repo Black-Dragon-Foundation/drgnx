@@ -51,15 +51,19 @@ impl Hub {
         self.open_of_main(&main)
     }
 
-    /// Whether the open index of ROOT's project has the file PATH (`search/why` with `held`), from its rows: no git
+    /// Whether the open index of ROOT's checkout has the file PATH (`search/why` with `held`), from its rows: no git
     /// runs, and a project that is not open holds nothing.
-    pub(super) async fn holds(&self, root: &Path, path: &str) -> Result<bool, Error> {
+    pub(super) async fn holds(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        path: &str,
+    ) -> Result<bool, Error> {
         let Some(project) = self.open_at(root).await else {
             return Ok(false);
         };
-        let found =
-            hrafn::held::held(project.store(), hrafn::View::Base, vec![path.to_owned()]).await;
-        Ok(found.map_err(internal)?.missing.is_empty())
+        let found = project.holds(root, path, host.is_touched(root)).await;
+        found.map_err(|e| internal(e.to_string()))
     }
 
     /// The open project whose main checkout is MAIN, by its real path: from the open projects, no store is read.

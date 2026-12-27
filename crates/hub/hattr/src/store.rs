@@ -206,6 +206,20 @@ struct Served {
     local: Option<PathBuf>,
 }
 
+/// Which `.git` entry a folder is under: where it is, its file and when it was made. Another repository in the folder has
+/// another one. A read of the file system, no process.
+type GitMark = (PathBuf, u64, u64, Option<std::time::SystemTime>);
+
+/// The [`GitMark`] of the folder AT; none outside a repository.
+fn git_mark(b: &saman::Blocking, at: &Path) -> Option<GitMark> {
+    use std::os::unix::fs::MetadataExt as _;
+    at.ancestors().find_map(|a| {
+        let entry = a.join(".git");
+        let meta = eitri::fs::symlink_metadata(b, &entry).ok()?;
+        Some((entry, meta.dev(), meta.ino(), meta.created().ok()))
+    })
+}
+
 impl Served {
     /// The project file of the worktree.
     fn project_file(&self) -> PathBuf {
@@ -227,6 +241,8 @@ pub struct Settings {
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
+    /// The project that identify gave for a folder, with the [`GitMark`] the folder had then.
+    identified: Mutex<BTreeMap<PathBuf, (Option<GitMark>, String)>>,
     /// Told when a project is served ([`Settings::served_moved`]).
     served_moved: tokio::sync::Notify,
     /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
@@ -304,6 +320,7 @@ impl Settings {
             last_read: Mutex::new(load::LastRead::default()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
+            identified: Mutex::new(BTreeMap::new()),
             served_moved: tokio::sync::Notify::new(),
             held: Mutex::new(HeldSet::default()),
             kept: Mutex::new(Kv::default()),
@@ -716,12 +733,21 @@ impl Settings {
         Ok(id)
     }
 
-    /// The id of the served project that has FOLDER itself as a checkout, from the project table: no git. A read of a
-    /// setting is asked on each tool call of an agent, inside the hook's limit.
-    fn served_checkout(&self, b: &saman::Blocking, folder: &Path) -> Option<String> {
-        let real = eitri::fs::canonicalize(b, folder).ok()?;
-        let id = self.door.get()?.checkout_blocking(b, &real).ok()??;
-        saman::lock(&self.served).contains_key(&id).then_some(id)
+    /// [`Settings::serve_folder`], which identifies with git, only for a folder that was not identified before or that
+    /// now holds another repository: a setting is read on each tool call of an agent, inside the hook's limit.
+    fn folder_id(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
+        let real = eitri::fs::canonicalize(b, folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mark = git_mark(b, &real);
+        let known = saman::lock(&self.identified).get(&real).cloned();
+        if let Some((then, id)) = known
+            && then == mark
+            && saman::lock(&self.served).contains_key(&id)
+        {
+            return Ok(id);
+        }
+        let id = self.serve_folder(b, folder)?;
+        saman::lock(&self.identified).insert(real, (mark, id.clone()));
+        Ok(id)
     }
 
     /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
@@ -738,12 +764,7 @@ impl Settings {
                 "There is no setting `{key}`."
             )));
         }
-        let id = folder
-            .map(|f| match self.served_checkout(b, f) {
-                Some(id) => Ok(id),
-                None => self.serve_folder(b, f),
-            })
-            .transpose()?;
+        let id = folder.map(|f| self.folder_id(b, f)).transpose()?;
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;

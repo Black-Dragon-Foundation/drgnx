@@ -107,8 +107,10 @@ fn tests_start(p: &Parsed) -> Option<usize> {
         .filter(|n| n.kind() == "mod_item" && n.child_by_field_name("body").is_some())
         .find_map(|n| {
             let from = whole(p, n).start;
-            p.text[from..n.start_byte()]
-                .contains("#[cfg(test)]")
+            let attributes = &p.text[from..n.start_byte()];
+            ["#[cfg(test)]", "#[cfg(all(test,", "#[cfg(all(test)"]
+                .iter()
+                .any(|a| attributes.contains(a))
                 .then_some(from)
         })
 }

@@ -24,7 +24,7 @@
 use hefill::handle::Checkout;
 use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
-use muninn::search::checkout::place;
+use muninn::search::checkout::{in_repository, place};
 use runstav::methods::search as w;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -345,20 +345,62 @@ fn worktree_ok(w: &Option<String>) -> Result<(), ArgsError> {
 const WORKTREE_RULE: &str = "an absolute path (no ..) of a worktree that `git worktree list` names for this project, or (for the `code` tool) of the main checkout or a worktree of a registered project inside your folder (the hub indexes it: `code op=index`)";
 
 /// The worktree of PINNED's repository that GIVEN is, by its real name; None when GIVEN is none (another repository, a
-/// plain folder, a subfolder, a folder that is gone). Read from git's files ([`place`]): a question runs no git.
+/// plain folder, a subfolder, a folder that is gone). Read from git's files ([`place`]), so a question runs no git;
+/// git's own list is asked only where the files of a repository do not say.
 fn listed_worktree(b: &saman::Blocking, pinned: &Path, given: &Path) -> Option<PathBuf> {
     let want = eitri::fs::canonicalize(b, given).ok()?;
-    let found = place(b, &want)?;
-    (found.top == want && found.common == place(b, pinned)?.common).then_some(want)
+    let pinned = eitri::fs::canonicalize(b, pinned).ok()?;
+    if want == pinned {
+        return Some(want);
+    }
+    let found = match (place(b, &want), place(b, &pinned)) {
+        (Some(it), Some(ours)) => {
+            // a main checkout is the pinned repository's own, never another folder that names its git folder
+            it.top == want && it.common == ours.common && (it.main != want || it.main == ours.main)
+        }
+        (it, ours) => {
+            let unsure = |found: bool, at: &Path| !found && in_repository(b, at);
+            (unsure(it.is_some(), &want) || unsure(ours.is_some(), &pinned))
+                && git_worktrees(b, &pinned).contains(&want)
+        }
+    };
+    found.then_some(want)
+}
+
+/// The main checkout and the worktrees of the repository of AT, as `git worktree list` names them, the main one first;
+/// none when git says nothing of AT.
+fn git_worktrees(b: &saman::Blocking, at: &Path) -> Vec<PathBuf> {
+    let out = stofn::proc::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args(["worktree", "list", "--porcelain"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output(b);
+    let Ok(out) = out else { return Vec::new() };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .filter_map(|p| eitri::fs::canonicalize(b, p).ok())
+        .collect()
 }
 
 /// The main checkout of the repository that GIVEN is a worktree of, and GIVEN by its real name; None when GIVEN is no
 /// worktree of a repository or its main checkout is not inside HOME.
 fn nested_worktree(b: &saman::Blocking, home: &Path, given: &Path) -> Option<(PathBuf, PathBuf)> {
     let want = eitri::fs::canonicalize(b, given).ok()?;
-    let found = place(b, &want)?;
     let home = eitri::fs::canonicalize(b, home).ok()?;
-    (found.top == want && found.main.starts_with(home)).then_some((found.main, want))
+    let main = match place(b, &want) {
+        Some(found) => (found.top == want).then_some(found.main)?,
+        None if in_repository(b, &want) => {
+            let main = git_worktrees(b, &want).into_iter().next()?;
+            git_worktrees(b, &main).contains(&want).then_some(main)?
+        }
+        None => return None,
+    };
+    main.starts_with(home).then_some((main, want))
 }
 
 /// Whether the hub indexes the project whose main checkout is MAIN (`search/list` names it): asked at each call, never

@@ -1247,7 +1247,6 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         return String::new();
     }
     let t = target(v, cx);
-    let server = t.map_or("drgnx-search", |s| s.server.as_str());
     let code = t.is_some_and(|s| cx.holds_code(s));
     // a repository inside the project is not the session's own: `code` asks it by its root as the `worktree` (the project's
     // own folder is the session's, and takes none)

@@ -40,13 +40,22 @@ pub fn place(b: &saman::Blocking, at: &Path) -> Option<Place> {
     None
 }
 
-/// TOP with its git folder OWN in COMMON. A linked worktree is one only when the repository points back to it, as
-/// `git worktree list` does: a `.git` file is written by whoever writes the folder.
+/// Whether AT or a folder above it has a `.git` entry: with no [`place`] for it, only git can say what it is.
+pub fn in_repository(b: &saman::Blocking, at: &Path) -> bool {
+    at.ancestors()
+        .any(|a| eitri::fs::symlink_metadata(b, a.join(".git")).is_ok())
+}
+
+/// TOP, a real path, with its git folder OWN in COMMON. Whoever writes a folder writes its `.git` entry, so the git
+/// folder must say itself that TOP is its tree: a linked worktree's folder points back to it, as `git worktree list`
+/// reads it; any other is TOP's own `.git` folder, or names TOP in `core.worktree`, as a submodule's does.
 fn linked(b: &saman::Blocking, top: &Path, own: &Path, common: PathBuf) -> Option<Place> {
     let own = eitri::fs::canonicalize(b, own).ok()?;
     let main = if own == common {
-        if redirected(b, top, &own) {
-            return None;
+        match configured_tree(b, &own)? {
+            None if own == top.join(".git") => {}
+            Some(tree) if eitri::fs::canonicalize(b, own.join(&tree)).ok()? == top => {}
+            _ => return None,
         }
         top.to_path_buf()
     } else {
@@ -70,25 +79,54 @@ fn linked(b: &saman::Blocking, top: &Path, own: &Path, common: PathBuf) -> Optio
     })
 }
 
-/// Whether the git folder OWN says in `core.worktree` that its tree is not TOP. A submodule says it too, and names its
-/// own folder.
-fn redirected(b: &saman::Blocking, top: &Path, own: &Path) -> bool {
-    let Ok(config) = eitri::fs::read_to_string(b, own.join("config")) else {
-        return false;
+/// The `core.worktree` of the git folder OWN (inner none: it sets none). None: these reads cannot say it with certainty
+/// as git reads it (not UTF-8, an include, a key on its section's line, a continued or quoted value, a config of the
+/// worktree that speaks of it).
+fn configured_tree(b: &saman::Blocking, own: &Path) -> Option<Option<String>> {
+    let read = |name: &str| match eitri::fs::read_to_string(b, own.join(name)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
     };
-    let mut core = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            core = line.eq_ignore_ascii_case("[core]");
+    if read("config.worktree")?
+        .to_ascii_lowercase()
+        .contains("worktree")
+    {
+        return None;
+    }
+    let (mut core, mut tree) = (false, None);
+    for line in read("config")?.lines().map(str::trim) {
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return None;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let (name, rest) = header.split_once(']')?;
+            let rest = rest.trim_start();
+            if !(rest.is_empty() || rest.starts_with(['#', ';']))
+                || name.to_ascii_lowercase().starts_with("include")
+            {
+                return None;
+            }
+            core = name.eq_ignore_ascii_case("core");
         } else if core
             && let Some((key, value)) = line.split_once('=')
             && key.trim().eq_ignore_ascii_case("worktree")
         {
-            let tree = own.join(value.trim().trim_matches('"'));
-            return eitri::fs::canonicalize(b, tree).ok().as_deref() != Some(top);
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            if value.contains(['"', '\\', '#', ';']) {
+                return None;
+            }
+            tree = Some(value.to_owned());
         }
     }
-    false
+    Some(tree)
 }
 
 #[cfg(test)]

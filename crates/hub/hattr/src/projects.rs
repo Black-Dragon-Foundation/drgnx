@@ -1015,7 +1015,7 @@ fn a_folder_with_another_repository_is_not_the_old_project() {
         repo(b, &a);
         h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
             .unwrap();
-        let off = |b| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
         assert_eq!(off(b), true);
         assert_eq!(off(b), true);
         eitri::fs::remove_dir_all(b, a.join(".git")).unwrap();
