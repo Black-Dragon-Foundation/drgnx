@@ -883,6 +883,33 @@ async fn writes(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> {
     out
 }
 
+/// A record of KIND in PROJECT with the mark in its texts and a tie to the file TIED; its id.
+fn bare(
+    tx: &mut urdr::graph::Tx<'_>,
+    kind: &str,
+    project: i64,
+    tied: &Path,
+) -> Result<String, norn::store::CoordError> {
+    let id = format!("{kind}:canary-{kind}");
+    entity::create(
+        tx,
+        EntityNew {
+            id: id.clone(),
+            kind: kind.to_owned(),
+            home: Home::project(project),
+            title: Some(format!("{MARK} {kind}")),
+            status: None,
+            body: Some(format!("{MARK} {kind} body")),
+            priority: None,
+            assignee: None,
+            data: json!({"records": {"file": tied}, "text": MARK}),
+            origin: Origin::Recorded,
+            source: None,
+        },
+    )?;
+    Ok(id)
+}
+
 /// A comment and a reply on the spec, a note about the task, a bare record of each kind of [`BARE`], and a plan whose
 /// mirror is held: (their ids, the held file, the record of the held mirror).
 async fn seed_others(
@@ -946,31 +973,27 @@ async fn seed_others(
                     let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
                     link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
                     let mut made = vec![comment, reply, note, report];
-                    for kind in BARE {
-                        let id = format!("{kind}:canary-{kind}");
-                        entity::create(
-                            tx,
-                            EntityNew {
-                                id: id.clone(),
-                                kind: (*kind).to_owned(),
-                                home: Home::project(project),
-                                title: Some(format!("{MARK} {kind}")),
-                                status: None,
-                                body: Some(format!("{MARK} {kind} body")),
-                                priority: None,
-                                assignee: None,
-                                data: json!({"records": {"file": tied}, "text": MARK}),
-                                origin: Origin::Recorded,
-                                source: None,
-                            },
-                        )?;
-                        made.push(id);
+                    // a stream's record is written by the streams' own methods alone: it has its own write below
+                    for kind in BARE.iter().filter(|k| **k != "stream") {
+                        made.push(bare(tx, kind, project, &tied)?);
                     }
                     Ok(made)
                 },
             )
             .await
             .unwrap();
+    let mut others = others;
+    let tied = secret.to_path_buf();
+    let stream =
+        w.f.writer
+            .db
+            .write(
+                TxMeta::new("hub", urdr::graph::Class::System, "proto:streams/open"),
+                move |tx| bare(tx, "stream", project, &tied),
+            )
+            .await
+            .unwrap();
+    others.push(stream);
 
     let held = w.root.join("docs/plans/org/held.md");
     let text = format!("# {MARK} held\n\n### Task 1: {MARK} held task\n\n- [ ] x\n");

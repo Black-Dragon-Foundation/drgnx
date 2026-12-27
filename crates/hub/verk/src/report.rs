@@ -530,7 +530,7 @@ struct Hello;
 impl CoordTool for Hello {
     type Args = HelloArgs;
     const NAME: &'static str = "hello";
-    const DESCRIPTION: &'static str = "Say first who you are and where you work: answers your identity (from your process, never an argument) and the decision log's version. The cwd must be inside the folder this server started in.";
+    const DESCRIPTION: &'static str = "Call first: answers your identity (from your process, never an argument) and the decision log's version. The cwd must be inside the server's folder.";
 
     fn run<'a>(
         &'a self,
@@ -770,7 +770,7 @@ struct ReportEdit;
 impl CoordTool for ReportEdit {
     type Args = ReportEditArgs;
     const NAME: &'static str = "report_edit";
-    const DESCRIPTION: &'static str = "Say which files you changed (paths only; inside the folder you work in): the user's Work cockpit shows them and their diff.";
+    const DESCRIPTION: &'static str = "Say which files you changed (paths only, inside your folder): the user's cockpit shows their diff.";
 
     fn run<'a>(
         &'a self,

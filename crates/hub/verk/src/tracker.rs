@@ -1345,7 +1345,7 @@ struct NoteAdd;
 impl RichTool for NoteAdd {
     type Args = NoteAddArgs;
     const NAME: &'static str = "note_add";
-    const DESCRIPTION: &'static str = "Add a note about a task, decision, plan, file:PATH or sym:NAME (progress, finding, question, handoff). Notes are how you tell the next agent what you learned";
+    const DESCRIPTION: &'static str = "Add a note about a task, decision, plan, file:PATH or sym:NAME (progress, finding, question, handoff). Notes tell the next agent what you learned";
 
     fn run<'a>(
         &'a self,
