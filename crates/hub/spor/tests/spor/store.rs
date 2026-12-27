@@ -1,7 +1,7 @@
 //! Task 7: the store: the writers' registry, the log, the index, the seals, the causes.
 
-use super::common::{Author, bus, open, seg_path, take, writer};
-use skra::{DocId, JournalPos, Version};
+use super::common::{Author, bus, open, seg_path, take, text_of, writer};
+use skra::{DocId, JournalPos, TaskId, Version};
 use spor::{Cause, Keep, Step, TakeFrom, WriterKind, WriterSpec};
 
 #[test]
@@ -139,7 +139,7 @@ fn seq_continues_after_compaction() {
         for chunk in evs.chunks(4) {
             take(b, &mut st, s, chunk);
         }
-        assert_eq!(st.next_seq(b, s, w).expect("seq"), au.seq());
+        assert_eq!(st.next_seq(w).expect("seq"), au.seq());
         let head = st.stream_version(b, s).expect("a version");
         let keep = Keep {
             versions: vec![head],
@@ -148,7 +148,7 @@ fn seq_continues_after_compaction() {
             spor::compact_step(b, &mut st, s, &keep, 65_536).expect("a step")
         {}
         assert_eq!(
-            st.next_seq(b, s, w).expect("seq after the fold"),
+            st.next_seq(w).expect("seq after the fold"),
             au.seq(),
             "the next number is still past every number the writer used"
         );
@@ -311,6 +311,38 @@ fn a_journal_that_clashes_keeps_its_place_and_the_user_is_told() {
             .map(|e| e.payload)
             .collect();
         assert_eq!(told.len(), 1, "one notice for the document: {told:?}");
+    })
+    .unwrap();
+}
+
+/// A number that a writer drew early and that reaches a fork late (the journal of one document is taken after the journal
+/// of another) is below numbers that the trunk has folded, and was never in the trunk. A merge takes it.
+#[test]
+fn a_number_in_a_gap_of_the_folded_ones_is_merged() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        st.set_segment_events(2);
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        // drawn first, taken last
+        let late = Author::new(w).create("fork.txt", "in the fork").1;
+        let mut trunk = Author::new(w);
+        trunk.number_from(100);
+        for n in 0..6 {
+            take(b, &mut st, s, &trunk.create(&format!("t{n}.txt"), "t").1);
+        }
+        let fork = st.fork(b, s, TaskId(1)).expect("a fork");
+        take(b, &mut st, fork, &late);
+        let head = st.stream_version(b, s).expect("a version");
+        let keep = Keep {
+            versions: vec![head],
+        };
+        while let Step::More { .. } =
+            spor::compact_step(b, &mut st, s, &keep, 65_536).expect("a step")
+        {}
+        st.merge(b, s, fork).expect("a merge");
+        assert_eq!(text_of(b, &mut st, s, "fork.txt"), "in the fork");
     })
     .unwrap();
 }

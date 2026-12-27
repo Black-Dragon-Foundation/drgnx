@@ -159,6 +159,33 @@ pub fn doc_of(op: &Op) -> Option<DocId> {
     }
 }
 
+/// The numbers that compactions folded away, for each writer: `(first, last, exact)`, both ends included. A range that is
+/// not exact is a floor of a store from before schema step 6, which may cover numbers that were never in the stream.
+#[derive(Debug, Default)]
+pub(crate) struct Folded(HashMap<WriterId, Vec<(u64, u64, bool)>>);
+
+impl Folded {
+    fn covering(&self, id: &EventId) -> impl Iterator<Item = bool> + '_ {
+        let seq = id.seq;
+        self.0
+            .get(&id.writer)
+            .into_iter()
+            .flatten()
+            .filter(move |(first, last, _)| *first <= seq && seq <= *last)
+            .map(|(_, _, exact)| *exact)
+    }
+
+    /// Whether the event of `id` was folded away, as far as the ranges know.
+    pub(crate) fn holds(&self, id: &EventId) -> bool {
+        self.covering(id).next().is_some()
+    }
+
+    /// Whether only an old floor says that `id` was held.
+    pub(crate) fn unsure(&self, id: &EventId) -> bool {
+        self.holds(id) && !self.covering(id).any(|exact| exact)
+    }
+}
+
 /// Whether STORED and SENT, which have one id, are one event: equal, or STORED is SENT with its text redacted (a
 /// journal still holds the text that the store removed).
 pub(crate) fn same_event(stored: &Event, sent: &Event) -> bool {
@@ -765,58 +792,54 @@ impl Store {
         Ok(p.events.iter().chain(l.events.iter()).cloned().collect())
     }
 
-    /// The seq floors of a stream: for each writer, the first seq that is not folded.
-    pub(crate) fn floors(&self, s: StreamId) -> villa::Result<HashMap<WriterId, u64>> {
-        let mut st = self
-            .owned
-            .conn()
-            .prepare("select writer, seq from seq_floor where stream = ?1")
-            .map_err(db)?;
-        let rows = st
-            .query_map([s.0 as i64], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
-            })
-            .map_err(db)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db)?;
-        let mut out = HashMap::new();
-        for (w, seq) in rows {
-            let id: [u8; 16] = w
-                .try_into()
-                .map_err(|_| villa::Error::invalid("a writer id in streams.db is not 16 bytes"))?;
-            out.insert(WriterId(id), seq as u64);
+    /// The numbers that compactions folded away from stream `s` and from the streams it was forked from.
+    pub(crate) fn folded(&self, s: StreamId) -> villa::Result<Folded> {
+        let mut out = Folded::default();
+        let mut at = Some(s);
+        while let Some(s) = at {
+            let mut st = self
+                .owned
+                .conn()
+                .prepare("select writer, first, last, exact from seq_folded where stream = ?1")
+                .map_err(db)?;
+            let rows = st
+                .query_map([s.0 as i64], |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                })
+                .map_err(db)?;
+            for row in rows {
+                let (w, first, last, exact) = row.map_err(db)?;
+                let w = <[u8; 16]>::try_from(w.as_slice()).map_err(|_| {
+                    villa::Error::invalid("a folded row in streams.db does not read")
+                })?;
+                out.0
+                    .entry(WriterId(w))
+                    .or_default()
+                    .push((first as u64, last as u64, exact));
+            }
+            at = self.stream(s)?.parent;
         }
         Ok(out)
     }
 
-    /// The maximal events of the stream's logical list: its version.
-    pub fn stream_version(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Version> {
-        self.ensure_view(b, s)?;
-        let (p, l) = self.parts(s)?;
-        Ok(maximal(
-            p.events.iter().chain(l.events.iter()).map(|e| &**e),
-        ))
-    }
-
-    /// The next free number of `w` in stream `s`.
-    pub fn next_seq(
-        &mut self,
-        b: &saman::Blocking,
-        s: StreamId,
-        w: WriterId,
-    ) -> villa::Result<u64> {
-        self.ensure_view(b, s)?;
-        let floor = self.floors(s)?.get(&w).copied().unwrap_or(0);
-        let (p, l) = self.parts(s)?;
-        let top = p
-            .events
-            .iter()
-            .chain(l.events.iter())
-            .filter(|e| e.id.writer == w)
-            .map(|e| e.id.seq + 1)
-            .max()
-            .unwrap_or(0);
-        Ok(top.max(floor))
+    /// The next free number of `w`, in all streams: an event's id is one in the whole store. A number is used up when a
+    /// take that has it commits.
+    pub fn next_seq(&self, w: WriterId) -> villa::Result<u64> {
+        let next: i64 = self
+            .owned
+            .conn()
+            .query_row(
+                "select coalesce(max(next), 0) from writer_top where writer = ?1",
+                [&w.0[..]],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        Ok(next as u64)
     }
 
     // ---- takes ----
@@ -880,13 +903,10 @@ impl Store {
                 "{text}: nothing of this batch is taken"
             )));
         }
-        let floors = self.floors(s)?;
+        let folded = self.folded(s)?;
         let (prefix, log) = self.parts(s)?;
-        let has = |id: &EventId| {
-            log.known.contains(id)
-                || prefix.ids.contains(id)
-                || floors.get(&id.writer).is_some_and(|f| id.seq < *f)
-        };
+        let has =
+            |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
         let mut batch: HashSet<EventId> = HashSet::new();
         let mut new: Vec<Arc<Event>> = Vec::with_capacity(evs.len());
         let mut duplicates = 0u32;
@@ -931,6 +951,11 @@ impl Store {
             _ => Vec::new(),
         };
         let committed = self.logs.get(&s).map_or((0, 0), Log::committed);
+        let mut tops: BTreeMap<WriterId, u64> = BTreeMap::new();
+        for ev in &new {
+            let top = tops.entry(ev.id.writer).or_insert(0);
+            *top = (*top).max(ev.id.seq + 1);
+        }
         let fail_after_first = self.crash_at(Crash::InWrite);
         let (written, seal) = if new.is_empty() {
             (None, None)
@@ -949,6 +974,7 @@ impl Store {
             journal,
             docs: written.as_ref().map_or_else(Vec::new, |w| w.docs.clone()),
             committed: written.as_ref().map_or(committed, |w| (w.seg, w.end)),
+            tops: tops.into_iter().collect(),
             notices,
             quarantined: bad,
         };
@@ -1004,7 +1030,7 @@ impl Store {
     }
 
     /// The first id of `evs` that stands for another event too: one that stream `s` holds, or an earlier one of `evs`.
-    /// An event that a compaction has folded is a number below the writer's floor only: its content is gone, so it cannot
+    /// Of an event that a compaction has folded only its number is left: its content is gone, so it cannot
     /// be compared and counts as the same. The view of `s` is loaded.
     fn clash(&self, s: StreamId, evs: &[Event]) -> villa::Result<Option<EventId>> {
         let (prefix, log) = self.parts(s)?;
@@ -1187,13 +1213,10 @@ impl Store {
         evs: &[Event],
     ) -> villa::Result<Split> {
         self.ensure_view(b, s)?;
-        let floors = self.floors(s)?;
+        let folded = self.folded(s)?;
         let (prefix, log) = self.parts(s)?;
-        let has = |id: &EventId| {
-            log.known.contains(id)
-                || prefix.ids.contains(id)
-                || floors.get(&id.writer).is_some_and(|f| id.seq < *f)
-        };
+        let has =
+            |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
         let mut made: HashSet<EventId> = HashSet::new();
         let mut out = Split {
             ready: Vec::new(),

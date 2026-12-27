@@ -148,7 +148,7 @@ fn apply(
     } = by;
     let mut e = Emit {
         writer,
-        seq: st.next_seq(b, s, writer)?,
+        seq: st.next_seq(writer)?,
         task: st.stream(s)?.task,
         time_ms: stund::wall()
             .duration_since(std::time::UNIX_EPOCH)

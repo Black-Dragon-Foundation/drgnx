@@ -99,7 +99,7 @@ pub(crate) fn whole_text_events(
 ) -> villa::Result<Vec<Event>> {
     let mut mk = Maker {
         w,
-        seq: st.next_seq(b, s, w)?,
+        seq: st.next_seq(w)?,
         task,
     };
     let doc = st.paths(b, s)?.get(path).copied();
@@ -242,7 +242,7 @@ fn edit_events(
     let at = st.doc_at(b, s, doc, seen)?;
     let mut mk = Maker {
         w,
-        seq: st.next_seq(b, s, w)?,
+        seq: st.next_seq(w)?,
         task,
     };
     let mut sorted: Vec<&Edit> = edits.iter().collect();

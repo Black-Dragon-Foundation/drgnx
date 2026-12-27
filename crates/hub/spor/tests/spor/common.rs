@@ -109,6 +109,11 @@ impl Author {
         ev
     }
 
+    /// The next event gets number `seq` (the store's next one for this writer).
+    pub fn number_from(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
     /// This author has seen `evs` (its own are seen already): later events have them as parents.
     pub fn see(&mut self, evs: &[Event]) {
         for ev in evs {

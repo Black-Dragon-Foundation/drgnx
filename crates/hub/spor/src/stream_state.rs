@@ -1,5 +1,5 @@
 //! A stream's life as one state type and one writer: [`transition`] is the only code that changes `streams`, `seals`,
-//! `causes`, `journal_pos`, `quarantine`, `doc_index`, `seq_floor`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
+//! `causes`, `journal_pos`, `quarantine`, `doc_index`, `writer_top`, `seq_folded`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
 //! gives it. It bumps
 //! the store's version and writes the effects to the outbox in that same transaction.
 
@@ -27,6 +27,8 @@ pub struct TakeWrite {
     pub journal: Option<(String, DocId, JournalPos)>,
     /// For each document the batch changed: the events added, and where its first one is in the segment.
     pub docs: Vec<(DocId, u32, u32, u64)>,
+    /// For each writer of the batch, the number above its highest one: the writer's top for the whole store.
+    pub tops: Vec<(WriterId, u64)>,
     /// The segment number and the length the stream's log has after the batch: what a restart keeps.
     pub committed: (u32, u64),
     /// Notices the batch causes: `(dedup key, text)`.
@@ -56,7 +58,8 @@ pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteWrite {
     pub seals: Vec<Seal>,
-    pub floors: Vec<(WriterId, u64)>,
+    /// The numbers folded away: `(writer, first, last)`, both ends included, with no number between them that was not.
+    pub folded: Vec<(WriterId, u64, u64)>,
     pub docs: Vec<(DocId, u32, u32, u64)>,
     pub committed: (u32, u64),
 }
@@ -291,6 +294,14 @@ fn require_open(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
 
 fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Result<()> {
     let sid = s.0 as i64;
+    for (w, next) in &tw.tops {
+        tx.execute(
+            "insert into writer_top(writer, next) values (?1, ?2) \
+             on conflict(writer) do update set next = max(next, excluded.next)",
+            (&w.0[..], *next as i64),
+        )
+        .map_err(db)?;
+    }
     if let Some(seal) = &tw.seal {
         tx.execute(
             "insert into seals(stream, first_writer, first_seq, count, hash, sig) values (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -738,13 +749,8 @@ fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Resul
         [sid],
     )
     .map_err(db)?;
-    for (w, seq) in &rw.floors {
-        tx.execute(
-            "insert into seq_floor(stream, writer, seq) values (?1, ?2, ?3) \
-             on conflict(stream, writer) do update set seq = max(seq, excluded.seq)",
-            (sid, &w.0[..], *seq as i64),
-        )
-        .map_err(db)?;
+    for (w, first, last) in &rw.folded {
+        add_folded(tx, sid, *w, *first, *last)?;
     }
     tx.execute("delete from doc_index where stream = ?1", [sid])
         .map_err(db)?;
@@ -756,6 +762,37 @@ fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Resul
         .map_err(db)?;
     }
     set_committed(tx, s, rw.committed)
+}
+
+/// Adds the folded range `first..=last` of `w`, joined with the exact ranges that touch it.
+fn add_folded(
+    tx: &Transaction<'_>,
+    sid: i64,
+    w: WriterId,
+    first: u64,
+    last: u64,
+) -> villa::Result<()> {
+    let touching =
+        "stream = ?1 and writer = ?2 and exact = 1 and first <= ?4 + 1 and last >= ?3 - 1";
+    let at = (sid, &w.0[..], first as i64, last as i64);
+    let (first, last): (i64, i64) = tx
+        .query_row(
+            &format!(
+                "select min(?3, coalesce(min(first), ?3)), max(?4, coalesce(max(last), ?4)) from seq_folded \
+                 where {touching}"
+            ),
+            at,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db)?;
+    tx.execute(&format!("delete from seq_folded where {touching}"), at)
+        .map_err(db)?;
+    tx.execute(
+        "insert or replace into seq_folded(stream, writer, first, last, exact) values (?1, ?2, ?3, ?4, 1)",
+        (sid, &w.0[..], first, last),
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The ids a query of one integer column gives (ids of streams).

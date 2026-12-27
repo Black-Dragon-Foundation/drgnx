@@ -4,9 +4,9 @@
 //! past of every version to keep (the accepted versions, and the base of every fork of the stream), and the fold must leave
 //! the rest of the log valid: an event that is left must see all of the folded events of its document (or none), because its
 //! parents that are folded stand for the snapshot's text. The snapshot is the text of every document at the folded events'
-//! version. What is left of the stream (its seals, causes, sequence floors and index) is rewritten in the same transaction.
+//! version. What is left of the stream (its seals, causes, folded numbers and index) is rewritten in the same transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use skra::{DocId, Event, EventId, Op, Snapshot, StreamId, Version, WriterId};
@@ -63,6 +63,19 @@ fn doc_maxima(evs: &[Arc<Event>]) -> HashMap<DocId, HashSet<EventId>> {
         .into_iter()
         .map(|(d, es)| (d, maximal(es.iter().copied()).0.into_iter().collect()))
         .collect()
+}
+
+/// The numbers of `evs`, for each writer in runs with no gap: `(writer, first, last)`.
+fn ranges(evs: &[Arc<Event>]) -> Vec<(WriterId, u64, u64)> {
+    let ids: BTreeSet<(WriterId, u64)> = evs.iter().map(|e| (e.id.writer, e.id.seq)).collect();
+    let mut out: Vec<(WriterId, u64, u64)> = Vec::new();
+    for (w, seq) in ids {
+        match out.last_mut() {
+            Some((lw, _, last)) if *lw == w && *last + 1 == seq => *last = seq,
+            _ => out.push((w, seq, seq)),
+        }
+    }
+    out
 }
 
 /// Whether the first `upto` events of `list` may be folded: no conflict in them is open, and what is left (and every version
@@ -178,11 +191,7 @@ pub fn compact_step(
     let upto = pn + m;
     let folded = &list[..upto];
     let snapshot = snapshot_at(b, st, s, &list, upto)?;
-    let mut floors: HashMap<WriterId, u64> = HashMap::new();
-    for e in &list[pn..upto] {
-        let f = floors.entry(e.id.writer).or_insert(0);
-        *f = (*f).max(e.id.seq + 1);
-    }
+    let gone = ranges(&list[pn..upto]);
     debug_assert!(!folded.is_empty());
     // new files under temporary names; nothing else changes until the transaction has committed (spec 4.7.1)
     let (prepared, freed) = st
@@ -202,7 +211,7 @@ pub fn compact_step(
     let committed = prepared.committed();
     let rewrite = StreamEvent::Rewrite(RewriteWrite {
         seals,
-        floors: floors.into_iter().collect(),
+        folded: gone,
         docs,
         committed,
     });

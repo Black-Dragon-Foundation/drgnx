@@ -60,7 +60,7 @@ the segment being written. With no save point it removes nothing. A reader that 
 slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
 
 **Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
-store transaction (new seals, index, floors), and only then rename and remove files. `Log::load` finishes a crash anywhere
+store transaction (new seals, index, folded numbers), and only then rename and remove files. `Log::load` finishes a crash anywhere
 in between: it keeps the new files if the committed seals check over their events, and removes them if not. A redaction
 processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
 than 8 chars.
@@ -72,9 +72,9 @@ parents of the editor's next text event), else the editor's id `skra::doc_id_of(
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
 editor does through this answer.
 
-The answer also gives `next_seq`: the user's writer's next event number in the trunk (0 when no branch is open). The
+The answer also gives `next_seq`: the user's writer's next event number. The
 editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
-document or a restart never draws a number the stream already has (the hub drops an event whose `(writer, seq)` it holds).
+document or a restart never draws a number the store already has (the hub drops an event whose `(writer, seq)` it holds).
 
 **Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
@@ -91,8 +91,16 @@ the store drops the events it has by id. A job that panics on the store's thread
 first compares the content. Another event under an id that the stream holds is an error that names the writer and the
 number: nothing of that batch is taken. For a journal, the position stays, so the text stays in the journal, each pass
 reads it again, and one notice (`clash:<folder>:<doc>:<id>`) tells the user. An event that the store redacted is the
-same event as its original. An event that a compaction folded away leaves only the writer's floor, so it cannot be
+same event as its original. Of an event that a compaction folded away only its number is left, so it cannot be
 compared and counts as the same.
+
+**Event numbers.** An id is `(writer, number)`, one in the whole store, because a merge takes events from one stream into
+another. So a writer has one top for all streams (`writer_top`): the take that uses a number raises it in its own
+transaction, and `Store::next_seq` reads it. A number that was given and not taken may stay unused; a number that was taken
+never comes again. A compaction writes the runs of numbers that it folded (`seq_folded`: stream, writer, first, last), so
+a number in a gap between them, which the writer used in another stream, is still taken. A stream also counts what the
+streams above it have folded. Schema step 6 starts each writer that is there at 2^40, far above its used numbers, and
+keeps an old floor as a run that is not exact.
 
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.
@@ -145,8 +153,8 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
 ## A stream's life (`spor::Store`)
 
 `spor::Store` is the one owner of the streams. A stream is a trunk or a fork of a task; its events are in segment files
-(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, the sequence floors and the index
-of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
+(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, each writer's top number, the folded
+numbers and the index of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
 effects (the outbox) and keeps the request key. The change goes on the bus after the commit.
 
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.

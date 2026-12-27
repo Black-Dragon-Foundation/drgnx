@@ -217,7 +217,7 @@ impl Store {
             merges.push(self.merge_doc(b, into, &list_into, &list_from, &new, *doc)?);
         }
         let hub = self.hub;
-        let mut seq = self.next_seq(b, into, hub)?;
+        let mut seq = self.next_seq(hub)?;
         let now = self.now_ms();
         let mut batch: Vec<Event> = new.iter().map(|e| (**e).clone()).collect();
         let mut conflicts = Vec::new();

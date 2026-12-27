@@ -254,7 +254,7 @@ impl Store {
                 .copied()
                 .collect(),
         };
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(w)?;
         let (targets, evs) = match scope {
             UndoScope::Last => {
                 let mut found = (Vec::new(), Vec::new());
@@ -368,7 +368,7 @@ impl Store {
             .filter(|i| !keep.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, by)?;
+        let mut seq = self.next_seq(by)?;
         let mut evs = self.inverse(b, s, &drop, by, &mut seq)?;
         let resolve = Event {
             id: EventId { writer: by, seq },

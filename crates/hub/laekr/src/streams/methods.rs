@@ -407,11 +407,8 @@ impl Service {
                         }
                         None => (None, Default::default()),
                     };
-                    // the editor's one counter for this writer starts at or above the stream's next number
-                    let next_seq = match stream {
-                        Some(s) => st.next_seq(b, s, w)?,
-                        None => 0,
-                    };
+                    // the editor's one counter for this writer starts at or above the store's next number for it
+                    let next_seq = st.next_seq(w)?;
                     let mut docs = Vec::new();
                     for path in &asked {
                         let rel = Path::new(path);
