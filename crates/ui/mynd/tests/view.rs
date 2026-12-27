@@ -1130,10 +1130,13 @@ fn the_pointer_and_the_caret_stop_where_the_text_stops() {
             .cache
             .get(b2, &w.fonts, stafr::Role::Code, "0", None, &scale(1.0))
             .width() as f32;
-        // the strip of the thumb, in a file that has none: the last column that shows
+        // the strip of the thumb, in a file that has none: the last whole column, so that the caret shows
         docs.click_focus(&mut e, 1, (Lp(796.0), Lp(5.0)));
-        let last = ((800.0 - 12.0 - 53.0) / cell).round() as usize;
+        let last = ((800.0 - 12.0 - 53.0) / cell).floor() as usize;
         assert_eq!(docs.view_cursor(v), Some((0, last)));
+        let shown = docs.instances();
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &shown);
+        assert!(docs.caret(block).is_some(), "the caret does not show");
     })
     .unwrap();
 }
