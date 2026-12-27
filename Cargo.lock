@@ -2274,6 +2274,7 @@ dependencies = [
  "inventory",
  "las",
  "minni",
+ "norn",
  "runstav",
  "saman",
  "serde",

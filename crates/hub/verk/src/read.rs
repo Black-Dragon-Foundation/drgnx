@@ -16,6 +16,7 @@ use norn::read::messages::{Message, inbox, message};
 use norn::read::tasks::{opt, tasks};
 use norn::scope::Caller;
 use norn::store::{CoordError, Tx};
+use norn::write::cards::{NewCard, card_create};
 use norn::write::messages::mark;
 use norn::write::meta::set_seen;
 use std::sync::Arc;
@@ -94,20 +95,15 @@ impl CoordTool for ReadInbox {
     }
 }
 
-/// The caller's queued and delivered messages, which become read; the rows are as they were read.
+/// The caller's queued and delivered messages, which become read; the rows are as they were read. Only a message that
+/// the answer shows is marked: a held notice stays, and under a list that moved every message stays.
 async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
     let me = who.me()?.to_owned();
     let sid = me.clone();
     let now = coord.now();
     let rows = coord
         .db()
-        .write(who.tx_meta("mcp:read_inbox"), move |tx| {
-            let rows = inbox(tx.sql(), &me, &["queued", "delivered"])?;
-            for m in &rows {
-                mark(tx, m.id, "read", now)?;
-            }
-            Ok(rows)
-        })
+        .read(move |c| inbox(c, &me, &["queued", "delivered"]))
         .await
         .map_err(err)?;
     let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
@@ -133,11 +129,22 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
         .filter(|(_, record)| kept.keeps(record))
         .map(|(id, _)| *id)
         .collect();
-    let mut out: Vec<MessageOut> = rows
-        .into_iter()
-        .filter(|m| !held.contains(&m.id))
-        .map(MessageOut::from)
-        .collect();
+    super::kept::stands().await?;
+    let rows: Vec<Message> = rows.into_iter().filter(|m| !held.contains(&m.id)).collect();
+    let shown: Vec<i64> = rows.iter().map(|m| m.id).collect();
+    if !shown.is_empty() {
+        coord
+            .db()
+            .write(who.tx_meta("mcp:read_inbox"), move |tx| {
+                for id in &shown {
+                    mark(tx, *id, "read", now)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(err)?;
+    }
+    let mut out: Vec<MessageOut> = rows.into_iter().map(MessageOut::from).collect();
     // an outside manager's wake: what changed since its last look, from the hub, once (made now, no timer)
     if let Some(text) = coord.hub().inbox_digest(&sid).await {
         out.push(MessageOut {
@@ -265,25 +272,60 @@ async fn read_decisions(
             .await
             .map_err(err)?
     };
-    if let (Some(me), Some(last)) = (me, last)
-        && last != v
-    {
-        coord
-            .db()
-            .write(who.tx_meta("mcp:read_decisions"), move |tx| {
-                set_seen(tx, &me, v)
-            })
-            .await
-            .map_err(err)?;
-    }
     let kept = super::kept::of_answer(coord).await?;
     kept.judge(found.iter().map(|d| format!("decision:{}", d.n)).collect())
         .await
         .map_err(err)?;
-    let found: Vec<_> = found
-        .into_iter()
-        .filter(|d| !kept.keeps(&format!("decision:{}", d.n)))
+    let held = |n: i64| kept.keeps(&format!("decision:{n}"));
+    // a decision of the caller's own job that it has not seen and is not shown: the user gets a word
+    let own = match who {
+        Identity::Session { job, .. } => job.as_deref(),
+        _ => None,
+    };
+    let unshown: Vec<i64> = found
+        .iter()
+        .filter(|d| held(d.n) && own.is_some() && d.job.as_deref() == own)
+        .filter(|d| d.ver.zip(last).is_some_and(|(ver, last)| ver as u64 > last))
+        .map(|d| d.n)
         .collect();
+    let found: Vec<_> = found.iter().filter(|d| !held(d.n)).cloned().collect();
+    super::kept::stands().await?;
+    if let (Some(me), Some(last)) = (me, last)
+        && last != v
+    {
+        // the version is seen, the held ones too: the gate is for what an agent can read, and a decision that it may
+        // not read holds up none of its calls
+        let now = coord.now();
+        let job = own.map(str::to_owned);
+        let told = !unshown.is_empty();
+        coord
+            .db()
+            .write(who.tx_meta("mcp:read_decisions"), move |tx| {
+                set_seen(tx, &me, v)?;
+                if unshown.is_empty() {
+                    return Ok(());
+                }
+                let title = format!(
+                    "session {me} was not shown {} decision(s) of its job: your deny list keeps something in them from \
+                     agents, or it cannot be asked",
+                    unshown.len()
+                );
+                let card = NewCard {
+                    job,
+                    task: None,
+                    kind: Some("agent".into()),
+                    title: Some(title),
+                    data: Some(serde_json::json!({"session": me, "decisions": unshown})),
+                };
+                card_create(tx, card, now)?;
+                Ok(())
+            })
+            .await
+            .map_err(err)?;
+        if told {
+            coord.hub().notify();
+        }
+    }
     Ok(json_text(&DecisionsOut {
         version: v,
         decisions: decisions_out(&found),

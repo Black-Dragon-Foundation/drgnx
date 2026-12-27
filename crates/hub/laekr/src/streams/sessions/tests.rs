@@ -2,6 +2,7 @@
 //! refusal of an ended session's write.
 
 use super::*;
+use einherjar::history::StepClaim;
 use skra::{Event, StreamId, TaskId, Version};
 use spor::{Cause, WriterKind};
 use std::path::PathBuf;
@@ -82,8 +83,24 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
             tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), &landed)
                 .unwrap();
             eitri::fs::write(b, r2.join("b.txt"), "two\n").unwrap();
-            tree.claim(b, &["b.txt".to_string()], false, "a1", cause("4"), 11.0)
-                .unwrap();
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &["b.txt".to_string()],
+                    plain_git: false,
+                    // what its edit tool said: without this or a tree the claim would be unsure
+                    reports: &[einherjar::history::Report {
+                        path: "b.txt".into(),
+                        edits: vec![(None, "two\n".into())],
+                        last: true,
+                    }],
+                    sid: "a1",
+                    cause: cause("4"),
+                    end: 11.0,
+                    start: None,
+                },
+            )
+            .unwrap();
         })
         .await
         .unwrap();
@@ -186,7 +203,18 @@ fn an_ended_sessions_write_is_refused() {
             assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
             eitri::fs::write(b, r2.join("b.txt"), "x\n").unwrap();
             let e = tree
-                .claim(b, &["b.txt".to_string()], false, "a1", cause("2"), 2.0)
+                .claim(
+                    b,
+                    StepClaim {
+                        named: &["b.txt".to_string()],
+                        plain_git: false,
+                        reports: &[],
+                        sid: "a1",
+                        cause: cause("2"),
+                        end: 2.0,
+                        start: None,
+                    },
+                )
                 .unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
         })
@@ -259,7 +287,18 @@ fn a_late_claim_never_comes_between_a_writes_record_and_its_file() {
                 let (tree, named) = (tree.clone(), named.clone());
                 move |b| {
                     if std::thread::current().id() != store {
-                        tree.claim(b, &named, false, "a1", claimed("5"), 11.0)?;
+                        tree.claim(
+                            b,
+                            StepClaim {
+                                named: &named,
+                                plain_git: false,
+                                reports: &[],
+                                sid: "a1",
+                                cause: claimed("5"),
+                                end: 11.0,
+                                start: None,
+                            },
+                        )?;
                     }
                     Ok(eitri::fs::write(b, &file, "one\ntwo\n")?)
                 }
@@ -269,8 +308,19 @@ fn a_late_claim_never_comes_between_a_writes_record_and_its_file() {
             landing.end(b).unwrap();
             // the late claim behind the write, then the claim of the write's own step
             for step in ["5", "7"] {
-                tree.claim(b, &named, false, "a1", claimed(step), 12.0)
-                    .unwrap();
+                tree.claim(
+                    b,
+                    StepClaim {
+                        named: &named,
+                        plain_git: false,
+                        reports: &[],
+                        sid: "a1",
+                        cause: claimed(step),
+                        end: 12.0,
+                        start: None,
+                    },
+                )
+                .unwrap();
             }
         })
         .await
@@ -330,8 +380,19 @@ fn a_claim_leaves_out_the_temporary_file_of_a_write() {
             for n in &names {
                 eitri::fs::write(b, root.join(n), "one\n").unwrap();
             }
-            tree.claim(b, &names, false, "a1", claimed("5"), 11.0)
-                .unwrap();
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &names,
+                    plain_git: false,
+                    reports: &[],
+                    sid: "a1",
+                    cause: claimed("5"),
+                    end: 11.0,
+                    start: None,
+                },
+            )
+            .unwrap();
         })
         .await
         .unwrap();

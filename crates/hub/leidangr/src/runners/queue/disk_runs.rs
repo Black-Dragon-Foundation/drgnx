@@ -120,7 +120,7 @@ impl Queue {
     }
 
     /// The RESULT of attempt R of RUNNER came at NOW: what it did on the disk. An older runner says no minutes, and the row
-    /// stays with its times only. The end is the command's, by the runner's clock: the work after it is not the job's.
+    /// stays with its times only. A result that comes again writes the same row; one with no minutes takes none away. The end is the command's, by the runner's clock: the work after it is not the job's.
     pub(super) fn disk_run_facts(
         st: &mut Core,
         runner: &str,
@@ -152,7 +152,7 @@ impl Queue {
             c.execute(
                 "update rq_disk set started = coalesce(?3, started), \
                  ended = coalesce(coalesce(?3, started) + ?4, ended, ?5), by_hand = ?6, facts = ?7, \
-                 read_mib = ?8, written_mib = ?9, minutes = ?10 where job = ?1 and attempt = ?2",
+                 read_mib = ?8, written_mib = ?9, minutes = ?10 where job = ?1 and attempt = ?2 and (?7 or not facts)",
                 (
                     &job,
                     attempt,

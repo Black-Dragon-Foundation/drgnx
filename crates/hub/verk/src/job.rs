@@ -180,7 +180,7 @@ async fn resolve_recipient(coord: &Coord, who: &Identity, to: &str) -> Result<St
         return Ok(s.id.clone());
     }
     Err(Fail::not_found(format!(
-        "No agent \"{to}\" (list_agents names them; \"user\" is the user){}",
+        "No agent \"{to}\" (work op=agents names them; \"user\" is the user){}",
         if sessions.is_some() {
             ""
         } else {
@@ -587,6 +587,19 @@ async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<St
         .await
         .map_err(err)?;
     if let Some((with, path)) = clash {
+        // the other task's id and the shared path are record words: judged before the refusal says them
+        let records =
+            [&args.task, &with].map(|t| format!("task:{}", t.trim_start_matches("task:")));
+        let kept = super::kept::of_answer(coord).await?;
+        kept.judge(records.to_vec()).await.map_err(err)?;
+        let [mine, theirs] = records.each_ref().map(|r| kept.keeps(r));
+        if mine || theirs {
+            return Err(Fail::conflict(format!(
+                "{} overlaps another task (both own a file that your deny list keeps from agents): take another task \
+                 or wait",
+                args.task
+            )));
+        }
         return Err(Fail::conflict(format!(
             "{} overlaps {with} (both own {path}): it is held by another agent; take another task or wait for it",
             args.task
@@ -646,9 +659,9 @@ async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<
     ) || (!job && args.status == "failed");
     if !allowed {
         let says = if job {
-            "In a job, a task's status is running, needs-input or in-review (complete_task); review and merge make it done"
+            "In a job, a task's status is running, needs-input or in-review (work op=job_complete); review and merge make it done"
         } else {
-            "A task's status is running, needs-input, in-review or failed (complete_task finishes it)"
+            "A task's status is running, needs-input, in-review or failed (work op=job_complete finishes it)"
         };
         return Err(Fail::args(says));
     }
@@ -738,7 +751,7 @@ impl CoordTool for Escalate {
 async fn escalate(coord: &Coord, who: &Identity, args: EscalateArgs) -> Result<String, Fail> {
     if who.outside_kind().is_some() {
         return Err(Fail::refused(
-            "escalate is for drgnx's own job agents: ask the user with ask_user",
+            "escalate is for drgnx's own job agents: ask the user with work op=ask",
         ));
     }
     let me = who.me()?.to_owned();

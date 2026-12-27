@@ -270,7 +270,7 @@ fn outside_is_refused_the_job_tools() {
             (
                 "escalate",
                 json!({"subject": "s", "text": "t", "seen_version": 0}),
-                "ask the user with ask_user",
+                "ask the user with work op=ask",
             ),
         ];
         let names: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
@@ -1114,7 +1114,7 @@ fn send_message_resolves_a_hub_session_by_id_or_name() {
                 (error, text.as_str()),
                 (
                     true,
-                    "No agent \"ghost\" (list_agents names them; \"user\" is the user)"
+                    "No agent \"ghost\" (work op=agents names them; \"user\" is the user)"
                 ),
                 "a hub answered, so the suffix about no hub is not there"
             );

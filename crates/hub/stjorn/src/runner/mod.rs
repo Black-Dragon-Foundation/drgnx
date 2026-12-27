@@ -959,6 +959,10 @@ pub fn card_actions(kind: &str, data: &Value) -> Value {
             if data.get("gate").is_some_and(|g| !g.is_null()) {
                 v.extend(a(&[("edits", "Open its edits")]));
             }
+            // a review that did not start
+            if data.get("review").is_some_and(|g| !g.is_null()) {
+                v.extend(a(&[("review", "Review now")]));
+            }
             v.extend(a(&[
                 ("accept", "Merge as it is"),
                 ("retry", "Back to an agent"),
@@ -2136,4 +2140,24 @@ pub async fn reassign(
 
 pub async fn resume(front: &dyn Host, caller: &Caller, p: WithLimits) -> Result<JobSummary, Error> {
     fallback::resume(front, caller, p).await
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    /// A card of a task whose reviewer did not start offers the review again; with no reason it does not.
+    #[test]
+    fn a_review_that_did_not_start_is_offered_again() {
+        for kind in ["review", "agent", "fallback", "stalled"] {
+            let offers = |data: Value| {
+                let actions = card_actions(kind, &data);
+                actions
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|p| p[0] == "review"))
+            };
+            assert!(offers(json!({"review": "held"})), "{kind}");
+            assert!(!offers(json!({})), "{kind}");
+        }
+    }
 }

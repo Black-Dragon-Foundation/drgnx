@@ -1877,9 +1877,12 @@ the hold ended before the read.
 - **Gaps.** A read that came late makes a longer minute. When it is over 90 s, minutes were not measured: the hub's rule
   learns nothing from it.
 
-The minutes are in memory only, at most 360 for an attempt, and go into `result.disk_minutes` of the `finished` frame. No
-file of the runner has them, so the recording writes nothing to the disk that it measures. A `serve` that starts again
-starts empty: the minutes before are lost and come as one long gap, and the hub sees that they do not cover the run. Tests:
+While the job runs the minutes are in memory only, at most 360 for an attempt, so the recording writes nothing to the disk
+that it measures. At the end they go into `result.disk_minutes` of the `finished` frame, and the whole result is written to
+`result.json` once: a result that no `done` answered goes again unchanged after a restart of `serve` (tests:
+`a_result_that_goes_again_has_the_same_minutes`, `a_result_that_no_done_answered_goes_again_after_the_next_hello`). A `serve`
+that starts again while the job runs starts empty: the minutes before are lost and come as one long gap, and the hub sees that
+they do not cover the run. Tests:
 `a_minute_has_what_changed_in_it`, `a_pause_between_two_reads_marks_the_minute`, `the_look_has_each_jobs_count_or_says_that_there_is_none`.
 
 ### Presence (`serve::presence`, `linux::logind`)
@@ -2282,9 +2285,15 @@ hub's own in-process runner use it. It answers the probe with the features it is
 an attempt as a finished one, and writes its unit rows (`Fake.rows`: the text a stage's units print, such as
 `"u1 u1\nu2 u2\n"`). `platform::native(cfg)` is the machine's own platform for the build. **`serve::run_on(cfg, input,
 output, make)`** runs the same protocol loop on any reader and writer (a socket pair, a pipe) with the platform that
-`make` builds, so a runner needs no ssh: the hub's LOCAL runner (`hub.md`, "The local runner") is `run_on` on a thread
+`make` builds, so a runner needs no ssh: the hub's LOCAL runner (`hub.md`, "The local runner") is `run_asked` on a thread
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
+
+**Rest** (`serve::rest`, the same feature). A closed record is not the last write of an attempt's end: `done` closes it, then the
+scratch goes, the register marks the folder and reads its size again. The loop rests when no attempt is live or ends, no
+blocking call and no cleanup runs, and no removal, look or disk event is owed. `serve::run_asked` is `run_on` that also gives
+a `RestAsk`: what a test asks with it runs at the end of the first turn in which the loop rests (tests:
+`a_closed_attempt_is_not_the_runners_last_write`; the idle-minute test, by the hub's `__test_runner_rest`).
 
 An attempt's container has one plan (`serve/platform/container.rs`): what the machine gives each container, the
 attempt's resolved parts, and the container's request. The job, its units listing and the `Fake` all make theirs there,

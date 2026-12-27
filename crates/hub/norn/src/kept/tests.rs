@@ -178,7 +178,12 @@ fn a_broken_list_keeps_out_every_record_with_a_tie() {
         saman::block_on_current(async {
             let (fx, _) = fx().await;
             fx.entries(b, "{ not json");
-            assert_eq!(fx.kept(b, &THREE).await, ["note:n-secret", "note:n-open"]);
+            // the list as a door has it: a list that is only read is not closed
+            let deny = crate::deny::SharedDeny::load(b, &fx.home, &fx.config);
+            let kept = kept_out(&fx.db, &deny).await.unwrap();
+            kept.judge(THREE.map(str::to_owned).to_vec()).await.unwrap();
+            let out: Vec<&str> = THREE.into_iter().filter(|id| kept.keeps(id)).collect();
+            assert_eq!(out, ["note:n-secret", "note:n-open"]);
         })
     })
     .unwrap();
@@ -488,6 +493,88 @@ fn a_run_takes_the_ties_of_what_it_ran_for() {
                 fx.kept(b, &["run:r", "ruling:r"]).await,
                 ["run:r", "ruling:r"]
             );
+        })
+    })
+    .unwrap();
+}
+
+/// The list names a file of the main checkout; a record names the same file by its path in a linked worktree. While the
+/// worktree is there its own `.git` tells the main checkout; when it is gone, the folder of drgnx's worktrees tells it,
+/// and a path that nothing tells stays in.
+#[test]
+fn a_record_tied_to_a_worktrees_path_is_judged_as_the_main_checkouts_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let base = eitri::fs::canonicalize(b, fx.config.parent().unwrap()).unwrap();
+            let main = base.join("main");
+            let beside = base.join("wt");
+            let own = main.join(".claude/worktrees/x");
+            for (tree, name) in [(&beside, "wt"), (&own, "x")] {
+                let gitdir = main.join(".git/worktrees").join(name);
+                eitri::fs::create_dir_all(b, &gitdir).unwrap();
+                eitri::fs::create_dir_all(b, tree.join("sub")).unwrap();
+                eitri::replace_file(b, &gitdir.join("commondir"), b"../..\n").unwrap();
+                let pointer = format!("gitdir: {}\n", gitdir.display());
+                eitri::replace_file(b, &tree.join(".git"), pointer.as_bytes()).unwrap();
+            }
+            eitri::fs::create_dir_all(b, main.join("sub")).unwrap();
+            let project = fx
+                .add("project", "project:p", json!({"path": main}), None)
+                .await;
+            let mut ids = Vec::new();
+            for (tree, name) in [(&beside, "wt"), (&own, "x")] {
+                let (held, open) = (tree.join("sub/in.md"), tree.join("sub/open.md"));
+                for (id, kind, data) in [
+                    (format!("memory:{name}"), "memory", json!({"path": held})),
+                    (
+                        format!("finding:{name}"),
+                        "finding",
+                        json!({"sources": [{"path": held}]}),
+                    ),
+                    (
+                        format!("decision:{name}"),
+                        "decision",
+                        json!({"path": held}),
+                    ),
+                    (format!("note:{name}-open"), "note", json!({"path": open})),
+                ] {
+                    fx.add(kind, &id, data, Some(project)).await;
+                    ids.push(id);
+                }
+            }
+            // a folder of the main checkout that is gone is the checkout's own
+            fx.add(
+                "note",
+                "note:gone-in-main",
+                json!({"path": main.join("gone/open.md")}),
+                Some(project),
+            )
+            .await;
+            ids.push("note:gone-in-main".into());
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let of_the_file = [
+                "memory:wt",
+                "finding:wt",
+                "decision:wt",
+                "memory:x",
+                "finding:x",
+                "decision:x",
+            ];
+
+            fx.deny(b, &main.join("sub/in.md"));
+            assert_eq!(fx.kept(b, &ids).await, of_the_file, "with the worktrees");
+
+            eitri::fs::remove_dir_all(b, &beside).unwrap();
+            eitri::fs::remove_dir_all(b, &own).unwrap();
+            let gone = fx.kept(b, &ids).await;
+            let mut expected = of_the_file.to_vec();
+            // beside the checkout nothing tells which file `open.md` was: it stays in
+            expected.insert(3, "note:wt-open");
+            assert_eq!(gone, expected, "without the worktrees");
+
+            fx.entries(b, &json!({"version": 1, "entries": []}).to_string());
+            assert_eq!(fx.kept(b, &ids).await, Vec::<String>::new());
         })
     })
     .unwrap();

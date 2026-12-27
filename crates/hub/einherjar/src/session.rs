@@ -83,6 +83,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use stjorn::cleared::Out;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 use urdr::graph::entity::Home;
@@ -225,6 +226,8 @@ struct State {
     closed: Vec<ClosedStep>,
     /// The tree taken before the running turn's prompt went: the next step that closes (the turn's first) carries it.
     before: Option<String>,
+    /// [`ClosedStep::mark`] of the running turn, not yet carried by its first step.
+    before_mark: Option<i64>,
     /// The checkpoints of the edit steps closed since the agent's last served write, which their step's writer may
     /// not have taken yet: the next write takes them first ([`crate::timeline::Snap::before_write`]).
     edits: Vec<crate::timeline::EditCell>,
@@ -379,11 +382,19 @@ pub struct ClosedStep {
     pub context: Option<i64>,
     /// On a turn's first step: the tree the worktree held before the prompt went to the agent, its checkpoint.
     pub before: Option<String>,
+    /// On a turn's first step: the history's place before that tree was taken ([`TreeHistory::mark`]), for the trees
+    /// of this turn's steps.
+    ///
+    /// [`TreeHistory::mark`]: crate::history::TreeHistory::mark
+    pub mark: Option<i64>,
     /// A tool step's call had ended when the step closed (completed or failed); none: the step was cut (a wait, the
     /// next call) while the call runs on, and its live presence entry still stands for it.
     pub call_end: Option<crate::work::presence::CallStatus>,
     /// A tool step's `diff` content items: where an edit's lines are found when the step is written.
     pub diffs: Diffs,
+    /// The diffs the call reported before `diffs`: an adapter can give the exact old and new text first and lines made
+    /// for the eye at the end.
+    pub earlier: Vec<Diffs>,
     /// On an edit step: its checkpoint, taken by the writer or before the agent's next write, whichever is first.
     pub cell: Option<crate::timeline::EditCell>,
 }
@@ -393,6 +404,8 @@ pub struct ClosedStep {
 struct ToolMeta {
     name: Option<String>,
     parent: Option<String>,
+    /// The diffs that later ones replaced.
+    earlier: Vec<Diffs>,
 }
 
 /// What a turn used (the last step carries it).
@@ -1483,7 +1496,7 @@ impl Session {
     }
 
     /// The budget's raise lifts the budget's hold on the queue ([`TurnEvent::Lift`] as its owner): with RESUME,
-    /// "Continue." goes first, labelled "resumed by you" ([`wheel::give_text`] of no change); the next turn starts
+    /// "Continue." goes first, labelled "resumed by you" ([`wheel::resumed`]); the next turn starts
     /// unless another source holds the queue.  Whether the budget held it.
     pub fn lift_budget(self: &Arc<Self>, resume: bool) -> bool {
         if self.status() == SessionStatus::Exited {
@@ -1492,7 +1505,7 @@ impl Session {
         let fx = self.turn_event(TurnEvent::Lift {
             source: life::Source::Budget,
             by: life::Source::Budget,
-            first: resume.then(|| wheel::give_text("")),
+            first: resume.then(wheel::resumed),
         });
         fx.contains(&TurnEffect::Persist)
     }
@@ -1552,7 +1565,7 @@ impl Session {
 
     /// The user gives the wheel back: refused until held.  A session in a worktree of its own has the editor save
     /// its buffers there first (refused while one stays unsaved); then the user's changes since the hold go to the
-    /// agent first ([`wheel::give_text`]), its queue after, and `agent-wheel free`.
+    /// agent first ([`wheel::give_allowed`]), its queue after, and `agent-wheel free`.
     pub async fn wheel_give(self: &Arc<Self>) -> Result<(), Error> {
         let base = match lock(&self.state).core().wheel() {
             Some(WheelHold::Held { base }) => wheel::HeldAt::from_store(base.as_deref()),
@@ -1588,13 +1601,13 @@ impl Session {
             Some(op) => self.history_changes(op).await,
             None => (String::new(), Vec::new()),
         };
-        let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
+        let front = self.front();
+        let first =
+            wheel::give_allowed(front.as_deref(), &self.cwd, &history, &tracked, &snapshot).await;
         let stepped = {
             let mut l = self.locked();
             l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(wheel::give_text(
-                &diff,
-            ))));
+            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(first)));
             match wheel_answer(&stepped) {
                 Some(life::WheelAnswer::Given) => stepped,
                 Some(life::WheelAnswer::Refused(why)) => return Err(refuse(&why)),
@@ -1740,7 +1753,7 @@ impl Session {
 
     /// TEXT goes ahead of the ordinary queued prompts (the freshness gate's notice: the agent reads it at its next
     /// turn; hermod cannot inject into a running one).
-    pub fn steer_in(self: &Arc<Self>, text: String) {
+    pub fn steer_in(self: &Arc<Self>, text: Out) {
         self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text)));
     }
 
@@ -1919,7 +1932,7 @@ impl Session {
             Ok(site) => site,
             Err(e) => {
                 let why = self.hooks_unread(call.step_name(), &e);
-                self.steer_in(why);
+                self.steer_in(Out::relayed(why));
                 return SeamHooks::Answer(pick_reject(options));
             }
         };
@@ -2037,7 +2050,7 @@ impl Session {
 
     /// Its new conversation is live (a rewind's): TOLD first, then the queue as the swap kept it.  Also a revert's
     /// that stopped before anything changed: the same conversation goes on.
-    pub fn reattach(self: &Arc<Self>, told: Option<String>) {
+    pub fn reattach(self: &Arc<Self>, told: Option<Out>) {
         let fx = self.locked().turn_step(TurnEvent::Reattach { told });
         self.perform(fx);
     }
@@ -2133,12 +2146,7 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item = Queued {
-        text,
-        origin: Origin::User,
-        steer: false,
-        key: None,
-    };
+    let item = Queued::new(Out::user(text), Origin::User);
     cell.send(f, item, p.if_free == Some(true)).await
 }
 
@@ -2424,7 +2432,8 @@ pub async fn move_session(
             tracing::debug!(id, "the stopped turn is still ending");
         }
     }
-    let text = super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
+    let (text, records) =
+        super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
     let start: StartParams = serde_json::from_value(json!({
         "profile": profile,
         "cwd": old.cwd,
@@ -2455,8 +2464,17 @@ pub async fn move_session(
         }
     };
     // nothing prompts the new session before everything keyed by the old sid is on the new one
-    rekey_then(rekey(front, &old, &started.id), || {
-        hub.prompt(&started.id, text, Origin::Hub)
+    let facts = stjorn::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    let out = stjorn::cleared::judged(front, facts, text).await;
+    if out.is_none() {
+        stjorn::cleared::held_card(front, &started.id).await;
+    }
+    rekey_then(rekey(front, &old, &started.id), || match out {
+        Some(out) => hub.prompt(&started.id, out, Origin::Hub),
+        None => Ok(()),
     })
     .await?;
     let (from, to) = (format!("session:{id}"), format!("session:{}", started.id));

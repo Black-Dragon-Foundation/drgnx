@@ -386,6 +386,9 @@ fn a_step_asks_its_projects_list_before_it_sends() {
     run(|b| {
         let rig = Rig::new(b, Engine::default());
         let asides = rig.asides(b, &[("a.txt", Some("a secret line\n"))], &[]);
+        // a list that says something else: one that says the same is no move
+        let home = tempfile::tempdir().unwrap();
+        let other = Arc::new(norn::deny::DenyList::load(b, home.path(), home.path()));
         async move {
             let meaning = Arc::new(Meaning::new(MEMORY_LIMIT));
             let plan = meaning.rank(&owner(), &asides, rig.by()).await.unwrap();
@@ -394,7 +397,7 @@ fn a_step_asks_its_projects_list_before_it_sends() {
             let sends = crate::search::sources::Sends::new(deny.clone(), deny.held().now());
             let gate = Gate::of_project(Arc::new(sends));
             let step = meaning.queue(&project, FP, plan.missing, rig.engine.clone(), gate);
-            deny.set(norn::deny::SharedDeny::empty().held().now());
+            deny.set(other);
             step.expect("a step").await;
             assert_eq!(rig.got(), Vec::<String>::new());
         }

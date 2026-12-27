@@ -371,9 +371,10 @@ impl Ctx {
     ///
     /// Two calls, so the hub hears the artifact as soon as it is in the store: [`Ctx::commit`] makes the result whole and
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
-    /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count), kept
-    /// in `result.json` here too, the file a proof reads on the runner: its write syncs, so it never runs on the loop.
-    /// DISK: what the job did on the disk, for the hub only: it is written to no file here.
+    /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count). DISK:
+    /// what the job did on the disk. The loop holds both in memory, and an end that no `done` answered goes again after a
+    /// restart: the whole result is written to `result.json` once, so the same one goes. The write syncs, so it never runs
+    /// on the loop.
     fn finish(
         &self,
         b2: &saman::Blocking,
@@ -383,17 +384,8 @@ impl Ctx {
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         add_view_failures(b2, dir, &mut result);
-        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
-            o.insert("parallel".into(), p);
-            let path = dir.join(RESULT);
-            let text = result.to_string();
-            if let Err(e) = eitri::replace_file(b2, std::path::Path::new(&path), text.as_bytes()) {
-                annall::eline!(
-                    "sleipnir serve: {}: parallel not written: {e}",
-                    path.display()
-                );
-            }
-        }
+        // it went out before, and no `done` came: the figures of its first time stand, and nothing measures them again
+        let again = result.get("disk_gib").is_some();
         // a private cache's removal and what the attempt gives back
         timed(&who, "private caches", || {
             note(
@@ -418,23 +410,36 @@ impl Ctx {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(o) = result.as_object_mut() {
+            if let Some(p) = parallel.filter(|_| !again) {
+                o.insert("parallel".into(), p);
+            }
             if let Some(f) = full {
                 o.insert("disk_full".into(), f);
             }
             if let Some(l) = lend {
                 o.insert("lend".into(), l);
             }
-            o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            o.entry("disk_gib")
+                .or_insert_with(|| serde_json::json!(disk_gib));
             // the minutes have it
             o.remove("disk_end");
-            if let Some(m) = disk.minutes {
+            if let Some(m) = disk.minutes.filter(|_| !again) {
                 o.insert("disk_minutes".into(), serde_json::json!(m));
             }
-            if let Some(at) = disk.launched {
+            if let Some(at) = disk.launched.filter(|_| !again) {
                 o.insert("launched_at".into(), serde_json::json!(at));
             }
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
+        }
+        if !again && result.is_object() {
+            let path = dir.join(RESULT);
+            if let Err(e) = eitri::replace_file(b2, &path, result.to_string().as_bytes()) {
+                annall::eline!(
+                    "sleipnir serve: {}: the whole result is not written: {e}",
+                    path.display()
+                );
+            }
         }
         Finished { result, returned }
     }

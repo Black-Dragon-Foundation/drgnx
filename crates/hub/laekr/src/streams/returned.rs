@@ -14,7 +14,8 @@ use super::edit::{Agent, agent_writer};
 pub const STEP: &str = "returned";
 
 /// The files `writes` (path and new bytes; none: removed) of the checkout `root`, taken into the trunk of `branch` as one take.
-/// The text a file held on disk before is the base of a file the trunk lacks. The events the trunk took.
+/// What the files hold on disk before is taken first, as the disk's. The caller has read the editors' journals
+/// ([`super::Service::read_journals`]). The events the trunk took.
 pub fn record_returned(
     b: &saman::Blocking,
     st: &mut Store,
@@ -25,25 +26,17 @@ pub fn record_returned(
     runner: &str,
 ) -> villa::Result<u32> {
     let s = st.trunk(branch)?;
-    for (rel, _) in writes {
-        let p = Path::new(rel);
-        if st.paths(b, s)?.contains_key(p) {
-            continue;
-        }
-        let old = eitri::fs::read(b, root.join(p)).unwrap_or_default();
-        if old.is_empty() {
-            continue;
-        }
-        let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
-        let seen = st.stream_version(b, s)?;
-        let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
-        let by = bru::By {
-            writer: disk,
-            seen: &seen,
-            cause: &Cause::default(),
-        };
-        bru::ingest_files(b, st, s, files, by)?;
-    }
+    // the patch's paths are from `root`, the stream's from the top of its checkout
+    let top = bru::Top::of(b, root);
+    let prefix = top.prefix_of(root);
+    let writes: Vec<(PathBuf, Option<Vec<u8>>)> = writes
+        .iter()
+        .map(|(rel, bytes)| (prefix.join(rel), bytes.clone()))
+        .collect();
+    // the files as they are come first, as the disk's: an outside change before the patch is not the runner's
+    let paths: Vec<PathBuf> = writes.iter().map(|(p, _)| p.clone()).collect();
+    let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
+    bru::take_disk_dir(b, st, s, &top, &paths, disk, &Cause::default())?;
     let writer = match session {
         Some(sid) => agent_writer(
             st,
@@ -54,20 +47,13 @@ pub fn record_returned(
         )?,
         None => tool_writer(st, &format!("runner:{runner}"), root)?,
     };
-    let files: BTreeMap<PathBuf, Option<Vec<u8>>> = writes
-        .iter()
-        .map(|(rel, bytes)| (PathBuf::from(rel), bytes.clone()))
-        .collect();
-    let seen = st.stream_version(b, s)?;
+    let files: BTreeMap<PathBuf, Option<Vec<u8>>> = writes.into_iter().collect();
     let cause = Cause {
         session: session.map(str::to_owned),
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    let by = bru::By {
-        writer,
-        seen: &seen,
-        cause: &cause,
-    };
-    Ok(bru::ingest_files(b, st, s, files, by)?.events)
+    // noted as on disk although the write comes after this: when it fails, the next read of the disk takes the old text
+    // back as a change
+    Ok(bru::take_disk_files(b, st, s, files, writer, &cause)?.events)
 }

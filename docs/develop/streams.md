@@ -83,7 +83,9 @@ tells the user. A run that only reads leaves nothing in the store.
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
 later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
 again, and past the wait's bound (events for each document, and a time limit on `stund`'s wall clock; `Service::set_hold`)
-it is skipped as `BadWhy::MissingParent`. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
+it is skipped as `BadWhy::MissingParent`. No typed text leaves the hub with a skipped record: the row keeps the whole
+event (`Clash`, `Unanchored`, `MissingParent`), or the payload of a record that does not decode. A row that an older
+version wrote has the reason only. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
 journal folder, document, segment, offset, reason, time), written by the take that moves the position past it; the same
 commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc>`) and names the document in its change
 on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A
@@ -166,9 +168,25 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 - **Trunk.** There is one trunk for each branch of each repository (`spor::RepoBranch`): the true path of the common git
   folder, read from the files with no git process, or of a folder with no git its own path, with the branch name. So two
   projects, or two clones, on `main` share nothing, and the worktrees of one repository do. A stream's paths are from the
-  top of the checkout, not from the folder the editor opened. A repository that is moved gets new trunks. A trunk made
+  top of the checkout (`bru::Top`), not from the folder the editor opened or a session runs in: a path from such a folder
+  is joined with the folder's prefix before it reaches a stream. A repository that is moved gets new trunks. A trunk made
   before the key existed has no repository: it stays in the store, no request finds it, and no write to a disk takes a text
   from it.
+- **A session's claim.** Before a call that may write runs, the hub takes a tree of the session's folder (at the
+  permission question and at `_drgnx/before_tool`; at most 2 s). The claim takes what a file held then as the disk's,
+  unless the stream has a later event for it, so a change made outside before the call is not the session's. Editors'
+  journals are read and `HEAD` is read first.
+  A call that asked no permission is measured from the tree after an earlier step. That tree goes with the history's
+  place from before its turn's prompt, never with a later one: a later place could cover a write that the tree lacks,
+  and the claim would then write the old text back as the disk's and take the agent's write a second time, with no
+  reason.
+- **Unsure, for each file.** A file is the agent's alone where the edit tool's report is the whole change (the text
+  that the stream had, with the report's old and new text put in, is the text on disk; no tree is necessary), or where
+  the call named the file, the tree from before the call has it and the stream has not moved. A call names a file with an
+  edit tool's path, a returned patch or a write through the hub; no name is taken from the text of a shell command. Every
+  other file of the claim is marked `unsure`: keep mine and the revert of a hunk then ask, with both texts.
+  Keep mine also asks where the stream's text is neither the text on disk nor the one of the agent's last step. A
+  change on disk after that step, with the stream still at it, is the user's: it is merged, with no question.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.
@@ -327,6 +345,12 @@ take is named by the list index of its first event.
   (`.drgnx-pair-*`) is no file of the project: claims and the watch of a worktree leave it out.
 - **A write made outside the hub** (the agent's own tools, a shell command, a hook's command) has no such step. The claim
   of the step it was made in takes it.
+- **The disk's version.** The store notes, for each document, the version whose text was on disk last (`on_disk`, written
+  in the same commit as the events: `Store::take_on_disk`). A change of a file (a session's write, a claim, a git merge or
+  discard, a runner's patch, a worktree) is the difference from that version (`Store::disk_base`), and not from the newest
+  text. So typing that is in no file stays beside the change. When the newest text is the file's text already, there is no
+  event. A writer of the disk writes the file and then takes it with its own writer. Before a session's write lands, the
+  file as it is is taken as `outside:disk`, so an outside change is not the agent's.
 - **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
   `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
 - **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the

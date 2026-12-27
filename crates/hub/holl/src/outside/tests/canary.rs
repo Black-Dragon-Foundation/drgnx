@@ -12,8 +12,10 @@ use norn::write::decisions::{Decide, decide};
 use norn::write::jobs::{NewJob, NewTask, job_create};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::process as proc_;
-use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
-use norn::write::tasks::claim;
+use norn::write::research::{
+    FindingFields, Grade, ReadHow, ResearchFields, finding_add, research_write,
+};
+use norn::write::tasks::{ClaimResult, claim};
 use norn::write::work::{CommentNew, new_comment, new_reply};
 use runstav::registry::Class;
 use stjorn::host::Host as _;
@@ -30,6 +32,8 @@ const JOB: &str = "canaryjob";
 
 /// In every text field of every record of the fixture.
 const MARK: &str = "CANARY7q";
+/// What the history of a record holds when it is answered.
+const VERSIONS: &str = "\"versions\":[{";
 
 /// The kinds that [`seed`] makes with their own writers.
 const WRITTEN: &[&str] = &[
@@ -139,6 +143,7 @@ const SHOWS: &[&str] = &[
     "record_conflict_read ",
     "read_inbox ",
     "lane_read ",
+    "work_next ",
     "task_read find",
     "task_status ",
     "work_status ",
@@ -152,14 +157,13 @@ const NO_MARK: &[(&str, &str)] = &[
     ("hello ", "a greeting, no record"),
     ("graph_read neighbors", "the walk of each id is asked below"),
     ("graph_read path", "names the ids on a path"),
-    ("graph_read history", "the walk of each id is asked below"),
+    (
+        "graph_read history",
+        "a version names the fields that changed, no text; the walk of each id is asked below",
+    ),
     (
         "graph_read who_touched",
         "names the ids that touched a file",
-    ),
-    (
-        "work_next ",
-        "a task with no stage; the open task below has one",
     ),
 ];
 
@@ -177,6 +181,11 @@ const WRITES_CALLED: &[(&str, &str)] = &[
 /// The writes that this test does not call, each with what its answer holds. A write that quotes a record is in
 /// [`WRITES_CALLED`] instead. A new write stands in neither list and fails the test.
 const WRITES_NOT_CALLED: &[(&str, &str)] = &[
+    (
+        "ui_call",
+        "no record: it gives what the editor attached to the session answers, and no editor of this tree answers \
+         `ui-call`; the hub does not judge the answer (docs/develop/ui.md, \"The agent API\")",
+    ),
     (
         "change",
         "a change of code files, not of records: the file doors judge them",
@@ -472,22 +481,24 @@ async fn seed(w: &World) -> Ids {
     let p = serde_json::from_value(json!({"project": w.mine, "title": format!("{MARK} plan"),
         "path": plan_file, "tasks": [{"number": "1", "title": format!("{MARK} task"),
         "body": format!("{MARK} task body")}]}))
-    .unwrap();
+    .expect("seed: the params of plans/write");
     let plan = crate::runner::effects::plans_write(&*w.f, &user(), p)
         .await
-        .unwrap()
+        .expect("seed: plans/write of the plan")
         .plan;
     let spec_file = "docs/specs/org/canary.md";
     let p = serde_json::from_value(json!({"kind": "spec", "project": w.mine, "path": spec_file,
         "title": format!("{MARK} spec"),
         "sections": [{"heading": "Why", "body": format!("{MARK} because.\n")}], "base_version": 0}))
-    .unwrap();
+    .expect("seed: the params of records/write");
     let spec = crate::records::write::records_write(&*w.f, &user(), p)
         .await
-        .unwrap()
+        .expect("seed: records/write of the spec")
         .record;
     let secret = w.root.join("secret.md");
-    eitri::fs::write_async(&secret, "kept out\n").await.unwrap();
+    eitri::fs::write_async(&secret, "kept out\n")
+        .await
+        .expect("seed: the secret file");
     let task: String =
         w.f.writer
             .db
@@ -500,8 +511,9 @@ async fn seed(w: &World) -> Ids {
                 )?)
             })
             .await
-            .unwrap();
+            .expect("seed: the plan's task");
     let tied = secret.clone();
+    let slug = w.mine.trim_start_matches("project:").to_owned();
     let (finding, lane, memory) =
         w.f.writer
             .db
@@ -515,7 +527,7 @@ async fn seed(w: &World) -> Ids {
                             name: "canary".into(),
                             mem_type: MemType::Project,
                             description: format!("{MARK} memory"),
-                            body: format!("{MARK} memory body"),
+                            body: format!("{MARK} memory body of the canary"),
                             why: Some(format!("{MARK} why")),
                             how: Some(format!("{MARK} how")),
                             source: mem::Source {
@@ -533,13 +545,32 @@ async fn seed(w: &World) -> Ids {
                         &caller,
                     )?
                     .id;
+                    // a finding has its research's project: one with none is for every project, a stub to an agent
+                    let (research, _) = research_write(
+                        tx,
+                        ResearchFields {
+                            title: "canary research".into(),
+                            question: None,
+                            method: None,
+                            head: String::new(),
+                            sources: Vec::new(),
+                            tail: String::new(),
+                            no_final_newline: false,
+                            scope: MemScope::Project(slug),
+                            path: None,
+                            for_ids: Vec::new(),
+                            asked_words: None,
+                            read_how: ReadHow::Extracted,
+                        },
+                        &caller,
+                    )?;
                     let finding = finding_add(
                         tx,
                         FindingFields {
                             claim: format!("{MARK} finding of the canary"),
                             grade: Grade::Vendor,
                             evidence: Vec::new(),
-                            research: None,
+                            research: Some(research),
                             number: None,
                             supports: Vec::new(),
                             contradicts: Vec::new(),
@@ -584,7 +615,7 @@ async fn seed(w: &World) -> Ids {
                 }
             })
             .await
-            .unwrap();
+            .expect("seed: the memory, the finding, the decision, their ties and the lane");
     let (others, held, conflict) = seed_others(w, &secret, &spec, &task).await;
     let open_task = seed_open_task(w, &secret).await;
     let mut every = vec![
@@ -624,73 +655,75 @@ async fn seed(w: &World) -> Ids {
 async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
     let plan = w.root.join("docs/plans/org/job.md");
     let text = format!("# {MARK} job\n\n### Task 1: {MARK} job task\n");
-    eitri::fs::write_async(&plan, &text).await.unwrap();
+    eitri::fs::write_async(&plan, &text)
+        .await
+        .expect("seed: the job's plan file");
     let id = w.mine.clone();
     let project: i64 =
         w.f.writer
             .db
             .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
             .await
-            .unwrap();
+            .expect("seed: the project of the job");
     let (file, repo) = (
         plan.to_string_lossy().into_owned(),
         w.root.to_string_lossy().into_owned(),
     );
-    let mut meta = TxMeta::new("user", urdr::graph::Class::User, "canary");
-    meta.project = Some(project);
-    let made =
+    let meta = move || {
+        let mut meta = TxMeta::new("user", urdr::graph::Class::User, "canary");
+        meta.project = Some(project);
+        meta
+    };
+    w.f.writer
+        .db
+        .write(meta(), move |tx| {
+            let task = |n| NewTask {
+                n,
+                title: format!("{MARK} job task {n}"),
+                role: None,
+                deps: Vec::new(),
+            };
+            job_create(
+                tx,
+                NewJob {
+                    id: JOB.to_owned(),
+                    title: format!("{MARK} job"),
+                    plan: Some(file),
+                    repo: Some(repo),
+                    tasks: vec![task(1), task(2)],
+                    data: None,
+                },
+                1.0,
+            )?;
+            decide(
+                tx,
+                Decide {
+                    kind: "build".into(),
+                    subject: format!("{MARK} job decision"),
+                    reason: Some(format!("{MARK} reason")),
+                    task: Some(format!("{JOB}#1")),
+                    job: Some(JOB.to_owned()),
+                    author: "user".into(),
+                    ..Decide::default()
+                },
+                1.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed: the job, its tasks and its decision");
+    // the finding first: it starts the task's stage, and a ruling is refused on a task with none
+    let task = format!("task:{JOB}#1");
+    let of_task = task.clone();
+    let found =
         w.f.writer
             .db
-            .write(meta, move |tx| {
-                let task = |n| NewTask {
-                    n,
-                    title: format!("{MARK} job task {n}"),
-                    role: None,
-                    deps: Vec::new(),
-                };
-                job_create(
-                    tx,
-                    NewJob {
-                        id: JOB.to_owned(),
-                        title: format!("{MARK} job"),
-                        plan: Some(file),
-                        repo: Some(repo),
-                        tasks: vec![task(1), task(2)],
-                        data: None,
-                    },
-                    1.0,
-                )?;
+            .write(meta(), move |tx| {
                 let caller = norn::lifecycle::caller_of(tx);
-                decide(
-                    tx,
-                    Decide {
-                        kind: "build".into(),
-                        subject: format!("{MARK} job decision"),
-                        reason: Some(format!("{MARK} reason")),
-                        task: Some(format!("{JOB}#1")),
-                        job: Some(JOB.to_owned()),
-                        author: "user".into(),
-                        ..Decide::default()
-                    },
-                    1.0,
-                )?;
-                let task = format!("task:{JOB}#1");
-                let (ruling, _) = proc_::ruling(
-                    tx,
-                    proc_::RulingIn {
-                        plan: None,
-                        task: Some(task.clone()),
-                        what: format!("{MARK} job ruling"),
-                        why: format!("{MARK} why"),
-                        cost_if_wrong: format!("{MARK} cost"),
-                    },
-                    &caller,
-                    1.0,
-                )?;
                 let (found, _) = proc_::finding_added(
                     tx,
                     finding::New {
-                        task,
+                        task: of_task,
                         severity: finding::Severity::Important,
                         at: "a.rs:1".into(),
                         verdict: finding::Verdict::Confirmed,
@@ -700,10 +733,32 @@ async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
                     &caller,
                     1.0,
                 )?;
-                Ok(vec![ruling, found])
+                Ok(found)
             })
             .await
-            .unwrap();
+            .expect("seed: the job's review finding");
+    let of_task = task.clone();
+    let ruling =
+        w.f.writer
+            .db
+            .write(meta(), move |tx| {
+                let caller = norn::lifecycle::caller_of(tx);
+                let (ruling, _) = proc_::ruling(
+                    tx,
+                    proc_::RulingIn {
+                        plan: None,
+                        task: Some(of_task),
+                        what: format!("{MARK} job ruling"),
+                        why: format!("{MARK} why"),
+                        cost_if_wrong: format!("{MARK} cost"),
+                    },
+                    &caller,
+                    1.0,
+                )?;
+                Ok(ruling)
+            })
+            .await
+            .expect("seed: the job's ruling");
     let decision: String =
         w.f.writer
             .db
@@ -715,26 +770,28 @@ async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
                 )?)
             })
             .await
-            .unwrap();
-    let mut ids = vec![format!("task:{JOB}#1"), decision];
-    ids.extend(made);
+            .expect("seed: the id of the job's decision");
+    let ids = vec![task, decision, ruling, found];
     (plan, ids)
 }
 
 /// The job's second task is claimed by WHO: its ready task is the first, its own the second.
 async fn claim_second(w: &World, who: &Identity) {
     let agent = who.id().expect("an identity").to_owned();
-    w.f.writer
-        .db
-        .write(
-            TxMeta::new("hub", urdr::graph::Class::System, "canary"),
-            move |tx| {
-                claim(tx, &format!("{JOB}#2"), &agent, None, 1.0)?;
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
+    let claimed =
+        w.f.writer
+            .db
+            .write(
+                TxMeta::new("hub", urdr::graph::Class::System, "canary"),
+                move |tx| claim(tx, &format!("{JOB}#2"), &agent, None, 1.0),
+            )
+            .await
+            .expect("seed: the claim of the job's second task");
+    assert_eq!(
+        claimed,
+        ClaimResult::Ok,
+        "seed: the claim of the job's second task"
+    );
 }
 
 /// A task with no tie, and under it a ruling and an open review finding of the denied file.
@@ -752,7 +809,7 @@ async fn seed_open_task(w: &World, secret: &Path) -> String {
                         "task",
                         "open task",
                         None,
-                        json!({"stage": {"word": "build"}}),
+                        json!({"kind": "feature", "stage": {"word": "build"}}),
                     ),
                     (
                         "ruling:open".to_owned(),
@@ -791,7 +848,7 @@ async fn seed_open_task(w: &World, secret: &Path) -> String {
             },
         )
         .await
-        .unwrap();
+        .expect("seed: the open task with its ruling and finding");
     id
 }
 
@@ -819,7 +876,7 @@ async fn notice(w: &World, who: &Identity, ids: &Ids) {
             },
         )
         .await
-        .unwrap();
+        .expect("seed: a notice of the tracker");
 }
 
 /// What each write of [`WRITES_CALLED`] answers WHO.
@@ -844,7 +901,7 @@ async fn writes(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> {
             continue;
         }
         let args = match (*name, *verb) {
-            ("send_message", _) => json!({"to": "s2", "text": "x", "seen_version": 0}),
+            ("send_message", _) => json!({"to": "user", "text": "x", "seen_version": 0}),
             ("record_decision", _) => {
                 json!({"kind": "build", "subject": "x", "reason": "x", "seen_version": 0})
             }
@@ -878,6 +935,33 @@ async fn writes(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> {
     out
 }
 
+/// A record of KIND in PROJECT with the mark in its texts and a tie to the file TIED; its id.
+fn bare(
+    tx: &mut urdr::graph::Tx<'_>,
+    kind: &str,
+    project: i64,
+    tied: &Path,
+) -> Result<String, norn::store::CoordError> {
+    let id = format!("{kind}:canary-{kind}");
+    entity::create(
+        tx,
+        EntityNew {
+            id: id.clone(),
+            kind: kind.to_owned(),
+            home: Home::project(project),
+            title: Some(format!("{MARK} {kind}")),
+            status: None,
+            body: Some(format!("{MARK} {kind} body")),
+            priority: None,
+            assignee: None,
+            data: json!({"records": {"file": tied}, "text": MARK}),
+            origin: Origin::Recorded,
+            source: None,
+        },
+    )?;
+    Ok(id)
+}
+
 /// A comment and a reply on the spec, a note about the task, a bare record of each kind of [`BARE`], and a plan whose
 /// mirror is held: (their ids, the held file, the record of the held mirror).
 async fn seed_others(
@@ -892,89 +976,87 @@ async fn seed_others(
             .db
             .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
             .await
-            .unwrap()
+            .expect("seed: the project of the other records")
     };
     let (tied, on, about) = (secret.to_path_buf(), spec.to_owned(), task.to_owned());
+    // a note has its writer's project
+    let mut meta = TxMeta::new("hub", urdr::graph::Class::System, "canary");
+    meta.project = Some(project);
     let others =
         w.f.writer
             .db
+            .write(meta, move |tx| {
+                let words = |text: &str| CommentNew {
+                    text: format!("{MARK} {text}"),
+                    author: "user".into(),
+                    at: 1.0,
+                };
+                let comment = new_comment(tx, words("comment"), &on, json!({}))?;
+                let reply = new_reply(tx, words("reply"), &comment)?;
+                let caller = norn::lifecycle::caller_of(tx);
+                let (note, _) = norn::write::notes::add(
+                    tx,
+                    &caller,
+                    norn::write::notes::NewNote {
+                        about: &about,
+                        kind: "progress",
+                        text: &format!("{MARK} note"),
+                        sources: None,
+                        at: None,
+                    },
+                )?;
+                // a report of the denied task with no tie of its own: it goes with its task
+                let report = "report:canary-of-the-task".to_owned();
+                let n = entity::create(
+                    tx,
+                    EntityNew {
+                        id: report.clone(),
+                        kind: "report".to_owned(),
+                        home: Home::project(project),
+                        title: Some(format!("{MARK} report")),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({"differences": format!("{MARK} differences")}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
+                link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
+                let mut made = vec![comment, reply, note, report];
+                // a stream's record is written by the streams' own methods alone: it has its own write below
+                for kind in BARE.iter().filter(|k| **k != "stream") {
+                    made.push(bare(tx, kind, project, &tied)?);
+                }
+                Ok(made)
+            })
+            .await
+            .expect("seed: the comment, the reply, the note, the report and the bare records");
+    let mut others = others;
+    let tied = secret.to_path_buf();
+    let stream =
+        w.f.writer
+            .db
             .write(
-                TxMeta::new("hub", urdr::graph::Class::System, "canary"),
-                move |tx| {
-                    let words = |text: &str| CommentNew {
-                        text: format!("{MARK} {text}"),
-                        author: "user".into(),
-                        at: 1.0,
-                    };
-                    let comment = new_comment(tx, words("comment"), &on, json!({}))?;
-                    let reply = new_reply(tx, words("reply"), &comment)?;
-                    let caller = norn::lifecycle::caller_of(tx);
-                    let (note, _) = norn::write::notes::add(
-                        tx,
-                        &caller,
-                        norn::write::notes::NewNote {
-                            about: &about,
-                            kind: "progress",
-                            text: &format!("{MARK} note"),
-                            sources: None,
-                            at: None,
-                        },
-                    )?;
-                    // a report of the denied task with no tie of its own: it goes with its task
-                    let report = "report:canary-of-the-task".to_owned();
-                    let n = entity::create(
-                        tx,
-                        EntityNew {
-                            id: report.clone(),
-                            kind: "report".to_owned(),
-                            home: Home::project(project),
-                            title: Some(format!("{MARK} report")),
-                            status: None,
-                            body: None,
-                            priority: None,
-                            assignee: None,
-                            data: json!({"differences": format!("{MARK} differences")}),
-                            origin: Origin::Recorded,
-                            source: None,
-                        },
-                    )?;
-                    let task_n = entity::by_id(tx.sql(), &about)?.expect("the task").n;
-                    link::add(tx, n.n, "report_of", task_n, None, Origin::Recorded, None)?;
-                    let mut made = vec![comment, reply, note, report];
-                    for kind in BARE {
-                        let id = format!("{kind}:canary-{kind}");
-                        entity::create(
-                            tx,
-                            EntityNew {
-                                id: id.clone(),
-                                kind: (*kind).to_owned(),
-                                home: Home::project(project),
-                                title: Some(format!("{MARK} {kind}")),
-                                status: None,
-                                body: Some(format!("{MARK} {kind} body")),
-                                priority: None,
-                                assignee: None,
-                                data: json!({"records": {"file": tied}, "text": MARK}),
-                                origin: Origin::Recorded,
-                                source: None,
-                            },
-                        )?;
-                        made.push(id);
-                    }
-                    Ok(made)
-                },
+                TxMeta::new("hub", urdr::graph::Class::System, "proto:streams/open"),
+                move |tx| bare(tx, "stream", project, &tied),
             )
             .await
-            .unwrap();
+            .expect("seed: the stream's record");
+    others.push(stream);
 
     let held = w.root.join("docs/plans/org/held.md");
     let text = format!("# {MARK} held\n\n### Task 1: {MARK} held task\n\n- [ ] x\n");
-    eitri::fs::write_async(&held, &text).await.unwrap();
+    eitri::fs::write_async(&held, &text)
+        .await
+        .expect("seed: the held plan file");
     let (db, records) = (w.f.writer.db.clone(), w.f.records().clone());
     let one = std::slice::from_ref(&held);
     let report = stjorn::records::adopt::adopt(records.lane(), &db, &w.root, one, false, false)
         .await
-        .unwrap();
+        .expect("seed: its adoption");
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     let worker = Worker::start(
         records.clone(),
@@ -984,12 +1066,16 @@ async fn seed_others(
     );
     // a text that does not parse is held
     let unknown = text.replace("- [ ] x", "**Status:** wibble\n\n- [ ] x");
-    eitri::fs::write_async(&held, &unknown).await.unwrap();
-    let author = mirror::author_of(&db, &held).await.unwrap();
+    eitri::fs::write_async(&held, &unknown)
+        .await
+        .expect("seed: the text that does not parse");
+    let author = mirror::author_of(&db, &held)
+        .await
+        .expect("seed: the file's author");
     let state = worker
         .send(&held, mirror::Event::FileSeen { author })
         .await
-        .unwrap();
+        .expect("seed: the mirror holds the file");
     assert_eq!(state.reason(), Some("parse"), "{state:?}");
     let file = held.to_string_lossy().into_owned();
     let conflict: String = db
@@ -1002,7 +1088,7 @@ async fn seed_others(
             )?)
         })
         .await
-        .unwrap();
+        .expect("seed: the id of the held plan");
     (others, held, conflict)
 }
 
@@ -1122,7 +1208,14 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
         "reports of the task".into(),
         reports.map_or_else(|e| e.message, |r| json!(r).to_string()),
     ));
-    let summary = einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
+    let asked = json!({"task": ids.task});
+    let told = stjorn::manager::tool(&*w.f, &sid, "report_read", asked).await;
+    out.push((
+        "reports, as the manager tool answers".into(),
+        told.unwrap_or_else(|e| e.to_string()),
+    ));
+    let (summary, _) =
+        einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
     out.push(("prompt: hand-over summary".into(), summary));
     out
 }
@@ -1162,8 +1255,8 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
             }
             for id in &ids.every {
                 let name = format!("history of {id}");
-                let shown = open.iter().any(|(n, t)| *n == name && t.contains(MARK));
-                assert!(shown, "{name}: no mark with nothing denied: {open:?}");
+                let shown = open.iter().any(|(n, t)| *n == name && t.contains(VERSIONS));
+                assert!(shown, "{name}: no version with nothing denied: {open:?}");
             }
 
             let entries: Vec<Value> = ids
@@ -1183,12 +1276,31 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
                 notice(&w, &a.who, &ids).await;
                 let mut said = answers(&w, &a.who, &ids).await;
                 said.extend(writes(&w, &a.who, &ids).await);
+                // a version names no text, so the walk of a denied record is judged by its answer
+                for id in &ids.every {
+                    let name = format!("history of {id}");
+                    let walked = said.iter().find(|(n, _)| *n == name);
+                    assert!(
+                        walked.is_some_and(|(_, t)| !t.contains(VERSIONS)),
+                        "with {state}: {walked:?}"
+                    );
+                }
                 // the open task is not hidden by what is under it
                 let of_open = said.iter().find(|(n, _)| n == "work_next of the open task");
                 assert!(
                     of_open.is_some_and(|(_, t)| t.contains("open task")),
                     "with {state}: {of_open:?}"
                 );
+                // a report that the list keeps out is counted in the manager's answer
+                if state == "a list that denies" {
+                    let told = said
+                        .iter()
+                        .find(|(n, _)| n == "reports, as the manager tool answers");
+                    assert!(
+                        told.is_some_and(|(_, t)| t.contains("report(s) are kept out")),
+                        "{told:?}"
+                    );
+                }
                 let held: Vec<String> = said
                     .into_iter()
                     .filter(|(_, text)| text.contains(MARK))
@@ -1218,7 +1330,8 @@ async fn asked_twice(w: &World, sid: &str, ids: &Ids) -> Vec<(&'static str, Stri
     let plan = serde_json::from_value(json!({"plan": ids.plan})).expect("plans/get");
     let plan = stjorn::runner::effects::plans_get(&*w.f, &caller, plan).await;
     let brief = stjorn::brief::build(&*w.f, &ids.task, None, true).await;
-    let hand_over = einherjar::handoff::summary(&*w.f, sid, &w.root, Some(&ids.task), None).await;
+    let (hand_over, _) =
+        einherjar::handoff::summary(&*w.f, sid, &w.root, Some(&ids.task), None).await;
     vec![
         ("memory", recall.unwrap_or_else(|e| e.to_string())),
         (
@@ -1278,8 +1391,11 @@ fn no_answer_of_an_agent_leaves_under_a_list_that_moved() {
                 assert!(!said.contains(norn::deny::LIST_MOVED), "{name}: {said}");
             }
             let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
+            // the digest names the plan's task; the words before it are the inbox's and the wake's
             assert!(
-                digest.as_ref().is_some_and(|d| d.contains("graph changes")),
+                digest
+                    .as_ref()
+                    .is_some_and(|d| d.contains("task ") && d.contains("one")),
                 "the change is still to be told: {digest:?}"
             );
             w.f.end_now().await;
@@ -1380,6 +1496,7 @@ fn no_agent_reads_a_past_session() {
                 texts.push(text.unwrap());
             }
             assert!(texts.iter().all(|t| !t.contains("apples")), "{texts:?}");
+            w.f.end_now().await;
         })
     })
     .unwrap();

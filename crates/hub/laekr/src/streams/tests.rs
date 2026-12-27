@@ -214,7 +214,7 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
             assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
             assert!(matches!(
                 saman::lock(&told)[0].record.why,
-                skra::BadWhy::Undecodable(_)
+                skra::BadWhy::Undecodable { .. }
             ));
             let again = svc.intake_once().await.unwrap();
             assert_eq!(again.added, 0);
@@ -365,7 +365,10 @@ fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
             svc.intake_once().await.unwrap();
             let rows = quarantined_of(&svc, &root, 1).await;
             assert_eq!(rows.len(), 1, "a row for the bad record: {rows:?}");
-            assert!(matches!(rows[0].why, skra::BadWhy::Undecodable(_)));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::Undecodable { bytes, .. } if !bytes.is_empty()),
+                "{rows:?}"
+            );
             let heard: Vec<String> = std::iter::from_fn(|| sub.try_next())
                 .filter_map(|d| match d {
                     straumr::Delivery::Change(c) => match c.delta {
@@ -435,7 +438,11 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
             assert_eq!(got.added, 1, "the create with no parent: {got:?}");
             let rows = quarantined_of(&h.svc, &h.root, 2).await;
             assert_eq!(rows.len(), 1, "{rows:?}");
-            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::MissingParent { parent, event: Some(e) }
+                    if *parent == h.p.id && h.child_of_p.contains(e)),
+                "{rows:?}"
+            );
             let r = h.root.clone();
             let pos = h
                 .svc
@@ -455,6 +462,8 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
             );
             h.svc.intake_once().await.unwrap();
             assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+            let marked = is_marked(&h.svc, &h.root, 2).await;
+            assert!(marked, "the text is not known");
         })
     })
     .unwrap();
@@ -472,7 +481,11 @@ fn the_wait_is_bounded_by_the_number_of_events() {
             assert_eq!(got.added, 1, "only the create with no parent: {got:?}");
             let rows = quarantined_of(&h.svc, &h.root, 2).await;
             assert_eq!(rows.len(), 1, "one over the bound: {rows:?}");
-            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::MissingParent { parent, event: Some(e) }
+                    if *parent == h.p.id && h.child_of_p.contains(e)),
+                "{rows:?}"
+            );
             journal_events(b, &h.root, 1, std::slice::from_ref(&h.p));
             let next = h.svc.intake_once().await.unwrap();
             assert_eq!(
@@ -1387,6 +1400,18 @@ async fn spec_of(svc: &Service, w: WriterId) -> Option<WriterSpec> {
     svc.call(move |_b, st| st.writer_of(w)).await.unwrap()
 }
 
+/// The text that the stream holds at `path`, also when no reader gets it.
+async fn held_in(svc: &Service, s: StreamId, path: &'static str) -> String {
+    svc.call(move |b, st| {
+        let doc = st.paths(b, s).unwrap()[Path::new(path)];
+        let v = st.stream_version(b, s).unwrap();
+        let at = st.doc_at_any(b, s, doc, &v).unwrap();
+        at.text.iter().collect()
+    })
+    .await
+    .unwrap()
+}
+
 async fn text_in(svc: &Service, s: StreamId, path: &'static str) -> Option<String> {
     svc.call(move |b, st| st.text(b, s, Path::new(path)))
         .await
@@ -1547,10 +1572,8 @@ fn typing_of_the_same_writer_on_a_clashed_event_is_set_aside_with_it() {
             let later = insert(3, after.id, 18, " later");
             journal_events(b, &root, 1, &[clash.clone(), after.clone(), later.clone()]);
             svc.intake_once().await.unwrap();
-            assert_eq!(
-                text_in(&svc, trunk, "a.txt").await.as_deref(),
-                Some("good ")
-            );
+            assert_eq!(held_in(&svc, trunk, "a.txt").await, "good ");
+            assert!(is_marked(&svc, &root, 1).await, "the text is not known");
             let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
                 .await
                 .into_iter()
@@ -1606,10 +1629,7 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
             );
             journal_events(b, &root, 1, &[clash.clone(), after.clone(), beside]);
             svc.intake_once().await.unwrap();
-            assert_eq!(
-                text_in(&svc, trunk, "a.txt").await.as_deref(),
-                Some("good beside")
-            );
+            assert_eq!(held_in(&svc, trunk, "a.txt").await, "good beside");
             let held: Vec<String> = quarantined_of(&svc, &root, 1)
                 .await
                 .into_iter()
@@ -1633,6 +1653,7 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
                 })
                 .collect();
             assert_eq!(whole, [clash.clone(), after.clone()]);
+            assert!(is_marked(&svc, &root, 1).await, "the text is not known");
             let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
             assert!(
                 told.iter()
@@ -1668,6 +1689,14 @@ fn a_journal_number_of_2_to_the_53_is_quarantined() {
 }
 
 /// What a reader gets of `path` in stream `s`: the text, or why there is none.
+async fn is_marked(svc: &Service, root: &Path, doc: u64) -> bool {
+    let root = root.to_path_buf();
+    svc.call(move |_b, st| st.marked(&root, DocId(doc)))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 async fn read_of(
     svc: &Service,
     s: StreamId,
@@ -1762,7 +1791,9 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
                 );
             }
             // the others answer, and the marked ones are named with why
-            let mut more = Editor::new(b, &root, w, 3, "c.txt", None);
+            // a run has its own writer: an id is one in the whole store
+            let third = person(&svc, "third window").await;
+            let mut more = Editor::new(b, &root, third, 3, "c.txt", None);
             more.type_text(b, "third");
             let got = svc.unsaved_texts(d.path()).await.unwrap();
             let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();

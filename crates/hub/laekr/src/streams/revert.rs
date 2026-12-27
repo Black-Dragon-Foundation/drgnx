@@ -14,10 +14,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use skra::{EventId, StreamId, WriterId};
-use spor::{Cause, RevertEvent, RevertState, Store, TakeFrom, WriterKind, WriterSpec};
+use spor::{Cause, RevertEvent, RevertState, Store, WriterKind, WriterSpec};
 
 use super::Service;
-use super::edit::{By, whole_text_events};
+use super::edit::{By, take_at};
 
 /// The user's writer in the hub: what the hub writes for the user (a revert, a hunk's revert).
 pub(crate) fn user_writer(st: &mut Store) -> villa::Result<WriterId> {
@@ -33,6 +33,8 @@ pub(crate) struct Kept {
     pub now: String,
     pub after: String,
     pub overlap: bool,
+    /// The file has changes of a claim that could not tell the session's from another's.
+    pub unsure: bool,
 }
 
 /// The live events of the takes of session `sid` after its step `after`, for each stream that has some. A stream of an
@@ -47,12 +49,12 @@ fn scope_of(
 ) -> villa::Result<Vec<(StreamId, Vec<EventId>)>> {
     let mut out = Vec::new();
     for stream in st.streams()? {
+        let old = st.of_an_old_trunk(stream.id)?;
+        if old && began.is_none() {
+            continue;
+        }
         let takes = st.takes(b, stream.id)?;
-        if st.of_an_old_trunk(stream.id)?
-            && !takes
-                .iter()
-                .any(|t| began.is_some() && t.cause.turn.as_deref() == began)
-        {
+        if old && !takes.iter().any(|t| t.cause.turn.as_deref() == began) {
             continue;
         }
         let mut evs = Vec::new();
@@ -75,39 +77,42 @@ fn scope_of(
     Ok(out)
 }
 
-/// The keep-mine text over the takes of `sid` after its step `after`, by path: empty without takes or when the store cannot
-/// say. The typing that is in an editor's journal is taken first, so it counts.
+/// The keep-mine text over the takes of `sid` after its step `after`, by path: empty without takes, an error when the store
+/// cannot say. The typing that is in an editor's journal is taken first, so it counts.
 pub(crate) fn kept(
     b: &saman::Blocking,
     svc: &Service,
     sid: &str,
     after: i64,
-) -> HashMap<PathBuf, Kept> {
+) -> villa::Result<HashMap<PathBuf, Kept>> {
     let owned = sid.to_owned();
     let found = svc.call_sync(b, move |b, st| -> villa::Result<HashMap<PathBuf, Kept>> {
         let user = user_writer(st)?;
         let mut out = HashMap::new();
         for (s, evs) in scope_of(b, st, &owned, after, None)? {
+            let mut unsure = BTreeSet::new();
+            for t in st.takes(b, s)? {
+                if t.cause.unsure && t.cause.session.as_deref() == Some(owned.as_str()) {
+                    let hunks = st.take_hunks(b, s, t.index)?;
+                    unsure.extend(hunks.into_iter().map(|h| h.path));
+                }
+            }
             for f in st.undo_preview(b, s, user, &evs)? {
+                let unsure = unsure.contains(&f.path);
                 out.insert(
                     f.path,
                     Kept {
                         now: f.now,
                         after: f.after,
                         overlap: f.overlap,
+                        unsure,
                     },
                 );
             }
         }
         Ok(out)
     });
-    match found {
-        Ok(Ok(m)) => m,
-        Ok(Err(e)) | Err(e) => {
-            tracing::info!(sid, "the keep mine of the streams is not used: {e}");
-            HashMap::new()
-        }
-    }
+    found?
 }
 
 /// A revert planned for `sid`'s step `seq` in the trunk of `branch`: its card kept under a new id.
@@ -253,10 +258,9 @@ pub(crate) async fn put(
         };
         let first = st.list_len(b, trunk)?;
         for (rel, text) in &finals {
-            let evs = whole_text_events(b, st, trunk, By(user, None), rel, text.as_deref(), None)?;
-            if !evs.is_empty() {
-                st.take(b, trunk, &evs, &cause, TakeFrom::Tool)?;
-            }
+            // the writer of these files took them from the stream: it had seen the newest text
+            let text = text.as_deref();
+            take_at(b, st, trunk, rel, text, By(user, None), None, &cause)?;
         }
         i64::try_from(first).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
     })
@@ -301,10 +305,8 @@ pub async fn record(
         }
         for s in &touched {
             for (rel, text) in &finals {
-                let evs = whole_text_events(b, st, *s, By(user, None), rel, text.as_deref(), None)?;
-                if !evs.is_empty() {
-                    st.take(b, *s, &evs, &cause, TakeFrom::Tool)?;
-                }
+                let text = text.as_deref();
+                take_at(b, st, *s, rel, text, By(user, None), None, &cause)?;
             }
         }
         let mut op = None;

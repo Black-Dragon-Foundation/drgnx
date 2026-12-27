@@ -553,7 +553,9 @@ impl SourceChain {
                 down = Some(first);
             }
         }
+        // in the batch's order, not in that of the cuts
         good.sort_by_key(|(i, _)| *i);
+        bad.sort_by_key(|(i, _)| *i);
         Ok(Split { good, bad, down })
     }
 

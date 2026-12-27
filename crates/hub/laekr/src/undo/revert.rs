@@ -394,6 +394,24 @@ struct FromStreams {
     after_step: i64,
 }
 
+/// Whether the user is asked about a file before a revert writes it: the streams fail (`None`), or they have it and
+/// cannot say that its change is the agent's alone, or their text is neither the disk's nor the one of the agent's last
+/// step (typing that is in no file beside a change on disk, or a change that they have not seen). A change on disk after
+/// the agent's last step, with the streams still at that step, is the user's: the merge below keeps it. Line ends are not
+/// a difference: the streams hold LF.
+fn asks(
+    entry: Option<Option<&crate::streams::revert::Kept>>,
+    disk: Option<&str>,
+    last: Option<&str>,
+) -> bool {
+    let differs = |t: Option<&str>, now: &str| t.unwrap_or_default().replace("\r\n", "\n") != now;
+    match entry {
+        None => true,
+        Some(None) => false,
+        Some(Some(k)) => k.unsure || (differs(disk, &k.now) && differs(last, &k.now)),
+    }
+}
+
 /// The plan's paths: every path the checkpoint and the files now differ in, each the agent's alone (restored), the
 /// user's too and mergeable (merged), or the user's where the edits meet (an overlap).  A text file whose history
 /// holds the text now takes the history's keep mine: its records name the agent's operations, so the user's edit made
@@ -461,10 +479,20 @@ fn classify(
         skipped: Vec::new(),
     };
     let mut cards = Vec::new();
+    // a stream's paths are from the top of the checkout, a checkpoint's from the session's folder
+    let top = bru::Top::of(b2, &cwd);
+    let prefix = top.prefix_of(&cwd);
     let kept = history
         .as_ref()
         .map(|h| crate::streams::revert::kept(b2, &h.svc, &plan.sid, h.after_step))
-        .unwrap_or_default();
+        .transpose()
+        .map(Option::unwrap_or_default);
+    if let Err(e) = &kept {
+        tracing::warn!(
+            sid = plan.sid,
+            "the streams cannot say whose the changes are: {e}"
+        );
+    }
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
         if !super::tree::restorable(&c.path, &[]) {
@@ -482,9 +510,21 @@ fn classify(
         let based = |k: &crate::streams::revert::Kept| {
             !(k.after.is_empty() && theirs.as_deref().is_some_and(|t| !t.is_empty()))
         };
+        // where the streams cannot say that the change is the agent's alone, the user decides
+        let entry = kept.as_ref().ok().map(|k| k.get(&prefix.join(&c.path)));
+        let last = text(agent_last.as_deref(), &p);
+        if asks(entry, text(Some(&now), &p).as_deref(), last.as_deref()) {
+            cards.push(w::RevertOverlap {
+                path: p.clone(),
+                users: text(Some(&now), &p),
+                reverted: theirs,
+            });
+            plan.overlaps.push((c.path, c.from_mode & 0o777));
+            continue;
+        }
         if regular(c.from_mode)
             && regular(c.to_mode)
-            && let Some(k) = kept.get(&c.path)
+            && let Some(Some(k)) = entry
             && based(k)
             && text(Some(&now), &p).as_deref() == Some(k.now.as_str())
         {
@@ -827,7 +867,10 @@ async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
     let finals =
         crate::clock::blocking(move |b| -> villa::Result<Vec<(PathBuf, Option<String>)>> {
             snapshot::keep(b, &p.root, &p.cwd, &key, &p.now)?;
-            Ok(finals_of(written_by(b, &s2)))
+            let top = bru::Top::of(b, &p.cwd);
+            let prefix = top.prefix_of(&p.cwd);
+            let finals = finals_of(written_by(b, &s2)).into_iter();
+            Ok(finals.map(|(rel, text)| (prefix.join(rel), text)).collect())
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;
@@ -1206,22 +1249,27 @@ async fn steps(
 /// The manager P's session is a worker of, told what the user's revert did (a message from the hub, queued behind
 /// its turn when it is busy).  A manager that is not running is not told: the revert is in its worker's record.
 fn tell_manager(f: &dyn Host, p: &Plan, out: &w::Applied) {
+    use stjorn::cleared::Id;
     let Some(m) = &p.manager else { return };
-    let conversation = match &out.conversation {
+    // ids and numbers only: no file and no word of the worker
+    let words = match &out.conversation {
         w::ConversationRestore::Restored => {
-            "its conversation went back to that step too".to_owned()
+            "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
+             decisions and findings after it were withdrawn; its conversation went back to that step too. The revert \
+             is commit {}."
         }
-        w::ConversationRestore::NotRestored { label } => label.clone(),
+        w::ConversationRestore::NotRestored { .. } => {
+            "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
+             decisions and findings after it were withdrawn; its conversation did not go back. The revert is commit {}."
+        }
     };
-    let text = format!(
-        "[drgnx] The user reverted your worker {} to its step {}: its files went back to that step and its \
-         decisions and findings after it were withdrawn; {conversation}.{}",
-        p.sid,
-        p.seq,
-        out.commit
-            .as_deref()
-            .map(|c| format!(" The revert is commit {c}."))
-            .unwrap_or_default()
+    let text = stjorn::cleared::Out::fixed(
+        words,
+        &[
+            Id::record(&p.sid),
+            Id::number(p.seq),
+            Id::record(out.commit.as_deref().unwrap_or("none")),
+        ],
     );
     if let Err(e) = f.agent_hub().prompt(m, text, fylgja::queue::Origin::Hub) {
         tracing::info!(
@@ -1253,6 +1301,9 @@ pub async fn finish_pending(f: &dyn Host) {
         }
     }
 }
+
+#[cfg(test)]
+mod keep_tests;
 
 #[cfg(test)]
 mod hold_tests {

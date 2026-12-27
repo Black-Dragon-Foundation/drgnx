@@ -491,7 +491,34 @@ pub async fn run(
             s.hook_note(call.step, source, text);
         }
         if let Some(text) = refusal(call.step_name(), &outcome) {
-            s.steer_in(text);
+            // the rules' words are the user's; the step's name and its files are facts
+            let roots = match &site.root {
+                Some(dir) => crate::cleared::roots(front, dir).await,
+                None => Some(Vec::new()),
+            };
+            let cleared = match roots {
+                Some(roots) => {
+                    // a step's path inside the session's folder starts there: it is judged as that one file
+                    let at = |p: &PathBuf| match &site.root {
+                        Some(dir) => dir.join(p),
+                        None => p.clone(),
+                    };
+                    let facts = crate::cleared::Facts {
+                        files: call
+                            .paths
+                            .iter()
+                            .map(|p| at(p).to_string_lossy().into_owned())
+                            .collect(),
+                        roots,
+                        ..Default::default()
+                    };
+                    crate::cleared::judged(front, facts, text).await
+                }
+                None => None,
+            };
+            s.steer_in(cleared.unwrap_or_else(|| {
+                crate::cleared::Out::fixed("drgnx refused that step: a rule said no", &[])
+            }));
         }
     }
     outcome

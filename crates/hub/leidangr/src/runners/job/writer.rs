@@ -1152,6 +1152,26 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure: a store that has ended takes no batch. What was written into it is never acknowledged, though every batch
+    // before it is
+    #[test]
+    fn a_write_that_an_ended_store_did_not_take_is_never_acknowledged() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            assert_eq!(s.written_in(), s.acked(), "nothing is written");
+            s.close(b, super::super::store::CLOSE_BOUND);
+            s.write_rows(super::super::store::row_op(|tx| {
+                urdr::set_meta(tx, "n", "1").map_err(super::super::store::db)
+            }))
+            .unwrap();
+            s.seal();
+            assert!(!s.batch_open(), "the store did not take it");
+            assert!(s.written_in() > s.acked());
+        })
+        .unwrap();
+    }
+
     // [D] pure (store batch 6c): jobs.db opens on the hub's one `Disks`: an open hold of those disks holds its open
     #[test]
     fn the_job_store_opens_on_the_hubs_disks() {

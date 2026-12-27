@@ -143,7 +143,7 @@ pub(super) struct DiskState {
     /// (`job-waiting`); none: the hub holds none.
     pub wanted_mib: Option<u64>,
     /// An event came while a pass or the reads of another event ran: what it changed is looked at after them.
-    event_owed: bool,
+    pub event_owed: bool,
     /// The free bytes at the last check, and when: the fill rate is read from two checks.
     pub last_free: Option<(Instant, u64)>,
     /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.

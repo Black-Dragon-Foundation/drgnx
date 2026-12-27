@@ -11,7 +11,7 @@
 use super::*;
 use crate::undo::origin::{OriginCore, OriginEv, Owner};
 use einherjar::session::turn_core::{TurnCore, TurnEffect, TurnEvent};
-use fylgja::queue::{Origin as QOrigin, Queued};
+use fylgja::queue::{Origin as QOrigin, Out, Queued};
 use skuld::{Bound, Core, Partial, every_order};
 use std::collections::BTreeMap;
 
@@ -153,12 +153,7 @@ impl World {
 
     fn send(&mut self, text: &str) {
         let fx = self.turn.step(TurnEvent::Send {
-            item: Queued {
-                text: text.into(),
-                origin: QOrigin::User,
-                steer: false,
-                key: None,
-            },
+            item: Queued::new(Out::user(text.into()), QOrigin::User),
             steer_mode: false,
             if_free: false,
         });

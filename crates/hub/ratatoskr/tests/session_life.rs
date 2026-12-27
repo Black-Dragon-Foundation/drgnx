@@ -17,7 +17,7 @@ use einherjar::session::life::{Publication, publication, status_of};
 use einherjar::session::turn_core::{
     HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent,
 };
-use fylgja::queue::{Origin, Queued};
+use fylgja::queue::{Origin, Out, Queued};
 use proptest::prelude::*;
 use runstav::methods::agents::SessionStatus;
 
@@ -241,12 +241,7 @@ fn held(holds: &Holds) -> Vec<Source> {
 }
 
 fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
-    Queued {
-        text: text.to_string(),
-        origin,
-        steer: false,
-        key,
-    }
+    Queued::new(Out::user(text.to_string()), origin).keyed(key)
 }
 
 /// The session, the hub around it, and what the invariants count.
@@ -564,7 +559,11 @@ impl Model {
                         1 => LaunchFail::ProfileGone { name: "p".into() },
                         _ => LaunchFail::Unrestorable {
                             why: "no such conversation".into(),
-                            notice: "[restarted]".into(),
+                            notice: Some(Box::new(stjorn::cleared::Draft::new(
+                                Default::default(),
+                                "[restarted]".into(),
+                                None,
+                            ))),
                         },
                     };
                     let unrestorable = kind == 2;

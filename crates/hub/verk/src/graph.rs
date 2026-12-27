@@ -60,7 +60,7 @@ struct GraphRead;
 impl RichTool for GraphRead {
     type Args = GraphReadArgs;
     const NAME: &'static str = "graph_read";
-    const DESCRIPTION: &'static str = "Walk the work graph: an entity's neighbors or history (who changed what), the shortest path between two, who_touched a file. Answers say truncated and hidden";
+    const DESCRIPTION: &'static str = "Walk the work graph: an entity's neighbors or history (who changed what), the shortest path between two, who_touched a file";
 
     fn run<'a>(
         &'a self,
@@ -416,7 +416,7 @@ struct AccessRequest;
 impl RichTool for AccessRequest {
     type Args = AccessRequestArgs;
     const NAME: &'static str = "access_request";
-    const DESCRIPTION: &'static str = "Ask the user to let you read another project. Never waits: the user decides on a card, and a granted read shows up in your scope. Answers the same whether or not the project exists";
+    const DESCRIPTION: &'static str = "Ask the user to let you read another project. Never waits: the user decides on a card; a granted read joins your scope. The answer never tells whether it exists";
 
     fn run<'a>(
         &'a self,
@@ -515,7 +515,7 @@ struct MyGrants;
 impl RichTool for MyGrants {
     type Args = MyGrantsArgs;
     const NAME: &'static str = "my_grants";
-    const DESCRIPTION: &'static str = "The user's grants that apply to you now: what each lets you do (read a project, write tasks with these operations, change settings), where, and until when. Only yours; never another agent's";
+    const DESCRIPTION: &'static str = "The user's grants that apply to you now: what each lets you do (read a project, write tasks, change settings), where and until when. Only yours";
 
     fn run<'a>(
         &'a self,

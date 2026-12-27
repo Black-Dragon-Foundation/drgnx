@@ -581,8 +581,8 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
 }
 
 /// Pattern C. Hrafn Task 34 through the hub: tier 2 is held (the stand-in disk is under its floor), so only the query
-/// embeds an edit, within `search.fresh-ms`; at 1 ms the built-in model cannot, and the lag line names the chunks newer
-/// than the vectors.
+/// embeds an edit, within `search.fresh-ms`. The edit has more chunks than one query embeds (32), so however fast the
+/// model is, the first answer that has the edit leaves some, and the lag line names the chunks newer than the vectors.
 #[test]
 fn a_query_names_the_edits_it_could_not_embed_in_time() {
     saman::entry(|b| {
@@ -613,6 +613,12 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
         text.push_str(
             "\n(defun drgnx-suitcase-pack ()\n  \"Pack the suitcase for the trip.\"\n  nil)\n",
         );
+        let words = "word ".repeat(250);
+        for i in 0..60 {
+            text.push_str(&format!(
+                "\n(defun suitcase-{i} ()\n  \"Number {i}: {words}\"\n  {i})\n"
+            ));
+        }
         eitri::fs::write(b, proj.join("core/timer.el"), text).unwrap();
         let a = skuld::wait_until(
             "the edit is searched, its vector named as behind",

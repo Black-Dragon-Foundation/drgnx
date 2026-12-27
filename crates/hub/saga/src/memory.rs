@@ -259,7 +259,7 @@ fn index_text(lines: &[&IndexLine], left_out: usize) -> String {
     }
     if left_out > 0 {
         out.push_str(&format!(
-            "\n{left_out} more facts are not listed here: ask `memory_recall`.\n"
+            "\n{left_out} more facts are not listed here: ask `memory op=recall`.\n"
         ));
     }
     out

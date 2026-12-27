@@ -1,6 +1,7 @@
 //! Sessions across a restart and a swap: the rows read back, a resume, a relaunch, a rotate.
 
 use super::*;
+use stjorn::cleared::{Draft, Facts, Out};
 
 /// The rows `asession` kept, as cells again after a restart, every one not ended: each row through the restart rules
 /// ([`life::restart`]) and written, then launched when they say so (`session/resume`, else `session/load`: the
@@ -178,13 +179,13 @@ pub(super) async fn restart_manager_from_graph(
     let first = crate::manager::restart_prompt(front, &row.0).await;
     // its row says manager: each bind of its socket serves the manager tools
     cell.apply(life::Event::Launching {
-        how: life::How::Fresh(first),
+        how: life::How::Fresh(Box::new(first)),
     });
 }
 
 /// Manager SID closed and started afresh with FIRST (its digest and open decisions): the rotation past
 /// `agents-manager-context` and the restart of a manager made one.  The hub session, its row, workers and budget stay.
-pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first: String) -> bool {
+pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first: Draft) -> bool {
     let Ok(old) = hub.find_process(sid) else {
         return false;
     };
@@ -197,7 +198,7 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
         return false;
     };
     cell.apply(life::Event::Launching {
-        how: life::How::Fresh(first),
+        how: life::How::Fresh(Box::new(first)),
     });
     cell.run_launch(front, epoch).await.is_ok()
 }
@@ -506,7 +507,7 @@ impl SessionCell {
                     e.message
                 );
                 // the summary handoff (Task 26): a new session on the same hub id, told what the old one left
-                let handoff = super::super::handoff::summary(
+                let (handoff, records) = super::super::handoff::summary(
                     front,
                     &sid,
                     Path::new(&cwd),
@@ -516,7 +517,14 @@ impl SessionCell {
                 .await;
                 let why = life::LaunchFail::Unrestorable {
                     why: e.message.clone(),
-                    notice: format!("{RESTART_NOTICE}\n\n{handoff}"),
+                    notice: Some(Box::new(Draft::new(
+                        Facts {
+                            records,
+                            ..Default::default()
+                        },
+                        format!("{RESTART_NOTICE}\n\n{handoff}"),
+                        Some(Out::fixed(RESTART_NOTICE, &[])),
+                    ))),
                 };
                 return Err(Failed::Attempt(why, e));
             }
@@ -550,13 +558,18 @@ impl SessionCell {
                     (told, false)
                 } else {
                     match message {
-                        Some(m) => (Some(format!("{summary}\n\n{m}")), false),
+                        Some(m) => (Some(summary.followed_by(m)), false),
                         None => (Some(summary), true),
                     }
                 }
             }
-            life::How::Fresh(first) => (Some(first), false),
+            life::How::Fresh(first) => (Some(*first), false),
             life::How::Resume => (None, false),
+        };
+        // judged as the new conversation takes it, and again when it leaves the queue
+        let told = match told {
+            Some(draft) => draft.judge(front, &sid).await,
+            None => None,
         };
         if fresh && let Some(db) = hub.db() {
             insert_row(db, &s).await;
@@ -612,12 +625,7 @@ impl SessionCell {
         // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
         // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
         // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
-        let told = told.map(|text| Queued {
-            text,
-            origin: Origin::Hub,
-            steer: false,
-            key: None,
-        });
+        let told = told.map(|out| Queued::new(out, Origin::Hub));
         let Some(first) = s.landed(epoch, told, hold) else {
             // a stop or a kill reached the session while its agent launched: the session has ended, and the process
             // that came up goes with no session to serve

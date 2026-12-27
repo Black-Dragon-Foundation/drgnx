@@ -19,6 +19,7 @@ use skra::{
 use straumr::{Bus, StoreId};
 use urdr::{Mode, StoreSpec};
 
+use crate::anchor_rows::OnDisk;
 use crate::coarse::{COARSE_ABOVE_DEFAULT, MergeBudget};
 use crate::engine::DocEngine;
 use crate::log::{Log, Written, dir_bytes};
@@ -608,6 +609,18 @@ impl Store {
             .ok_or_else(|| villa::Error::not_found(format!("there is no stream {}", s.0)))
     }
 
+    /// The repository's branch that stream `s` is of: its trunk's. None for a trunk of an earlier version.
+    pub fn repo_branch_of(&self, s: StreamId) -> villa::Result<Option<RepoBranch>> {
+        let mut at = self.stream(s)?;
+        while let Some(parent) = at.parent {
+            at = self.stream(parent)?;
+        }
+        Ok(match (at.repo, at.branch) {
+            (Some(repo), Some(name)) => Some(RepoBranch { repo, name }),
+            _ => None,
+        })
+    }
+
     fn query_ids(&self, sql: &str, p: impl urdr::sql::Params) -> villa::Result<Vec<u64>> {
         query_ids(self.owned.conn(), sql, p)
     }
@@ -1050,6 +1063,7 @@ impl Store {
             (Some(w), Some(self.signer.seal(&refs)?))
         };
         let tw = TakeWrite {
+            disk: Vec::new(),
             seal,
             cause: cause.clone(),
             journal,
@@ -1207,6 +1221,22 @@ impl Store {
         from: TakeFrom,
     ) -> villa::Result<Taken> {
         let staged = self.stage(b, s, evs, cause, from)?;
+        self.commit(staged)
+    }
+
+    /// [`Store::take`] of a change of the disk: the rows that say what is on disk now are of the same commit, so a hub
+    /// that ends between them takes neither.
+    pub fn take_on_disk(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+        cause: &Cause,
+        from: TakeFrom,
+        disk: Vec<(DocId, OnDisk)>,
+    ) -> villa::Result<Taken> {
+        let mut staged = self.stage(b, s, evs, cause, from)?;
+        staged.tw.disk = disk;
         self.commit(staged)
     }
 

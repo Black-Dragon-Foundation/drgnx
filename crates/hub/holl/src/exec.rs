@@ -73,15 +73,18 @@ impl ReturnedHistory for Histories {
         let Some(svc) = self.front().and_then(|f| laekr::streams::service_of(&f)) else {
             return Ok(());
         };
-        let Some(branch) = svc
-            .opened_branch(tree)
-            .or_else(|| laekr::streams::sessions::head_branch(b, tree))
+        // the branch that `HEAD` names now: a `git switch` since the editor opened the tree is followed
+        let Some(branch) =
+            laekr::streams::sessions::head_branch(b, tree).or_else(|| svc.opened_branch(tree))
         else {
             return Ok(());
         };
         let branch = laekr::streams::sessions::repo_branch(b, tree, &branch);
         let (root, writes) = (tree.to_path_buf(), writes.to_vec());
         let (session, runner) = (session.map(str::to_owned), runner.to_owned());
+        if let Err(e) = svc.read_journals(b) {
+            tracing::warn!("the typing before a returned patch is not taken: {e}");
+        }
         svc.call_sync(b, move |b, st| {
             laekr::streams::returned::record_returned(
                 b,

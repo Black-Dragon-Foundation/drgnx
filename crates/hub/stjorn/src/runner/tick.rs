@@ -616,17 +616,28 @@ pub async fn start(
         }
     };
     let prompt = format!(
-        "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call read_decisions (the job's decision log). Work only in this \
-         directory (a git worktree of your own). Commit your work. Then call complete_task.",
+        "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call {read} (the job's decision log). Work only in this \
+         directory (a git worktree of your own). Commit your work. Then call work op=job_complete.",
         task.row.title.as_deref().unwrap_or(""),
         handover.unwrap_or(""),
         notes
             .map(|n| format!("The reviewer asked for changes:\n{n}\n\n"))
             .unwrap_or_default(),
+        read = verk::surface::call_of("read_decisions"),
     );
+    let facts = crate::cleared::Facts {
+        records: vec![crate::brief::record_of_task(tid)],
+        ..Default::default()
+    };
+    let Some(out) = crate::cleared::judged(front.as_ref(), facts, prompt).await else {
+        annall::done(front.agents().kill(&sid).await, "tick");
+        let why = "no brief for its worker: the deny list keeps this task from agents, or it cannot be asked";
+        raise_card(front, &svc, job, Some(tid), "agent", why, json!({})).await?;
+        return Ok(());
+    };
     front
         .agents()
-        .prompt(&sid, prompt, Origin::Hub)
+        .prompt(&sid, out, Origin::Hub)
         .map_err(|e| internal(format!("the task's prompt: {}", e.message)))?;
     Ok(())
 }

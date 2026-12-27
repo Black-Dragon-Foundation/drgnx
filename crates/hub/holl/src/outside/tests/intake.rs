@@ -81,6 +81,7 @@ fn intake_reads_no_file_that_the_deny_list_keeps_out() {
             .unwrap()
             .unwrap();
         assert_eq!(events, Vec::new(), "nothing of the file, and no typing");
+        w.f.end_now().await;
     });
 }
 
@@ -127,5 +128,6 @@ fn intake_reads_again_when_the_deny_list_is_right() {
         while mine(&svc, trunk).await != Ok(b"v0\n1".to_vec()) {
             heard.next().await;
         }
+        w.f.end_now().await;
     });
 }

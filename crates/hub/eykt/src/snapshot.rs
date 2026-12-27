@@ -75,6 +75,22 @@ fn git_bytes(
     index: Option<&Path>,
     args: &[&str],
 ) -> villa::Result<Vec<u8>> {
+    let out = git_command(repo, worktree, index)
+        .args(args)
+        .output(b)
+        .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+    if !out.status.success() {
+        return Err(villa::Error::invalid(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// GIT for the repository REPO, with the snapshots' environment.
+fn git_command(repo: &Path, worktree: Option<&Path>, index: Option<&Path>) -> crate::proc::Command {
     let mut c = crate::proc::Command::new("git");
     c.env("GIT_DIR", repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -90,18 +106,7 @@ fn git_bytes(
     if let Some(i) = index {
         c.env("GIT_INDEX_FILE", i);
     }
-    let out = c
-        .args(args)
-        .output(b)
-        .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
-    if !out.status.success() {
-        return Err(villa::Error::invalid(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(out.stdout)
+    c
 }
 
 /// PATH's bytes in TREE of WORKTREE's shadow repository (the worktree is not looked at).
@@ -140,6 +145,52 @@ pub fn blob_id(
     )
     .ok()
     .filter(|s| !s.is_empty())
+}
+
+/// What a tree says of a path of its worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// The tree has it.
+    Yes,
+    /// The worktree had no such file when the tree was made.
+    No,
+    /// The tree cannot say: git ignores the path, its name is a secret's, it is in a repository of its own, or git does
+    /// not answer.
+    NotTold,
+}
+
+/// What TREE of WORKTREE says of PATH.
+pub fn held(b: &saman::Blocking, root: &Path, worktree: &Path, tree: &str, path: &str) -> Held {
+    let repo = repo_of(root, worktree);
+    match git(b, &repo, None, None, &["ls-tree", tree, "--", path]) {
+        Ok(listed) if !listed.is_empty() => return Held::Yes,
+        Ok(_) => {}
+        Err(_) => return Held::NotTold,
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let secret = gleipnir::toolchain::SECRET_FILES
+        .iter()
+        .chain(ALSO_SECRET)
+        .any(|n| match n.strip_prefix('*') {
+            Some(end) => name.ends_with(end),
+            None => path == *n || path.ends_with(&format!("/{n}")),
+        });
+    let nested = Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .any(|a| eitri::fs::present(b, worktree.join(a).join(".git")));
+    if secret || nested {
+        return Held::NotTold;
+    }
+    // exit 1: no rule ignores the path
+    let ignored = git_command(&repo, Some(worktree), None)
+        .args(["check-ignore", "-q", "--no-index", "--", path])
+        .output(b);
+    match ignored {
+        Ok(out) if out.status.code() == Some(1) => Held::No,
+        _ => Held::NotTold,
+    }
 }
 
 /// The unified diff of PATH between FROM_TREE and TO_TREE of WORKTREE's shadow repository.
@@ -352,7 +403,17 @@ pub fn diff_now(
         &repo,
         None,
         None,
-        &["diff-tree", "-p", "-r", "--no-renames", from_tree, &tree],
+        // a path with other than ASCII letters is written as it is: who reads the headers must know the file
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff-tree",
+            "-p",
+            "-r",
+            "--no-renames",
+            from_tree,
+            &tree,
+        ],
     )?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -387,8 +448,29 @@ fn write_tree_in(
         .collect();
     add.extend(excludes(extra));
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    git(b, repo, Some(worktree), Some(&index), &add)?;
+    if let Err(e) = git(b, repo, Some(worktree), Some(&index), &add) {
+        // a hub that stopped while git wrote the index leaves its lock, and with it this session never gets a tree again
+        if !drop_left_lock(b, &index.with_added_extension("lock")) {
+            return Err(e);
+        }
+        git(b, repo, Some(worktree), Some(&index), &add)?;
+    }
     git(b, repo, Some(worktree), Some(&index), &["write-tree"])
+}
+
+/// How old a lock of an index is before no git can be holding it.
+const LEFT_LOCK_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Removes LOCK when it is older than [`LEFT_LOCK_AFTER`]; whether it did.
+fn drop_left_lock(b: &saman::Blocking, lock: &Path) -> bool {
+    let left = eitri::fs::metadata(b, lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| {
+            crate::clock::wall()
+                .duration_since(at)
+                .is_ok_and(|age| age >= LEFT_LOCK_AFTER)
+        });
+    left && eitri::fs::remove_file(b, lock).is_ok()
 }
 
 /// WORKTREE's shadow repository under ROOT, made when it is missing: its path (a sent debug run's files go in).
@@ -1374,6 +1456,30 @@ mod tests {
 
     /// Pattern D: the tree taken before a write is held by a ref of its own until a step keeps it, then only the step's
     /// ref holds it; a finished session's held trees go with its refs at the cap.
+    #[test]
+    fn a_lock_that_a_stopped_hub_left_does_not_end_the_trees() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            eitri::fs::create_dir_all(b, &wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+            let lock = repo_of(&root, &wt).join("index-write-s1.lock");
+            eitri::fs::write(b, &lock, "").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
+            // a young lock can be of a git that runs
+            assert!(write_tree_before(b, &root, &wt, "s1").is_err());
+            let aged = crate::proc::Command::new("touch")
+                .args(["-d", "2020-01-01"])
+                .arg(&lock)
+                .status(b)
+                .unwrap();
+            assert!(aged.success());
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn write_tree_before_is_held_until_its_step_keeps_it() {
         saman::entry(|b| {

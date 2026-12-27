@@ -471,7 +471,7 @@ mod windows {
             assert_eq!(ev.window, p);
             rec.wait_surfaces(b, 1);
             // the ids the recorder let go of (`delete_id`) are read, so the client library hands them out again
-            shell.roundtrip().unwrap();
+            sync(b, &shell);
             let top = WindowDesc {
                 w: 200,
                 h: 100,

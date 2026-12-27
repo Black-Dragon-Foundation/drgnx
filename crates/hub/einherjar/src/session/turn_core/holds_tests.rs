@@ -5,16 +5,11 @@
 
 use super::super::life::{Hold, Source, TurnMark, WheelHold};
 use super::{HoldSource, TurnCore, TurnEffect, TurnEvent};
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 
 fn send(text: &str) -> TurnEvent {
     TurnEvent::Send {
-        item: Queued {
-            text: text.into(),
-            origin: Origin::User,
-            steer: false,
-            key: None,
-        },
+        item: Queued::new(Out::user(text.into()), Origin::User),
         steer_mode: false,
         if_free: false,
     }
@@ -22,12 +17,7 @@ fn send(text: &str) -> TurnEvent {
 
 fn send_from(text: &str, origin: Origin) -> TurnEvent {
     TurnEvent::Send {
-        item: Queued {
-            text: text.into(),
-            origin,
-            steer: false,
-            key: None,
-        },
+        item: Queued::new(Out::user(text.into()), origin),
         steer_mode: false,
         if_free: false,
     }
@@ -87,12 +77,8 @@ fn the_hubs_own_stop_is_lifted_by_the_jobs_result_only() {
         "the user's delivery lifts no hub hold: {fx:?}"
     );
     let wake = TurnEvent::Send {
-        item: Queued {
-            text: "[job x1 done]".into(),
-            origin: Origin::Hub,
-            steer: false,
-            key: Some("wake:x1".into()),
-        },
+        item: Queued::new(Out::user("[job x1 done]".into()), Origin::Hub)
+            .keyed(Some("wake:x1".into())),
         steer_mode: false,
         if_free: false,
     };
@@ -333,12 +319,10 @@ fn a_wheel_taken_idle_is_held_and_given_back() {
         core.wheel()
     );
     let fx = core
-        .give_wheel(Queued {
-            text: "Continue.".into(),
-            origin: Origin::User,
-            steer: false,
-            key: Some("wheel:resumed".into()),
-        })
+        .give_wheel(
+            Queued::new(Out::user("Continue.".into()), Origin::User)
+                .keyed(Some("wheel:resumed".into())),
+        )
         .expect("given");
     assert!(started(&fx), "{fx:?}");
     assert_eq!(core.wheel(), None);

@@ -6,6 +6,7 @@
 //!
 //! Each port method returns owned values or `Arc`s, never a guard: no lock is held across a call into the hub.
 
+use crate::cleared::Out;
 use hattr::host::{Base, Boxed};
 use runstav::methods::agents::{
     ById, DoParams, Entry, MoveParams, SessionStatus, Snapshot, Started, Transcript,
@@ -251,7 +252,7 @@ pub trait Agents: Send + Sync {
         at: f64,
     ) -> Boxed<'a, Result<(), String>>;
     fn live_sessions(&self) -> Vec<Arc<dyn AgentSession>>;
-    fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error>;
+    fn prompt(&self, id: &str, text: Out, origin: Origin) -> Result<(), Error>;
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>>;
     /// The budget's raise lifts its hold on session ID's queue (with RESUME the continue first): whether it held it.
     fn lift_budget(&self, id: &str, resume: bool) -> Result<bool, Error>;
@@ -284,7 +285,7 @@ pub trait Agents: Send + Sync {
         p: MoveParams,
     ) -> Boxed<'a, Result<Started, Error>>;
     /// Session SID ends and starts afresh with FIRST as its first prompt (false: it could not).
-    fn rotate<'a>(&'a self, sid: &'a str, first: String) -> Boxed<'a, bool>;
+    fn rotate<'a>(&'a self, sid: &'a str, first: crate::cleared::Draft) -> Boxed<'a, bool>;
     /// Session SID's role is ROLE in the store.
     fn record_role<'a>(&'a self, sid: &'a str, role: &'a str) -> Boxed<'a, ()>;
     /// Session SID's rows leave the store.
@@ -314,9 +315,9 @@ pub trait AgentSession: Send + Sync {
     fn observe(&self) -> crate::supervisor::Obs;
     fn snapshot(&self) -> Snapshot;
     fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry>;
-    fn prompt(&self, text: String, origin: Origin) -> Result<(), Error>;
-    fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error>;
-    fn steer_in(&self, text: String);
+    fn prompt(&self, text: Out, origin: Origin) -> Result<(), Error>;
+    fn prompt_keyed(&self, text: Out, origin: Origin, key: Option<String>) -> Result<(), Error>;
+    fn steer_in(&self, text: Out);
     fn do_op(&self, p: DoParams) -> Result<bool, Error>;
     fn refuse_wait(&self) -> u32;
     fn lift_budget(&self, resume: bool) -> bool;

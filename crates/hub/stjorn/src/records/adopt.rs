@@ -547,9 +547,9 @@ pub async fn mirror_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<S
         && let Some(kind) = super::memories::mirror_kind_of(&root, path)
     {
         let tool = if kind == super::memories::MEMORY {
-            "memory_write (or memory_forget)"
+            "memory op=write (or memory op=forget)"
         } else {
-            "research_write (or finding_add)"
+            "memory op=research_write (or memory op=research_finding)"
         };
         return Ok(Some(format!(
             "{} is a mirror of its record, written from it only: change it with {tool}, and the file follows",
@@ -557,8 +557,8 @@ pub async fn mirror_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<S
         )));
     }
     Ok(Some(format!(
-        "{} is a mirror of its records, written from them only: change a task with `work op=task_update` (or plan_write), \
-         a spec or decision with records_write, and the file follows",
+        "{} is a mirror of its records, written from them only: change a task with `work op=task_update` (or `work op=plan_write`), \
+         a spec or decision with `work op=records_write`, and the file follows",
         path.display()
     )))
 }

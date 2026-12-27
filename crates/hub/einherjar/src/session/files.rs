@@ -2,6 +2,7 @@
 //! mode's reads and writes, and the hooks on its own edits.
 
 use super::*;
+use stjorn::cleared::Out;
 
 /// Where a path may be read or written: inside the session's directory; a brainstorm writes its document only, and a
 /// chat in a project writes nothing (the hub serves `fs/write_text_file` outside the sandbox, which binds the project
@@ -342,7 +343,7 @@ impl Session {
             (kind, crate::hook_points::changed_content(&out))
         {
             *content = new;
-            self.steer_in(crate::hook_points::change_notice(&hook, path));
+            self.told_of_change(&hook, path).await;
         }
         Ok(())
     }
@@ -427,7 +428,9 @@ impl Session {
     pub(super) async fn pair_from_card(self: &Arc<Self>) {
         match self.pair_toggle(true).await {
             Ok(()) => {
-                if let Err(e) = self.prompt(crate::pair::door::ON_NOTE.to_string(), Origin::Hub) {
+                if let Err(e) =
+                    self.prompt(Out::fixed(crate::pair::door::ON_NOTE, &[]), Origin::Hub)
+                {
                     tracing::warn!(session = %self.id, "pair note not queued: {e:?}");
                 }
             }
@@ -444,7 +447,7 @@ impl Session {
             .toggle(&self.id, on, &eff)
             .map_err(|r| refuse(&r.0))?;
         if !on {
-            self.prompt(crate::pair::door::OFF_NOTE.to_string(), Origin::Hub)?;
+            self.prompt(Out::fixed(crate::pair::door::OFF_NOTE, &[]), Origin::Hub)?;
         }
         self.changed();
         Ok(())
@@ -496,7 +499,7 @@ impl Session {
             }
             if let Some((new, hook)) = crate::hook_points::changed_content(&out) {
                 content = new;
-                self.steer_in(crate::hook_points::change_notice(&hook, path));
+                self.told_of_change(&hook, path).await;
             }
         }
         // the edit steps closed since the last write hold the tree as it is now, before this one (after the hooks:
@@ -511,6 +514,45 @@ impl Session {
         write_whole(real, content, self.disk_record(self.current_step()))
             .await
             .map_err(|e| (-32602, format!("{path}: {e}")))
+    }
+
+    /// TEXT, which names the file PATH of the session's tree, when the deny list lets it go.
+    async fn judged_of_file(&self, front: &dyn Host, path: &str, text: String) -> Option<Out> {
+        let roots = stjorn::cleared::roots(front, &self.cwd).await?;
+        let facts = stjorn::cleared::Facts {
+            files: vec![path.to_owned()],
+            roots,
+            ..Default::default()
+        };
+        stjorn::cleared::judged(front, facts, text).await
+    }
+
+    /// The agent is told that hook HOOK changed its write of PATH, without the path when the list keeps it.
+    async fn told_of_change(self: &Arc<Self>, hook: &str, path: &str) {
+        let Some(front) = self.front() else {
+            return;
+        };
+        let text = crate::hook_points::change_notice(hook, path);
+        let out = match self.judged_of_file(front.as_ref(), path, text).await {
+            Some(out) => out,
+            None => Out::fixed(
+                "drgnx's hook changed your write; read the file before editing it again",
+                &[],
+            ),
+        };
+        self.steer_in(out);
+    }
+
+    /// The agent is told TEXT, its edit of PATH refused; without the path and the reason when the list keeps them.
+    async fn told_of_refusal(self: &Arc<Self>, front: &dyn Host, path: &str, text: String) {
+        let out = match self.judged_of_file(front, path, text).await {
+            Some(out) => out,
+            None => Out::fixed(
+                "drgnx refused your last edit: read the state of the file before you go on",
+                &[],
+            ),
+        };
+        self.steer_in(out);
     }
 
     /// Notes from the hooks, shown in the transcript under the step.
@@ -556,7 +598,8 @@ impl Session {
                 let real = resolve_async(&me.cwd.join(&path)).await;
                 if let Some((rule, why)) = me.write_refusal(&*front, &real).await {
                     me.mark_refused(&id, rule, &why);
-                    me.steer_in(format!("drgnx refused your edit of {shown}; {why}"));
+                    let text = format!("drgnx refused your edit of {shown}; {why}");
+                    me.told_of_refusal(&*front, &shown, text).await;
                     continue;
                 }
                 let edit = crate::hook_points::EditInfo {
@@ -569,9 +612,10 @@ impl Session {
                 me.note_all(&out.annotations);
                 if let Some((hook, reason)) = crate::hook_points::refusal_of(&out) {
                     me.mark_refused(&id, &hook, &reason);
-                    me.steer_in(format!(
+                    let text = format!(
                         "drgnx refused your edit of {shown}; the hook {hook} said: «{reason}»"
-                    ));
+                    );
+                    me.told_of_refusal(&*front, &shown, text).await;
                 }
             }
         });

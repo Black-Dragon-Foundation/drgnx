@@ -1116,15 +1116,16 @@ pub fn report_of(conn: &Tx, e: &Ent) -> Result<Report, CoordError> {
 
 pub async fn reports_get(f: &dyn Host, c: &Caller, p: ReportsParams) -> Result<Reports, Error> {
     let scope = scope_of(f, c).await?;
-    reports_get_in(f, scope, p).await
+    Ok(reports_get_in(f, scope, p).await?.0)
 }
 
-/// `reports/get` for a caller whose reach is SCOPE: a report or task of another project is refused.
+/// `reports/get` for a caller whose reach is SCOPE: a report or task of another project is refused. With the answer,
+/// the line that says how many reports the deny list left out of it.
 pub async fn reports_get_in(
     f: &dyn Host,
     scope: Scope,
     p: ReportsParams,
-) -> Result<Reports, Error> {
+) -> Result<(Reports, Option<String>), Error> {
     // the cursor is read before the task: a cursor of another task is refused first
     let scope_key = format!(
         "reports/get|{}|{}",
@@ -1169,18 +1170,29 @@ pub async fn reports_get_in(
         })
         .await
         .map_err(fail)?;
+    let mut note = None;
     if judged {
-        // a report goes with its task: the deny list judges each before the page is cut
+        // a report goes with its task: the deny list judges each before the page is cut, and is asked again before
+        // the answer leaves
+        let number = f.tools().graph().map(|g| (g.deny.clone(), g.deny.number()));
         let held = crate::brief::held(f, all.iter().map(|r| r.id.clone()).collect()).await;
         all.retain(|r| !held.contains(&r.id));
+        if let Some((deny, number)) = number
+            && deny.moved_since(number).await
+        {
+            return Err(refuse(norn::deny::LIST_MOVED));
+        }
+        note = (!held.is_empty())
+            .then(|| format!("{} report(s) are kept out by your deny list", held.len()));
     }
     // a report is named by its id, which is unique
     let (reports, info) = page_vec(all, &page, &scope_key, |r: &Report| r.id.clone())?;
-    Ok(Reports {
+    let reports = Reports {
         reports,
         next: info.next,
         remaining: info.remaining,
-    })
+    };
+    Ok((reports, note))
 }
 
 /// The task entity of a session's `task` and `job` (a `task:` id, `JOB#N`, or `N` with the job).

@@ -54,6 +54,7 @@ impl State {
             causes: Default::default(),
             closed: Vec::new(),
             before: None,
+            before_mark: None,
             edits: Vec::new(),
             seq: 0,
             entries: Vec::new(),
@@ -214,6 +215,12 @@ impl State {
                 .as_deref()
                 .map(|id| self.tool_diffs(id))
                 .unwrap_or_default();
+            let earlier = open
+                .tool_id
+                .as_deref()
+                .and_then(|id| self.tool_meta.get(id))
+                .map(|m| m.earlier.clone())
+                .unwrap_or_default();
             let cell = open.is_edit().then(|| {
                 let c = crate::timeline::EditCell::default();
                 self.edits.retain(|e| !e.is_done());
@@ -226,6 +233,7 @@ impl State {
                 command,
                 call_end,
                 diffs,
+                earlier,
                 open,
                 end,
                 turn_id: u.turn_id,
@@ -236,6 +244,7 @@ impl State {
                 cost: u.cost,
                 context,
                 before: self.before.take(),
+                mark: self.before_mark.take(),
             });
         }
     }
@@ -822,6 +831,17 @@ impl State {
                             v = super::super::wire::capped_tool_input(&v).0;
                         }
                         if k == "content" {
+                            let replaced = crate::work::edit_lines::diffs(e.rest.get("content"));
+                            if !replaced.is_empty()
+                                && replaced != crate::work::edit_lines::diffs(Some(&v))
+                            {
+                                let id = u.get("toolCallId").and_then(Value::as_str);
+                                let m = self.tool_meta.entry(id.unwrap_or("").into()).or_default();
+                                // a streamed input gives a few parts of one report; more is no report
+                                if m.earlier.len() < 8 {
+                                    m.earlier.push(replaced);
+                                }
+                            }
                             // a huge output keeps its head and tail and the whole size
                             match super::super::tool_output::fold(
                                 &mut v,

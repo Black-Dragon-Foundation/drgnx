@@ -453,7 +453,7 @@ pub fn ruling(
     let mut after = None;
     if let Some(t) = &task
         && matches!(
-            stage::read(tx.sql(), &t.id)?,
+            stage::current(tx.sql(), &t.id)?.0,
             Stage::Waiting {
                 on: stage::StageWait::Ruling(_),
                 ..
@@ -506,6 +506,6 @@ pub fn brief(conn: &urdr::Connection, task: &str) -> Result<Value, Refused> {
         "depends": depends,
         "rulings": rulings,
         "findings": finding::open_rows(conn, task)?,
-        "report": "end with impl_report: status (done, done_with_concerns, needs_context or blocked), your commits, your concerns, the runs you made",
+        "report": "end with work op=impl_report: status (done, done_with_concerns, needs_context or blocked), your commits, your concerns, the runs you made",
     }))
 }

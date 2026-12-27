@@ -80,9 +80,17 @@ again. A worker or a reviewer does not start on a task that the list keeps out, 
 takes its title and its brief from the plan, so a denied plan file keeps out each task of its jobs.
 One window stays: the session brief sends the task's title to the search as its question. A change of the list
 after the title was judged, and before that search has sent it, is not seen (the time of one search: a files query,
-at most 16 memories embedded, then the question). The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
+at most 16 memories embedded, then the question).
+A message of the hub to a session is judged by the records and files that it comes from, and judged again when it
+leaves the session's queue: held, it does not go, and you get a card. A reply to your comment that is held waits, and you
+get a card for the thread; it goes out when the list lets it. A huddle whose briefs are held asks you again. The words of an agent to another agent (a
+manager's message, a huddle reply) are not judged, because nobody can know what they quote. The first text
+of a fresh session or a fork (a restart, a rotation, a rewind) is judged in the same way: when it is held, the session
+starts with a short fixed text or your own message instead, or with none. The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
 record that it is on, and a note with the task or the file that it is about. A task's review package, reports,
-recap and dead ends go with the task, and a huddle with the files of its clash. The list does not cover what carries no
+recap and dead ends go with the task, and a huddle with the files of its clash. When you give an agent's wheel back, your edits of a file on the list are not in what it
+gets, and neither is the file's name: it is told that some changed files are kept from it. While the list cannot be read,
+it gets none of your edits. The list does not cover what carries no
 tie to a file: messages in an agent's inbox, transcript lines, the output of jobs, rule procedures, the words that back an extension suggestion, and the lists of merges and of flaky tests.
 
 ## The hook

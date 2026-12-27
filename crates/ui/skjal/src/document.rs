@@ -289,17 +289,6 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Whether the file at `path` was written after `first` was typed. A time that cannot be read says nothing.
-fn changed_after(b: &saman::Blocking, path: Option<&Path>, first: Option<&Event>) -> bool {
-    let written = path
-        .and_then(|p| eitri::fs::metadata(b, p).and_then(|m| m.modified()).ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    match (written, first) {
-        (Some(written), Some(first)) => written.as_millis() > u128::from(first.time_ms),
-        _ => false,
-    }
-}
-
 impl Document {
     /// Opens the file at the absolute path `path`: mapped, so a huge file costs no copy. It has no stream yet. A
     /// read-only document refuses edits and has no journal.
@@ -512,10 +501,7 @@ impl Document {
     /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
     /// open for what is typed next.
     ///
-    /// A journal with no `Base` and no save (an installed version wrote it) says no text: its events are replayed where
-    /// they fit, and the document is `Conflicted` when the file was written after the first of them or one does not fit.
-    ///
-    /// Else an event is replayed only on the text it was made on, by the hash in the journal. In each other case the document
+    /// An event is replayed only on the text it was made on, by the hash in the journal. In each other case the document
     /// is `Conflicted` (a change outside) with the file's text, and the events are set aside in the journal, which keeps
     /// them; what is typed next stands on the file's text and comes back after the next restart.
     pub fn restore(
@@ -535,35 +521,16 @@ impl Document {
             Ok(binding.is_some() && Some(*hash) == loaded)
         })?;
         let proved = unsaved.base == loaded;
-        // a journal of an installed version has no `Base` and no save: nothing says what its typing was made on. It is
-        // replayed all the same, so the user sees it
-        let unmarked = unsaved.base.is_none() && loaded.is_some() && !unsaved.events.is_empty();
-        // the events of such a journal that do not fit into the text, and those that stand on them
-        let mut left: BTreeSet<EventId> = BTreeSet::new();
-        if unmarked {
-            for ev in &unsaved.events {
-                if ev.parents.0.iter().any(|p| left.contains(p)) || !d.fits(ev) {
-                    left.insert(ev.id);
-                    d.had.add(ev.id);
-                } else {
-                    d.apply_event(ev)?;
-                }
-            }
-        } else if proved && !unsaved.events.is_empty() {
+        if proved && !unsaved.events.is_empty() {
             for ev in &unsaved.events {
                 d.apply_event(ev)?;
             }
         } else {
-            // nothing is replayed, so what is typed next stands on the file's text: the journal's open writes it
-            // as the base, and that sets any event before it aside for good
+            // nothing is replayed, so what is typed next stands on the file's text: the journal's open writes it as the
+            // base, and that sets any event before it aside for good
             d.base = loaded;
         }
-        let conflicted = if unmarked {
-            // the clock is only a hint for the mark, never a reason to leave text out
-            !left.is_empty() || changed_after(b, binding, unsaved.events.first())
-        } else {
-            !unsaved.aside.is_empty() || (!proved && !unsaved.events.is_empty())
-        };
+        let conflicted = !unsaved.aside.is_empty() || (!proved && !unsaved.events.is_empty());
         let first = unsaved
             .aside
             .first()
@@ -577,7 +544,7 @@ impl Document {
         for ev in &unsaved.aside {
             d.had.add(ev.id);
         }
-        if !proved && !unmarked {
+        if !proved {
             for ev in &unsaved.events {
                 d.had.add(ev.id);
             }
@@ -872,22 +839,6 @@ impl Document {
                 ins: String::new(),
             }),
             _ => None,
-        }
-    }
-
-    /// Whether `ev` fits into the text: its place is in it, and what it deletes is there.
-    fn fits(&self, ev: &Event) -> bool {
-        match &ev.op {
-            Op::Insert { doc, pos, .. } if *doc == self.id => *pos <= self.buffer.len_chars(),
-            Op::Delete {
-                doc,
-                pos,
-                len,
-                text,
-            } if *doc == self.id => pos.checked_add(*len).is_some_and(|end| {
-                end <= self.buffer.len_chars() && self.buffer.slice(*pos..end) == *text
-            }),
-            _ => true,
         }
     }
 

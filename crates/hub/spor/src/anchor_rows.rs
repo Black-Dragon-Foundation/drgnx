@@ -94,6 +94,43 @@ impl Store {
             .collect()
     }
 
+    /// The text of the document that the journal of `doc` in `root` is of is not known, with why.  It stays until
+    /// [`Store::known_again`]: a later `Base` of the journal does not end it.
+    pub fn mark_unknown(&mut self, root: &Path, doc: DocId, why: &str) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "insert or replace into unknown(root, doc, why) values (?1, ?2, ?3)",
+                (root.to_string_lossy().as_ref(), doc.0 as i64, why),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Whether the journal of `doc` in `root` has a mark that no save ended.
+    pub fn marked(&mut self, root: &Path, doc: DocId) -> villa::Result<bool> {
+        self.owned
+            .conn()
+            .query_row(
+                "select exists(select 1 from unknown where root = ?1 and doc = ?2)",
+                (root.to_string_lossy().as_ref(), doc.0 as i64),
+                |r| r.get(0),
+            )
+            .map_err(db)
+    }
+
+    /// A save of the journal of `doc` in `root` gave the hub the file's text: the mark ends.
+    pub fn known_again(&mut self, root: &Path, doc: DocId) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from unknown where root = ?1 and doc = ?2",
+                (root.to_string_lossy().as_ref(), doc.0 as i64),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// Writes the row of one `Base` (the same record again replaces its row).
     pub fn put_journal_base(
         &mut self,
@@ -176,6 +213,34 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// The version of `doc` that a change of its file to `new` (none: the file is gone) starts from, so that what the
+    /// writer did not have stays beside its change: the newest one when it has that text already; else the version that
+    /// was on disk last (the stream's own row, or the row of the stream it was forked from when the fork has that
+    /// version); else the newest.
+    pub fn disk_base(
+        &mut self,
+        b: &saman::Blocking,
+        stream: StreamId,
+        doc: DocId,
+        new: Option<&[char]>,
+    ) -> villa::Result<Version> {
+        let newest = self.stream_version(b, stream)?;
+        let now = self.doc_at_any(b, stream, doc, &newest)?;
+        if new == Some(&now.text[..]) {
+            return Ok(Version::of(now.parents));
+        }
+        if let Some(row) = self.on_disk(stream, doc)?.pop() {
+            return Ok(row.version);
+        }
+        if let Some(parent) = self.stream(stream)?.parent
+            && let Some(row) = self.on_disk(parent, doc)?.pop()
+            && self.doc_at_any(b, stream, doc, &row.version).is_ok()
+        {
+            return Ok(row.version);
+        }
+        Ok(newest)
     }
 
     /// `version` of `doc` had the text with `hash` on disk: the newest such row, once.

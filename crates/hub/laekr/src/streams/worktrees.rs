@@ -4,10 +4,11 @@
 use std::path::{Component, Path, PathBuf};
 
 use skra::{StreamId, WriterId};
-use spor::{Cause, Store, TakeFrom, WorktreeState, WriterKind, WriterSpec, WtEvent};
+use spor::{Cause, Store, WorktreeState, WriterKind, WriterSpec, WtEvent};
 
 use super::disk::{remove_file_in, remove_tree};
-use super::edit::{Agent, By, agent_writer, whole_text_events};
+use super::door::tool_writer;
+use super::edit::{Agent, By, agent_writer, take_disk};
 use super::{Hooks, Service, door, paths};
 
 /// Why a worktree is wanted.
@@ -45,6 +46,26 @@ fn plain(rel: &Path) -> bool {
     !rel.is_absolute() && rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// The stream's own text `bytes` of `rel` is on disk under `dir` now: a change after it is one of that text.
+fn wrote(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    dir: &Path,
+    rel: &Path,
+    bytes: &[u8],
+) -> villa::Result<()> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(());
+    };
+    let hub = tool_writer(st, "worktree", dir)?;
+    match take_disk(b, st, s, rel, Some(text), By(hub, None), &Cause::default()) {
+        // a file the stream holds as bytes has no text to note
+        Err(e) if e.kind() == villa::Kind::Refused => Ok(()),
+        other => other.map(|_| ()),
+    }
+}
+
 /// The files of stream `s`'s text written under `dir`, which is made again from nothing.
 fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<()> {
     if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
@@ -63,7 +84,8 @@ fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> 
         if let Some(p) = abs.parent() {
             eitri::fs::create_dir_all(b, p)?;
         }
-        eitri::fs::write(b, &abs, bytes)?;
+        eitri::fs::write(b, &abs, &bytes)?;
+        wrote(b, st, s, dir, &path, &bytes)?;
     }
     Ok(())
 }
@@ -124,6 +146,7 @@ pub(super) fn check_inner(
                         eitri::fs::create_dir_all(b2, p)?;
                     }
                     eitri::fs::write(b2, &abs, bytes)?;
+                    wrote(b2, st, s, dir, rel, bytes)?;
                 }
                 None => remove_file_in(b2, dir, rel)?,
             }
@@ -150,15 +173,12 @@ pub(super) fn check_inner(
             },
             None => None,
         };
-        let evs = whole_text_events(b2, st, s, By(w, task), rel, text, None)?;
-        if !evs.is_empty() {
-            let cause = Cause {
-                session: Some(who.sid.clone()),
-                task: task.map(|t| t.0.to_string()),
-                ..Cause::default()
-            };
-            st.take(b2, s, &evs, &cause, TakeFrom::Tool)?;
-        }
+        let cause = Cause {
+            session: Some(who.sid.clone()),
+            task: task.map(|t| t.0.to_string()),
+            ..Cause::default()
+        };
+        take_disk(b2, st, s, rel, text, By(w, task), &cause)?;
     }
     Ok(out)
 }

@@ -75,6 +75,10 @@ pub struct Cause {
     pub decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// A session's claim that had no tree from before its call: some of the changes can be another's, so no revert takes
+    /// them back without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 /// Where a batch came from. A journal take records how far the hub has read that journal, in the same transaction.

@@ -176,7 +176,7 @@ impl CoordTool for ResearchWrite {
 /// One evidence of a finding.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct EvidenceArg {
-    /// The source's id (`source_add` answers it)
+    /// The source's id (from `memory op=source`)
     source: String,
     /// A section, a figure, or path:line
     at: Option<String>,

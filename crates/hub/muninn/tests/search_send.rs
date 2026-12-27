@@ -8,7 +8,7 @@ use muninn::search::remote::{MemPins, RemoteSpec, RemoteVectors};
 use muninn::search::rerank::LlamaRerank;
 use muninn::search::send::Gate;
 use muninn::search::sources::{Sends, Source};
-use norn::deny::SharedDeny;
+use norn::deny::{DenyList, SharedDeny};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -38,8 +38,15 @@ fn project() -> (SharedDeny, Gate) {
     (deny, gate)
 }
 
-fn moves(deny: &SharedDeny) {
-    deny.set(SharedDeny::empty().held().now());
+/// A list that says something else than the one of [`project`]: that of a user with a `~/org` folder of its own. A list
+/// that says the same is no move ([`SharedDeny::set`]).
+fn another_list() -> Arc<DenyList> {
+    let home = tempfile::tempdir().unwrap();
+    saman::entry(|b| Arc::new(DenyList::load(b, home.path(), home.path()))).unwrap()
+}
+
+fn moves(deny: &SharedDeny, to: &Arc<DenyList>) {
+    deny.set(to.clone());
 }
 
 /// A server on a free port that answers as SAY does for a request's path, and keeps each path it got.
@@ -89,6 +96,7 @@ async fn serve(say: impl Fn(&str) -> Value + Send + 'static) -> (u16, Arc<Mutex<
 /// The list moves while the vector server answers the lookup: the texts it lacks do not follow.
 #[test]
 fn a_list_that_moves_during_a_lookup_stops_the_texts() {
+    let other = another_list();
     saman::block_on_current(async {
         let (deny, gate) = project();
         let identity = Identity::new(record(), "mock/model");
@@ -104,7 +112,7 @@ fn a_list_that_moves_during_a_lookup_stops_the_texts() {
         });
         let (port, paths) = serve(move |path| match path {
             "/v1/lookup" => {
-                moves(&deny);
+                moves(&deny, &other);
                 json!({"found": {}})
             }
             "/v1/info" => info.clone(),
@@ -131,11 +139,12 @@ fn a_list_that_moves_during_a_lookup_stops_the_texts() {
 /// The list moved since the candidates were read: they are not sent to be ranked.
 #[test]
 fn a_rerank_asks_before_it_sends_its_candidates() {
+    let other = another_list();
     saman::block_on_current(async {
         let (deny, gate) = project();
         let (port, paths) =
             serve(|_| json!({"results": [{"index": 0, "relevance_score": 1.0}]})).await;
-        moves(&deny);
+        moves(&deny, &other);
         let docs = vec!["a secret chunk".to_string()];
         let got = LlamaRerank::new(port, gate).score("q", &docs).await;
         assert_eq!(*saman::lock(&paths), Vec::<String>::new());

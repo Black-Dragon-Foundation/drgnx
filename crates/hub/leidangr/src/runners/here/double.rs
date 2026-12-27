@@ -32,17 +32,33 @@ type ProbeLine = (String, tokio::sync::oneshot::Sender<()>);
 /// The running `serve`'s probe (`exec::Doubles::runner_probe`, the hub's `__test_runner_line`): a thread that `serve`'s
 /// own thread starts, which writes each line it is given as a line of the runner (`annall::err_line`), as `serve`'s own
 /// threads write theirs. One thread per `serve`: set at its start, and taken at its end, which ends the thread.
+/// It also has the way to ask that `serve`'s loop whether it rests ([`serve::RestAsk`], the hub's `__test_runner_rest`).
 #[derive(Default)]
-pub struct Probe(Mutex<Option<Sender<ProbeLine>>>);
+pub struct Probe {
+    lines: Mutex<Option<Sender<ProbeLine>>>,
+    rest: Mutex<Option<serve::RestAsk>>,
+}
 
 impl Probe {
     /// TEXT written as a line by the running `serve`'s probe thread, and awaited: false when no `serve` runs.
     pub async fn line(&self, text: &str) -> bool {
         let (said, heard) = tokio::sync::oneshot::channel();
-        let sent = saman::lock(&self.0)
+        let sent = saman::lock(&self.lines)
             .as_ref()
             .is_some_and(|probe| probe.send((text.to_string(), said)).is_ok());
         sent && heard.await.is_ok()
+    }
+
+    /// Returns when the loop of the running `serve` rests: nothing that a job's end set off runs or is owed. False when no
+    /// `serve` runs, or when it ends first.
+    pub async fn rest(&self) -> bool {
+        let (said, heard) = tokio::sync::oneshot::channel();
+        let asked = saman::lock(&self.rest).as_ref().is_some_and(|loop_of| {
+            loop_of.ask(move || {
+                annall::done(said.send(()).map_err(|_| "gone"), "the runner's rest");
+            })
+        });
+        asked && heard.await.is_ok()
     }
 
     /// The probe thread of the `serve` that runs on this thread, started from this thread, so that it carries what this
@@ -55,13 +71,14 @@ impl Probe {
                 annall::done(said.send(()).map_err(|_| "gone"), "the runner's probe");
             }
         })?;
-        *saman::lock(&self.0) = Some(lines);
+        *saman::lock(&self.lines) = Some(lines);
         Ok(())
     }
 
     /// The end of the probe's thread, at the end of its `serve`.
     fn end(&self) {
-        drop(saman::lock(&self.0).take());
+        drop(saman::lock(&self.lines).take());
+        drop(saman::lock(&self.rest).take());
     }
 }
 
@@ -117,7 +134,14 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms, probe: &Arc<Probe>) -> vi
         // the runner's lines go to its own log, which every thread and task that `serve` starts carries
         let _log = serve_log(b, &cfg.root).map(saman::log_scope);
         annall::done(probe.start(), "the runner's probe");
-        let rc = serve::run_on(b, cfg, input, there, |c| platform(b, c));
+        let rc = serve::run_asked(
+            b,
+            cfg,
+            input,
+            there,
+            |c| platform(b, c),
+            |ask| *saman::lock(&probe.rest) = Some(ask),
+        );
         probe.end();
         annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;

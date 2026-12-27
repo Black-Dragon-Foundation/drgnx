@@ -13,6 +13,7 @@
 //! - a merge goes through `RunGit` into the manager's own integration branch `job/<manager>`, never into main.
 
 use crate::agents::session;
+use crate::cleared::{Draft, Id, Out};
 use crate::dispatch::Caller;
 use crate::hook_points;
 use crate::host::AgentSession;
@@ -297,22 +298,21 @@ pub fn digest(
     )?;
     let rows = st.query_map((since_tx, upto, skip), |r| {
         Ok((
-            format!(
-                "card {}: {} {} ({})",
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?
-            ),
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
             r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for r in rows {
-        let (line, task) = r?;
-        // a card's title quotes its task
-        if task.is_some_and(|t| kept.keeps(&crate::brief::record_of_task(&t))) {
-            continue;
-        }
+        let (id, kind, title, state, task) = r?;
+        // a card's title quotes its task; with no task nothing says what it quotes, so the line goes without it
+        let line = match task {
+            Some(t) if kept.keeps(&crate::brief::record_of_task(&t)) => continue,
+            Some(_) => format!("card {id}: {kind} {title} ({state})"),
+            None => format!("card {id}: {kind} ({state})"),
+        };
         lines.push(line);
     }
     lines.extend(ends.iter().cloned());
@@ -341,13 +341,49 @@ fn fit(lines: Vec<String>) -> String {
 }
 
 /// The digest for manager SID since its last look; marks it looked at.  (Text, whether there is anything.)
-async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
-    digest_for(f, sid, sid, back).await
+async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> (String, Vec<String>) {
+    let (text, records, look) = digest_for(f, sid, sid, back).await;
+    if let Some(look) = look {
+        looked(f, sid, look);
+    }
+    (text, records)
+}
+
+/// What a digest has looked at, to be marked ([`looked`]) when its text goes out.
+struct Look {
+    kids: HashSet<String>,
+    upto: i64,
+}
+
+/// Mark the changes of LOOK as looked at by manager SID: the next digest starts after them.
+fn looked(f: &dyn Host, sid: &str, look: Look) {
+    let mut st = f.manager().st();
+    st.ends
+        .retain(|(s, _)| !(look.kids.contains(s) || s == sid));
+    if let Some(m) = st.seen.get_mut(sid) {
+        m.since_tx = look.upto;
+        m.last = Some(stund::Pace::sent_at(crate::clock::now()));
+    }
+}
+
+/// The text of manager SID's digest, marked as looked at only with MARK: what a test asks to see the two apart.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn digest_seen(f: &dyn Host, sid: &str, mark: bool) -> String {
+    let (text, _, look) = digest_for(f, sid, sid, None).await;
+    if mark && let Some(look) = look {
+        looked(f, sid, look);
+    }
+    text
 }
 
 /// [`digest_now`] for the manager KEY whose own writes carry SKIP in their session (a binding's key is its id, its writes
 /// are its process's `ext:` id).
-async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> String {
+async fn digest_for(
+    f: &dyn Host,
+    sid: &str,
+    skip: &str,
+    back: Option<i64>,
+) -> (String, Vec<String>, Option<Look>) {
     let since = {
         let mut st = f.manager().st();
         let m = st.seen.entry(sid.to_owned()).or_insert(Mgr {
@@ -371,14 +407,14 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
     let skip = skip.to_owned();
     // the digest goes into a manager agent's context: judged by the deny list, and empty when it cannot be asked
     let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
-        return String::new();
+        return (String::new(), Vec::new(), None);
     };
     let number = deny.number();
     let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
         Ok(kept) => kept,
         Err(e) => {
             tracing::warn!("a manager's digest was not made: {e}");
-            return String::new();
+            return (String::new(), Vec::new(), None);
         }
     };
     let read = kept
@@ -396,21 +432,13 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
         .await;
     // not marked as looked at: the next look makes it under the new list
     if deny.moved_since(number).await {
-        return String::new();
+        return (String::new(), Vec::new(), None);
     }
     match read {
-        Ok((text, upto)) => {
-            let mut st = f.manager().st();
-            st.ends.retain(|(s, _)| !(kids.contains(s) || s == sid));
-            if let Some(m) = st.seen.get_mut(sid) {
-                m.since_tx = upto;
-                m.last = Some(stund::Pace::sent_at(crate::clock::now()));
-            }
-            text
-        }
+        Ok((text, upto)) => (text, kept.passed(), Some(Look { kids, upto })),
         Err(e) => {
             tracing::warn!(sid, "no digest: {e}");
-            String::new()
+            (String::new(), Vec::new(), None)
         }
     }
 }
@@ -485,15 +513,21 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
             wait = Some(wait.map_or(d, |w| w.min(d)));
             continue;
         }
-        let text = digest_now(f, s.id(), None).await;
+        let (text, records, look) = digest_for(f, s.id(), s.id(), None).await;
         if !text.is_empty() {
-            annall::done(
-                s.prompt(
-                    format!("[graph changes since your last turn]\n{text}"),
-                    Origin::Hub,
-                ),
-                "manager",
-            );
+            let facts = crate::cleared::Facts {
+                records,
+                ..Default::default()
+            };
+            let text = format!("[graph changes since your last turn]\n{text}");
+            // held, the changes are not marked as looked at: the next look makes them again
+            let Some(out) = crate::cleared::judged(f, facts, text).await else {
+                continue;
+            };
+            annall::done(s.prompt(out, Origin::Hub), "manager");
+        }
+        if let Some(look) = look {
+            looked(f, s.id(), look);
         }
     }
     wait
@@ -502,9 +536,10 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
 // --------------------------------------------------------------------------------- restart and rotation (one path)
 
 /// What a fresh manager is told: its brief, its workers, its decisions and the recent digest.
-pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
-    let text = digest_now(f, sid, Some(LOOKBACK_TX)).await;
-    let (kids, decisions) = remembered(f, sid).await;
+pub async fn restart_prompt(f: &dyn Host, sid: &str) -> Draft {
+    let (text, mut records) = digest_now(f, sid, Some(LOOKBACK_TX)).await;
+    let (kids, decisions, decided) = remembered(f, sid).await;
+    records.extend(decided);
     let mut out = String::from(BRIEF);
     if !kids.is_empty() {
         out.push_str("\n\nYour workers:\n");
@@ -518,24 +553,39 @@ pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
         out.push_str("\n\nRecent changes:\n");
         out.push_str(&text);
     }
-    out
+    let facts = crate::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    Draft::new(facts, out, Some(Out::fixed(BRIEF, &[])))
 }
 
 /// What a workflow task's agent rotated past its rule pack's context share is told: its task's brief, and that its
 /// earlier work is in the worktree.
-async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> String {
+async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> Draft {
     let brief = crate::brief::for_dispatch(f, task, Some(sid))
         .await
         .unwrap_or_else(|why| format!("There is no brief: {why}."));
-    format!(
+    let text = format!(
         "[drgnx task {task}] You were rotated past your rule pack's context share: you are a fresh session in the \
          same worktree, and your earlier work is in its commits and files. Read git log and git status before you go \
-         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call complete_task."
-    )
+         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call work op=job_complete."
+    );
+    let facts = crate::cleared::Facts {
+        records: vec![crate::brief::record_of_task(task)],
+        ..Default::default()
+    };
+    let instead = Out::fixed(
+        "[drgnx task {}] You were rotated past your rule pack's context share: you are a fresh session in the same \
+         worktree, and your earlier work is in its commits and files. Read git log and git status before you go on. \
+         Work only in this directory. Commit your work. Then call work op=job_complete.",
+        &[Id::record(task)],
+    );
+    Draft::new(facts, text, Some(instead))
 }
 
-/// A manager's workers (from the sessions the hub recorded) and its decisions (from the graph).
-async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
+/// A manager's workers (from the sessions the hub recorded), its decisions (from the graph) and their ids.
+async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut kids = Vec::new();
     if let Some(db) = f.agents().db() {
         let s = sid.to_owned();
@@ -580,12 +630,11 @@ async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
         .await
         .unwrap_or_default();
     let held = crate::brief::held(f, decisions.iter().map(|(id, _)| id.clone()).collect()).await;
-    let decisions = decisions
+    let (ids, decisions) = decisions
         .into_iter()
         .filter(|(id, _)| !held.contains(id))
-        .map(|(_, line)| line)
-        .collect();
-    (kids, decisions)
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    (kids, decisions, ids)
 }
 
 /// What the supervisor's `manager-context` rule got done.
@@ -1030,7 +1079,7 @@ async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa
                 owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
             gate_o(f, o, Action::AgentsControl, None, &facts).await?;
             w.prompt(
-                a.text.as_str().to_owned(),
+                crate::cleared::Out::relayed(a.text.as_str().to_owned()),
                 Origin::Peer(format!("manager {sid}")),
             )
             .map_err(|e| e.message)
@@ -1088,11 +1137,15 @@ async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa
             }
             .map_err(|e| e.message)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let r = runner::effects::reports_get_in(f, scope, a)
+            let (r, note) = runner::effects::reports_get_in(f, scope, a)
                 .await
                 .map_err(|e| e.message)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            Ok(json!(r).to_string())
+            let mut text = json!(r).to_string();
+            if let Some(note) = note {
+                text = format!("{text}\n{note}");
+            }
+            Ok(text)
         }
         "transcript_slice" => {
             let a: SliceParams = serde_json::from_value(args)
@@ -1278,7 +1331,10 @@ pub async fn end_orphan_workers(f: &dyn Host, gone: Gone<'_>) -> Vec<(String, Wo
 /// the manager tools, or when nothing changed. The digest is made now, when it asks: the hub cannot start its turn.
 pub async fn outside_digest(f: &dyn Host, sid: &str) -> Option<String> {
     let owner = outside_owner(f, sid).await.ok()?;
-    let text = digest_for(f, owner.id(), sid, None).await;
+    let (text, _, look) = digest_for(f, owner.id(), sid, None).await;
+    if let Some(look) = look {
+        looked(f, owner.id(), look);
+    }
     (!text.is_empty()).then_some(text)
 }
 
@@ -1388,6 +1444,12 @@ async fn agent_start(
                 .map_err(|e| villa::Error::invalid(e.to_string()))?
         }
     };
+    let task = a.task.as_ref().map(|t| t.to_string());
+    if let Some(t) = &task
+        && let Some(why) = crate::brief::task_held(f, t).await
+    {
+        return Err(villa::Error::invalid(why));
+    }
     let name = format!("w{}", &runstav::proof::nonce()?[..8]);
     let tree = f
         .runs()
@@ -1395,12 +1457,6 @@ async fn agent_start(
         .task_worktree(&repo, &ref_key(sid), &name, &base)
         .await
         .map_err(|e| villa::Error::invalid(format!("no worktree: {}", e.stderr)))?;
-    let task = a.task.as_ref().map(|t| t.to_string());
-    if let Some(t) = &task
-        && let Some(why) = crate::brief::task_held(f, t).await
-    {
-        return Err(villa::Error::invalid(why));
-    }
     // 5. what it may do, recorded before it starts: its launch and first tool call are already under it
     let wsid = session::new_sid()
         .map_err(|e| e.message)
@@ -1476,7 +1532,26 @@ async fn agent_start(
             "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
              own). Commit your work and report when done."
         );
-        annall::done(f.agents().prompt(&wsid, prompt, Origin::Hub), "manager");
+        let facts = crate::cleared::Facts {
+            records: vec![crate::brief::record_of_task(t)],
+            ..Default::default()
+        };
+        match crate::cleared::judged(f, facts, prompt).await {
+            Some(out) => {
+                annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
+            }
+            // a worker with no prompt would wait for ever, and its manager for it
+            None => {
+                crate::cleared::held_card(f, &wsid).await;
+                annall::done(f.agents().kill(&wsid).await, "manager");
+                f.manager().st().trees.remove(&wsid);
+                forget_delegation(f, &wsid).await;
+                return Err(villa::Error::refused(
+                    "the worker did not start on its task: the user's deny list keeps something of it from agents, or \
+                     it cannot be asked",
+                ));
+            }
+        }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
 }

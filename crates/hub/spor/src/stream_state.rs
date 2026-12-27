@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
+use crate::anchor_rows::OnDisk;
 use crate::db;
 use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, state_to_json};
 use crate::types::RepoBranch;
@@ -24,6 +25,8 @@ pub(crate) const STORE: &str = straumr::STREAMS;
 /// What a take wrote to the segment, for the transaction that makes it count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakeWrite {
+    /// The versions of documents whose text is on disk, written with the batch.
+    pub disk: Vec<(DocId, OnDisk)>,
     /// The seal of the batch (`count` events from `first`); none when the batch had no new event.
     pub seal: Option<Seal>,
     pub cause: Cause,
@@ -43,8 +46,8 @@ pub struct TakeWrite {
     pub quarantined: Vec<BadRecord>,
 }
 
-/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and the whole event of a reason that
-/// has one (the `event` column, as a journal record holds it).
+/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and in the `event` column the whole
+/// event of a reason that has one (as a journal record holds it), or the payload of a record that does not decode.
 pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
     let kept = |word: &str, event: &skra::Event| {
         let mut out = Vec::new();
@@ -52,8 +55,14 @@ pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
         (format!("{word}:{}", id_str(&event.id)), Some(out))
     };
     match why {
-        BadWhy::Undecodable(m) => (format!("undecodable:{m}"), None),
-        BadWhy::MissingParent(id) => (format!("missing-parent:{}", id_str(id)), None),
+        BadWhy::Undecodable { why, bytes } => (
+            format!("undecodable:{why}"),
+            (!bytes.is_empty()).then(|| bytes.clone()),
+        ),
+        BadWhy::MissingParent { parent, event } => (
+            format!("missing-parent:{}", id_str(parent)),
+            event.as_ref().and_then(|e| kept("", e).1),
+        ),
         BadWhy::Clash { event } => kept("clash", event),
         BadWhy::Unanchored { event } => kept("unanchored", event),
         BadWhy::Diverged => (DIVERGED.to_owned(), None),
@@ -70,8 +79,14 @@ pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
         _ => None,
     };
     match s.split_once(':')? {
-        ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
-        ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        ("undecodable", m) => Some(BadWhy::Undecodable {
+            why: m.to_owned(),
+            bytes: event.unwrap_or_default().to_vec(),
+        }),
+        ("missing-parent", id) => parse_id(id).map(|parent| BadWhy::MissingParent {
+            parent,
+            event: kept(),
+        }),
         ("diverged", _) => Some(BadWhy::Diverged),
         ("clash", _) => kept().map(|event| BadWhy::Clash { event }),
         ("unanchored", _) => kept().map(|event| BadWhy::Unanchored { event }),
@@ -323,6 +338,19 @@ fn require_open(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
 
 fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Result<()> {
     let sid = s.0 as i64;
+    for (doc, row) in &tw.disk {
+        tx.execute(
+            "insert into on_disk(stream, doc, n, hash, version) values (?1, ?2, \
+             (select coalesce(max(n), 0) + 1 from on_disk where stream = ?1 and doc = ?2), ?3, ?4)",
+            (
+                sid,
+                doc.0 as i64,
+                row.hash,
+                version_json(&row.version).to_string(),
+            ),
+        )
+        .map_err(db)?;
+    }
     for w in &tw.editors {
         crate::writers::register_editor(tx, *w)?;
     }
@@ -368,6 +396,13 @@ fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Resul
         )
         .map_err(db)?;
         // a record the read skipped: kept with the position that moves past it (a repeat of the take writes the same row)
+        if tw.quarantined.iter().any(|b| b.why == BadWhy::Diverged) {
+            tx.execute(
+                "insert or replace into unknown(root, doc, why) values (?1, ?2, ?3)",
+                (root, doc.0 as i64, crate::read::CHANGED_OUTSIDE),
+            )
+            .map_err(db)?;
+        }
         for bad in &tw.quarantined {
             let (why, event) = why_text(&bad.why);
             tx.execute(
@@ -848,4 +883,26 @@ pub(crate) fn query_ids(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
     Ok(rows.into_iter().map(|i| i as u64).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BadWhy, parse_why};
+
+    #[test]
+    fn a_row_that_an_older_version_wrote_still_reads() {
+        let parent = "07070707070707070707070707070707:3";
+        let got = parse_why(&format!("missing-parent:{parent}"), None);
+        assert!(
+            matches!(got, Some(BadWhy::MissingParent { event: None, .. })),
+            "{got:?}"
+        );
+        assert_eq!(
+            parse_why("undecodable:x", None),
+            Some(BadWhy::Undecodable {
+                why: "x".to_owned(),
+                bytes: Vec::new()
+            })
+        );
+    }
 }

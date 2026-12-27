@@ -28,6 +28,18 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
     .ok()
     .flatten();
     let Some(paths) = paths else { return };
+    take(svc, target, paths).await;
+}
+
+/// The files `paths` of the checkout `target` that git put back to the text of its index (a discard), taken as git's
+/// change. Best effort, as [`record`].
+pub async fn restored(f: &dyn crate::host::Host, target: &std::path::Path, paths: &[String]) {
+    if let Some(svc) = crate::streams::service_of(f) {
+        take(svc, target, paths.to_vec()).await;
+    }
+}
+
+async fn take(svc: std::sync::Arc<super::Service>, target: &std::path::Path, paths: Vec<String>) {
     let Some(branch) = svc.repo_branch_at(target).await else {
         return;
     };
@@ -41,7 +53,7 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
     {
         Ok(Ok(_)) => {}
         Ok(Err(e)) | Err(e) => {
-            tracing::warn!(target = %target.display(), "the merge is not recorded: {e}");
+            tracing::warn!(target = %target.display(), "git's change is not recorded: {e}");
         }
     }
 }
@@ -67,17 +79,12 @@ pub(crate) fn record_merge(
         .collect();
     let s = st.trunk(branch)?;
     let writer = tool_writer(st, "git", root)?;
-    let seen = st.stream_version(b, s)?;
     let cause = Cause {
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    let by = bru::By {
-        writer,
-        seen: &seen,
-        cause: &cause,
-    };
-    Ok(bru::ingest_dir(b, st, s, root, &paths, by)?.events)
+    let top = bru::Top::of(b, root);
+    Ok(bru::take_disk_dir(b, st, s, &top, &paths, writer, &cause)?.events)
 }
 
 #[cfg(test)]

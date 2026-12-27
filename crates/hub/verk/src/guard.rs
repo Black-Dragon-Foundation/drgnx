@@ -137,7 +137,9 @@ impl<T: CoordTool> Tool<Ctx> for Guarded<T> {
             let (done, note) =
                 match super::kept::judged(guarded_call(&self.0, &ctx.0, &ctx.1, args)).await {
                     Ok(out) => out,
-                    Err(moved) => return ToolResult::Err(moved),
+                    Err(moved) => {
+                        return ToolResult::Err(super::kept::said_of_writer(moved, T::NAME));
+                    }
                 };
             match done {
                 Ok(mut text) => {
@@ -262,8 +264,8 @@ pub(crate) async fn role_with(
             Fail::needs_user(super::identity::outside_refusal(tool, &who)),
         ),
         (Writes::BoundNotChat, Some(Role::Chat)) => Err(Fail::refused(format!(
-            "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (note_add, \
-             ask_user, send_message)"
+            "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (work op=note, \
+             work op=ask, work op=send)"
         ))),
         (Writes::Manager, Some(r)) if r != Role::Manager => Err(Fail::needs_user(format!(
             "{tool} {MANAGERS_ONLY}; you act as {} here",
@@ -307,7 +309,7 @@ impl Rates {
 /// The answer of a held report.
 fn held_text() -> String {
     format!(
-        "HELD: more than {REPORT_RATE} reports a minute ({REPORT_RATE} a minute is the limit) — this one was not recorded.  Report less often: one report_edit names many paths."
+        "HELD: more than {REPORT_RATE} reports a minute ({REPORT_RATE} a minute is the limit) — this one was not recorded.  Report less often: one work op=report_edit names many paths."
     )
 }
 

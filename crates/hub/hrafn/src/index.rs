@@ -668,6 +668,10 @@ async fn refresh_files(
             at: pass.at,
         })
         .collect();
+    // on a rebuild the new stamps say that every base row is new: a held file keeps no old one
+    if rebuild {
+        gone.extend(held.iter().map(|(p, _)| p.clone()));
+    }
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {
@@ -702,7 +706,8 @@ async fn refresh_files(
         at: pass.at,
         mark: pass.mark,
     });
-    if rebuild && held.is_empty() {
+    // a held file stays dirty and is built by a later pass: it does not make every pass build all again
+    if rebuild {
         last.push(Change::PathKeys(None));
         for (k, v) in [
             (META_CHUNKER, CHUNKER_VERSION.to_string()),

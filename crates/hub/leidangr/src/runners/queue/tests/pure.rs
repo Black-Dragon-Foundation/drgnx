@@ -424,7 +424,7 @@ fn number_and_rows(path: &std::path::Path) -> (String, [i64; 3]) {
 }
 
 // [D] pure (jobs.db 15 to 16, `rq_history.disturbed`): a file at 15 with a job in its queue, a pass record and a history
-// opens at 16 with every row, no run of it was paused, and the job is placed. The copy that the step made first, put back
+// opens at the newest number with every row, no run of it was paused, and the job is placed. The copy that the step made first, put back
 // as `ratatoskr update --back` does, is a file at 15 with the same rows
 #[test]
 fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
@@ -456,6 +456,7 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
                      alter table job drop column submitted; alter table job drop column name; \
                      alter table job drop column project; alter table job drop column verdict; \
                      alter table job drop column stage; alter table job drop column stage_digest; \
+                     drop table rq_disk; \
                      update meta set value = '15' where key = 'schema'; \
                      insert into job_unit_pass(stage, unit, key, job, at, tests) values ('s', 'u', 'k', 'xp', 1, 5);",
                 )
@@ -484,9 +485,10 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
             assert!(q.end(b).is_some(), "the queue ended");
             // read once the queue let go of the file: it has one writer. The health check of r1 is one more job
             let [jobs, passes, runs] = before;
+            let newest = crate::jobs_db::SCHEMA.steps.last().unwrap().to.to_string();
             assert_eq!(
                 number_and_rows(&path),
-                ("18".to_string(), [jobs + 1, passes, runs])
+                (newest, [jobs + 1, passes, runs])
             );
 
             let install = urdr::schema::install(&path);

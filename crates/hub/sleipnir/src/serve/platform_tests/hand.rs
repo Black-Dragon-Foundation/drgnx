@@ -332,3 +332,61 @@ fn a_stop_during_the_start_ends_the_started_job() {
     })
     .unwrap();
 }
+
+// [D] pure (the idle minute: `register.json` changed after the attempt was closed): the hub's `done` closes the record
+// first; then the scratch goes and the register reads the folder's size again. So a closed record does not say that the runner
+// writes nothing more: `serve` rests only when all of that is done, and from then on it writes no register.
+#[test]
+fn a_closed_attempt_is_not_the_runners_last_write() {
+    use forseti::attempt::Phase;
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, _calls) = hand(b, d.path());
+        admitted_j1(b, &mut h);
+        assert!(h.frame(b, Frame::Cancel { r: jr() }));
+        assert!(!h.at_rest(), "an attempt ends here");
+        for _ in 0..4 {
+            run_all(b, &mut h);
+            assert!(h.tick(b));
+        }
+        run_all(b, &mut h);
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Finished { .. })),
+            "{frames:?}"
+        );
+        assert!(h.at_rest(), "{:?}", h.pending_calls());
+        let register = || eitri::fs::read(b, d.path().join("root/register.json")).unwrap();
+        assert!(h.frame(b, Frame::Done { r: jr() }));
+        let done = holding(&h, ("j1", 1)).expect("the record is closed by a call");
+        let before = register();
+        assert!(h.run_call(b, done.id));
+        assert!(matches!(phase_on_disk(b, d.path()), Phase::Closed { .. }));
+        assert_eq!(register(), before, "the closed record comes first");
+        let (mut writes, mut turns) = (0, 0);
+        // a call's end can owe a look, which the loop's next turn starts
+        while !h.at_rest() {
+            turns += 1;
+            assert!(turns < 100, "it never rests: {:?}", h.pending_calls());
+            let Some(c) = h.pending_calls().into_iter().next() else {
+                assert!(h.tick(b));
+                continue;
+            };
+            let was = register();
+            assert!(h.run_call(b, c.id));
+            writes += usize::from(register() != was);
+        }
+        assert!(
+            writes > 0,
+            "the register is written after the record is closed"
+        );
+        let last = register();
+        for _ in 0..4 {
+            assert!(h.tick(b));
+            run_all(b, &mut h);
+        }
+        assert_eq!(register(), last, "a runner at rest writes no register");
+        h.end(b);
+    })
+    .unwrap();
+}

@@ -114,6 +114,58 @@ fn each_minute_of_a_job_is_measured_with_no_event() {
     .unwrap();
 }
 
+/// [D] A result that no `done` answered goes again after a restart of `serve` with the minutes and the time of the launch that
+/// it had: the new `serve` measured nothing and holds no launch. Catches: a second result that takes the facts of the first
+/// one away at the hub.
+#[test]
+fn a_result_that_goes_again_has_the_same_minutes() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let mut started = runs(b, d.path());
+        waited(&started.2, 0);
+        tick(b, &mut started.0, &clock, Duration::ZERO);
+        waited(&started.2, 1000);
+        tick(b, &mut started.0, &clock, Duration::from_secs(50));
+        clock.advance(Duration::from_secs(20));
+        let end = serde_json::json!({
+            "at_ms": (MINUTE + 80) * 1000, "wait_us": 1_500_000, "read": 7 << 20, "written": 0,
+        });
+        let first = ends(b, &mut started, d.path(), end);
+        let minutes = first["disk_minutes"].as_array().unwrap();
+        assert_eq!(minutes.len(), 2, "{first}");
+        let (s, _, _, up) = started;
+        drop(s);
+
+        clock.advance(Duration::from_secs(300));
+        let (mut s, out, _, _) = serve_up(
+            b,
+            d.path(),
+            MachineRole::Dedicated,
+            Shared::default(),
+            None,
+            None,
+            up,
+        );
+        hello(b, &mut s);
+        s.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
+        assert!(s.pump(b, true) == Next::Go);
+        let again = out.take().into_iter().find_map(|f| match f {
+            Frame::Finished { result, .. } => Some(result),
+            _ => None,
+        });
+        assert_eq!(again, Some(first));
+    })
+    .unwrap();
+}
+
 /// [D] The loop wakes for the read of the minute only while a job runs, and only on a machine that has pressure files.
 #[test]
 fn the_minute_wakes_the_loop_only_while_a_job_runs() {

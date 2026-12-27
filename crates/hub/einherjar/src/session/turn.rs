@@ -2,6 +2,8 @@
 //! the shutdown.
 
 use super::*;
+use runstav::methods::matrix::Role;
+use stjorn::cleared::Out;
 
 impl Session {
     /// The reader task: the agent's updates, requests and exit.
@@ -443,14 +445,14 @@ impl Session {
     /// A prompt from ORIGIN, through the session's one door ([`SessionCell::prompt`]).  Idle, it goes behind whatever a
     /// Stop held back and the queue is delivered; during a turn it waits in the queue (ahead of the ordinary ones when
     /// the profile's mode is `steer`).  It never cancels: `interrupt` mode queues too, and only Stop cancels.
-    pub fn prompt(self: &Arc<Self>, text: String, origin: Origin) -> Result<(), Error> {
+    pub fn prompt(self: &Arc<Self>, text: Out, origin: Origin) -> Result<(), Error> {
         self.prompt_keyed(text, origin, None)
     }
 
     /// [`Session::prompt`] for a prompt the hub knows by KEY ([`Session::holds_key`]).
     pub fn prompt_keyed(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
     ) -> Result<(), Error> {
@@ -459,23 +461,18 @@ impl Session {
 
     /// [`Session::prompt`] only when the session is free ([`TurnCore::is_free`]): `false`, and nothing queued, steered or
     /// sent, when it is not.  Checked and taken under one lock, so a turn cannot start in between.
-    pub fn prompt_if_free(self: &Arc<Self>, text: String, origin: Origin) -> Result<bool, Error> {
+    pub fn prompt_if_free(self: &Arc<Self>, text: Out, origin: Origin) -> Result<bool, Error> {
         self.prompt_with(text, origin, None, true)
     }
 
     pub(super) fn prompt_with(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
-        let item = Queued {
-            text,
-            origin,
-            steer: false,
-            key,
-        };
+        let item = Queued::new(text, origin).keyed(key);
         self.cell.prompt(item, only_free)
     }
 
@@ -494,10 +491,52 @@ impl Session {
     /// put it back in the queue since it began.  Each wait before the send has a limit, and at the limit the turn goes on
     /// or ends: a disk that gives no answer is no turn that runs for ever.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
+        // the history's place before that tree: what comes after it is newer than every tree of the turn
+        let mark = self.history_mark().await;
         // the turn's first step holds the tree as it is before the agent hears of the turn: taken by the step writer
         // once that step is written, it could already hold the turn's first write.  The prompt is still the queue's
         // while git runs: a Stop, an exit or the hub's end takes the turn back at once
         let before = self.tree_before().await;
+        // the list is asked again now that the prompt leaves the queue: it may have waited for long, over a restart too
+        if let Some(facts) = item.facts() {
+            let front = self.front();
+            let held = match &front {
+                Some(f) => stjorn::cleared::held_kept(f.as_ref(), facts).await,
+                None => true,
+            };
+            if held {
+                let stepped = self.locked().proc_step(TurnEvent::Withheld { turn });
+                let withheld = stepped.fx.contains(&TurnEffect::PutBack { turn });
+                self.after_turn_event(stepped);
+                if withheld {
+                    self.flush_transcript();
+                    if let Some(f) = front {
+                        stjorn::cleared::held_card(f.as_ref(), &self.id).await;
+                        // a message goes back to the queue of its sender: a list that only could not be asked loses
+                        // no text
+                        crate::deliver::put_back(f.writer(), std::slice::from_ref(&item)).await;
+                        // a runner's session that was given nothing would wait for ever: it ends, and the runner
+                        // goes on
+                        let message = item
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("message:"));
+                        // a session that has a conversation keeps it: the text is dropped, and the card says so
+                        let told = self.locked().core().was_ever_told();
+                        if !told
+                            && !message
+                            && item.origin == Origin::Hub
+                            && self.job_id().is_some()
+                            && self.cell().role() != Role::Manager
+                            && let Err(e) = f.agent_hub().kill(&self.id).await
+                        {
+                            tracing::warn!(sid = self.id, "not ended: {}", e.message);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let send = {
             let mut st = self.locked();
             let stepped = st.proc_step(TurnEvent::Sending { turn });
@@ -505,6 +544,7 @@ impl Session {
             if send {
                 // an older turn's tree is not this one's
                 st.before.take();
+                st.before_mark = mark;
                 match before {
                     Ok(tree) => st.before = tree,
                     Err(late) => tracing::warn!(

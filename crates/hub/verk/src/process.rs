@@ -45,7 +45,7 @@ pub struct Dispatch;
 impl CoordTool for Dispatch {
     type Args = DispatchArgs;
     const NAME: &'static str = "dispatch";
-    const DESCRIPTION: &'static str = "Send a task to an implementer's session at a model tier, for the first build or a fix round. Refused without a tier, on a wrong round, and when its owned paths overlap a task of the same wave that is dispatched.";
+    const DESCRIPTION: &'static str = "Send a task to an implementer's session at a model tier, to build or to fix. Refused without a tier, on a wrong round, and when its owned paths overlap a task of the same wave that is dispatched.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
@@ -375,8 +375,7 @@ impl CoordTool for WorkNext {
                     if kept.keeps(&id) {
                         return Ok(json!({ "task": Value::Null }));
                     }
-                    let cur = stage::read(c, &id)?;
-                    let kind = stage::kind_of(c, &id)?;
+                    let (cur, kind) = stage::current(c, &id)?;
                     let met: Vec<GateName> = stage::gates_met(c, &id)?
                         .into_iter()
                         .map(|(g, _)| g)

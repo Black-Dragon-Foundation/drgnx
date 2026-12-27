@@ -507,6 +507,12 @@ pub fn answer(p: &SurfaceParams) -> SurfaceAnswer {
     }
 }
 
+/// How an agent writes the call of the tool body BODY (a name of the table), as every surface serves it: a text of
+/// drgnx names a tool by this, never by the body's name. A name the table has no row for is its own.
+pub fn call_of(body: &str) -> String {
+    table::row_of(body).map_or_else(|| body.to_owned(), |r| call_text(r.tool, r.op))
+}
+
 /// How an agent writes the call TOOL OP: `work op=plan_write`; no op: the tool's name. The grammar is
 /// [`runstav::call`]'s, which the conformance mock reads too.
 pub fn call_text(tool: &str, op: &str) -> String {

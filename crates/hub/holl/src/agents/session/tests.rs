@@ -183,8 +183,10 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
                 command: None,
                 context: None,
                 before: None,
+                mark: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -303,8 +305,10 @@ fn an_edit_step_rescans_the_files_it_named() {
             command: None,
             context: None,
             before: None,
+            mark: None,
             call_end: None,
             diffs: vec![(abs, Some("one\n".into()), "one\ntwo\n".into())],
+            earlier: Vec::new(),
             cell: None,
         })
         .unwrap();
@@ -356,4 +360,324 @@ fn repo_branch_of(st: &spor::Store, name: &str) -> spor::RepoBranch {
         repo: trunk.repo.expect("its repository"),
         name: name.to_owned(),
     }
+}
+
+/// The user's edits of a file that the deny list keeps from agents are not in the give, and neither is its name; with a
+/// list that cannot be read, no edit is.
+#[test]
+fn a_give_holds_nothing_of_a_denied_file() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let (work, list) = (
+            d.path().join("work"),
+            d.path().join("config/personal-notes-deny.json"),
+        );
+        let denied = serde_json::json!({"version": 1, "entries": [
+            {"kind": "file", "path": work.join("secret.md")}]})
+        .to_string();
+        let at = d.path().to_owned();
+        let (write, work_) = (list.clone(), work.clone());
+        let f = crate::clock::blocking(move |b| {
+            for dir in [at.join("hub"), at.join("config"), work_] {
+                eitri::fs::create_dir_all(b, dir).unwrap();
+            }
+            eitri::replace_file(b, &write, denied.as_bytes()).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &at)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
+        let diff = "diff --git a/secret.md b/secret.md\n@@ -1 +1 @@\n+HIDDEN\n\
+                    diff --git a/open.md b/open.md\n@@ -1 +1 @@\n+SHOWN\n";
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff, &[], "").await;
+        assert!(q.text.contains("+SHOWN"), "{}", q.text);
+        assert!(q.text.contains(einherjar::wheel::KEPT), "{}", q.text);
+        assert!(
+            !q.text.contains("HIDDEN") && !q.text.contains("secret"),
+            "{}",
+            q.text
+        );
+        let write = list.clone();
+        crate::clock::blocking(move |b| eitri::replace_file(b, &write, b"{ not json").unwrap())
+            .await
+            .unwrap();
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff, &[], "").await;
+        assert!(
+            !q.text.contains("SHOWN") && !q.text.contains("open.md"),
+            "{}",
+            q.text
+        );
+        assert!(q.text.contains(einherjar::wheel::KEPT), "{}", q.text);
+        f.end_now().await;
+    })
+}
+
+/// One pass of the plan run JOB, and the work it started done.
+async fn pass(
+    front: &std::sync::Arc<dyn stjorn::host::Host>,
+    hooks: &crate::runner::review::PlanHooks,
+    job: &str,
+) {
+    use crate::runner::Hooks;
+    hooks.tick(front, job).await;
+    skuld::wait_until_async("the pass's work", 60, || async {
+        hooks.idle().then_some(())
+    })
+    .await;
+}
+
+/// A clash whose reviewer cannot be asked for: the task goes on, the reason and the user's question are written once,
+/// and when the list is right again a reviewer gets the question.
+#[test]
+fn a_held_clash_waits_on_its_card_until_the_list_is_right() {
+    const JOB: &str = "job-20261103-100000";
+    saman::block_on_current(async move {
+        let fx = super::attach_tests::Fx::open_with_graph(
+            r#"agents.routes = { review = "mock-claude" }"#,
+        )
+        .await;
+        fx.front.refresh_settings().await;
+        let (repo, list) = (
+            fx.work(),
+            fx.dir.path().join("config/personal-notes-deny.json"),
+        );
+        let (r, l) = (repo.clone(), list.clone());
+        let head = crate::clock::blocking(move |b| {
+            let git = |args: &[&str]| {
+                let out = crate::proc::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&r)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .output(b)
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}");
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+            git(&["branch", &format!("job/{JOB}")]);
+            eitri::replace_file(b, &l, b"{ broken").unwrap();
+            git(&["rev-parse", "HEAD"])
+        })
+        .await
+        .unwrap();
+        let (r, task) = (repo.to_string_lossy().into_owned(), format!("{JOB}#1"));
+        let card = fx
+            .front
+            .writer
+            .write(&crate::runner::user(), "coord/job-create", move |tx| {
+                norn::write::jobs::job_create(
+                    tx,
+                    norn::write::jobs::NewJob {
+                        id: JOB.into(),
+                        title: "t".into(),
+                        plan: None,
+                        repo: Some(r.clone()),
+                        tasks: vec![norn::write::jobs::NewTask {
+                            n: 1,
+                            title: "one".into(),
+                            role: None,
+                            deps: Vec::new(),
+                        }],
+                        data: None,
+                    },
+                    1.0,
+                )?;
+                let data = serde_json::json!({"bases": {task.clone(): head.clone()}});
+                norn::write::jobs::job_set(tx, JOB, Some("running"), Some(&data), 2.0)?;
+                norn::write::cards::card_create(
+                    tx,
+                    norn::write::cards::NewCard {
+                        job: Some(JOB.into()),
+                        task: None,
+                        kind: Some("clash".into()),
+                        title: Some("two tasks change one file".into()),
+                        data: Some(serde_json::json!({"key": "k", "files": ["a.rs"], "sides": []})),
+                    },
+                    3.0,
+                )
+            })
+            .await
+            .unwrap();
+        // the card's columns and the task's status
+        let read = || {
+            fx.front.writer.db.read(move |c| {
+                Ok(c.query_row(
+                    "select json_extract(data, '$.held'), json_extract(data, '$.asks'), tx, \
+                     (select status from jtask where job = card.job), \
+                     (select count(*) from card where title like '%has no clash reviewer%') \
+                     from card where id = ?1",
+                    [card],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )?)
+            })
+        };
+        let host: std::sync::Arc<dyn stjorn::host::Host> = fx.front.clone();
+        let hooks = crate::runner::review::PlanHooks::default();
+        let status = read().await.unwrap().3;
+        for _ in 0..3 {
+            pass(&host, &hooks, JOB).await;
+        }
+        let (held, asks, _, after, cards) = read().await.unwrap();
+        assert!(held.is_some(), "the reason is on the clash's card");
+        assert_eq!((asks, after, cards), (None, status, 1));
+        let discuss = serde_json::from_value(
+            serde_json::json!({"card": card, "action": "discuss", "arg": "WHYBOTH"}),
+        )
+        .unwrap();
+        crate::runner::review::card_act(&*host, &crate::runner::user(), discuss)
+            .await
+            .unwrap();
+        let (_, asks, tx, ..) = read().await.unwrap();
+        assert_eq!(asks.as_deref(), Some("WHYBOTH"));
+        for _ in 0..2 {
+            pass(&host, &hooks, JOB).await;
+        }
+        let (_, asks, later, ..) = read().await.unwrap();
+        assert_eq!(
+            (asks.as_deref(), later),
+            (Some("WHYBOTH"), tx),
+            "written once"
+        );
+        crate::clock::blocking(move |b| {
+            eitri::replace_file(b, &list, br#"{"version":1,"entries":[]}"#).unwrap()
+        })
+        .await
+        .unwrap();
+        pass(&host, &hooks, JOB).await;
+        super::life_tests::until_said(&fx, "WHYBOTH").await;
+        let (held, asks, ..) = read().await.unwrap();
+        assert_eq!((held, asks), (None, None));
+        fx.front.end_now().await;
+    })
+}
+
+/// A digest that did not go out is made again: its changes count as seen only when it is marked.
+#[test]
+fn a_digest_that_is_not_marked_says_the_same_again() {
+    saman::block_on_current(async move {
+        let fx = super::attach_tests::Fx::open_with_graph("").await;
+        let host: std::sync::Arc<dyn stjorn::host::Host> = fx.front.clone();
+        let digest = |mark| stjorn::manager::digest_seen(&*host, "m1", mark);
+        // the first look of a manager starts from now
+        assert_eq!(digest(true).await, "");
+        fx.front
+            .writer
+            .write(&crate::runner::user(), "coord/card-create", |tx| {
+                norn::write::cards::card_create(
+                    tx,
+                    norn::write::cards::NewCard {
+                        job: None,
+                        task: None,
+                        kind: Some("agent".into()),
+                        title: Some("t".into()),
+                        data: None,
+                    },
+                    1.0,
+                )
+            })
+            .await
+            .unwrap();
+        let first = digest(false).await;
+        assert!(first.contains(": agent (open)"), "{first}");
+        assert_eq!(digest(true).await, first);
+        assert_eq!(digest(false).await, "");
+        fx.front.end_now().await;
+    })
+}
+
+/// An agent that works in a folder below the top of a linked worktree: the history's paths start at the top, the step
+/// snapshot's at the folder, and each is judged as the one file it names, in the worktree and in the main checkout.
+#[test]
+fn a_give_of_a_session_below_the_top_asks_the_files_that_the_diffs_name() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let at = eitri::fs::canonicalize_async(d.path()).await.unwrap();
+        let (main, wt) = (at.join("main"), at.join("wt"));
+        let denied = serde_json::json!({"version": 1, "entries": [
+            {"kind": "file", "path": wt.join("sub/in.md")},
+            {"kind": "file", "path": wt.join("above.md")},
+            {"kind": "file", "path": main.join("sub/in-main.md")}]})
+        .to_string();
+        let (dir, repo) = (at.clone(), main.clone());
+        let f = crate::clock::blocking(move |b| {
+            for part in ["hub", "config", "main"] {
+                eitri::fs::create_dir_all(b, dir.join(part)).unwrap();
+            }
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["commit", "-q", "--allow-empty", "-m", "init"],
+                &["worktree", "add", "-q", "-b", "wt", "../wt"],
+            ] {
+                let out = crate::proc::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&repo)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .output(b)
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}");
+            }
+            eitri::fs::create_dir_all(b, dir.join("wt/sub")).unwrap();
+            let list = dir.join("config/personal-notes-deny.json");
+            eitri::replace_file(b, &list, denied.as_bytes()).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &dir)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
+        let part = |file: &str, says: &str| {
+            format!("diff --git a/{file} b/{file}\n@@ -1 +1 @@\n+{says}\n")
+        };
+        let history = [
+            part("sub/in.md", "HIDDEN1"),
+            part("above.md", "HIDDEN2"),
+            part("sub/in-main.md", "HIDDEN3"),
+            part("sub/open.md", "SHOWN1"),
+        ]
+        .concat();
+        let tracked = ["sub/in.md", "above.md", "sub/in-main.md", "sub/open.md"].map(String::from);
+        // the same files as the snapshot of the folder names them, with one that the history does not track
+        let snapshot = [
+            part("in.md", "HIDDEN4"),
+            part("in-main.md", "HIDDEN5"),
+            part("open.md", "TWICE"),
+            part("new.md", "SHOWN2"),
+        ]
+        .concat();
+        let q = einherjar::wheel::give_allowed(
+            Some(&f),
+            &wt.join("sub"),
+            &history,
+            &tracked,
+            &snapshot,
+        )
+        .await;
+        for shown in ["SHOWN1", "SHOWN2", einherjar::wheel::KEPT] {
+            assert!(q.text.contains(shown), "{shown}: {}", q.text);
+        }
+        for hidden in ["HIDDEN", "TWICE", "above.md", "in.md", "in-main.md"] {
+            assert!(!q.text.contains(hidden), "{hidden}: {}", q.text);
+        }
+        // the snapshot's share alone, with no history
+        let q = einherjar::wheel::give_allowed(Some(&f), &wt.join("sub"), "", &[], &snapshot).await;
+        assert!(
+            q.text.contains("SHOWN2") && q.text.contains("TWICE"),
+            "{}",
+            q.text
+        );
+        assert!(!q.text.contains("HIDDEN"), "{}", q.text);
+        f.end_now().await;
+    })
 }

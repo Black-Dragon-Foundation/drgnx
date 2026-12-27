@@ -27,11 +27,6 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 
 ## What survives a restart
 
-- **A journal of an installed version** has no `Base` and no save, so it says no text for its typing. A restart replays it
-  all the same: the user sees the typing. The document is `Conflicted` when the file was written after the first of these
-  events (the clock is only a hint for this mark), or when an edit does not fit into the text; that edit and those on it
-  stay in the journal and are not replayed.
-
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
@@ -98,8 +93,15 @@ The hub takes a document's typing from the editor's journal and puts it on the v
   the text, the last version that was on disk (a change outside comes in as one change of the disk writer); else an older
   version that was on disk with the text; else the file without the events of a later save.
 - With no such version, the typed events stay out of the stream, each whole in a quarantine row, and the document's text
-  is not known. A reader gets an error, never another text. The next `Base` or save whose text the hub finds ends this.
-- Typing that the stream has and a newer `Base` does not hold marks the text as not known until the user chooses.
+  is not known. A reader gets an error, never another text.
+- A `Base` alone marks nothing for a text that the hub does not have: nothing is lost until typing stands on it. The
+  file's text comes in at once as the disk's change.
+- A journal's typing goes to the branch of its `Base`: the branch that the checkout was on when the hub read the `Base`.
+- Typing that the stream has and a newer `Base` does not hold marks the text as not known too.
+- The mark is of the journal and its document (`unknown`). A save of that journal whose text the hub gets ends it; a
+  later `Base` alone does not. A claim, a git merge and a runner's patch leave a marked file out and name it in a notice.
+- A typed event with no parent and no `Base` under it, at another place than the start or one that deletes, fits no text:
+  it goes to a quarantine row and the journal's position moves on.
 - A file above the limit, or on the deny list, is not read: the hub asks its one deny list before it reads. While the
   list has a problem no file is read, the document says why it is not known, the journal stays where it is, and the
   change that ends the problem runs the intake again.

@@ -10,7 +10,8 @@
 //! - **Give** (`agents/wheel/give`): refused until held.  A session in a worktree of its own (a worker, a manager)
 //!   first asks the editor to save its buffers there (`wheel-save`, answered `agents/wheel/saved`); a buffer left
 //!   unsaved refuses the give with its file.  A chat saves nothing (its worktree is the user's checkout).  Then the
-//!   user's changes since the hold go to the agent as the first prompt ([`give_text`]), the queued ones after it, and
+//!   user's changes since the hold go to the agent as the first prompt ([`give_allowed`]: without the files that the
+//!   user's deny list keeps from agents), the queued ones after it, and
 //!   the hold lifts.  Where they are read from is the boundary kept at held ([`HeldAt`]): the edit history's, for
 //!   the files the editor tracks (its documents hold the user's unsaved typing), and the step snapshot's for the rest.
 //! - The hold survives an editor's disconnect and a hub restart (kept beside the queue on disk).
@@ -23,8 +24,10 @@
 //! [`TurnCore::take_wheel`]: super::session::turn_core::TurnCore::take_wheel
 //! [`TurnCore::give_wheel`]: super::session::turn_core::TurnCore::give_wheel
 
-use super::queue::{Origin, Queued};
+use super::host::Host;
+use super::queue::{Origin, Out, Queued};
 use runstav::methods::matrix::Role;
+use std::path::Path;
 
 /// What a take did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,12 +119,118 @@ pub fn saves_on_give(role: Role) -> bool {
     role != Role::Chat
 }
 
-/// The give's prompt for DIFF, the user's changes since the hold (a unified diff; empty: none), with the key its
-/// transcript entry carries as its label (`wheel:edits`, `wheel:resumed`).  Up to [`MAX_DIFF_LINES`] the diff goes
-/// whole; above, its files and hunk headers, and the agent is told to read those files again.
-pub fn give_text(diff: &str) -> Queued {
-    let (text, key) = if diff.trim().is_empty() {
-        (CONTINUE.to_string(), "wheel:resumed")
+/// What the give says when a changed file is not in it: no name, the agent must not learn it from drgnx.
+pub const KEPT: &str = "Some files that changed are kept from you by the user's deny list.";
+
+/// The prompt of a turn that goes on with nothing of the user's to say: "resumed by you".
+pub fn resumed() -> Queued {
+    give_text("", false)
+}
+
+/// The give's prompt for the user's changes since the hold, as the agent may have them: the part of a file that the
+/// deny list keeps from agents is not in it, also not its name, and where the list cannot be asked no part is.  HISTORY
+/// is the edit history's diff of the files TRACKED, whose paths start at the top of the checkout; SNAPSHOT is the step
+/// snapshot's diff of the session's folder CWD, whose paths start there.  Neither has a rename.
+pub async fn give_allowed(
+    front: Option<&dyn Host>,
+    cwd: &Path,
+    history: &str,
+    tracked: &[String],
+    snapshot: &str,
+) -> Queued {
+    let top = stjorn::cleared::checkout_top(cwd).await;
+    let roots = match front {
+        Some(f) => stjorn::cleared::roots(f, cwd).await,
+        None => None,
+    };
+    // the files of the history that lie in CWD, as the snapshot names them: the history's diff covers those
+    let below = top.as_deref().and_then(|t| cwd.strip_prefix(t).ok());
+    let here: Vec<String> = tracked
+        .iter()
+        .filter_map(|t| Path::new(t).strip_prefix(below?).ok())
+        .map(|t| t.to_string_lossy().into_owned())
+        .collect();
+    let snapshot = untracked_only(snapshot, &here);
+    let (mut allowed, mut kept) = (String::new(), false);
+    for (base, diff) in [(top.as_deref(), history), (Some(cwd), snapshot.as_str())] {
+        for (file, part) in file_parts(diff) {
+            // one place, or held
+            let at = file.filter(|f| plain(f)).zip(base).map(|(f, b)| b.join(f));
+            let held = match (front, &roots, at) {
+                (Some(f), Some(roots), Some(at)) => {
+                    let facts = stjorn::cleared::Facts {
+                        records: Vec::new(),
+                        files: vec![at.to_string_lossy().into_owned()],
+                        roots: roots.clone(),
+                    };
+                    stjorn::cleared::held_now(f, &facts).await
+                }
+                _ => true,
+            };
+            if held {
+                kept = true;
+            } else {
+                allowed.push_str(part);
+            }
+        }
+    }
+    give_text(&allowed, kept)
+}
+
+/// Whether FILE is a path below its folder that says which file it is: no `..`, and no byte that was lost when the
+/// diff was read as text.
+fn plain(file: &str) -> bool {
+    !file.contains(char::REPLACEMENT_CHARACTER)
+        && Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// The parts of DIFF, one per file: the file that the part's header names (none where the header does not name one
+/// file in a way that is sure, and for what stands before the first header) and the part.
+fn file_parts(diff: &str) -> Vec<(Option<&str>, &str)> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut at = 0;
+    for line in diff.split_inclusive('\n') {
+        if at == 0 || line.starts_with("diff --git ") || line.starts_with(NOT_SHOWN) {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    let ends = starts.iter().skip(1).copied().chain([diff.len()]);
+    starts
+        .iter()
+        .copied()
+        .zip(ends)
+        .map(|(from, to)| {
+            let part = &diff[from..to];
+            (file_of(part.lines().next().unwrap_or_default()), part)
+        })
+        .collect()
+}
+
+/// How the edit history names a file whose text it does not have: `# not shown: P: WHY`.
+const NOT_SHOWN: &str = "# not shown: ";
+
+/// The file of a `diff --git a/P b/P` line, or of a [`NOT_SHOWN`] line.
+fn file_of(header: &str) -> Option<&str> {
+    if let Some(said) = header.strip_prefix(NOT_SHOWN) {
+        return said.rsplit_once(": ").map(|(file, _)| file);
+    }
+    let paths = header.strip_prefix("diff --git a/")?;
+    let file = paths.get(..paths.len().checked_sub(3)? / 2)?;
+    (paths.strip_prefix(file)?.strip_prefix(" b/")? == file).then_some(file)
+}
+
+/// The give's prompt for DIFF, with the key its transcript entry carries as its label (`wheel:edits`,
+/// `wheel:resumed`); KEPT_OUT: a changed file is not in DIFF.  Up to [`MAX_DIFF_LINES`] the diff goes whole; above, its
+/// files and hunk headers, and the agent is told to read those files again.
+fn give_text(diff: &str, kept_out: bool) -> Queued {
+    let (mut text, key) = if diff.trim().is_empty() {
+        match kept_out {
+            true => (CONTINUE.to_string(), "wheel:edits"),
+            false => (CONTINUE.to_string(), "wheel:resumed"),
+        }
     } else {
         let n = diff.lines().count();
         let text = if n <= MAX_DIFF_LINES {
@@ -139,12 +248,11 @@ pub fn give_text(diff: &str) -> Queued {
         };
         (text, "wheel:edits")
     };
-    Queued {
-        text,
-        origin: Origin::User,
-        steer: false,
-        key: Some(key.to_string()),
+    if kept_out {
+        text = format!("{text}\n\n{KEPT}");
     }
+    // the diff is the user's own changes
+    Queued::new(Out::user(text), Origin::User).keyed(Some(key.to_string()))
 }
 
 #[cfg(test)]
@@ -275,12 +383,7 @@ mod tests {
         fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Send(t) => self.feed(TurnEvent::Send {
-                    item: Queued {
-                        text: t.into(),
-                        origin: Origin::User,
-                        steer: false,
-                        key: None,
-                    },
+                    item: Queued::new(Out::user(t.into()), Origin::User),
                     steer_mode: false,
                     if_free: false,
                 }),
@@ -292,7 +395,7 @@ mod tests {
                 Ev::Give => {
                     self.wheel_at_give = Some(at(&self.core));
                     self.started_at_give = self.started.len();
-                    match self.core.give_wheel(give_text("")) {
+                    match self.core.give_wheel(give_text("", false)) {
                         Ok(fx) => {
                             self.give = Some(Ok(()));
                             self.perform(fx);
@@ -437,7 +540,7 @@ mod tests {
     fn give_diff_over_200_lines_sends_headers() {
         let small =
             "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
-        let q = give_text(small);
+        let q = give_text(small, false);
         assert!(q.text.starts_with(EDITS_LABEL), "{}", q.text);
         assert!(q.text.contains("+new"), "{}", q.text);
         assert_eq!(q.key.as_deref(), Some("wheel:edits"));
@@ -449,7 +552,7 @@ mod tests {
             big.push_str(&format!("+line {i}\n"));
         }
         big.push_str("diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -3 +3 @@\n-x\n+y\n");
-        let q = give_text(&big);
+        let q = give_text(&big, false);
         assert!(
             q.text
                 .contains("Read these files again before you change them"),
@@ -463,7 +566,7 @@ mod tests {
         assert!(q.text.contains("@@ -1,0 +1,250 @@") && q.text.contains("@@ -3 +3 @@"));
         assert!(!q.text.contains("+line 7"), "the body went too: {}", q.text);
         assert!(q.text.lines().count() < 20, "{}", q.text);
-        let q = give_text("");
+        let q = give_text("", false);
         assert_eq!(
             (q.text.as_str(), q.key.as_deref()),
             (CONTINUE, Some("wheel:resumed"))
@@ -671,5 +774,16 @@ mod tests {
         let kept = untracked_only(diff, &["a.txt".to_string()]);
         assert!(kept.starts_with("diff --git a/b.txt b/b.txt\n"), "{kept}");
         assert!(!kept.contains("a.txt"), "{kept}");
+    }
+
+    /// Each part of a diff names its one file, and a header that does not is no file.
+    #[test]
+    fn a_part_of_a_diff_names_its_file_or_none() {
+        let diff = "diff --git a/a b/c.txt b/a b/c.txt\n+one\ndiff --git \"a/q\\n\" \"b/q\\n\"\n+two\n\
+                    diff --git a/old.md b/new.md\n+three\n# not shown: d/e.md: the hub does not know it\n";
+        let parts = file_parts(diff);
+        let files: Vec<_> = parts.iter().map(|(f, _)| *f).collect();
+        assert_eq!(files, [Some("a b/c.txt"), None, None, Some("d/e.md")]);
+        assert_eq!(parts.iter().map(|(_, p)| *p).collect::<String>(), diff);
     }
 }

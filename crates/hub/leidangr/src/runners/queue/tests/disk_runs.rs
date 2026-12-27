@@ -116,6 +116,30 @@ fn a_result_gives_the_row_its_facts() {
     });
 }
 
+// [D] a result that no `done` answered comes again: the attempt has one row with its minutes once. One that comes again
+// without them (its runner could not keep them) takes nothing away
+#[test]
+fn a_result_that_comes_again_counts_once() {
+    with_x1(&[], |q| async move {
+        starts(&q, "x1", 102);
+        let r = current(&q, "x1");
+        let whole = json!({
+            "verdict": "Pass", "wall_s": 20.0, "launched_at": 102, "io_mib": 1500, "written_mib": 400,
+            "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0, 0]],
+        });
+        let bare = json!({"verdict": "Pass", "wall_s": 20.0, "io_mib": 1500, "written_mib": 400});
+        for (result, now) in [(whole.clone(), 130), (whole, 140), (bare, 150)] {
+            let r = r.clone();
+            frame(&q, "r1", Frame::Finished { r, result }, now);
+            let runs = runs(&q).await;
+            assert_eq!(runs.len(), 1);
+            assert_eq!((runs[0].started, runs[0].ended), (102, Some(122)));
+            assert_eq!(runs[0].io_mib, Some((1100, 400)));
+            assert_eq!(runs[0].minutes.as_ref().map(Vec::len), Some(1), "{now}");
+        }
+    });
+}
+
 // [D] a runner of an older version sends no minutes: the row has its times and says that the facts are missing
 #[test]
 fn a_result_of_an_older_runner_leaves_the_facts_missing() {
@@ -233,8 +257,8 @@ fn a_started_after_the_hello_takes_the_mark_away() {
     });
 }
 
-// [D] the report reads the file beside the store's writer: it answers while the writer is held, and no write of the queue waits
-// behind it
+// [D] the report reads the file beside the store's writer: it answers while the writer is held. A write made
+// meanwhile is said to be on the file only when the writer has it (a flush with nothing to write has nothing to wait for)
 #[test]
 fn the_report_answers_while_the_stores_writer_is_held() {
     saman::entry(|b| {
@@ -250,11 +274,24 @@ fn the_report_answers_while_the_stores_writer_is_held() {
                 super::writer::polled(&mut report)
             });
             assert_eq!(read.unwrap().of["r1"][0].job, "x1");
+            q.tell_owner(|_, _, st| {
+                Queue::persist(
+                    st,
+                    Box::new(|c| {
+                        c.execute_batch("update rq_disk set late = 1")?;
+                        Ok(())
+                    }),
+                );
+            });
             let mut write = Box::pin(q.flush());
+            // the first look sends the ask; the owner has taken it and the write before it when it has settled
+            assert!(super::writer::polled(&mut write).is_none());
             q.settle_owner(false);
+            assert!(q.writer_seq() > q.writer_acked(), "a write waits");
             assert!(super::writer::polled(&mut write).is_none(), "it is held");
             hold.release();
             write.await;
+            assert!(q.disk_runs(0).await.unwrap().of["r1"][0].late);
         })
     })
     .unwrap();

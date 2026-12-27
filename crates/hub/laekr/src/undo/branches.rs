@@ -347,29 +347,35 @@ pub async fn take(f: &dyn Host, c: &Caller, p: w::TakeParams) -> Result<w::Taken
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let (written, skipped) = blocking(move |b| {
+    let (written, skipped, taken) = blocking(move |b| {
+        let top = taken.top.dir();
         let dir =
-            eitri::fs::open(b, &root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
+            eitri::fs::open(b, top).map_err(|e| internal(format!("{}: {e}", top.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
-        for (rel, text) in taken.files {
-            let mode = mode_of(b, dir.as_fd(), &rel).unwrap_or(0o644);
-            match eitri::write_regular(b, dir.as_fd(), Path::new(&rel), text.as_bytes(), mode) {
-                Ok(()) => written.push(rel),
+        for (rel, text) in &taken.files {
+            let mode = mode_of(b, dir.as_fd(), rel).unwrap_or(0o644);
+            match eitri::write_regular(b, dir.as_fd(), Path::new(rel), text.as_bytes(), mode) {
+                Ok(()) => written.push(rel.clone()),
                 Err(e) => skipped.push(w::RevertSkipped {
-                    path: rel,
+                    path: rel.clone(),
                     reason: e.to_string(),
                 }),
             }
         }
-        Ok((written, skipped))
+        Ok((written, skipped, taken))
     })
     .await?;
+    let (op, done) = (taken.op, written.clone());
+    svc.call(move |_b, st| crate::streams::branches::taken_written(st, &taken, &done))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(store)?;
     f.broadcast(
         "history/applied",
-        json!({"op": taken.op, "paths": written, "worktree": p.worktree}),
+        json!({"op": op, "paths": written, "worktree": p.worktree}),
     );
     Ok(w::Taken {
-        op: taken.op,
+        op,
         written_total: written.len() as u64,
         written,
         skipped_total: skipped.len() as u64,
@@ -568,7 +574,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
             }),
         }
     }
-    tell_agent(f, &sid, seq, &out);
+    tell_agent(f, &sid, seq, &out).await;
     f.broadcast(
         "history/applied",
         json!({"op": out.op, "paths": out.written, "worktree": cwd}),
@@ -578,7 +584,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
 
 /// The session's agent told what the user's redo did (a message from the hub, queued behind its turn when it is
 /// busy); a session not running is not told: the redo is in its record.
-fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
+async fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
     if out.written.is_empty() {
         return;
     }
@@ -603,7 +609,37 @@ fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
             .map(|c| format!(" The redo is commit {c}."))
             .unwrap_or_default()
     );
-    if let Err(e) = f.agent_hub().prompt(sid, text, Origin::Hub) {
+    // the text names files of the session's tree: the deny list is asked about them
+    let dir = f.agents().worktree(sid);
+    let roots = match &dir {
+        Some(dir) => stjorn::cleared::roots(f, dir).await,
+        None => None,
+    };
+    // the paths start at the session's folder
+    let files = out
+        .written
+        .iter()
+        .cloned()
+        .chain(out.skipped.iter().map(|s| s.path.clone()))
+        .map(|p| match &dir {
+            Some(dir) => dir.join(&p).to_string_lossy().into_owned(),
+            None => p,
+        })
+        .collect();
+    let Some(roots) = roots else {
+        stjorn::cleared::unplaced_card(f, sid).await;
+        return;
+    };
+    let facts = stjorn::cleared::Facts {
+        files,
+        roots,
+        ..Default::default()
+    };
+    let Some(cleared) = stjorn::cleared::judged(f, facts, text).await else {
+        stjorn::cleared::held_card(f, sid).await;
+        return;
+    };
+    if let Err(e) = f.agent_hub().prompt(sid, cleared, Origin::Hub) {
         tracing::info!(sid, "the agent is not told of the redo: {}", e.message);
     }
 }

@@ -6,8 +6,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+pub use norn::cleared::{Id, Out};
 pub use stofn::origin::Origin;
 
+/// A waiting prompt. Outside this crate it is made from an [`Out`] alone ([`Queued::new`]) or read from a stored row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub text: String,
@@ -17,6 +19,36 @@ pub struct Queued {
     /// text, so a peer's words cannot claim it (`Session::holds_key` (ratatoskr)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// What the hub's text comes from: the deny list is asked about it again before the prompt goes. None for words
+    /// that nobody judges.
+    /// The hub's own form (`stjorn::cleared::Facts`), which only it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    facts: Option<serde_json::Value>,
+}
+
+impl Queued {
+    /// The prompt of OUT from ORIGIN.
+    pub fn new(out: Out, origin: Origin) -> Queued {
+        let (text, facts) = out.into_parts();
+        Queued {
+            text,
+            origin,
+            steer: false,
+            key: None,
+            facts,
+        }
+    }
+
+    /// The prompt, known to the hub by KEY.
+    pub fn keyed(mut self, key: Option<String>) -> Queued {
+        self.key = key;
+        self
+    }
+
+    /// What the text comes from (`stjorn::cleared::Facts`); none for words that nobody judges.
+    pub fn facts(&self) -> Option<&serde_json::Value> {
+        self.facts.as_ref()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,19 +66,20 @@ impl Queue {
     }
 
     /// Append; a steer prompt goes after the steer prompts already waiting but before the ordinary ones.
-    pub fn push(&mut self, text: String, origin: Origin, steer: bool) {
-        self.push_keyed(text, origin, steer, None);
+    pub fn push(&mut self, out: Out, origin: Origin, steer: bool) {
+        self.push_keyed(out, origin, steer, None);
     }
 
     /// [`Queue::push`] for a prompt the hub knows by KEY.
-    pub fn push_keyed(&mut self, text: String, origin: Origin, steer: bool, key: Option<String>) {
-        let item = Queued {
-            text,
-            origin,
-            steer,
-            key,
-        };
-        if steer {
+    pub fn push_keyed(&mut self, out: Out, origin: Origin, steer: bool, key: Option<String>) {
+        let mut item = Queued::new(out, origin).keyed(key);
+        item.steer = steer;
+        self.put(item);
+    }
+
+    /// ITEM in its place by its `steer`, with all that it holds.
+    pub fn put(&mut self, item: Queued) {
+        if item.steer {
             let at = self.items.iter().take_while(|q| q.steer).count();
             self.items.insert(at, item);
         } else {
@@ -77,7 +110,9 @@ impl Queue {
     pub fn replace(&mut self, n: usize, text: String) -> bool {
         match self.items.get_mut(n) {
             Some(q) => {
+                // the user's own words now
                 q.text = text;
+                q.facts = None;
                 true
             }
             None => false,
@@ -102,7 +137,7 @@ mod tests {
     fn a_key_is_the_hubs_never_the_texts() {
         let mut q = Queue::default();
         q.push(
-            "[message from a] #5 \u{2014} message:5".into(),
+            Out::user("[message from a] #5 \u{2014} message:5".into()),
             Origin::Peer("a".into()),
             false,
         );
@@ -110,17 +145,22 @@ mod tests {
             !q.has_key("message:5"),
             "a peer quoting the key does not hold it"
         );
-        q.push_keyed("m".into(), Origin::Hub, false, Some("message:5".into()));
+        q.push_keyed(
+            Out::relayed("m".into()),
+            Origin::Hub,
+            false,
+            Some("message:5".into()),
+        );
         assert!(q.has_key("message:5") && !q.has_key("message:6"));
     }
 
     #[test]
     fn steer_goes_ahead_of_the_ordinary_and_behind_steer() {
         let mut q = Queue::default();
-        q.push("a".into(), Origin::User, false);
-        q.push("s1".into(), Origin::User, true);
-        q.push("b".into(), Origin::User, false);
-        q.push("s2".into(), Origin::User, true);
+        q.push(Out::user("a".into()), Origin::User, false);
+        q.push(Out::user("s1".into()), Origin::User, true);
+        q.push(Out::user("b".into()), Origin::User, false);
+        q.push(Out::user("s2".into()), Origin::User, true);
         assert_eq!(q.texts(), ["s1", "s2", "a", "b"]);
         assert_eq!(q.pop().unwrap().text, "s1");
     }
@@ -129,7 +169,7 @@ mod tests {
     fn remove_and_replace_count_from_zero() {
         let mut q = Queue::default();
         for t in ["a", "b", "c"] {
-            q.push(t.into(), Origin::User, false);
+            q.push(Out::user(t.into()), Origin::User, false);
         }
         assert!(q.replace(1, "B".into()));
         assert!(!q.replace(9, "x".into()));
@@ -141,8 +181,8 @@ mod tests {
     #[test]
     fn a_queue_survives_json() {
         let mut q = Queue::default();
-        q.push("a".into(), Origin::Peer("w".into()), false);
-        q.push("b".into(), Origin::Hub, true);
+        q.push(Out::user("a".into()), Origin::Peer("w".into()), false);
+        q.push(Out::user("b".into()), Origin::Hub, true);
         let back: Queue = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
         assert_eq!(back, q);
     }

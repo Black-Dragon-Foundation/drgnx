@@ -356,7 +356,7 @@ impl Agents for Front {
             .map(held)
             .collect()
     }
-    fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
+    fn prompt(&self, id: &str, text: stjorn::cleared::Out, origin: Origin) -> Result<(), Error> {
         self.core.agents.prompt(id, text, origin)
     }
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>> {
@@ -405,7 +405,7 @@ impl Agents for Front {
     ) -> Boxed<'a, Result<Started, Error>> {
         Box::pin(session::move_to(self, caller, p))
     }
-    fn rotate<'a>(&'a self, sid: &'a str, first: String) -> Boxed<'a, bool> {
+    fn rotate<'a>(&'a self, sid: &'a str, first: stjorn::cleared::Draft) -> Boxed<'a, bool> {
         Box::pin(session::rotate(&self.core.agents, self, sid, first))
     }
     fn record_role<'a>(&'a self, sid: &'a str, role: &'a str) -> Boxed<'a, ()> {

@@ -974,7 +974,8 @@ every task spawned since has run once, so a timer it started is in the queue. It
   holds a tick that an event can replace and that a plan still owns; an entry that no longer wakes fails the test, so the
   list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
   `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
-  writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
+  writes, are over; a tail longer than 10 s fails), then waits until the local runner's loop rests (`__test_runner_rest`:
+  its threads are not on the test clock; `sleipnir.md`, "Rest"), then takes the barrier again. From there every wake counts, the first
   second's too. The jobs service lives the same minute on its own clock, second by second beside the hub, and has its own
   two tables (`SERVICE_ALLOWED`, `SERVICE_DEBT`). The minute also sends no frame and writes no file (the logs excepted).
   A process the hub spawns in that minute is not seen by the test: the scanner's `no-poll` and
@@ -1766,6 +1767,11 @@ after its agent resumed or loaded it). A launch that fails is retried on its cel
 the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
 `exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
 was in flight is gone: a turn that was running, a pending permission or edit.
+
+A start puts its session's cell in the table before it writes the first row (`session::open_with`). The pass above
+runs while the hub serves, so it can read that row while the start's agent still launches: it finds the cell and leaves
+the session to its start. Two launches of one session must not exist: their two cells write one row, and the loser's
+end can write `Exited` over a session that runs, which the next hub then does not bring back.
 
 A session's live state has one owner, its row in `asession`; the cell in the hub's table is made from it by one
 function (`session::load_cell`), at the start and whenever a door finds no cell for a session whose row has not ended
@@ -5461,8 +5467,12 @@ the reason names the table, the key, the value and the ways back.
     half full, the owner decides no new start. A seal that meets a full queue takes no number: the batch stays open,
     whole, with its reads, and goes at the next seal, which the next ack starts (an event, not a timer).
   - **Nothing outward leaves before its ack.** A frame to a runner, the answer to an asker, what the job layer gets and
-    file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn. A thunk runs on the
-    owner when its batch is acknowledged, in the order it was made.
+    file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn, also when a full store
+    queue did not take the batch: then to the number that it gets at a later seal (`Store::written_in`). A thunk runs on the
+    owner when its batch is acknowledged, in the order it was made. A batch that the store did not take because it had ended
+    is never acknowledged: its thunks are dropped, and each ask in them gets an error. Tests:
+    `an_answer_waits_for_a_batch_that_a_full_store_queue_did_not_take`,
+    `a_write_that_an_ended_store_did_not_take_is_never_acknowledged`.
   - **Duplicates.** A command's `(actor, req)` keeps its outcome with the number of its batch. A duplicate changes
     nothing, and its answer waits for the ack of the original's batch.
   - **Versions and revs.** A shown rev is `epoch << 32 | rev`. The epoch goes up by one at each start of the owner, so a
@@ -6054,7 +6064,7 @@ the store (`Effect::Ended`), which comes also when the runner of a stopped job s
 
 Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`, `the_disk_report_counts_by_the_local_day`,
 `the_days_of_the_disk_report_change_at_the_local_midnight`, `a_job_whose_key_is_refused_ends_with_the_reason`,
-`a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording`.
+`a_jobs_db_at_17_or_18_opens_with_its_rows_and_an_empty_disk_recording`.
 
 **The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the
 first queued job of the highest effective priority) is the job that no pull gave a job to. It keeps its age

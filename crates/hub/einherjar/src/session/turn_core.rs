@@ -13,7 +13,7 @@
 //! written only while [`TurnCore::writes`] says so, in one step with `Written`.  Each turn whose `Sending` answered
 //! `Prompt` gets a `Written` or a `NotSent`, within the shell's limits, unless one of those events came first.
 
-use super::super::queue::{Origin, Queue, Queued};
+use super::super::queue::{Origin, Out, Queue, Queued};
 use super::super::wheel::Taken;
 use super::life::{ErrorKind, Hold, Holds, Source, TurnMark, WheelHold, held_after_turn};
 use runstav::methods::agents::SessionStatus;
@@ -48,7 +48,7 @@ pub enum TurnEvent {
     Detach,
     /// The new conversation is live: TOLD (a summary, the user's message) goes ahead of the queue, as
     /// [`TurnCore::resume`]'s does; then, unless the queue is held, the next prompt starts.
-    Reattach { told: Option<String> },
+    Reattach { told: Option<Out> },
     /// The user's Stop: `Pausing{Stop}`, the user's to lift.
     Stop,
     /// The hub's own Stop (an agent that waited on its running job past `agents.wait-refusals`): `Pausing{Hub}`, as a
@@ -86,6 +86,9 @@ pub enum TurnEvent {
     Exited,
     /// The shell is about to hand turn TURN's prompt to the agent (`Session::turn`).
     Sending { turn: u64 },
+    /// Turn TURN's prompt must not go: the deny list keeps something that it comes from.  It leaves the queue, and the
+    /// turn never ran.  Only before `Sending`.
+    Withheld { turn: u64 },
     /// Turn TURN's prompt line is on its way to the agent: a `session/cancel` sent from now on reaches it after the
     /// prompt.  A cancel decided between `Sending` and this waited for it.
     Written { turn: u64 },
@@ -125,7 +128,7 @@ pub enum QueueEdit {
     /// The Nth waiting prompt's text is replaced; an empty text removes it.
     Requeue(usize, String),
     /// TEXT goes ahead of the ordinary queued prompts, without starting a turn (the freshness gate's notice).
-    SteerIn(String),
+    SteerIn(Out),
     /// The user gave the wheel back: ITEM goes first, the hold lifts and the next prompt starts.
     Resume(Queued),
 }
@@ -151,8 +154,8 @@ pub enum TurnEffect {
     StartTurn { turn: u64, item: Queued },
     /// Turn TURN's prompt goes to the agent now (with a `Persist`: it leaves the queue on disk).
     Prompt { turn: u64 },
-    /// Turn TURN's prompt never reached the agent and is back at the front of the queue (the hub's end, a Stop, or
-    /// the agent's exit): what the turn began (its entry, its step) is undone.
+    /// Turn TURN's prompt never reached the agent: it is back at the front of the queue (the hub's end, a Stop, or
+    /// the agent's exit), or gone (`Withheld`). What the turn began (its entry, its step) is undone.
     PutBack { turn: u64 },
     /// The user's kill drops these prompts, which never reached the agent (the queue, and a turn not yet sent).
     Discard(Vec<Queued>),
@@ -201,6 +204,8 @@ pub struct TurnCore {
     turn: u64,
     /// The prompt of the turn running while the shell has not handed it to the agent.
     unsent: Option<Queued>,
+    /// A prompt of this session has reached an agent: its conversation holds something ([`TurnCore::was_ever_told`]).
+    told: bool,
     /// The agent was told to cancel this turn.
     cancelling: bool,
     /// The turn whose prompt the shell is handing to the agent (after `Sending`, before `Written`), with its prompt: the
@@ -236,6 +241,7 @@ impl Default for TurnCore {
             holds: Holds::new(),
             turn: 0,
             unsent: None,
+            told: false,
             cancelling: false,
             unwritten: None,
             cancel_on_write: None,
@@ -262,6 +268,16 @@ impl TurnCore {
             holds,
             ..TurnCore::default()
         }
+    }
+
+    /// Whether a prompt of this session ever reached an agent, over every process and hub that served it.
+    pub fn was_ever_told(&self) -> bool {
+        self.told
+    }
+
+    /// The row of the session says that a prompt of it reached an agent.
+    pub fn mark_told(&mut self) {
+        self.told = true;
     }
 
     /// The hub ended the process at a Stop's deadline (not at the hub's end): its exit is no exit of its own.
@@ -297,8 +313,9 @@ impl TurnCore {
                 if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
                     self.lift_for_wake();
                 }
-                self.queue
-                    .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
+                let mut item = item;
+                item.steer = !idle && steer_mode;
+                self.queue.put(item);
                 if idle && users {
                     self.lift_held();
                 }
@@ -349,13 +366,8 @@ impl TurnCore {
             }
             TurnEvent::Reattach { told } => {
                 self.detached = false;
-                if let Some(text) = told {
-                    self.queue.push_front(Queued {
-                        text,
-                        origin: Origin::Hub,
-                        steer: false,
-                        key: None,
-                    });
+                if let Some(out) = told {
+                    self.queue.push_front(Queued::new(out, Origin::Hub));
                 }
                 let mut fx = vec![E::Persist];
                 fx.extend(self.start_next());
@@ -454,9 +466,21 @@ impl TurnCore {
                 self.unwritten = Some((turn, item));
                 vec![E::Prompt { turn }, E::Persist]
             }
+            TurnEvent::Withheld { turn } => {
+                if turn != self.turn || self.unsent.take().is_none() {
+                    return Vec::new();
+                }
+                self.status = SessionStatus::Idle;
+                let mut fx = vec![E::PutBack { turn }];
+                fx.extend(self.turn_stopped());
+                fx.extend([E::Persist, E::Announce]);
+                fx.extend(self.start_next());
+                fx
+            }
             TurnEvent::Written { turn } => {
                 if self.writes(turn) {
                     self.unwritten = None;
+                    self.told = true;
                 }
                 match self.cancel_on_write {
                     Some((t, deadline)) if t == turn => {
@@ -548,8 +572,10 @@ impl TurnCore {
                             return vec![E::NoSuchItem];
                         }
                     }
-                    QueueEdit::SteerIn(text) => {
-                        self.queue.push(text, Origin::Hub, true);
+                    QueueEdit::SteerIn(out) => {
+                        let mut item = Queued::new(out, Origin::Hub);
+                        item.steer = true;
+                        self.queue.put(item);
                         // an idle, unheld session starts the steer's own turn: nothing else would (a hook that ends
                         // after the turn did has no turn to join); a running or held one keeps it queued
                         let mut fx = vec![E::Persist];
@@ -583,9 +609,10 @@ impl TurnCore {
                     return vec![];
                 }
                 self.steered = Some(self.clears);
-                self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(
-                    CLEAR_STEER.to_owned(),
-                )))
+                self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+                    CLEAR_STEER,
+                    &[],
+                ))))
             }
             TurnEvent::Exited => {
                 self.status = SessionStatus::Exited;
@@ -630,20 +657,15 @@ impl TurnCore {
     /// A session back after a restart, not yet shared: QUEUE and PAUSED as kept on disk (a held queue is the user's to
     /// deliver), and TOLD (a fresh start's notice, a manager's brief) at the queue's front, so its agent reads it first
     /// and the queue stays as it was.
-    pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<String>) {
+    pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<Out>) {
         self.queue = queue;
         if paused {
             self.holds.insert(Hold::Held {
                 source: Source::User,
             });
         }
-        if let Some(text) = told {
-            self.queue.push_front(Queued {
-                text,
-                origin: Origin::Hub,
-                steer: false,
-                key: None,
-            });
+        if let Some(out) = told {
+            self.queue.push_front(Queued::new(out, Origin::Hub));
         }
     }
 
@@ -668,6 +690,7 @@ impl TurnCore {
             queue: std::mem::take(&mut self.queue),
             holds: std::mem::take(&mut self.holds),
             turn: self.turn,
+            told: self.told,
             status: SessionStatus::Idle,
             ..TurnCore::default()
         };
@@ -682,8 +705,7 @@ impl TurnCore {
     /// ITEM waits in the queue (a prompt for a session whose process is gone or not yet there): the core takes nothing
     /// else of it.
     pub fn enqueue(&mut self, item: Queued) {
-        self.queue
-            .push_keyed(item.text, item.origin, item.steer, item.key);
+        self.queue.put(item);
     }
 
     /// A launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD (a

@@ -986,6 +986,45 @@ fn a_stalled_writer_is_reported_once_with_a_notice() {
     .unwrap();
 }
 
+// [D] pure: the store's queue is full, so the batch of a turn is not taken and stays open. What the turn made waits for the
+// number that this batch gets later. Catches: an answer bound to the batch before it, which says "written" for a write that
+// is on no file yet.
+#[test]
+fn an_answer_waits_for_a_batch_that_a_full_store_queue_did_not_take() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let hold = q.pause_writer(b);
+            q.tell_owner(|_, _, st| {
+                for i in 0..=2 * urdr::QUEUE {
+                    Queue::persist(
+                        st,
+                        Box::new(move |c| urdr::set_meta(c, "n", &i.to_string())),
+                    );
+                    st.store.seal();
+                    if st.store.batch_open() {
+                        return;
+                    }
+                }
+                panic!("the store's queue took every batch");
+            });
+            let mut write = Box::pin(q.flush());
+            assert!(polled(&mut write).is_none());
+            owner_idle(&q);
+            let (open, sent, waits_for) =
+                q.hand(|_, _, st| (st.store.batch_open(), st.store.seq(), st.gate.last_bound()));
+            assert!(open, "the queue is full still");
+            assert_eq!(waits_for, Some(sent + 1), "the number that it gets");
+            hold.release();
+            bounded("the flush", write).await;
+            assert!(q.writer_acked() > sent, "the kept batch is on the file");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (test 17, finding 10): with every permit of the mailbox taken, the writer's ack still reaches the owner (a
 // tell needs no permit), and what waited for it runs.
 #[test]

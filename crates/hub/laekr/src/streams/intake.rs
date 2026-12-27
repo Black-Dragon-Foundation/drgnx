@@ -12,7 +12,8 @@
 //!   pass reads the event again; only the first time an event was seen is kept, in memory, for the time limit. When the
 //!   document has more waiting events than the bound, or one waited past the limit, it is quarantined as a missing parent.
 
-use super::sessions::{repo_branch, top_of};
+use super::sessions::{head_branch, repo_branch};
+use bru::Top;
 use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -194,9 +195,24 @@ fn set_aside(
         let stands = parents.iter().any(|p| {
             aside.stood.contains(p) || (p.writer == ev.id.writer && aside.reused.contains(p))
         }) || (parents.is_empty() && !anchored.contains(&ev.id) && aside.clashes());
+        // an event with no parent is of an empty document: one with no `Base` under it that is at another place, or takes
+        // text away, fits no text, and would make the whole document unreadable
+        let misfit = parents.is_empty()
+            && !anchored.contains(&ev.id)
+            && match &ev.op {
+                Op::Insert { pos, .. } => *pos > 0,
+                Op::Delete { .. } => true,
+                _ => false,
+            };
         let why = if ev.id.seq >= SEQ_LIMIT {
-            BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
-        } else if aside.unanchored.contains(&ev.id)
+            let mut bytes = Vec::new();
+            skra::encode(&skra::Record::Event(typed()), &mut bytes);
+            BadWhy::Undecodable {
+                why: "an event number of 2^53 or more".to_owned(),
+                bytes,
+            }
+        } else if misfit
+            || aside.unanchored.contains(&ev.id)
             || parents.iter().any(|p| aside.unanchored.contains(p))
         {
             aside.unanchored.insert(ev.id);
@@ -315,6 +331,12 @@ fn intake_doc(
                 }
             }
         }
+        // typing goes to the branch of the text that it stands on: the checkout can be on another one by now
+        let typed_on = match &base {
+            Some(row) => st.repo_branch_of(row.stream)?,
+            None => None,
+        };
+        let here = typed_on.as_ref().unwrap_or(branch);
         if !part.is_empty() || last {
             let (anchored, out) = match &base {
                 Some(row) => anchor::stand(row, &mut part),
@@ -326,7 +348,7 @@ fn intake_doc(
             let (part, place) = set_aside(
                 b2,
                 st,
-                branch,
+                here,
                 (part, place),
                 &as_typed,
                 &anchored,
@@ -334,13 +356,23 @@ fn intake_doc(
                 &mut bad,
             )?;
             // events kept out: the text is not known, also when it was until now
+            if bad[before..]
+                .iter()
+                .any(|k| matches!(k.why, BadWhy::Clash { .. }))
+            {
+                st.mark_unknown(root, doc, "an event of the typing has the id of another")?;
+            }
             if let Some(row) = &mut base
-                && row.why.is_none()
+                && row
+                    .why
+                    .as_deref()
+                    .is_none_or(|why| why == spor::CHANGED_OUTSIDE)
                 && bad[before..]
                     .iter()
                     .any(|k| matches!(k.why, BadWhy::Unanchored { .. }))
             {
                 row.why = Some(spor::CHANGED_OUTSIDE.to_owned());
+                st.mark_unknown(root, doc, spor::CHANGED_OUTSIDE)?;
                 st.put_journal_base(root, doc, row)?;
             }
             let place: HashMap<EventId, (u32, u64)> = part
@@ -362,7 +394,7 @@ fn intake_doc(
             // waiting table is taken
             let mut splits = Vec::new();
             for (task, evs) in groups {
-                let s = st.stream_for(b2, task, branch)?;
+                let s = st.stream_for(b2, task, here)?;
                 let split = st.split_ready(b2, s, &evs)?;
                 splits.push((s, split));
             }
@@ -377,10 +409,14 @@ fn intake_doc(
                             >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
                     {
                         let (segment, offset) = place.get(&ev.id).copied().unwrap_or_default();
+                        st.mark_unknown(root, doc, "an event of the typing has no parent")?;
                         bad.push(BadRecord {
                             segment,
                             offset,
-                            why: BadWhy::MissingParent(parent),
+                            why: BadWhy::MissingParent {
+                                parent,
+                                event: Some(as_typed.get(&ev.id).unwrap_or(&ev).clone()),
+                            },
                         });
                     } else {
                         waiting.insert(ev.id);
@@ -464,6 +500,7 @@ fn intake_doc(
                 };
                 let of = anchor::Doc {
                     project: dir,
+                    journals: root,
                     id: at,
                     files,
                 };
@@ -504,7 +541,10 @@ fn intake_doc(
                 }
                 // typing that the store holds is not in this text: no reader gets the sum of the two, until the user
                 // chooses
-                if left_out && !known.iter().any(|k| k.why == BadWhy::Diverged) {
+                // one record for each mark: a save ends the mark, and typing that is left out after it is marked again
+                if left_out
+                    && !(st.marked(root, doc)? && known.iter().any(|k| k.why == BadWhy::Diverged))
+                {
                     let record = BadRecord {
                         segment: mark.segment,
                         offset: mark.offset,
@@ -527,6 +567,14 @@ fn intake_doc(
                         doc,
                         record,
                     });
+                }
+                // before the row: a pass that finds the row does not look at this record again
+                // a text that the hub does not have marks nothing by itself: the typing that stands on this `Base` is set
+                // aside above, and marks the document then. Every other reason says now why the file is not read
+                if let Some(why) = &row.why
+                    && why != spor::CHANGED_OUTSIDE
+                {
+                    st.mark_unknown(root, doc, why)?;
                 }
                 st.put_journal_base(root, doc, &row)?;
                 st.crash_point(Crash::AfterBase)?;
@@ -553,11 +601,21 @@ fn intake_doc(
                     };
                     let of = anchor::Doc {
                         project: dir,
+                        journals: root,
                         id: row.stream_doc,
                         files,
                     };
                     match anchor::saved(b2, st, &of, row, &save)? {
                         Saved::Placed => st.put_journal_base(root, doc, row)?,
+                        Saved::Differs => {
+                            st.mark_unknown(root, doc, "a save is not the hub's text")?;
+                            st.put_journal_base(root, doc, row)?;
+                        }
+                        Saved::Confirmed => {
+                            // before the row, as the mark is set: a pass that finds the row does not end it again
+                            st.known_again(root, doc)?;
+                            st.put_journal_base(root, doc, row)?;
+                        }
                         // only the last record of the journal can still be under way
                         Saved::NotYet => {
                             held_save = mark.at == events.len() && i + 1 == marks.len();
@@ -577,7 +635,7 @@ fn intake_doc(
 }
 
 /// A document whose journal was not taken: its journal folder, its id and why.
-type NotTaken = (PathBuf, DocId, String);
+pub(super) type NotTaken = (PathBuf, DocId, String);
 
 /// What one round of an intake did.
 pub(super) struct Round {
@@ -605,7 +663,10 @@ pub(super) fn intake_round(
     let mut caused = Vec::new();
     for (root, name, dir) in projects {
         // a stream's paths are from the top of the checkout, and its trunk is of the repository's branch
-        let (branch, dir) = (&repo_branch(b, dir, name), &top_of(b, dir));
+        let top = Top::of(b, dir);
+        // the branch that the checkout is on now; a detached head has none, and keeps the one the project was opened on
+        let name = head_branch(b, top.dir()).unwrap_or_else(|| name.clone());
+        let (branch, dir) = (&repo_branch(b, dir, &name), top.dir());
         let cause = causes.get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
@@ -688,7 +749,7 @@ impl Service {
         &self,
         b: &saman::Blocking,
         projects: Vec<(PathBuf, String, PathBuf)>,
-    ) -> villa::Result<Taken> {
+    ) -> villa::Result<(Taken, Vec<NotTaken>)> {
         let causes = saman::lock(&self.noted).clone();
         let mut done = Rounds::default();
         let mut files = Files::default();
@@ -705,7 +766,7 @@ impl Service {
             files = asked;
         }
         self.used_up(&done.caused);
-        Ok(done.taken)
+        Ok((done.taken, done.failed))
     }
 
     /// [`Service::intake_here`] for a caller on the runtime.
@@ -819,7 +880,8 @@ impl Service {
             let mut unknown = BTreeMap::new();
             for (journals, project, docs) in &unsaved {
                 // where the typing of this journal's files is: from the top of the checkout
-                let project = &top_of(b, project);
+                let top = Top::of(b, project);
+                let project = top.dir();
                 for &doc in docs {
                     // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
                     // the document that the intake placed the journal's typing on

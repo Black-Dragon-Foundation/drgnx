@@ -24,11 +24,13 @@ pub(crate) struct Fx {
     pub front: std::sync::Arc<Front>,
     pub runtime: urdr::Handle,
     _store: urdr::Store,
+    /// Whether it has the graph store with the user's lists, as the server's front has.
+    lists: bool,
 }
 
 impl Fx {
     pub fn new(b: &saman::Blocking) -> Fx {
-        let fx = Fx::at(b, tempfile::tempdir().unwrap());
+        let fx = Fx::at(b, tempfile::tempdir().unwrap(), false);
         fx.write_settings(b, None);
         fx
     }
@@ -36,6 +38,21 @@ impl Fx {
     /// [`Fx::new`] from async code: one blocking hop.
     pub async fn open() -> Fx {
         let fx = crate::clock::blocking(Fx::new).await.unwrap();
+        fx.front.start_owners();
+        fx
+    }
+
+    /// [`Fx::open`] with the graph store, so the hub has a deny list to ask; ROUTE, a line of the settings file beside
+    /// the mock profiles.
+    pub async fn open_with_graph(route: &'static str) -> Fx {
+        let fx = crate::clock::blocking(move |b| {
+            let fx = Fx::at(b, tempfile::tempdir().unwrap(), true);
+            let (file, text) = settings(b, fx.dir.path(), None);
+            settings_file(b, &file, format!("{text}{route}\n"));
+            fx
+        })
+        .await
+        .unwrap();
         fx.front.start_owners();
         fx
     }
@@ -50,13 +67,14 @@ impl Fx {
             front,
             runtime,
             _store: store,
+            lists,
         } = self;
         drop((front, runtime));
         // runtime.db's store ends, joined: its lease is free for the next hub's open
         crate::clock::blocking(move |_b| store.shutdown())
             .await
             .unwrap();
-        let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
+        let fx = crate::clock::blocking(move |b| Fx::at(b, dir, lists))
             .await
             .unwrap();
         fx.front.start_owners();
@@ -66,19 +84,32 @@ impl Fx {
     }
 
     /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
-    fn at(b: &saman::Blocking, dir: tempfile::TempDir) -> Fx {
+    fn at(b: &saman::Blocking, dir: tempfile::TempDir, lists: bool) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
             eitri::fs::create_dir_all(b, p(d)).unwrap();
         }
-        let front = std::sync::Arc::new(Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(db.clone()).unwrap(),
-            norn::store::CoordDb::spawn(b, db),
-        ));
+        let cap = runstav::proof::Cap::generate().unwrap();
+        let sock = dir.path().join("hub-x.sock");
+        let coord = norn::store::CoordDb::spawn(b, db.clone());
+        let front = std::sync::Arc::new(if lists {
+            let graph = verk::GraphStore {
+                writer: coord.graph_writer().unwrap().clone(),
+                pool: urdr::graph::ReadPool::open(&db, 2),
+                deny: norn::deny::SharedDeny::load(b, &p("home"), &p("config")),
+            };
+            let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+            // first in the tree: the writer ends last, joined
+            coord.register(&tree);
+            let work = crate::store::WorkDb::spawn(db).unwrap();
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            Front::with_graph(cap, sock, work, coord, Some(graph), bus, tree)
+        } else {
+            let work = crate::store::WorkDb::spawn(db).unwrap();
+            Front::new(cap, sock, work, coord)
+        });
         front.tool_hub.bind(&front);
         let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
@@ -96,6 +127,7 @@ impl Fx {
             front,
             runtime,
             _store: store,
+            lists,
         }
     }
 
@@ -541,4 +573,81 @@ fn the_hubs_end_waits_for_a_clean_up_whose_caller_is_gone() {
         })
     })
     .unwrap();
+}
+
+/// A start's row is on the disk before its agent is up, and the hub's start pass runs while the hub serves. The pass
+/// must make no second session of that row: the second one took the table from the first, and the first one's end then
+/// wrote `Exited` over the row, so that no next hub brought the session back.
+#[test]
+fn the_start_pass_leaves_a_session_that_is_starting() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::open().await;
+        let (work, dir) = (fx.work(), fx.dir.path().to_path_buf());
+        let (reached, release) = (work.join("reached"), work.join("release"));
+        let (at, go) = (reached.clone(), release.clone());
+        // a profile whose first agent says that it is there and waits; the agents after it do not wait
+        crate::clock::blocking(move |b| {
+            let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
+            for fifo in [&at, &go] {
+                let made = crate::proc::Command::new("mkfifo").arg(fifo).status(b);
+                assert!(made.unwrap().success(), "mkfifo");
+            }
+            let script = format!(
+                "mkdir {first:?} 2>/dev/null && {{ : >{at:?}; cat {go:?} >/dev/null; }}; \
+                 exec {mock:?} acp --as claude --state {state:?} --log {log:?}",
+                first = work.join("first"),
+                state = dir.join("state"),
+                log = dir.join("gated.log"),
+            );
+            let (file, text) = settings(b, &dir, None);
+            let env = format!("CLAUDE_CONFIG_DIR={}", dir.join("home/.claude").display());
+            let line = format!(
+                "agents.profiles.mock-gated = {{ provider = \"claude\", command = [\"/bin/sh\", \"-c\", {}], \
+                 env = [{}] }}",
+                json!(script),
+                json!(env),
+            );
+            settings_file(b, &file, format!("{text}{line}\n"));
+        })
+        .await
+        .unwrap();
+        fx.front.refresh_settings().await;
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-gated", "cwd": fx.work()})).unwrap();
+        let agents = &fx.front.core.agents;
+        let user = crate::runner::user();
+        // a fifo is not a regular file, so the crate's own file calls refuse it: a shell opens it
+        let sh = |line: String| {
+            crate::clock::blocking(move |b| {
+                let ran = crate::proc::Command::new("sh").args(["-c", &line]).status(b);
+                assert!(ran.unwrap().success(), "{line}");
+            })
+        };
+        let mut start = std::pin::pin!(agents.start(&fx.front, p, &user));
+        // ends when the first agent runs: the start's row is written and its launch waits
+        let mut runs = std::pin::pin!(sh(format!("cat {reached:?} >/dev/null")));
+        tokio::select! {
+            ended = &mut start => {
+                // nobody else opens it: the reader above ends too
+                sh(format!(": >{reached:?}")).await.unwrap();
+                panic!("the start ended before its agent ran: {:?}", ended.err());
+            }
+            ran = &mut runs => ran.unwrap(),
+        }
+        let pass = async {
+            agents.resume_all(&fx.front).await;
+            sh(format!(": >{release:?}")).await.unwrap();
+        };
+        let (started, ()) = tokio::join!(start, pass);
+        started.expect("a session");
+        let made = fx.logged("gated.log", "session/new").await;
+        let resumed = fx.logged("gated.log", "session/resume").await;
+        assert_eq!(
+            (made.len(), resumed.len()),
+            (1, 0),
+            "the start pass made a second session of the one that was starting"
+        );
+        agents.shutdown().await;
+        fx.front.end_now().await;
+    });
 }

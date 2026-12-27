@@ -837,6 +837,12 @@ pub async fn open_with(
     {
         front.runs().set_scope(&sid, plan, project);
     }
+    // the cell is in the table before its row is on the disk: whoever reads the row (the hub's start pass, which runs
+    // while the hub serves, or a door) finds the session there and makes no second one of it
+    let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
+    // nothing of its start is told to the editors before the start answers
+    cell.quiet();
+    hub.insert_cell_first(cell.clone());
     // who the session is goes in its row before the launch opens its socket: the socket's role, and each tool call's,
     // is read from the row (F6), so nothing it does before the launch is done is judged as another role's
     let first_row = match hub.db() {
@@ -879,6 +885,7 @@ pub async fn open_with(
             // a first start that fails is the session's end, and no cell exists to end it: its MCP session, which the
             // launch opened first, is released here, with its directory
             annall::done(front.mcp().close(&sid).await, "session");
+            hub.drop_cell(&cell);
             // and the row this start wrote first: a session that never started has none
             if first_row && let Some(db) = hub.db() {
                 delete_row(db, &sid).await;
@@ -901,12 +908,16 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
-    let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
-    // nothing of its start is told to the editors before the start answers
-    cell.quiet();
     let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
-    let first = s.landed(1, None, false).unwrap_or_default();
+    let Some(first) = s.landed(1, None, false) else {
+        // a stop or a kill reached the session while its agent launched, as for a relaunch
+        s.end_launched().await;
+        return Err(internal(format!(
+            "session {} ended while it launched",
+            s.id
+        )));
+    };
     hub.insert(s.clone());
     follow_folder(front, &s);
     crate::stall::spawn("session:run", s.clone().run(rx, done));

@@ -178,7 +178,9 @@ impl<T: RichTool> Tool<Ctx> for Rich<T> {
             let (done, note) =
                 match super::kept::judged(run_checked(&self.0, &ctx.0, &ctx.1, args)).await {
                     Ok(out) => out,
-                    Err(moved) => return ToolResult::Err(moved),
+                    Err(moved) => {
+                        return ToolResult::Err(super::kept::said_of_writer(moved, T::NAME));
+                    }
                 };
             match done {
                 Ok(mut a) => {
@@ -245,7 +247,7 @@ async fn finish(coord: &Coord, who: &Identity, a: Answer, links: bool) -> ToolRe
     let n = unread(coord, who).await;
     let mut text = a.text;
     if n > 0 {
-        text.push_str(&format!("\nnotices: {n} (read_inbox)"));
+        text.push_str(&format!("\nnotices: {n} (work op=inbox)"));
     }
     let content = a
         .links
@@ -614,7 +616,7 @@ struct TaskRead;
 impl RichTool for TaskRead {
     type Args = TaskReadArgs;
     const NAME: &'static str = "task_read";
-    const DESCRIPTION: &'static str = "Read tasks in your project (and projects granted to you): get one by id (include links, notes, history) or a note, find by words, ready (what you can claim now), mine (yours). Text by others is fenced as untrusted data";
+    const DESCRIPTION: &'static str = "Read tasks of your project (and granted ones): get one by id (with links, notes, history) or a note, find by words, ready (claimable now), mine (yours). Others' text is fenced as untrusted data";
 
     fn run<'a>(
         &'a self,
@@ -1343,7 +1345,7 @@ struct NoteAdd;
 impl RichTool for NoteAdd {
     type Args = NoteAddArgs;
     const NAME: &'static str = "note_add";
-    const DESCRIPTION: &'static str = "Add a note about a task, decision, plan, file:PATH or sym:NAME (progress, finding, question, handoff). Notes are how you tell the next agent what you learned";
+    const DESCRIPTION: &'static str = "Add a note about a task, decision, plan, file:PATH or sym:NAME (progress, finding, question, handoff). Notes tell the next agent what you learned";
 
     fn run<'a>(
         &'a self,
@@ -1391,7 +1393,7 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
     if let Some(s) = &a.sources {
         if kind != "finding" {
             return Err(Fail::args(
-                "sources go on a finding (note_add kind finding)",
+                "sources go on a finding (work op=note kind finding)",
             ));
         }
         norn::write::work::check_sources(s).map_err(|e| Fail::args(e.to_string()))?;
@@ -1582,7 +1584,7 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
             let notices = notices_unread(c, &caller.actor)?;
             let version = meta::version(c)?;
             if notices > 0 {
-                lines.push(format!("notices: {notices} (read_inbox)"));
+                lines.push(format!("notices: {notices} (work op=inbox)"));
             }
             lines.push(format!("decision log: version {version}"));
             out["notices"] = json!(notices);

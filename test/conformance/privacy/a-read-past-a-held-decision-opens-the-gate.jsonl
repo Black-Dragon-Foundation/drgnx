@@ -1,0 +1,19 @@
+{"scenario": "privacy/a-read-past-a-held-decision-opens-the-gate", "requires": ["v1", "test-hooks"], "doc": "A held decision of another job stands before the decision that an agent has not read. Its edit is refused; after a read of the decisions, which does not show the held one, the gate lets the next edit go."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql", "sql": ["insert into meta values ('log-version', '2')", "insert into tx (id, at, actor, class) values (1, 1.0, 'hub', 'system')", "insert into entity (id, kind, title, status, data, origin, ver, created_tx, updated_tx) values ('decision:1', 'decision', 'kept from agents', 'current', '{\"n\":1,\"kind\":\"build\",\"author\":\"a\",\"at\":1.0,\"ver\":1,\"job\":\"j2\",\"records\":{\"file\":\"$ROOT/work/secret.md\"}}', 'recorded', 1, 1, 1)", "insert into entity (id, kind, title, status, data, origin, ver, created_tx, updated_tx) values ('decision:2', 'decision', 'use the shared parser', 'current', '{\"n\":2,\"kind\":\"build\",\"author\":\"a\",\"at\":1.0,\"ver\":2,\"job\":\"j1\"}', 'recorded', 1, 1, 1)"]}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && printf 'x\\n' > $ROOT/work/secret.md"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/work/secret.md"}]}, "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work", "role": "worker", "job": "j1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "[decision log v2 — job j1]", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "{\"permission\":{\"kind\":\"edit\",\"answer\":\"reject_once\"}}", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:work op=decisions args={\"since\": 0}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "{\"permission\":{\"kind\":\"edit\",\"answer\":\"allow_once\"}}", "within_ms": 30000}

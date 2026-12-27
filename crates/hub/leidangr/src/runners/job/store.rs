@@ -422,6 +422,8 @@ pub struct Store {
     #[cfg(test)]
     copies: std::sync::atomic::AtomicU64,
     poison: bool,
+    /// The store ended and did not take a batch: its writes are on no file and never will be.
+    lost: bool,
     views: ViewSlot,
     snaps: VecDeque<(u64, Arc<BTreeMap<String, Entry>>)>,
     dirty: bool,
@@ -666,6 +668,7 @@ impl Store {
             #[cfg(test)]
             copies: Default::default(),
             poison: false,
+            lost: false,
             views: Arc::new(Mutex::new(views)),
             snaps: VecDeque::new(),
             dirty: false,
@@ -692,6 +695,12 @@ impl Store {
     /// The last batch numbered.
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    /// The batch that holds every write made so far: the last one sent, or the next number while a full store queue keeps
+    /// the open batch here. What the store did not take as it ended has a number that is never acknowledged.
+    pub fn written_in(&self) -> u64 {
+        self.seq + u64::from(self.batch_open() || self.lost)
     }
 
     /// The last batch the store acknowledged.
@@ -829,6 +838,7 @@ impl Store {
             Sent::Ended => {
                 // the store has ended: its state says why, and the owner learns it at its wake ([`Store::failure`])
                 tracing::error!("runners: the job store has ended: a batch is not committed");
+                self.lost = true;
                 return;
             }
             Sent::Taken => {}
