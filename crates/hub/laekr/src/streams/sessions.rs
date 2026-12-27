@@ -14,6 +14,7 @@ use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use crate::snapshot::Held;
 use einherjar::history::{EditHistory, Flight, Landing, Start, StepClaim, TreeHistory};
 use skra::TaskId;
 use spor::{Cause, RepoBranch, TakeFrom};
@@ -233,8 +234,8 @@ impl InTree {
         Ok(())
     }
 
-    /// What each of `paths` held in the tree of `start`: none where the tree has no such file. A path outside the
-    /// session's folder, and a file that is no text, are not in the answer.
+    /// What each of `paths` held in the tree of `start`: none where there was no such file. A path outside the session's
+    /// folder, one that the tree cannot say anything of, and a file that is no text are not in the answer.
     fn texts_at(
         &self,
         b: &saman::Blocking,
@@ -247,9 +248,10 @@ impl InTree {
                 continue;
             };
             let (root, dir, tree) = (&start.checkpoints, &self.dir, &start.tree);
-            let text = match crate::snapshot::blob_id(b, root, dir, tree, rel) {
-                None => None,
-                Some(_) => match crate::snapshot::blob(b, root, dir, tree, rel)
+            let text = match crate::snapshot::held(b, root, dir, tree, rel) {
+                Held::No => None,
+                Held::NotTold => continue,
+                Held::Yes => match crate::snapshot::blob(b, root, dir, tree, rel)
                     .ok()
                     .and_then(|t| String::from_utf8(t).ok())
                 {
