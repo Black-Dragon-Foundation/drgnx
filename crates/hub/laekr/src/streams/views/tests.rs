@@ -267,3 +267,106 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
         assert_eq!(text, b"one\n", "the stream has the old text back");
     })
 }
+
+/// Another project beside `f`'s, opened on `branch`: its session `a2` has the file `b.txt` change from `mine\n` to
+/// `mine\nagent\n`.
+async fn beside(f: &Fx, branch: &str) -> PathBuf {
+    let root = f._dir.path().join("second");
+    eitri::fs::create_dir_all_async(&root).await.unwrap();
+    let head = root.join(".git");
+    eitri::fs::create_dir_all_async(&head).await.unwrap();
+    eitri::fs::write_async(head.join("HEAD"), format!("ref: refs/heads/{branch}\n"))
+        .await
+        .unwrap();
+    eitri::fs::write_async(root.join("b.txt"), "mine\n")
+        .await
+        .unwrap();
+    f.svc.open_project(&root, branch).await.unwrap();
+    let (s2, r2) = (f.svc.clone(), root.clone());
+    crate::clock::blocking(move |b| {
+        let tree = super::super::Sessions::new(s2, Arc::new(|_| false))
+            .of_tree(b, &r2)
+            .expect("a checkout the editor opened");
+        let cause = Cause {
+            session: Some("a2".into()),
+            step: Some("2".into()),
+            ..Cause::default()
+        };
+        let landed = Landing::landed();
+        tree.on_agent_write(b, "b.txt", b"mine\nagent\n", "a2", cause, &landed)
+            .unwrap();
+        eitri::fs::write(b, r2.join("b.txt"), "mine\nagent\n").unwrap();
+    })
+    .await
+    .unwrap();
+    root
+}
+
+/// "Keep mine" of a revert in one project writes no text of another project on the same branch name.
+#[test]
+fn keep_mine_in_one_project_gives_no_text_of_another() {
+    run(async {
+        let f = fx().await;
+        beside(&f, "main").await;
+        let svc = f.svc.clone();
+        let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a2", 1))
+            .await
+            .unwrap();
+        let file = kept.get(Path::new("b.txt")).expect("the file of the step");
+        assert_eq!(
+            (file.now.as_str(), file.after.as_str()),
+            ("mine\nagent\n", "mine\n")
+        );
+    })
+}
+
+/// A hunk reverted in one project writes no text of another project on the same branch name.
+#[test]
+fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
+    run(async {
+        let f = fx().await;
+        let root = beside(&f, "main").await;
+        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a2")))
+            .await
+            .unwrap();
+        let (op, index) = (
+            usize::try_from(hunks[0].op).unwrap(),
+            usize::try_from(hunks[0].index).unwrap(),
+        );
+        let r2 = root.clone();
+        let done = on(&f.svc, move |b, st| {
+            let at = HunkAt {
+                op,
+                rel: Path::new("b.txt"),
+                index,
+            };
+            revert_in(b, st, &r2, &r2.join("journals"), "main", at)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(done, Outcome::Applied(_)));
+        let text = eitri::fs::read_to_string_async(root.join("b.txt"))
+            .await
+            .unwrap();
+        assert_eq!(text, "mine\n");
+    })
+}
+
+/// A take in one project does not see the branches of another project.
+#[test]
+fn a_take_in_one_project_gives_no_text_of_another() {
+    run(async {
+        let f = fx().await;
+        // the project of `fx` is on `main`, the other one on `side`
+        let root = beside(&f, "side").await;
+        let r2 = f.root.clone();
+        let got = on(&f.svc, move |b, st| {
+            let hunks = crate::streams::branches::compare(b, st, "main", "side")?
+                .map_or_else(Vec::new, |c| c.files);
+            Ok(hunks.len())
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, 0, "{} has no branch `side`: {root:?}", r2.display());
+    })
+}
