@@ -356,7 +356,7 @@ struct SettingsChange;
 impl RichTool for SettingsChange {
     type Args = ChangeArgs;
     const NAME: &'static str = "settings_change";
-    const DESCRIPTION: &'static str = "Change a setting under the user's grant: the editor writes it and the user can undo it. Without a grant the user decides on a card (your inbox has the answer). Security settings are never changed";
+    const DESCRIPTION: &'static str = "Change a setting under the user's grant: the editor writes it and the user can undo it. Without a grant the user decides on a card (your inbox has the answer). Security settings never change";
 
     fn run<'a>(
         &'a self,

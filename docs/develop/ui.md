@@ -349,6 +349,10 @@ the editor the session is attached to (the connection that shows its entries), w
 none for a read, and its `ui/answered` is waited for at most 5 s. A session that no editor shows is told that no editor
 is attached; another editor never hears of the call, and only the editor that got a call can answer it.
 
+The hub does not judge the answer by your deny list: it does not know which files a pane shows. No editor in this tree
+answers `ui-call`. An editor that does must leave every pane of a denied file out of its answer, and give no answer when
+it cannot ask the list.
+
 **For extensions** the WIT interface `ui` (`crates/ext/mal/drgnx.wit`) lets an extension declare a model type
 (`register-type`: a name and typed fields), make an object of it (the resource `model`) and patch it with one version
 per `patch` call, show a document (`show`) and read a pane (`read`). There is no row type: a list on screen is a

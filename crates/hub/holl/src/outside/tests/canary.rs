@@ -178,6 +178,11 @@ const WRITES_CALLED: &[(&str, &str)] = &[
 /// [`WRITES_CALLED`] instead. A new write stands in neither list and fails the test.
 const WRITES_NOT_CALLED: &[(&str, &str)] = &[
     (
+        "ui_call",
+        "no record: it gives what the editor attached to the session answers, and no editor of this tree answers \
+         `ui-call`; the hub does not judge the answer (docs/develop/ui.md, \"The agent API\")",
+    ),
+    (
         "change",
         "a change of code files, not of records: the file doors judge them",
     ),
@@ -515,7 +520,7 @@ async fn seed(w: &World) -> Ids {
                             name: "canary".into(),
                             mem_type: MemType::Project,
                             description: format!("{MARK} memory"),
-                            body: format!("{MARK} memory body"),
+                            body: format!("{MARK} memory body of the canary"),
                             why: Some(format!("{MARK} why")),
                             how: Some(format!("{MARK} how")),
                             source: mem::Source {
@@ -844,7 +849,7 @@ async fn writes(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> {
             continue;
         }
         let args = match (*name, *verb) {
-            ("send_message", _) => json!({"to": "s2", "text": "x", "seen_version": 0}),
+            ("send_message", _) => json!({"to": "user", "text": "x", "seen_version": 0}),
             ("record_decision", _) => {
                 json!({"kind": "build", "subject": "x", "reason": "x", "seen_version": 0})
             }
@@ -1296,8 +1301,11 @@ fn no_answer_of_an_agent_leaves_under_a_list_that_moved() {
                 assert!(!said.contains(norn::deny::LIST_MOVED), "{name}: {said}");
             }
             let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
+            // the digest names the plan's task; the words before it are the inbox's and the wake's
             assert!(
-                digest.as_ref().is_some_and(|d| d.contains("graph changes")),
+                digest
+                    .as_ref()
+                    .is_some_and(|d| d.contains("task ") && d.contains("one")),
                 "the change is still to be told: {digest:?}"
             );
             w.f.end_now().await;

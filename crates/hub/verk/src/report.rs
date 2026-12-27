@@ -1032,7 +1032,7 @@ struct AskUser;
 impl CoordTool for AskUser {
     type Args = AskUserArgs;
     const NAME: &'static str = "ask_user";
-    const DESCRIPTION: &'static str = "Ask the user a question; it waits for them in the cockpit (never a prompt).  Go on with what does not depend on it: the answer comes as a message (read_inbox).";
+    const DESCRIPTION: &'static str = "Ask the user a question; it waits for them in the cockpit (never a prompt). Go on with what does not depend on it: the answer comes as a message (read_inbox).";
 
     fn run<'a>(
         &'a self,
