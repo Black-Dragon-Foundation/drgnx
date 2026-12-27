@@ -53,12 +53,39 @@ fn app_with(
     for r in removed {
         eitri::fs::remove_dir_all(b, r).unwrap();
     }
+    started_on(b, rt, dir)
+}
+
+/// The app of [`app_with`], over the files that DIR holds now.
+fn started_on(b: &saman::Blocking, rt: &saman::Executor, dir: &Path) -> App {
+    let files = Files::in_dir(dir);
     let pool = rt.handle();
     let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
     let mut app = App::open(b, &files, hub, pool).unwrap();
     app.add_window(W, (1440, 900), 120);
     app
 }
+/// How many threads look at a recent folder now.
+fn looking() -> usize {
+    saman::live_threads()
+        .iter()
+        .filter(|name| name.as_str() == "app:recent-folder")
+        .count()
+}
+
+/// Waits, with a bound, until AT_MOST threads or fewer look at a recent folder.
+fn looks_end(at_most: usize) {
+    let begun = stund::Instant::now();
+    while looking() > at_most {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(10),
+            "{} looks run",
+            looking()
+        );
+        std::thread::yield_now();
+    }
+}
+
 /// The check of the recent folders answered: a row is gone on the page.
 fn checked(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
     rt.drive(async {
@@ -362,6 +389,61 @@ fn the_app_ends_while_a_recent_folder_hangs(b) {
     });
     assert!(!waited, "the end of the app waited for a folder that hangs");
     rt
+}
+
+// Proves: each recent folder has an answer of its own: one that hangs keeps back nothing about one that is gone.
+fn a_folder_that_hangs_hides_nothing_about_the_others(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let list = Recent::at(Files::in_dir(dir.path()).recent.clone());
+    list.remember(b, &one).unwrap();
+    list.remember(b, &two).unwrap();
+    eitri::fs::remove_dir_all(b, &two).unwrap();
+    let gate = eitri::fs::disk::slow(&one);
+    let mut app = started_on(b, &rt, dir.path());
+    checked(b, &rt, &mut app);
+    let missing: Vec<String> = app
+        .start_rows()
+        .into_iter()
+        .filter_map(|(_, r)| r.missing.then_some(r.name))
+        .collect();
+    assert_eq!(missing, ["two"]);
+    drop(gate);
+    (app, rt)
+}
+
+// Proves: a folder has at most one look under way, however often a check is asked while it hangs.
+fn two_checks_during_a_hang_give_one_look(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, other) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "other"));
+    let list = Recent::at(Files::in_dir(dir.path()).recent.clone());
+    list.remember(b, &one).unwrap();
+    let gate = eitri::fs::disk::slow(&one);
+    let mut app = started_on(b, &rt, dir.path());
+    gate.reached();
+    // a project that opens asks for a check of the list again
+    app.open_now(b, &other).unwrap();
+    looks_end(1);
+    assert_eq!(looking(), 1);
+    drop(gate);
+    (app, rt)
+}
+
+// Proves: a check that is asked while a folder's look is under way is not lost: a folder that went after the look read
+// it is told as gone in the end.
+fn a_folder_that_goes_during_its_look_is_told_as_gone(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, other) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "other"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one], &[]);
+    // the look has read the folder; its answer waits for the next turn
+    looks_end(0);
+    eitri::fs::remove_dir_all(b, &one).unwrap();
+    app.open_now(b, &other).unwrap();
+    checked(b, &rt, &mut app);
+    (app, rt)
 }
 
 // Proves: a root whose name is not UTF-8 opens from its row and from a command's path text, and its X takes it out.
