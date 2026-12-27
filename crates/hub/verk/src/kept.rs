@@ -62,10 +62,9 @@ pub(crate) async fn judged<T>(call: impl Future<Output = T>) -> Result<(T, Optio
             let note = ANSWER.with(|cell| cell.get().and_then(|j| j.kept.note()));
             if let Some((deny, generation)) =
                 ANSWER.with(|cell| cell.get().and_then(|j| j.list.clone()))
+                && deny.moved_since(generation).await
             {
-                if deny.moved_since(generation).await {
-                    return Err(Fail::retry(norn::deny::LIST_MOVED));
-                }
+                return Err(Fail::retry(norn::deny::LIST_MOVED));
             }
             Ok((out, note))
         })
