@@ -1116,6 +1116,10 @@ impl App {
         id: u64,
         theme: &mot::Theme,
     ) -> villa::Result<Vec<LayerCommit>> {
+        // as `commit` does: a notice posted since the last frame shows in this one
+        if self.rows.sync(&mut self.engine, &self.notices) {
+            self.all_dirty();
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let size = self
             .windows

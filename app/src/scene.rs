@@ -26,7 +26,7 @@ use std::process::ExitCode;
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 36] = [
+pub const SCENES: [(&str, &str); 51] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -59,6 +59,21 @@ pub const SCENES: [(&str, &str); 36] = [
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
+    ("file-binary-dark", "dark"),
+    ("file-binary-light", "light"),
+    ("file-binary-hc", "high-contrast"),
+    ("file-unreadable-dark", "dark"),
+    ("file-unreadable-light", "light"),
+    ("file-unreadable-hc", "high-contrast"),
+    ("file-deleted-dark", "dark"),
+    ("file-deleted-light", "light"),
+    ("file-deleted-hc", "high-contrast"),
+    ("file-empty-dark", "dark"),
+    ("file-empty-light", "light"),
+    ("file-empty-hc", "high-contrast"),
+    ("file-loading-dark", "dark"),
+    ("file-loading-light", "light"),
+    ("file-loading-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
@@ -224,17 +239,30 @@ pub fn render(
     {
         made::state(&mut app, name)?;
     }
-    if name.starts_with("file") || name.starts_with("goto-line") {
+    // the states with no text have nothing to colour
+    let no_text = matches!(
+        made::file_state(name),
+        Some("binary" | "unreadable" | "empty" | "loading")
+    );
+    if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
     }
+    // the view of a file has the focus, so that the picture holds its cursor
     if name.starts_with("file") {
         app.scene_frame(b, WINDOW, &theme)?;
-        let blocks = app.window_boxes(WINDOW);
-        let at = blocks
-            .iter()
-            .find(|x| x.kind == "view")
-            .ok_or_else(|| villa::Error::internal("The scene has no view to focus."))?;
-        app.docs.documents().set_focus(WINDOW, at.id);
+        let view = app
+            .window_boxes(WINDOW)
+            .into_iter()
+            .find(|x| x.kind == "view");
+        match view {
+            Some(at) => {
+                app.docs.documents().set_focus(WINDOW, at.id);
+            }
+            None if made::file_state(name).is_none() => {
+                return Err(villa::Error::internal("The scene has no view to focus."));
+            }
+            None => {}
+        }
     }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;

@@ -294,14 +294,40 @@ impl App {
     /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
     pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
         let id = self.docs.documents().open_text(doc);
+        self.hold(path, Shows::Text(id), false);
+    }
+
+    /// [`App::hold_made`] for a file that was deleted while its text showed: the notice says so.
+    pub(crate) fn hold_made_deleted(&mut self, path: PathBuf, doc: skjal::Document) {
+        let id = self.docs.documents().open_text(doc);
+        self.say_deleted(&path);
+        self.hold(path, Shows::Text(id), true);
+    }
+
+    /// [`App::hold_made`] for a file with no text, for the reason WHY.
+    pub(crate) fn hold_made_refused(&mut self, path: PathBuf, why: &str) {
+        self.hold(path, Shows::Why(why.to_owned()), false);
+    }
+
+    /// [`App::hold_made`] for a file that is still read.
+    pub(crate) fn hold_made_loading(&mut self, path: PathBuf) {
+        self.hold(path, Shows::Nothing, false);
+    }
+
+    fn hold(&mut self, path: PathBuf, shows: Shows, gone: bool) {
         let file = File {
-            shows: Shows::Text(id),
+            shows,
             reading: None,
             again: false,
-            gone: false,
+            gone,
             watches: Vec::new(),
         };
         self.panes.files.insert(path, file);
+    }
+
+    fn say_deleted(&mut self, path: &Path) {
+        let text = "The file was deleted. The last text stays.".to_owned();
+        self.file_notice(path, "deleted", Some(text));
     }
 
     /// Open the file that the editor was started with (`drgnx PATH`) in a tab of window OS, when it was a file.
@@ -666,8 +692,7 @@ impl App {
                     if let Some(file) = self.panes.files.get_mut(&path) {
                         file.gone = true;
                     }
-                    let text = "The file was deleted. The last text stays.".to_owned();
-                    self.file_notice(&path, "deleted", Some(text));
+                    self.say_deleted(&path);
                 }
             }
             Err(e) => {

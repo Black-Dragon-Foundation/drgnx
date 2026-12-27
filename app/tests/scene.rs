@@ -126,6 +126,36 @@ fn a_file_scene_shows_the_text_of_its_file() {
     .unwrap();
 }
 
+/// Each approved state of a file's tab has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_a_files_states_show_them() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("file-binary-dark", "This file is not text."),
+            (
+                "file-unreadable-light",
+                "You do not have permission to read this file.",
+            ),
+            (
+                "file-deleted-hc",
+                "The file was deleted. The last text stays.",
+            ),
+        ] {
+            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            assert!(text.contains(said), "{name}: {text}");
+        }
+        let empty = render(b, "file-empty-dark", 1, None).unwrap();
+        assert!(
+            empty.facts["rows"].to_string().contains("\"\""),
+            "{}",
+            empty.facts["rows"]
+        );
+        let loading = render(b, "file-loading-dark", 1, None).unwrap();
+        assert_eq!(loading.facts["rows"], serde_json::json!([]));
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_goto_line_scene_asks_for_its_line() {
     saman::entry(|b| {

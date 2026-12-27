@@ -38,7 +38,52 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
         open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
         open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;
     }
+    if let Some(state) = file_state(name) {
+        show_state(app, state)?;
+    }
     app.sync_chrome();
+    Ok(())
+}
+
+/// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).
+pub(super) fn file_state(name: &str) -> Option<&str> {
+    let state = name.strip_prefix("file-")?.split('-').next()?;
+    ["binary", "unreadable", "deleted", "empty", "loading"]
+        .contains(&state)
+        .then_some(state)
+}
+
+/// The tab of the state STATE, over the tabs of the `file` scene, and shown.
+fn show_state(app: &mut App, state: &str) -> villa::Result<()> {
+    let at = |name: &str| std::path::Path::new(ROOT).join(name);
+    let file = match state {
+        "binary" => {
+            let file = at("assets/logo.png");
+            app.hold_made_refused(file.clone(), "This file is not text.");
+            file
+        }
+        "unreadable" => {
+            let file = at("docs/notes.txt");
+            app.hold_made_refused(
+                file.clone(),
+                "You do not have permission to read this file.",
+            );
+            file
+        }
+        "deleted" => {
+            let file = at("src/lib.rs");
+            let doc = skjal::Document::made(&file, "//! The library.\n\npub mod gateway;\n");
+            app.hold_made_deleted(file.clone(), doc);
+            file
+        }
+        "empty" => return open(app, "docs/empty.txt", "", smidja::How::Pin),
+        _ => {
+            let file = at("docs/slow.log");
+            app.hold_made_loading(file.clone());
+            file
+        }
+    };
+    app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
     Ok(())
 }
 
