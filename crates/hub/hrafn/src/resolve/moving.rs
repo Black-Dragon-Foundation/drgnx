@@ -99,6 +99,20 @@ fn whole(p: &Parsed, item: Node<'_>) -> std::ops::Range<usize> {
     from..to
 }
 
+/// Where the first inline `#[cfg(test)]` module of the file starts, with its attributes. A moved item goes before it:
+/// clippy refuses an item after one (`items_after_test_module`), and not after a `mod tests;`.
+fn tests_start(p: &Parsed) -> Option<usize> {
+    top(p)
+        .into_iter()
+        .filter(|n| n.kind() == "mod_item" && n.child_by_field_name("body").is_some())
+        .find_map(|n| {
+            let from = whole(p, n).start;
+            p.text[from..n.start_byte()]
+                .contains("#[cfg(test)]")
+                .then_some(from)
+        })
+}
+
 /// The names that stand in ITEM, but for a field or a method after a `.`, and for the part of a path after its `::`.
 fn mentioned<'t>(p: &'t Parsed, item: Node<'t>) -> BTreeSet<&'t str> {
     let mut out = BTreeSet::new();
@@ -531,13 +545,24 @@ pub fn move_item(
             maybe_traits.join(", ")
         ));
     }
+    let at = tests_start(&parsed(set, to, &dest)?);
+    let tests = at.map(|at| dest.split_off(at));
     if !dest.is_empty() {
         if !dest.ends_with('\n') {
             dest.push('\n');
         }
-        dest.push('\n');
+        if !dest.ends_with("\n\n") {
+            dest.push('\n');
+        }
     }
     dest.push_str(&moved_text);
+    if let Some(tests) = tests {
+        if !dest.ends_with('\n') {
+            dest.push('\n');
+        }
+        dest.push('\n');
+        dest.push_str(&tests);
+    }
     done.texts.insert(to.to_owned(), dest);
 
     // what a private field or method allowed only because of the old place
