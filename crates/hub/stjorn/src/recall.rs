@@ -675,8 +675,7 @@ pub async fn research_recall(
     root: Option<&Path>,
     query: &str,
     k: usize,
-    grade: Option<Grade>,
-    since: Option<f64>,
+    (grade, since): (Option<Grade>, Option<f64>),
     kept: Arc<KeptOut>,
 ) -> villa::Result<Vec<FindingHit>> {
     // no org folder (ROOT none): the keyword route answers alone

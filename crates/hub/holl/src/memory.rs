@@ -242,8 +242,7 @@ pub async fn op(
                 root.as_deref(),
                 &text("query").unwrap_or_default(),
                 args["k"].as_u64().unwrap_or(5).clamp(1, 20) as usize,
-                grade,
-                args["since"].as_f64(),
+                (grade, args["since"].as_f64()),
                 kept.clone(),
             )
             .await?;

@@ -604,8 +604,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             Some(&f.root),
             "keyword exact names",
             5,
-            None,
-            None,
+            (None, None),
             Default::default(),
         )
         .await
@@ -619,8 +618,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             Some(&f.root),
             "vectors descriptions",
             5,
-            Some(Grade::Secondhand),
-            None,
+            (Some(Grade::Secondhand), None),
             Default::default(),
         )
         .await
@@ -632,8 +630,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             Some(&f.root),
             "vectors descriptions",
             5,
-            Some(Grade::Vendor),
-            None,
+            (Some(Grade::Vendor), None),
             Default::default(),
         )
         .await
