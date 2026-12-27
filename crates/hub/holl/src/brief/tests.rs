@@ -345,7 +345,7 @@ fn the_brief_carries_the_body() {
                 "body": "Read the settings code and list each default."}]),
         )
         .await;
-        let b = build(&f, &format!("{id}#1"), None).await.unwrap();
+        let b = build(&f, &format!("{id}#1"), None, false).await.unwrap();
         assert!(
             b.text
                 .contains("Read the settings code and list each default."),

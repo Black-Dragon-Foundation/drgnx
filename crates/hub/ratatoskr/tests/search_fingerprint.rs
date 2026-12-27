@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
-use urdr::graph::search::Embedder;
 
 /// What TEI's `GET /info` says of a model.
 fn tei_info(model: &str) -> Value {
