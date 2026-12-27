@@ -8,5 +8,6 @@ pub const ANNOUNCE_FLAG: &str = "--announce-window";
 /// The argument that asks the editor, after that line, to point its stdout and stderr at `/dev/null`.
 pub const DETACH_FLAG: &str = "--detach-output";
 
-/// The line the editor then writes on stdout, once, when its first frame is committed.
+/// The line the editor then writes on stdout, once: when its first frame is committed, or when its window starts hidden
+/// (suspended), which gets a frame only once it shows.
 pub const WINDOW_OPEN: &str = "drgnx: window open";

@@ -47,6 +47,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // SAFETY: nothing has started a thread yet (the log, the pool and the shell come after).
     unsafe { stig::own_driver_cache() };
     let _log = annall::init(b, annall::LogConfig::default())?;
+    // a detached editor has no terminal: a panic stays in the log
+    annall::log_panics();
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()
         .first()
