@@ -243,3 +243,22 @@ fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
     let ends = |l: &str| l.starts_with(&place) && l.contains("~0123456789ab: ");
     assert!(why.lines().any(ends), "{place}: {why}");
 }
+
+/// Clippy refuses an item after an inline test module (`items_after_test_module`), so the item goes before it.
+#[test]
+fn a_moved_item_goes_before_the_inline_test_module() {
+    let tests = "/// Rows.\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn row() {}\n}\n";
+    let b = format!("pub fn other() {{}}\n\n{tests}");
+    let (got, _) = run(
+        &[
+            ("src/a.rs", "pub fn helper() {}\n"),
+            ("src/b.rs", b.as_str()),
+        ],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["src/b.rs"],
+        format!("pub fn other() {{}}\n\npub fn helper() {{}}\n\n{tests}")
+    );
+}
