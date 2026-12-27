@@ -666,6 +666,42 @@ fn hello_before_restore_waits() {
     .unwrap();
 }
 
+// an ask that comes before the restore is held, and is answered once the restore has run: a `jobs/disk` that comes just
+// after a start waits and is not lost. A guard of the designed order.
+#[test]
+fn an_ask_before_the_restore_is_held_then_answered() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = rt.block_on(async { test_queue_unrestored(b, dir.path(), None, false) });
+        q.free_run();
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asked = q.clone();
+        let _ask = rt.spawn("test:disk-runs", async move {
+            let runs = asked.disk_runs(0).await.map(|runs| runs.of.len());
+            annall::done(answered.send(runs), "the answer");
+        });
+        assert!(
+            reached("the owner holds the ask", || q.owner_held() == 1),
+            "the owner took the ask and keeps it"
+        );
+        assert!(answer.try_recv().is_err(), "no answer before the restore");
+        let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
+        assert!(restored.is_ok(), "the restore ran: {restored:?}");
+        let mut got = None;
+        assert!(
+            reached("the ask is answered", || {
+                got = answer.try_recv().ok();
+                got.is_some()
+            }),
+            "the held ask is answered"
+        );
+        assert!(matches!(got, Some(Ok(0))), "no run is recorded: {got:?}");
+        assert_eq!(q.owner_held(), 0, "nothing is held now");
+    })
+    .unwrap();
+}
+
 // an `ask` made on the owner thread is an error in every build, never a wait for itself. Green with B3.
 #[test]
 fn ask_on_the_owner_thread_is_an_error() {

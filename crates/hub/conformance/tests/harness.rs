@@ -61,6 +61,10 @@ fn serve(stream: UnixStream) {
         let id = req["id"].clone();
         match req["method"].as_str() {
             Some("ping") => send(json!({"id": id, "result": {"pid": std::process::id()}})),
+            // one service that runs, as this process: a failed row's evidence names it
+            Some("services/list") => send(json!({"id": id, "result": {"services": [
+                {"service": "runners", "state": "running", "pid": std::process::id()},
+            ]}})),
             Some("hello") => {
                 let nonce = req["params"]["nonce"].as_str().unwrap_or("");
                 let want = hmac_hex(&format!("drgnx-hub client {HUB_NONCE} {nonce}"));
@@ -101,6 +105,16 @@ fn serve(stream: UnixStream) {
     }
 }
 
+/// The scripted hub's `debug stacks`, run in the row's root: a dump of the hub and one of its jobs service.
+const DEBUG_STACKS: &str = "if [ \"$1\" = debug ]; then
+    mkdir -p state/drgnx/hub/log state/drgnx/hub/service/runners
+    echo 'the hub dump' > state/drgnx/hub/log/stacks-9.txt
+    echo 'the service dump' > state/drgnx/hub/service/runners/stacks-9.txt
+    echo 'a dump was asked'
+    exit 0
+fi
+";
+
 fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let path = dir.join("scripted-hub.sh");
     let exe = std::env::current_exe().unwrap();
@@ -109,7 +123,7 @@ fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
         &path,
         format!(
             // the test's name in the one test program `it`: this file's module, then the test
-            "#!/bin/sh\nRTSK_SCRIPTED_HUB=1 exec '{}' --exact harness::scripted_hub --nocapture\n",
+            "#!/bin/sh\n{DEBUG_STACKS}RTSK_SCRIPTED_HUB=1 exec '{}' --exact harness::scripted_hub --nocapture\n",
             exe.display()
         ),
     )
@@ -578,6 +592,84 @@ fn class_matrix_calls_every_method_from_every_class_and_the_ending_ones_last() {
             "{out}"
         );
         assert!(!out.contains("t/end as"), "{out}");
+    })
+    .unwrap();
+}
+
+const FAILS_WITH_A_SERVICE: &str = r#"{"scenario": "bad/service", "requires": ["v1"], "doc": "a row that fails while its hub runs a service"}
+{"do": "start", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $0/state/drgnx/hub/service/runners", "$ROOT"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/state/drgnx/hub/service/runners/hub-2026-01-01.jsonl", "text": "{\"level\":\"WARN\",\"fields\":{\"message\":\"the service says why\"}}\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "exit 0"], "expect_code": 1}
+"#;
+
+/// The output of [`FAILS_WITH_A_SERVICE`] and the folder of its evidence, under DIR.
+fn fails_with_a_service(b: &saman::Blocking, dir: &Path) -> (String, PathBuf) {
+    let hub = wrapper(b, dir);
+    let scenarios = dir.join("rows");
+    rows(
+        b,
+        &scenarios,
+        &[("bad/service.jsonl", FAILS_WITH_A_SERVICE)],
+    );
+    let evidence = dir.join("evidence");
+    let out = Command::new(CONFORMANCE)
+        .env("DRGNX_CONFORMANCE_EVIDENCE", &evidence)
+        .arg("--hub-bin")
+        .arg(&hub)
+        .arg("--scenarios")
+        .arg(&scenarios)
+        .output(b)
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.contains("FAIL bad/service: step 4 (run)"), "{out}");
+    (out, evidence.join("bad-service"))
+}
+
+// a service's log is a file of the evidence: the hub's own log says nothing of what its service did
+#[test]
+fn a_failed_row_keeps_a_services_log() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, kept) = fails_with_a_service(b, dir.path());
+        let log = eitri::fs::read_to_string(b, kept.join("service-runners-hub-2026-01-01.jsonl"))
+            .unwrap_or_default();
+        assert!(log.contains("the service says why"), "{out}");
+    })
+    .unwrap();
+}
+
+// a failed step asks the hub for its dump, and the dumps of the hub and of its service are files of the evidence
+#[test]
+fn a_failed_row_keeps_the_dumps_of_its_hub_and_its_service() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, kept) = fails_with_a_service(b, dir.path());
+        assert!(out.contains("the hub's dump: a dump was asked"), "{out}");
+        let said = |f: &str| eitri::fs::read_to_string(b, kept.join(f)).unwrap_or_default();
+        assert_eq!(said("hub-log-stacks-9.txt"), "the hub dump\n", "{out}");
+        assert_eq!(
+            said("service-runners-stacks-9.txt"),
+            "the service dump\n",
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+// a failed row says what the threads of each service's process wait on, as it says of the hub's
+#[test]
+fn a_failed_row_says_what_each_service_waits_on() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, _kept) = fails_with_a_service(b, dir.path());
+        let Some((_, of_service)) = out.split_once("service runners of hub h (pid ") else {
+            panic!("no wait lines of the service: {out}");
+        };
+        assert!(
+            of_service.contains("what it waits on:") && of_service.contains("  thread "),
+            "{out}"
+        );
     })
     .unwrap();
 }
