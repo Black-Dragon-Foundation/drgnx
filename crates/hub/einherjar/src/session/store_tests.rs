@@ -6,7 +6,7 @@
 
 use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, WheelHold};
 use super::store;
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 
 fn db(b: &saman::Blocking) -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
     let dir = tempfile::tempdir().unwrap();
@@ -46,7 +46,7 @@ fn exited_row() -> Row {
             base: Some("tree".into()),
         },
     });
-    r.queue.push("later".into(), Origin::User, false);
+    r.queue.push(Out::user("later".into()), Origin::User, false);
     r.relaunches = vec![3, 5];
     r.rev = 4;
     r
@@ -135,21 +135,11 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
         })
         .await
         .unwrap();
-        let item = Queued {
-            text: "[job x1 finished]".into(),
-            origin: Origin::Hub,
-            steer: false,
-            key: Some("wake:x1".into()),
-            facts: Default::default(),
-        };
+        let item = Queued::new(Out::user("[job x1 finished]".into()), Origin::Hub)
+            .keyed(Some("wake:x1".into()));
         let mut r = Row::new();
         r.rev = 1;
-        r.queue.push_keyed(
-            item.text.clone(),
-            item.origin.clone(),
-            item.steer,
-            item.key.clone(),
-        );
+        r.queue.put(item.clone());
         assert!(store::write(&h, "s1", &r, Some("x1")).await.unwrap());
         assert_eq!(wakes(&h).await, ["x2"], "the delivered wake's row is gone");
         let row = store::read(&h, "s1").await.unwrap().expect("the row");

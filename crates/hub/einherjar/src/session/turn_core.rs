@@ -13,7 +13,7 @@
 //! written only while [`TurnCore::writes`] says so, in one step with `Written`.  Each turn whose `Sending` answered
 //! `Prompt` gets a `Written` or a `NotSent`, within the shell's limits, unless one of those events came first.
 
-use super::super::queue::{Origin, Queue, Queued};
+use super::super::queue::{Origin, Out, Queue, Queued};
 use super::super::wheel::Taken;
 use super::life::{ErrorKind, Hold, Holds, Source, TurnMark, WheelHold, held_after_turn};
 use runstav::methods::agents::SessionStatus;
@@ -48,7 +48,7 @@ pub enum TurnEvent {
     Detach,
     /// The new conversation is live: TOLD (a summary, the user's message) goes ahead of the queue, as
     /// [`TurnCore::resume`]'s does; then, unless the queue is held, the next prompt starts.
-    Reattach { told: Option<String> },
+    Reattach { told: Option<Out> },
     /// The user's Stop: `Pausing{Stop}`, the user's to lift.
     Stop,
     /// The hub's own Stop (an agent that waited on its running job past `agents.wait-refusals`): `Pausing{Hub}`, as a
@@ -128,7 +128,7 @@ pub enum QueueEdit {
     /// The Nth waiting prompt's text is replaced; an empty text removes it.
     Requeue(usize, String),
     /// TEXT goes ahead of the ordinary queued prompts, without starting a turn (the freshness gate's notice).
-    SteerIn(String, Option<serde_json::Value>),
+    SteerIn(Out),
     /// The user gave the wheel back: ITEM goes first, the hold lifts and the next prompt starts.
     Resume(Queued),
 }
@@ -300,10 +300,9 @@ impl TurnCore {
                 if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
                     self.lift_for_wake();
                 }
-                self.queue.put(Queued {
-                    steer: !idle && steer_mode,
-                    ..item
-                });
+                let mut item = item;
+                item.steer = !idle && steer_mode;
+                self.queue.put(item);
                 if idle && users {
                     self.lift_held();
                 }
@@ -354,14 +353,8 @@ impl TurnCore {
             }
             TurnEvent::Reattach { told } => {
                 self.detached = false;
-                if let Some(text) = told {
-                    self.queue.push_front(Queued {
-                        text,
-                        origin: Origin::Hub,
-                        steer: false,
-                        key: None,
-                        facts: Default::default(),
-                    });
+                if let Some(out) = told {
+                    self.queue.push_front(Queued::new(out, Origin::Hub));
                 }
                 let mut fx = vec![E::Persist];
                 fx.extend(self.start_next());
@@ -565,14 +558,10 @@ impl TurnCore {
                             return vec![E::NoSuchItem];
                         }
                     }
-                    QueueEdit::SteerIn(text, facts) => {
-                        self.queue.put(Queued {
-                            text,
-                            origin: Origin::Hub,
-                            steer: true,
-                            key: None,
-                            facts,
-                        });
+                    QueueEdit::SteerIn(out) => {
+                        let mut item = Queued::new(out, Origin::Hub);
+                        item.steer = true;
+                        self.queue.put(item);
                         // an idle, unheld session starts the steer's own turn: nothing else would (a hook that ends
                         // after the turn did has no turn to join); a running or held one keeps it queued
                         let mut fx = vec![E::Persist];
@@ -606,10 +595,10 @@ impl TurnCore {
                     return vec![];
                 }
                 self.steered = Some(self.clears);
-                self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(
-                    CLEAR_STEER.to_owned(),
-                    None,
-                )))
+                self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(Out::fixed(
+                    CLEAR_STEER,
+                    &[],
+                ))))
             }
             TurnEvent::Exited => {
                 self.status = SessionStatus::Exited;
@@ -654,21 +643,15 @@ impl TurnCore {
     /// A session back after a restart, not yet shared: QUEUE and PAUSED as kept on disk (a held queue is the user's to
     /// deliver), and TOLD (a fresh start's notice, a manager's brief) at the queue's front, so its agent reads it first
     /// and the queue stays as it was.
-    pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<String>) {
+    pub fn resume(&mut self, queue: Queue, paused: bool, told: Option<Out>) {
         self.queue = queue;
         if paused {
             self.holds.insert(Hold::Held {
                 source: Source::User,
             });
         }
-        if let Some(text) = told {
-            self.queue.push_front(Queued {
-                text,
-                origin: Origin::Hub,
-                steer: false,
-                key: None,
-                facts: Default::default(),
-            });
+        if let Some(out) = told {
+            self.queue.push_front(Queued::new(out, Origin::Hub));
         }
     }
 

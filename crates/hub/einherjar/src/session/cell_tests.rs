@@ -7,19 +7,14 @@ use super::cell::SessionCell;
 use super::life::{Event, Row};
 use super::turn_core::TurnEffect;
 use crate::host::HubCell;
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 use std::sync::Arc;
 
 fn wake(job: &str) -> Event {
     Event::Wake {
         job: job.into(),
-        item: Queued {
-            text: format!("[job {job} done]"),
-            origin: Origin::Hub,
-            steer: false,
-            key: Some(format!("wake:{job}")),
-            facts: Default::default(),
-        },
+        item: Queued::new(Out::user(format!("[job {job} done]")), Origin::Hub)
+            .keyed(Some(format!("wake:{job}"))),
     }
 }
 
@@ -134,7 +129,7 @@ fn a_cell_whose_row_holds_the_wheel_answers_held_before_its_process_is_up() {
             wheel: WheelHold::Held { base: None },
         });
         row.queue
-            .push("kept while held".into(), Origin::User, false);
+            .push(Out::user("kept while held".into()), Origin::User, false);
         let cell = SessionCell::new("s1", row, Arc::new(HubCell::default()));
         cell.record((
             "s1".into(),

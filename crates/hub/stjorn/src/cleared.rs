@@ -1,5 +1,5 @@
-//! The text that a session is given. A session takes only an [`Out`], and an [`Out`] is made in one of four ways, so the
-//! place that writes a text says what the text is:
+//! The text that a session is given. A session takes only an [`Out`] (`norn::cleared`: a queued prompt is made from
+//! nothing else), and an [`Out`] is made in one of four ways, so the place that writes a text says what the text is:
 //!
 //! - [`judged`]: a text of the hub that quotes or names records and files ([`Facts`]). The user's deny list is asked
 //!   about them here, and the facts go with the text into the session's queue, where the list is asked again right before
@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+pub use norn::cleared::{Id, Out};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,75 +28,6 @@ pub struct Facts {
     /// The folders under which a relative file of `files` lies: it is judged under each.
     #[serde(default)]
     pub roots: Vec<String>,
-}
-
-/// A text that may go to a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Out {
-    text: String,
-    facts: Facts,
-}
-
-/// A record's id, a session's id or a number: what may fill a fixed text. A title, a path and a branch name are none: a
-/// word with any other sign in it is written as `?`.
-#[derive(Clone, Debug)]
-pub struct Id(String);
-
-impl Id {
-    pub fn record(id: &str) -> Id {
-        let plain = !id.is_empty()
-            && id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ":-_#".contains(c));
-        Id(if plain { id } else { "?" }.to_owned())
-    }
-
-    pub fn number(n: i64) -> Id {
-        Id(n.to_string())
-    }
-}
-
-impl Out {
-    /// The words of the user.
-    pub fn user(text: String) -> Out {
-        Out::free(text)
-    }
-
-    /// The hub's own WORDS; each `{}` in them is the next of IDS.
-    pub fn fixed(words: &'static str, ids: &[Id]) -> Out {
-        let mut ids = ids.iter();
-        let mut parts = words.split("{}");
-        let mut text = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            text.push_str(ids.next().map_or("?", |i| i.0.as_str()));
-            text.push_str(part);
-        }
-        Out::free(text)
-    }
-
-    /// The words TEXT of an agent, or of a job that an agent started.
-    pub fn relayed(text: String) -> Out {
-        Out::free(text)
-    }
-
-    fn free(text: String) -> Out {
-        Out {
-            text,
-            facts: Facts::default(),
-        }
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// The text, and its facts as a session's queue keeps them: none when there is nothing to ask about.
-    pub fn into_parts(self) -> (String, Option<Value>) {
-        let asked = !self.facts.records.is_empty() || !self.facts.files.is_empty();
-        // facts that cannot be written stay as `null`, which is held
-        let kept = asked.then(|| serde_json::to_value(self.facts).unwrap_or(Value::Null));
-        (self.text, kept)
-    }
 }
 
 /// A text for a conversation that is not there yet: a fresh session, a fork. Nothing of it reaches a session before
@@ -149,7 +81,15 @@ pub async fn held_kept(front: &dyn Host, kept: &Value) -> bool {
 /// TEXT, which comes from FACTS, as a session may be given it; none when the deny list keeps one of them from agents, or
 /// cannot be asked.
 pub async fn judged(front: &dyn Host, facts: Facts, text: String) -> Option<Out> {
-    (!held_now(front, &facts).await).then_some(Out { text, facts })
+    if held_now(front, &facts).await {
+        return None;
+    }
+    if facts.records.is_empty() && facts.files.is_empty() {
+        return Some(Out::relayed(text));
+    }
+    // facts that cannot be written stay as `null`, which is held
+    let kept = serde_json::to_value(facts).unwrap_or(Value::Null);
+    Some(Out::with_facts(text, kept))
 }
 
 /// The folders under which a file that a session at DIR names lies: DIR, and the main checkout of its project, so a

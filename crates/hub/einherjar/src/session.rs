@@ -1742,8 +1742,7 @@ impl Session {
     /// TEXT goes ahead of the ordinary queued prompts (the freshness gate's notice: the agent reads it at its next
     /// turn; hermod cannot inject into a running one).
     pub fn steer_in(self: &Arc<Self>, text: Out) {
-        let (text, facts) = text.into_parts();
-        self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text, facts)));
+        self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text)));
     }
 
     /// The provider cleared old tool results out of this session's context: a new clear cycle begins.
@@ -2039,7 +2038,7 @@ impl Session {
 
     /// Its new conversation is live (a rewind's): TOLD first, then the queue as the swap kept it.  Also a revert's
     /// that stopped before anything changed: the same conversation goes on.
-    pub fn reattach(self: &Arc<Self>, told: Option<String>) {
+    pub fn reattach(self: &Arc<Self>, told: Option<Out>) {
         let fx = self.locked().turn_step(TurnEvent::Reattach { told });
         self.perform(fx);
     }
@@ -2135,13 +2134,7 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item = Queued {
-        text,
-        origin: Origin::User,
-        steer: false,
-        key: None,
-        facts: Default::default(),
-    };
+    let item = Queued::new(Out::user(text), Origin::User);
     cell.send(f, item, p.if_free == Some(true)).await
 }
 

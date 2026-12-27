@@ -625,16 +625,7 @@ impl SessionCell {
         // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
         // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
         // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
-        let told = told.map(|out| {
-            let (text, facts) = out.into_parts();
-            Queued {
-                text,
-                origin: Origin::Hub,
-                steer: false,
-                key: None,
-                facts,
-            }
-        });
+        let told = told.map(|out| Queued::new(out, Origin::Hub));
         let Some(first) = s.landed(epoch, told, hold) else {
             // a stop or a kill reached the session while its agent launched: the session has ended, and the process
             // that came up goes with no session to serve

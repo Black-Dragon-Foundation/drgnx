@@ -219,8 +219,16 @@ fn a_comment_on_no_paragraph_is_refused() {
 #[test]
 fn comments_never_cancel_a_turn() {
     let mut q = Queue::default();
-    q.push("write the spec".into(), QOrigin::User, false);
-    q.push("then the plan".into(), QOrigin::User, false);
+    q.push(
+        fylgja::queue::Out::user("write the spec".into()),
+        QOrigin::User,
+        false,
+    );
+    q.push(
+        fylgja::queue::Out::user("then the plan".into()),
+        QOrigin::User,
+        false,
+    );
     let mut c = TurnCore::new();
     c.resume(q, false, None);
     c.ready();
@@ -237,7 +245,9 @@ fn comments_never_cancel_a_turn() {
     let (status, before) = (c.status(), c.turn());
     let a = anchor_at(&paragraphs(SPEC)[0], "here");
     let steer = steer_text("Comments", &a, "tighten", "comment:1");
-    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(steer.clone())));
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(
+        fylgja::queue::Out::relayed(steer.clone()),
+    )));
     assert!(
         !fx.iter()
             .any(|e| matches!(e, TurnEffect::CancelTurn | TurnEffect::EndTurn { .. })),
