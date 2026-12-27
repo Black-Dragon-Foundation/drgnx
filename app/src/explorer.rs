@@ -1156,12 +1156,10 @@ impl Explorer {
 
     /// The list's key of the row of the file at PATH, if it is one of the list now.
     fn key_of(&self, e: &mut Engine, path: &Path) -> Option<tafl::Key> {
-        let at = e
-            .pull(self.shown)
-            .iter()
-            .position(|(_, f)| Path::new(&f.path) == path)?;
-        self.list.pull(e);
-        self.list.key_now(e, at)
+        e.pull(self.shown)
+            .into_iter()
+            .find(|(_, f)| Path::new(&f.path) == path)
+            .map(|(o, _)| o.key())
     }
 
     /// The rows of the list now (what a document reads), for a test.
