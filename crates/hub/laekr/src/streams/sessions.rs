@@ -444,6 +444,19 @@ impl TreeHistory for InTree {
             if !landing.land(b) {
                 return Ok(());
             }
+            // the file holds the write, the stream does not: the session's write says so
+            if st.not_known_at(s, &rel)? {
+                st.notice(
+                    s,
+                    &format!("not-taken:{}", rel.display()),
+                    &format!(
+                        "A session's write of {} is in the file, and not in the history: the hub does not know the \
+                         editor's text of this file. Save it in the editor, or choose in the strip above it.",
+                        rel.display()
+                    ),
+                )?;
+                return Ok(());
+            }
             take_disk(b, st, s, &rel, Some(&text), By(w, task), &cause)?;
             Ok(())
         })?;

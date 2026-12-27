@@ -47,12 +47,12 @@ fn scope_of(
 ) -> villa::Result<Vec<(StreamId, Vec<EventId>)>> {
     let mut out = Vec::new();
     for stream in st.streams()? {
+        let old = st.of_an_old_trunk(stream.id)?;
+        if old && began.is_none() {
+            continue;
+        }
         let takes = st.takes(b, stream.id)?;
-        if st.of_an_old_trunk(stream.id)?
-            && !takes
-                .iter()
-                .any(|t| began.is_some() && t.cause.turn.as_deref() == began)
-        {
+        if old && !takes.iter().any(|t| t.cause.turn.as_deref() == began) {
             continue;
         }
         let mut evs = Vec::new();
