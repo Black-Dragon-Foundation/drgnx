@@ -632,10 +632,10 @@ async fn check(p: &Proj, m: &Model, b: &saman::Blocking) -> Result<(), String> {
                     m.known, m.unsaved, m.agent
                 ));
             }
-            if !m.conflict && m.unsaved.is_empty() && m.agent.is_empty() && file == m.known {
-                if text != file {
-                    return Err(format!("all is saved: {text:?} is not the file {file:?}"));
-                }
+            let all_saved =
+                !m.conflict && m.unsaved.is_empty() && m.agent.is_empty() && file == m.known;
+            if all_saved && text != file {
+                return Err(format!("all is saved: {text:?} is not the file {file:?}"));
             }
         }
     }
