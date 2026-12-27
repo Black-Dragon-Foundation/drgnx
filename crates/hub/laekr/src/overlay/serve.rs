@@ -89,8 +89,9 @@ pub async fn serve(
                 ok("rebased: every file is on the disk's text now".to_owned())
             } else {
                 ok(format!(
-                    "rebased; these files meet a change of the disk on the same lines, and keep your text: {}",
-                    r.conflicts.join(", ")
+                    "rebased; these files meet a change of the disk on the same lines, and keep your text: {}. {}",
+                    r.conflicts.join(", "),
+                    super::redo(&r.conflicts)
                 ))
             }
         }),
@@ -717,7 +718,10 @@ async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {
     let files = svc.overlay_files(seat).await?;
     let mut out = format!("overlay: {}\n", state.word());
     if let OverlayState::Diverged { files, .. } = &state {
-        out.push_str(&format!("the disk changed: {}\n", files.join(", ")));
+        out.push_str(&format!(
+            "the disk changed: {} (`tx check` says the next step)\n",
+            files.join(", ")
+        ));
     }
     for c in &files {
         out.push_str(&format!("- {}\n", c.path));

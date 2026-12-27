@@ -31,6 +31,7 @@ use hefill::apply::{Change, Outcome, Target};
 use hrafn::aside::Body;
 use hrafn::chunk::ParserSet;
 use hrafn::resolve::{ResolveView, Site};
+use serde_json::json;
 use skra::{Event, StreamId};
 use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
 use spor::{Cause, Store, TakeFrom};
@@ -143,6 +144,14 @@ async fn read_text(abs: &Path) -> villa::Result<Option<String>> {
     }
 }
 
+/// The files that a commit or a rebase found changed on the disk.
+fn diverged_of(s: &OverlayState) -> Vec<String> {
+    match s {
+        OverlayState::Diverged { files, .. } => files.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// The base of each touched path, as the state keeps it.
 fn base_of(s: &OverlayState) -> BTreeMap<String, String> {
     match s {
@@ -213,6 +222,89 @@ impl Drop for Running {
     fn drop(&mut self) {
         saman::lock(&self.of).remove(&self.stream);
     }
+}
+
+const RUNNING: &str = "a commit of this overlay is running: call again when it has answered";
+
+/// The text of the file at PATH of the disk; none when there is no file.
+fn disk_text(b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<String>> {
+    match eitri::read_string(b, &root.join(path), FILE_MAX) {
+        Ok(t) => Ok(Some(t)),
+        Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The text that a rebase gives the file C when the disk has DISK; none when the change of the disk meets the overlay's,
+/// or the file was made or removed under it.
+fn rebased(c: &Changed, disk: Option<&str>) -> Option<String> {
+    match (&c.before, &c.after, disk) {
+        // the user's text and the overlay's are the same already
+        (_, Some(after), Some(disk)) if after == disk => Some(disk.to_owned()),
+        (Some(before), Some(after), Some(disk)) => merge3(before, after, disk),
+        _ => None,
+    }
+}
+
+/// The way on for FILES, which keep the overlay's text because a change of the disk meets it.
+pub(crate) fn redo(files: &[String]) -> String {
+    format!(
+        "`tx discard` with `paths` {}, read the file again and make the change again",
+        json!(files)
+    )
+}
+
+/// Why a check of the files CHECKED (of FILES, all that the overlay holds) gives no token: the disk under ROOT is not
+/// what the overlay was made on (BASE), or a commit or a rebase found so before (DIVERGED). None when it can.
+fn disk_refuses(
+    b: &saman::Blocking,
+    root: &Path,
+    files: &[Changed],
+    checked: &[String],
+    base: &BTreeMap<String, String>,
+    diverged: &[String],
+) -> villa::Result<Option<String>> {
+    let (mut meet, mut moved, mut free) = (Vec::new(), Vec::new(), Vec::new());
+    for c in files {
+        let disk = disk_text(b, root, &c.path)?;
+        let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
+        // as at a commit: the disk may have the overlay's text already
+        let differs = base.get(&c.path) != Some(&hash) && c.after != disk;
+        let into = if !differs && !diverged.contains(&c.path) {
+            &mut free
+        } else if !checked.contains(&c.path) {
+            continue;
+        } else if differs && rebased(c, disk.as_deref()).is_none() {
+            &mut meet
+        } else {
+            &mut moved
+        };
+        into.push(c.path.clone());
+    }
+    let mut why = Vec::new();
+    if !meet.is_empty() {
+        why.push(format!(
+            "the disk changed the same lines of {}, and the overlay keeps your text: {}",
+            meet.join(", "),
+            redo(&meet)
+        ));
+    }
+    if !moved.is_empty() {
+        why.push(format!(
+            "the disk changed under {}: `tx rebase` merges it, then `tx check`",
+            moved.join(", ")
+        ));
+    }
+    if why.is_empty() {
+        return Ok(None);
+    }
+    if !free.is_empty() {
+        why.push(format!(
+            "to commit the other files now, `tx check` with `paths` {}",
+            json!(free)
+        ));
+    }
+    Ok(Some(format!("no token. {}", why.join(". "))))
 }
 
 /// The three-way merge of the lines: OURS and THEIRS both changed BASE. None when a change of one meets a change of the other.
@@ -372,9 +464,7 @@ fn edit_in<T>(
     let state = st.overlay_state(s)?;
     // refused before a text of the fork is written: the state would refuse the change only after
     if matches!(state, OverlayState::Committing { .. }) {
-        return Err(villa::Error::conflict(
-            "a commit of this overlay is running: call again when it has answered",
-        ));
+        return Err(villa::Error::conflict(RUNNING));
     }
     let base = base_of(&state);
     // the texts the call finds: the overlay's for a path it has touched, the disk's for any other
@@ -974,13 +1064,24 @@ impl Service {
             files.iter().map(|c| c.path.clone()).collect(),
             only.as_deref(),
         )?;
+        let held = files.clone();
         files.retain(|c| paths.contains(&c.path));
         if files.is_empty() {
             return Ok(Verdict::default());
         }
+        let state = self.overlay_state(seat).await?;
+        // its files are being written: what the disk holds now is no change of another
+        if matches!(state, OverlayState::Committing { .. }) {
+            return Err(villa::Error::conflict(RUNNING));
+        }
+        let (base, diverged) = (base_of(&state), diverged_of(&state));
         let root = seat.root.clone();
         let seen = files.clone();
+        let checked = paths.clone();
         let verdict = crate::clock::blocking(move |b| {
+            if let Some(why) = disk_refuses(b, &root, &held, &checked, &base, &diverged)? {
+                return Err(villa::Error::conflict(why));
+            }
             let texts = texts_of(&seen);
             let view = DiskView {
                 b,
@@ -1343,9 +1444,7 @@ impl Service {
             let gone = named(all.clone(), only.as_deref())?;
             // a commit writes the files that a discard would drop: neither all of them nor a part
             if matches!(st.overlay_state(s)?, OverlayState::Committing { .. }) {
-                return Err(villa::Error::conflict(
-                    "a commit of this overlay is running: call again when it has answered",
-                ));
+                return Err(villa::Error::conflict(RUNNING));
             }
             let ev = if only.is_none() || gone.len() == all.len() {
                 OverlayEvent::Discarded
@@ -1372,9 +1471,7 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
     let state = st.overlay_state(s)?;
     // a rebase writes the texts before its event: a running commit is refused before
     if matches!(state, OverlayState::Committing { .. }) {
-        return Err(villa::Error::conflict(
-            "a commit of this overlay is running: call again when it has answered",
-        ));
+        return Err(villa::Error::conflict(RUNNING));
     }
     let mut base = base_of(&state);
     if base.is_empty() {
@@ -1397,23 +1494,12 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
     let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut conflicts = Vec::new();
     for c in &files_in(b, st, seat)? {
-        let disk = match eitri::read_string(b, &seat.root.join(&c.path), FILE_MAX) {
-            Ok(t) => Some(t),
-            Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
+        let disk = disk_text(b, &seat.root, &c.path)?;
         let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
         if base.get(&c.path) == Some(&hash) {
             continue;
         }
-        let merged = match (&c.before, &c.after, &disk) {
-            // the user's text and the overlay's are the same already
-            (_, Some(after), Some(disk)) if after == disk => Some(disk.clone()),
-            (Some(before), Some(after), Some(disk)) => merge3(before, after, disk),
-            // a file that the user made or removed under the overlay's change
-            _ => None,
-        };
-        let Some(merged) = merged else {
+        let Some(merged) = rebased(c, disk.as_deref()) else {
             conflicts.push(c.path.clone());
             continue;
         };

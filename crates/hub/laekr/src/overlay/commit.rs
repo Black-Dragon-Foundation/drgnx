@@ -125,7 +125,9 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refusal::StaleToken => f.write_str("stale token"),
+            Refusal::StaleToken => {
+                f.write_str("stale token: no check saw these texts, run `tx check` again")
+            }
             Refusal::Unsaved { files } => write!(
                 f,
                 "the editor has unsaved text of {}: save or drop it",

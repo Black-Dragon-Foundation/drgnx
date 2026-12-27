@@ -130,11 +130,18 @@ pub struct Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "an overlay that is {} does not take {}",
-            self.state, self.event
-        )
+        // an agent reads this when the overlay changed while its call ran: words that say what to do, and the two names
+        // stay in `Debug`
+        f.write_str(match (self.state, self.event) {
+            ("committing", _) => {
+                "a commit of this overlay is running: call again when it has answered"
+            }
+            ("empty" | "ended", _) => "the overlay holds no change: make it with `change`",
+            ("diverged", "checked" | "commit-started") => {
+                "the disk changed under a file of the overlay: `tx check` names it and the next step"
+            }
+            _ => "the overlay changed while this call ran: call it again",
+        })
     }
 }
 

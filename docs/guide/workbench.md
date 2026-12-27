@@ -190,7 +190,10 @@ that drgnx runs): commit or discard first.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
   file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
-  token. A file that changed on the disk under the overlay is refused until `tx rebase` merges it. A check of a part
+  token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next
+  step. That is `tx rebase` when the two changes can be merged, and `tx discard` with `paths` of the file (then read it
+  again and make the change again) when the disk changed the same lines. `paths` of the other files checks and commits
+  them alone. A check of a part
   judges the disk with those files only, so a name that only another file of the overlay defines is reported.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
@@ -211,7 +214,8 @@ that drgnx runs): commit or discard first.
     disk and NOT committed, and gives git's words; these files leave the overlay then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
-  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. A
+  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. The
+  answer of `tx rebase` says so. A
   `diverged` overlay still commits a token of files that the disk did not change.
 - **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
   its state and its files. A name in `paths` that the overlay does not hold is refused. While a commit of the overlay
