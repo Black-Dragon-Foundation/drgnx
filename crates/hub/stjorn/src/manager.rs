@@ -1530,7 +1530,17 @@ async fn agent_start(
             Some(out) => {
                 annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
             }
-            None => crate::cleared::held_card(f, &wsid).await,
+            // a worker with no prompt would wait for ever, and its manager for it
+            None => {
+                crate::cleared::held_card(f, &wsid).await;
+                annall::done(f.agents().kill(&wsid).await, "manager");
+                f.manager().st().trees.remove(&wsid);
+                forget_delegation(f, &wsid).await;
+                return Err(villa::Error::refused(
+                    "the worker did not start on its task: the user's deny list keeps something of it from agents, or \
+                     it cannot be asked",
+                ));
+            }
         }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
