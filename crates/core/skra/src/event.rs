@@ -23,6 +23,16 @@ pub const FORMAT_VERSION: u16 = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct WriterId(pub [u8; 16]);
 
+impl WriterId {
+    /// The writer of one editor run: 128 random bits of the system, made with no hub, so it is never that of an earlier
+    /// run or of a second editor. The hub registers it with the first edit it takes from the run's journal.
+    pub fn new_run(b: &saman::Blocking) -> villa::Result<WriterId> {
+        let mut id = [0u8; 16];
+        std::io::Read::read_exact(&mut eitri::fs::open(b, "/dev/urandom")?, &mut id)?;
+        Ok(WriterId(id))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct StreamId(pub u64);
 

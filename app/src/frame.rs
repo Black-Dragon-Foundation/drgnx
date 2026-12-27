@@ -325,6 +325,9 @@ impl App {
         let chrome = models::chrome::Chrome::new(&mut engine);
         // the shipped parts only, until the run loop gives the overrides' folder (`App::start_chrome`)
         let mut docs = ChromeDocs::new(b, &mut engine, Mode::Shipped, notices.clone())?;
+        // this run's own writer: its edits' numbers are no other process's
+        docs.documents()
+            .set_user_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
@@ -588,6 +591,11 @@ impl App {
             hub: self.hub_state,
             index: self.held,
         }
+    }
+
+    /// The writer of the edits of this run.
+    pub fn writer(&mut self) -> skra::WriterId {
+        self.docs.documents().user_writer()
     }
 
     /// Open DOC as a text view in the app's documents.

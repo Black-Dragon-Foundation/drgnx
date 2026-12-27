@@ -56,6 +56,16 @@ fn enter() -> KeyEvent {
 }
 
 tests! {
+fn each_run_of_the_editor_is_a_writer_of_its_own(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = app_with(b, &rt, dir.path(), &[]);
+    let mut second = app_with(b, &rt, dir.path(), &[]);
+    assert_ne!(first.writer(), skra::WriterId::default());
+    assert_ne!(first.writer(), second.writer());
+    (first, second, rt)
+}
+
 fn the_digits_open_the_start_pages_recent_rows(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
