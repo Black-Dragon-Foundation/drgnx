@@ -2498,13 +2498,19 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
             // only the agent's project is open in the editor: nothing else tells the hub of the other one
             let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
             let _kept = w
-                .search_keeps_out(&[&w.other.join("secret.txt"), &w.other.join("both.txt")])
+                .search_keeps_out(&[
+                    &w.other.join("secret.txt"),
+                    &w.other.join("both.txt"),
+                    &w.other.join("moved.txt"),
+                ])
                 .await;
             claimed(&svc, &w.root, &id, &[("own.txt", "own\n"), ("both.txt", "mine\n")]).await;
             claimed(&svc, &w.other, "a1", &[("secret.txt", "canary one\n"), ("free.txt", "free\n")]).await;
             // the trunk has the document of the agent's project at this path, and the other project's text goes in it
             claimed(&svc, &w.other, "a1", &[("both.txt", "canary two\n")]).await;
             from_nowhere(&svc, trunk, &[("old.txt", "canary three\n")]).await;
+            // the agent itself wrote in the other project (it worked there, or a job of it did), and is in its own one now
+            claimed(&svc, &w.other, &id, &[("moved.txt", "canary four\n")]).await;
             // a conflict in the denied file: its row has the texts of both sides
             let total = svc
                 .call(move |b, st| -> villa::Result<usize> {
@@ -2544,12 +2550,14 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
                 assert_eq!(own["text"], "own\n", "stream {stream}: its own checkout's");
                 let free = text("free.txt").await.unwrap();
                 assert_eq!(free["text"], "free\n", "stream {stream}: the list lets it through");
-                let denied = text("secret.txt").await.unwrap_err();
-                assert!(denied.contains("deny-list"), "stream {stream}: {denied}");
-                for path in ["both.txt", "old.txt"] {
-                    let unknown = text(path).await.unwrap_err();
-                    assert!(unknown.contains("does not know which project"), "stream {stream}: {path}: {unknown}");
+                let no_project = "does not know which project";
+                for path in ["secret.txt", "both.txt", "moved.txt"] {
+                    let denied = text(path).await.unwrap_err();
+                    let by_the_list = denied.contains("deny-list") && !denied.contains(no_project);
+                    assert!(by_the_list, "stream {stream}: {path}: {denied}");
                 }
+                let unknown = text("old.txt").await.unwrap_err();
+                assert!(unknown.contains(no_project), "stream {stream}: {unknown}");
                 let p = json!({"stream": stream});
                 // these are a hub session's only: called as the hub does it for one, in this agent's checkout
                 let hub_session = agent(&id);
@@ -2571,13 +2579,13 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
                 assert_eq!(status["conflicts"], json!([]), "stream {stream}: {status}");
                 let coarse = status["coarse"].as_array().unwrap();
                 assert_eq!(coarse.len(), 2, "stream {stream}: own.txt and free.txt: {status}");
-                assert_eq!(status["kept_out"], 3 + conflicts, "stream {stream}: three files, and the conflict: {status}");
+                assert_eq!(status["kept_out"], 4 + conflicts, "stream {stream}: four files, and the conflict: {status}");
             }
             let asked = serde_json::from_value(json!({"root": w.root})).unwrap();
             let list = laekr::streams::methods::list(&*w.f, &agent(&id), asked).await;
             let list = serde_json::to_string(&list.unwrap()).unwrap();
             assert!(list.contains("main"), "{list}");
-            for name in ["canary", "secret.txt", "both.txt"] {
+            for name in ["canary", "secret.txt", "both.txt", "moved.txt"] {
                 assert!(!list.contains(name), "{list}");
             }
             w.f.end_now().await;

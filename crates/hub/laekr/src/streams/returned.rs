@@ -48,6 +48,7 @@ pub fn record_returned(
             st,
             &Agent {
                 sid: sid.to_owned(),
+                root: Some(root.to_path_buf()),
             },
         )?,
         None => tool_writer(st, &format!("runner:{runner}"), root)?,

@@ -562,6 +562,7 @@ fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
 fn ext() -> Agent {
     Agent {
         sid: "ext:claude:1-abcdef".into(),
+        root: None,
     }
 }
 
@@ -827,6 +828,37 @@ fn an_edit_tool_event_names_the_agent() {
             assert_eq!(ev.id.writer, agent, "{ev:?}");
             assert_eq!(ev.task, Some(TaskId(7)));
         }
+    })
+}
+
+/// A session has one writer for each folder that it wrote in, and its undo takes back what it wrote in each. Pattern D.
+/// Catches: an undo that finds the writer of one folder only.
+#[test]
+fn an_undo_of_an_agent_has_each_folder_it_wrote_in() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(task7_hooks(Arc::default()));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        for (root, path) in [("/p1", "src/a.rs"), ("/p2", "src/b.rs")] {
+            let who = Agent {
+                root: Some(root.into()),
+                ..ext()
+            };
+            let edited = svc.edit_as(&who, edit_new(s, path, "fn a() {}\n")).await;
+            edited.unwrap();
+        }
+        for (req, path) in [("u1", "src/b.rs"), ("u2", "src/a.rs")] {
+            let p = serde_json::from_value(serde_json::json!({"stream": s.0, "req": req})).unwrap();
+            let undone = svc.undo(&ext().sid, p).await.unwrap();
+            assert_eq!(undone.events, 1, "{path}");
+            let text = svc.call(move |b, st| st.text(b, s, Path::new(path))).await;
+            let text = text.unwrap().unwrap().unwrap_or_default();
+            assert!(text.is_empty(), "{path}: {text:?}");
+        }
+        let p = serde_json::from_value(serde_json::json!({"stream": s.0, "req": "u3"})).unwrap();
+        assert_eq!(svc.undo("another", p).await.unwrap().events, 0);
     })
 }
 

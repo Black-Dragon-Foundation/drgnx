@@ -30,12 +30,10 @@ pub(super) const EDITOR: &str = "editor";
 /// Which folder a writer of a document's text wrote it from.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
-    /// This one: the worktree of an overlay's own event, or the one that a tool's writer names ([`tool_writer`]).
+    /// This one: the worktree of an overlay's own event, or the one that the writer names ([`folder_of`]).
     Folder(PathBuf),
     /// The project whose editor writes this folder of journals ([`Service::journal_dir`]).
     Journals(PathBuf),
-    /// The checkout of this agent session.
-    Session(String),
     /// Nobody knows.
     Unknown,
 }
@@ -53,20 +51,18 @@ pub(crate) fn tool_writer(st: &mut Store, tool: &str, root: &Path) -> villa::Res
 /// Where a writer of SPEC writes from, as far as the spec says it. None: it writes no text that the document did not have
 /// (the hub's own writer, whose replacements and conflicts are made of the document's texts).
 fn from_spec(spec: Option<WriterSpec>) -> Option<Source> {
-    let Some(spec) = spec else {
-        return Some(Source::Unknown);
-    };
-    match spec.kind {
-        WriterKind::Hub => None,
-        WriterKind::Agent => Some(Source::Session(spec.name)),
-        WriterKind::Outside if stjorn::outside::is_ext(&spec.name) => {
-            Some(Source::Session(spec.name))
-        }
-        WriterKind::Outside if Path::new(&spec.machine).is_absolute() => {
-            Some(Source::Folder(spec.machine.into()))
-        }
-        _ => Some(Source::Unknown),
+    if spec.as_ref().is_some_and(|w| w.kind == WriterKind::Hub) {
+        return None;
     }
+    let folder = spec.as_ref().and_then(folder_of);
+    Some(folder.map_or(Source::Unknown, Source::Folder))
+}
+
+/// The folder that the writer of SPEC wrote from, when it named one at the write: a tool ([`tool_writer`]) or an agent session
+/// ([`super::edit::Agent::root`]). Where a session works now says nothing of what it wrote before.
+pub(super) fn folder_of(spec: &WriterSpec) -> Option<PathBuf> {
+    let names = matches!(spec.kind, WriterKind::Agent | WriterKind::Outside);
+    Some(PathBuf::from(&spec.machine)).filter(|at| names && at.is_absolute())
 }
 
 /// Whether SPEC is the user's editor. It is one writer for all projects, so its folders are read from the journals.
@@ -303,7 +299,7 @@ pub(super) async fn judge(
     path: Option<&str>,
 ) -> Result<Kept, Error> {
     let roots = roots_of(f, svc, c, names).await;
-    let folders = folders_of(f, svc, names, &roots).await;
+    let folders = folders_of(svc, names, &roots);
     let mut kept = Kept::default();
     let mut asked: Vec<(Option<DocId>, PathBuf)> = Vec::new();
     for (id, doc) in &names.docs {
@@ -351,8 +347,7 @@ const UNEXPLAINED: &str = "the hub does not know which project each part of this
                            ask the deny-list about it: its text is not shown to an agent. Read the file in the checkout";
 
 /// The folder of each writer of NAMES that is known now. ROOTS are folders of the stream that are known already.
-async fn folders_of(
-    f: &dyn Host,
+fn folders_of(
     svc: &Service,
     names: &Names,
     roots: &BTreeSet<PathBuf>,
@@ -361,16 +356,15 @@ async fn folders_of(
     let writers: BTreeSet<&Source> = names.docs.values().flat_map(|d| &d.from).collect();
     for from in writers {
         let folder = match from {
-            Source::Folder(folder) => Some(folder.clone()),
+            // the text that a stream's own worktree got from the stream says nothing of the file that it is of
+            Source::Folder(folder) => {
+                Some(folder.clone()).filter(|root| !svc.is_stream_worktree(root))
+            }
             Source::Journals(journals) => svc
                 .opened()
                 .into_iter()
                 .chain(roots.iter().cloned())
                 .find(|root| svc.journal_dir(root) == *journals),
-            // the text that a stream's own worktree got from the stream says nothing of the file that it is of
-            Source::Session(sid) => checkout_of(f, sid)
-                .await
-                .filter(|root| !svc.is_stream_worktree(root)),
             Source::Unknown => None,
         };
         out.extend(folder.map(|folder| (from.clone(), folder)));
@@ -379,7 +373,7 @@ async fn folders_of(
 }
 
 /// The top folder of the checkout that session SID works in.
-async fn checkout_of(f: &dyn Host, sid: &str) -> Option<PathBuf> {
+pub(super) async fn checkout_of(f: &dyn Host, sid: &str) -> Option<PathBuf> {
     let own = f
         .agents()
         .worktree(sid)

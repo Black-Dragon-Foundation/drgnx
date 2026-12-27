@@ -233,9 +233,9 @@ A stream holds the text of files, so the stream methods that an agent may call a
   |---|---|
   | An overlay's own event, whoever wrote it | the overlay's worktree |
   | A tool (`outside:disk`, `outside:git`, `outside:runner:<name>`) | the one in its spec (`door::tool_writer`) |
-  | An agent session | the checkout it works in, while the hub knows the session |
+  | An agent session | the one in its spec: where it wrote, not where it works now. It has one writer for each folder |
   | The user's editor | the projects that have a journal position for the document, while an editor has them open |
-  | Any other: the user in the hub (a revert, a taken hunk), a commit, the texts that a new branch starts with, and tools of a store older than this rule | none |
+  | Any other: the user in the hub (a revert, a taken hunk), a commit, the texts that a new branch starts with, the tools and sessions of a store older than this rule, and the text in a worktree that the hub made from a stream | none |
 
   With one writer that proves no folder, the document is kept from the agent, also in a fork that inherits it, and the
   error says so. The agent reads the file in its checkout instead.

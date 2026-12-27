@@ -113,7 +113,7 @@ fn a_document_with_no_begin_has_no_source() {
 
 /// Pattern D. What each kind of writer says of its folder. Catches: a writer with no folder that passes as one with a folder.
 #[test]
-fn only_a_session_and_a_tool_with_a_folder_name_a_source() {
+fn only_a_writer_that_names_a_folder_has_a_source() {
     let of = |kind, name: &str, machine: &str| {
         from_spec(Some(WriterSpec {
             kind,
@@ -127,10 +127,9 @@ fn only_a_session_and_a_tool_with_a_folder_name_a_source() {
         of(WriterKind::Outside, "outside:disk", "local"),
         Some(Source::Unknown)
     );
-    assert_eq!(
-        of(WriterKind::Agent, "a1", "hub"),
-        Some(Source::Session("a1".into()))
-    );
+    assert_eq!(of(WriterKind::Agent, "a1", "hub"), Some(Source::Unknown));
+    assert_eq!(of(WriterKind::Agent, "a1", "/p"), folder);
+    assert_eq!(of(WriterKind::Outside, "ext:claude:1-ab", "/p"), folder);
     assert_eq!(of(WriterKind::Person, "user", "hub"), Some(Source::Unknown));
     assert_eq!(
         of(WriterKind::Git, "git:abc", "local"),

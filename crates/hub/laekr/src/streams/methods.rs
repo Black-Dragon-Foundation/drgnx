@@ -344,7 +344,7 @@ impl Service {
                 |st| {
                     let s = StreamId(p.stream);
                     st.stream(s)?;
-                    let w = writer_of_actor(st, &actor)?;
+                    let writers = writers_of_actor(b, st, s, &actor)?;
                     let scope = match &p.scope.group {
                         Some(ids) => UndoScope::Group(
                             ids.iter()
@@ -357,9 +357,16 @@ impl Service {
                         ),
                         None => UndoScope::Last,
                     };
-                    let evs = st.undo_writer(b, s, w, scope)?;
+                    let mut events = 0;
+                    for w in writers {
+                        events += st.undo_writer(b, s, w, scope.clone())?.len();
+                        // the last change is one change
+                        if events > 0 && matches!(scope, UndoScope::Last) {
+                            break;
+                        }
+                    }
                     Ok(Undone {
-                        events: u32::try_from(evs.len()).unwrap_or(u32::MAX),
+                        events: u32::try_from(events).unwrap_or(u32::MAX),
                     })
                 },
                 |_, _| Ok(Undone { events: 0 }),
@@ -552,22 +559,34 @@ pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
     f.streams().get().ok_or_else(unavailable)
 }
 
-/// The writer whose events an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
-/// agent session's is its own. The caller names no writer: it cannot undo another's events.
-fn writer_of_actor(st: &mut Store, actor: &str) -> villa::Result<WriterId> {
+/// The writers whose events in S an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
+/// agent session's are its own, one for each folder that it wrote in, the one of the newest event first. The caller names no
+/// writer: it cannot undo another's events.
+fn writers_of_actor(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    actor: &str,
+) -> villa::Result<Vec<WriterId>> {
     if actor == "user" {
-        return st.writer(WriterSpec {
+        let editor = st.writer(WriterSpec {
             kind: WriterKind::Person,
             name: "user".into(),
             machine: door::EDITOR.into(),
-        });
+        })?;
+        return Ok(vec![editor]);
     }
-    super::edit::agent_writer(
-        st,
-        &super::edit::Agent {
-            sid: actor.to_owned(),
-        },
-    )
+    let mut seen = BTreeSet::new();
+    let events = st.events(b, s, None, &Version::default())?;
+    let newest_first = events.iter().rev().map(|e| e.id.writer);
+    Ok(newest_first
+        .filter(|w| seen.insert(*w))
+        .filter(|w| {
+            st.writer_of(*w).is_some_and(|spec| {
+                spec.name == actor && matches!(spec.kind, WriterKind::Agent | WriterKind::Outside)
+            })
+        })
+        .collect())
 }
 
 /// The key's actor: the agent's session, or the user.
@@ -823,5 +842,6 @@ pub async fn edit(f: &dyn Host, c: &Caller, p: EditParams) -> Result<Edited, Err
     let (doc, names) = svc.names_at(p.stream, p.path.clone()).await.map_err(wire)?;
     let kept = door::judge(f, svc, c, &names, Some(&p.path)).await?;
     kept.refuse_path(doc)?;
-    svc.edit_as(&Agent { sid }, p).await.map_err(wire)
+    let root = door::checkout_of(f, &sid).await;
+    svc.edit_as(&Agent { sid, root }, p).await.map_err(wire)
 }

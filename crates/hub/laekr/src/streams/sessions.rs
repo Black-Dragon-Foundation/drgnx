@@ -236,6 +236,7 @@ impl TreeHistory for InTree {
             self.root.clone(),
             Agent {
                 sid: sid.to_owned(),
+                root: Some(self.root.clone()),
             },
         );
         let task = task_of(&cause);
@@ -370,6 +371,7 @@ impl TreeHistory for InTree {
         let (branch, rel, text) = (self.branch.clone(), PathBuf::from(rel), text.to_owned());
         let who = Agent {
             sid: sid.to_owned(),
+            root: Some(self.root.clone()),
         };
         let task = task_of(&cause);
         let (root, landing) = (self.root.clone(), landing.clone());

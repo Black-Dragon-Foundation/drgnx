@@ -315,6 +315,7 @@ fn edit_in<T>(
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
     let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
@@ -962,6 +963,7 @@ fn rebase_in(
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
     let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
