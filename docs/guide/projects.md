@@ -20,6 +20,10 @@ a second time while it still waits for it. Four opens can run at one time; a fur
 and waits for its turn. A new file that you make in such a folder holds the file changes that come after it,
 until the folder answers.
 
+While a window waits, it says what it opens: in the status bar ("Opening billing…"), or on the start page in the row or
+the action that asked. "Cancel" there (command `open.cancel`) ends the wait. An answer that comes later changes nothing,
+and you can ask again.
+
 ## Commands
 
 | Command | What it does |

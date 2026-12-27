@@ -44,6 +44,8 @@ tafl::model! {
         pub encoding: String,
         pub eol: String,
         pub language: String,
+        /// The name of the folder or file the window opens now (empty: it waits for nothing).
+        pub opening: String,
     }
 }
 

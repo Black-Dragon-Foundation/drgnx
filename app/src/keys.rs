@@ -387,6 +387,7 @@ impl App {
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
+            "open.cancel" => Ok(self.cancel_open(os)),
             "project.open" | "project.open-recent" | "project.forget-recent" => {
                 self.open_command(os, id, args)
             }

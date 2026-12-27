@@ -39,6 +39,10 @@ tafl::model! {
         pub right_header: Obj<DockHeader>,
         /// The window has no project: its centre is the start page, not the groups.
         pub welcome: bool,
+        /// The start page's recent row whose project the window opens now (its place from 1; 0: none).
+        pub opening_row: u64,
+        /// What the window opens now that is no recent row, for the start page's "Open folder…" (empty: nothing).
+        pub opening: String,
         /// The rail of places (shown when the app declares two or more).
         pub rail: bool,
         pub left: bool,
@@ -86,6 +90,9 @@ pub struct ViewSpec {
     pub left_gen: u64,
     /// The window has no project (set by the caller of [`Views::sync`]; the draft does not hold it).
     pub welcome: bool,
+    /// [`WindowView::opening_row`] and [`WindowView::opening`] (set by the caller of [`Views::sync`]).
+    pub opening_row: u64,
+    pub opening: String,
     pub right: bool,
     pub right_folded: bool,
     pub right_width: u64,
@@ -148,6 +155,8 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         },
         left_gen: 0,
         welcome: false,
+        opening_row: 0,
+        opening: String::new(),
         right: win.right.visible,
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
@@ -257,6 +266,8 @@ impl Views {
             status: objs.status,
             start: objs.start,
             welcome: spec.welcome,
+            opening_row: spec.opening_row,
+            opening: spec.opening.clone(),
             left_header: objs.left,
             right_header: objs.right,
             rail: spec.rail,

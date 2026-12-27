@@ -34,7 +34,7 @@ local function centre(ui, s, axis, v)
       end)
       -- a window with no project and no document: its editor area is the start page
       if ui.field(s, "focused") then
-        ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start")) end)
+        ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start"), v) end)
       end
     end)
     return

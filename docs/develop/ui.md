@@ -387,6 +387,10 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   source). The reason is `why_words(PauseWhy)`: an exhaustive match, so a new reason cannot go unsaid; the hub's own text
   is shown beside it as a detail. The buttons are the commands of the palette (`index.*`); `App::press` runs them, and
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
+- **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests. `Opens::on_its_way` says
+  what a window waits for; `sync_chrome` puts it in that window's status bar (`StatusBar.opening`), or on its start page
+  (`WindowView.opening_row` and `.opening`). `open.cancel` takes the window out of the look, and a look that nobody waits
+  for takes no new waiter.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
   uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the

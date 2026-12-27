@@ -1,6 +1,8 @@
 //! The open requests of the windows (docs/develop/ui.md). A request names the window that asked and has a number; a
 //! window's newest number is the only one whose answer counts, and the answer of a closed window counts for nobody. A
 //! path that is being opened already is not asked a second time: the window waits for the answer that is on its way.
+//! While a window waits, its chrome says so, with "Cancel" (`open.cancel`): the window stops the wait, and the answer
+//! counts for nobody. A look that nobody waits for takes no new waiter, so a new ask of the path looks again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,6 +33,15 @@ struct Flight {
     task: Option<saman::Task<()>>,
 }
 
+bod::command! {
+    id: "open.cancel",
+    title: "Cancel the open",
+    doc: "Stop the wait for the project or file that this window opens. An answer that comes later changes nothing.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({})),
+}
+
 /// What makes window WINDOW's notice of a waiting open the same notice again.
 fn wait_key(window: u64) -> DedupTag {
     DedupTag(format!("open-waits:{window}"))
@@ -53,6 +64,15 @@ impl Opens {
     pub(crate) fn window_closed(&mut self, window: u64) {
         self.newest.remove(&window);
     }
+
+    /// What window WINDOW waits for: none when it asked nothing, has its answer, or cancelled.
+    pub(crate) fn on_its_way(&self, window: u64) -> Option<&Wanted> {
+        let number = *self.newest.get(&window)?;
+        self.flights
+            .iter()
+            .find(|f| f.waiters.iter().any(|w| w.number == number))
+            .map(|f| &f.wanted)
+    }
 }
 
 impl App {
@@ -72,9 +92,14 @@ impl App {
             number,
             command: command.to_owned(),
         };
-        if let Some(f) = self.opens.flights.iter_mut().find(|f| f.wanted == wanted) {
+        if let Some(f) = self
+            .opens
+            .flights
+            .iter_mut()
+            .find(|f| f.wanted == wanted && !f.waiters.is_empty())
+        {
             f.waiters.push(waiter);
-            return Changed::Nothing;
+            return self.opens_changed();
         }
         let running = self
             .opens
@@ -100,13 +125,31 @@ impl App {
             task: Some(task),
         });
         if running >= OPENS.threads() {
-            return self.open_waits(window, command, running);
+            self.open_waits(window, command, running);
         }
-        Changed::Nothing
+        self.opens_changed()
+    }
+
+    /// The chrome says what each window waits for.
+    fn opens_changed(&mut self) -> Changed {
+        self.sync_chrome();
+        self.all_dirty()
+    }
+
+    /// Window WINDOW waits for its open no more (`open.cancel`).
+    pub(crate) fn cancel_open(&mut self, window: u64) -> Changed {
+        let Some(number) = self.opens.newest.remove(&window) else {
+            return Changed::Nothing;
+        };
+        for f in &mut self.opens.flights {
+            f.waiters.retain(|w| w.number != number);
+        }
+        self.unsay_wait(window);
+        self.opens_changed()
     }
 
     /// The notice of a request that waits for a thread.
-    fn open_waits(&mut self, window: u64, command: &str, running: usize) -> Changed {
+    fn open_waits(&mut self, window: u64, command: &str, running: usize) {
         self.opens.said.insert(window);
         let title = self
             .registry
@@ -123,7 +166,6 @@ impl App {
             key: Some(wait_key(window)),
             ..Notice::default()
         });
-        self.all_dirty()
     }
 
     /// Window WINDOW's open waits no more, or it is not the window's newest request any more.
@@ -166,6 +208,7 @@ impl App {
                 for command in commands {
                     out = self.command_failed(&command, e);
                 }
+                self.sync_chrome();
                 out
             }
         }

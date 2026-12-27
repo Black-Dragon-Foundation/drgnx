@@ -7,6 +7,21 @@
 -- local, so the page works with no hub.
 local ui = require "drgnx.ui"
 
+-- The word that ends the wait for an open (`app/src/open.rs`).
+local function cancel(ui)
+  ui.text("Cancel", { style = "small", colour = "fg", press = "open.cancel" })
+end
+
+-- A recent project that this window opens now: its row says so, with "Cancel" where the key was.
+local function waiting_row(ui, r)
+  ui.list_row({ width = "fill", label = r.name, autofocus = true }, function(ui)
+    ui.icon("folder", { colour = "subtle", width = 14 })
+    ui.text(function() return r.name end, { style = "name" })
+    ui.text("Opening\u{2026}", { style = "small", width = "fill" })
+    cancel(ui)
+  end)
+end
+
 -- One action of the Start column: the kit's list row with an icon, the name and the key at the end.
 local function action(ui, icon, name, command, key, first)
   ui.list_row({ press = command, width = "fill", label = name, autofocus = first }, function(ui)
@@ -19,11 +34,23 @@ end
 
 -- FIRST: the first action takes the focus (with recent projects, the first of those has it instead). KEY is a function:
 -- the action's key from the keymap.
-local function starts(ui, s, first)
-  action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
+local function starts(ui, s, v, first)
+  -- a folder that is no recent row is opened now: "Open folder…" says which, with "Cancel" where the key was
+  ui.switch(function() return v.opening end, function(ui, opening)
+    if opening == "" then
+      action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
+    else
+      ui.list_row({ width = "fill", label = "Open folder\u{2026}", autofocus = true }, function(ui)
+        ui.icon("folder-open", { colour = "subtle", width = 14 })
+        ui.text("Open folder\u{2026}", { style = "label" })
+        ui.text("Opening " .. opening .. "\u{2026}", { style = "small", width = "fill" })
+        cancel(ui)
+      end)
+    end
+  end)
   action(ui, "search", "All commands", "palette.open", function() return s.palette_key end, false)
 end
-ui.doc("welcome", function(ui, s)
+ui.doc("welcome", function(ui, s, v)
   ui.when(function() return s.shown end, function(ui)
     ui.column({ width = 720, height = "fill", pad = { x = 40, y = 36 }, gap = 14, label = "Welcome" }, function(ui)
       -- the line stands 8 px nearer the name than the page's gap (the draft's `margin-top: -8px`)
@@ -35,16 +62,20 @@ ui.doc("welcome", function(ui, s)
         ui.when(function() return s.has_recent end, function(ui)
           ui.column({ gap = 2, width = "fill" }, function(ui)
             ui.section("Recent")
-            ui.each(ui.field(s, "recent"), function(ui, r) ui.show(r) end)
+            ui.switch(function() return v.opening_row end, function(ui, row)
+              ui.each(ui.field(s, "recent"), function(ui, r)
+                if ui.field(r, "index") + 1 == tonumber(row) then waiting_row(ui, r) else ui.show(r) end
+              end)
+            end)
           end)
           ui.column({ gap = 2, width = "fill" }, function(ui)
             ui.section("Start")
-            starts(ui, s, false)
+            starts(ui, s, v, false)
           end)
         end)
         -- the draft's first run has no heading and no Recent column: the rows follow the line directly
         ui.when(function() return not s.has_recent end, function(ui)
-          ui.column({ gap = 2, width = 360 }, function(ui) starts(ui, s, true) end)
+          ui.column({ gap = 2, width = 360 }, function(ui) starts(ui, s, v, true) end)
         end)
       end)
       -- the status lines at the foot: a hub that is away says why, with what needs it (the draft's `.inplace.warn`); a hub that

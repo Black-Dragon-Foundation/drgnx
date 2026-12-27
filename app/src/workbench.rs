@@ -23,6 +23,7 @@ use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar,
 use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
+use crate::project::Wanted;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -322,6 +323,9 @@ impl App {
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
+                if spec.welcome {
+                    (spec.opening_row, spec.opening) = self.start_opening(os);
+                }
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
                 if !self.docs.documents().has(&spec.left_view) {
                     spec.left_view.clear();
@@ -331,6 +335,31 @@ impl App {
             }
         }
         self.mark_open_row();
+    }
+
+    /// What window OS's start page says is on its way: the recent row that asked (its place from 1; 0: none), else the
+    /// name of the folder, at "Open folder…".
+    fn start_opening(&self, os: u64) -> (u64, String) {
+        let roots = self.welcome.roots();
+        let row = match self.opens.on_its_way(os) {
+            None => return (0, String::new()),
+            Some(Wanted::Recent(i)) => (*i < roots.len()).then_some(*i),
+            Some(Wanted::Path(p)) => roots.iter().position(|r| r == p),
+        };
+        match row {
+            Some(i) => (i as u64 + 1, String::new()),
+            None => (0, self.opening_name(os).unwrap_or_default()),
+        }
+    }
+
+    /// The name of what window OS waits for: the last part of its path, or of the recent project's.
+    fn opening_name(&self, os: u64) -> Option<String> {
+        let path = match self.opens.on_its_way(os)? {
+            Wanted::Path(p) => p,
+            Wanted::Recent(i) => self.welcome.roots().get(*i)?,
+        };
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        Some(name.to_string_lossy().into_owned())
     }
 
     /// What window OS's chrome holds: the project, the hub link, the index, the attention count, and what that window (WIN
@@ -351,6 +380,11 @@ impl App {
         let file = crate::nav::shown_tab(parts, win)
             .map(|tab| self.file_status(tab))
             .unwrap_or_default();
+        // a window on its start page says it there
+        let opening = match self.opening_name(os) {
+            Some(name) if !self.shows_start(os) => name,
+            _ => String::new(),
+        };
         ChromeParts {
             title: TitleRow {
                 project,
@@ -371,6 +405,7 @@ impl App {
                 encoding: file.encoding,
                 eol: file.eol,
                 language: file.language,
+                opening,
                 ..StatusBar::default()
             },
             left: DockHeader {
@@ -528,6 +563,7 @@ impl App {
                     Err(e) => self.command_failed(id, &e),
                 }
             }
+            "open.cancel" => self.cancel_open(os),
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(os, id, arg),
             // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
