@@ -6,6 +6,7 @@
 //! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`.
 
 use crate::args::Args;
+use crate::chooser::Request;
 use crate::chrome::Mode;
 use crate::frame::{App, Changed, ROOT, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
@@ -101,6 +102,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
+        // the file chooser's request while the compositor has not given its window's handle
+        let mut dialog = None;
         loop {
             while let Some(rec) = shell.next_event() {
                 if app.step(rec)? == Changed::Quit {
@@ -112,7 +115,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             // the keys of the step, then what a key or a click asked, of the app and of the desktop
             let mut desk = ShellDesk {
                 shell: &mut shell,
-                pool: &pool,
+                dialog: &mut dialog,
             };
             if app.turn(b, &mut desk)? == Changed::Quit {
                 return Ok(ExitCode::SUCCESS);
@@ -138,6 +141,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 trace(Trace::Idle);
                 idle_said = true;
             }
+            // asked last: the answer to the export is an event, which wakes the wait below
+            if let Some(request) = dialog.take() {
+                dialog = start_chooser(&mut shell, &pool, request);
+            }
             // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
             let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
             // an override of a chrome part that is edited wakes the loop too
@@ -151,12 +158,16 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     outcome
 }
 
-/// Ask the desktop's chooser for REQUEST over its window, off the UI thread. A compositor that gives no handle means a
-/// dialog with no parent.
-fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::chooser::Request) {
+/// Ask the desktop's chooser for REQUEST over its window, off the UI thread. It waits for nothing: while the compositor
+/// has not given the window's handle, REQUEST comes back, to be asked again after the next events. A compositor that
+/// gives no handle means a dialog with no parent; a request that ended meanwhile (its window closed) asks nothing.
+fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -> Option<Request> {
+    if request.stop.is_cancelled() {
+        return None;
+    }
     let parent = match shell.backend().window_export(request.window) {
         Ok(Some(handle)) => format!("wayland:{handle}"),
-        Ok(None) => String::new(),
+        Ok(None) => return Some(request),
         Err(e) => {
             tracing::debug!("the file chooser has no parent window: {e:?}");
             String::new()
@@ -170,12 +181,13 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::cho
     .detach(
         "the dialog ends with its answer, with its window (the request's stop) or with the editor",
     );
+    None
 }
 
-/// The desktop of the run loop: the shell, and the pool that the file chooser runs on.
+/// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
-    pool: &'a saman::Executor,
+    dialog: &'a mut Option<Request>,
 }
 
 impl Desktop for ShellDesk<'_> {
@@ -200,8 +212,8 @@ impl Desktop for ShellDesk<'_> {
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }
 
-    fn choose(&mut self, request: crate::chooser::Request) {
-        start_chooser(self.shell, self.pool, request);
+    fn choose(&mut self, request: Request) {
+        *self.dialog = Some(request);
     }
 }
 

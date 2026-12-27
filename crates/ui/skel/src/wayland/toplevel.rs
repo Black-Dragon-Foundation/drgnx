@@ -512,7 +512,7 @@ impl ShellBackend for WaylandShell {
 
     fn window_export(&mut self, id: WindowId) -> ShellResult<Option<String>> {
         self.live()?;
-        let r = self.export_impl(id, 200).map(Some);
+        let r = self.export_impl(id);
         self.waited(r)
     }
 

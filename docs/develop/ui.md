@@ -461,8 +461,10 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   cannot do these four yet, and says so. `explorer.collapse-all` is a palette command.
 - **The file chooser.** `skel::dialog` asks the desktop's own chooser (the portal's FileChooser on Linux): one typed
   request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
-  open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
-  is a message. A window that closes ends its request.
+  open request: the run loop takes it, asks for the window's `xdg_foreign` handle and awaits the chooser on the work
+  pool; the answer is a message. `window_export` never waits: while the compositor has not answered, the run loop keeps
+  the request and asks again after the next events (the answer wakes it; the `sync` sent after the export says when no
+  handle will come). A window that closes ends its request.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   task of its own on the `open` blocking class (`Background::latest`): the newest one counts, and its answer is
   `Msg::Opened`. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time. The looks

@@ -1,5 +1,6 @@
 //! xdg-foreign: export a top-level window and hand out its handle (`zxdg_exported_v2`), cached per window until the
-//! window goes.  Also the bounded wait the handle and the activation token share.
+//! window goes.  The handle is asked for without a wait: a `sync` sent after the export says when the compositor has
+//! answered.  Also the bounded wait of the activation token.
 
 use crate::api::*;
 use crate::wayland::{MainState, WaylandShell};
@@ -8,17 +9,22 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use stund::Instant;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
 
 delegate_noop!(MainState: ZxdgExporterV2);
 
-/// One window's export: the object, and the handle once the compositor has sent it.
+/// One window's export: the object, the handle once the compositor has sent it, and whether it has answered.
 struct Export {
     object: ZxdgExportedV2,
     handle: Option<String>,
+    answered: bool,
 }
+
+/// The user data of the `sync` sent after window `.0`'s export.
+struct Answered(u64);
 
 #[derive(Default)]
 pub struct Foreign {
@@ -87,8 +93,9 @@ impl WaylandShell {
         }
     }
 
-    /// The handle of window `id`'s export (made at the first call), within `timeout_ms`.
-    pub(super) fn export_impl(&mut self, id: WindowId, timeout_ms: u32) -> ShellResult<String> {
+    /// The handle of window `id`'s export (made at the first call), without a wait: `None` until the compositor has
+    /// answered.
+    pub(super) fn export_impl(&mut self, id: WindowId) -> ShellResult<Option<String>> {
         let qh = self.main_queue.handle();
         let m = &mut self.main;
         let exporter = m.foreign.exporter.as_ref().ok_or(ShellError::Unsupported)?;
@@ -103,22 +110,38 @@ impl WaylandShell {
                 Export {
                     object,
                     handle: None,
+                    answered: false,
                 },
             );
+            // the compositor answers in order: at the `done` of this, the handle has come or none will
+            self.conn.display().sync(&qh, Answered(id));
+            self.flush()?;
         }
-        let have = |m: &MainState| {
-            m.foreign
-                .exports
-                .get(&id)
-                .is_some_and(|e| e.handle.is_some())
-        };
-        self.wait_main(timeout_ms, have)?;
-        self.main
-            .foreign
-            .exports
-            .get(&id)
-            .and_then(|e| e.handle.clone())
-            .ok_or(ShellError::State)
+        match self.main.foreign.exports.get(&id) {
+            Some(Export {
+                handle: Some(handle),
+                ..
+            }) => Ok(Some(handle.clone())),
+            Some(e) if e.answered => Err(ShellError::Unsupported),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Dispatch<WlCallback, Answered> for MainState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        window: &Answered,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(e) = state.foreign.exports.get_mut(&window.0)
+        {
+            e.answered = true;
+        }
     }
 }
 
