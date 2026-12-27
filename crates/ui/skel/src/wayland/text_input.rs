@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 // Copyright 2019 Daniel Eklöf
 // Adapted-from: https://codeberg.org/dnkl/foot@cb2771788998f6a6288e2de8273c55a8214551e0 ime.c
-// Modified for Nidhogg: the logic of foot's text-input-v3 handling (pending state applied on `done`, the commit
-// serial check, enable on enter and disable on leave) rewritten in Rust; the state is per window and the results are
-// event records for the host instead of terminal cells.
+// Modified for Nidhogg: the logic of foot's text-input-v3 handling (pending state applied on `done`, enable on enter
+// and disable on leave) rewritten in Rust; the state is per window and the results are event records for the host
+// instead of terminal cells.  A `done` with an older serial is not dropped, as foot drops it: see `serial_since`.
 
 //! text-input-v3: preedit, commit and surrounding text.
 //!
 //! One `zwp_text_input_v3` object lives on the reader queue, so its events run on the reader thread; the host's
 //! requests (`enable`, `cursor`, `surrounding`) run on the host's thread.  Both sides go through one mutex.  The
 //! compositor's `preedit_string`, `commit_string` and `delete_surrounding_text` change pending state only; `done`
-//! applies it in the protocol's order and posts the records.  Texts travel as ids (`take_text`), single-use.
+//! applies it in the protocol's order and posts the records.  A `done` that answers a request older than the last
+//! `commit` is applied too, as the protocol says; only one from before the present field's `enable` is dropped, with
+//! all its parts.  Texts travel as ids (`take_text`), single-use.
 
 use crate::api::{ShellError, ShellResult};
 use crate::event::{Record, ShellEvent, TextEv};
+use crate::ime::Cause;
 use crate::wayland::reader::ReaderState;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -30,8 +33,8 @@ const TEXTS_MAX: usize = 256;
 
 /// Whether a `done` with SERIAL answers a state of the present field: SINCE is the number of commits at the field's
 /// `enable`, COMMITS the number now. The numbers wrap.
-pub fn serial_since(serial: u32, _since: u32, commits: u32) -> bool {
-    serial == commits
+pub fn serial_since(serial: u32, since: u32, commits: u32) -> bool {
+    commits.wrapping_sub(serial) <= commits.wrapping_sub(since)
 }
 
 /// What the host asked for a window; re-sent whenever the window gets text-input focus.
@@ -57,8 +60,10 @@ struct Inner {
     /// The window with text-input focus.
     entered: Option<u64>,
     wins: HashMap<u64, WinState>,
-    /// `commit` requests sent: a `done` carrying another serial is stale.
+    /// `commit` requests sent: the serial a `done` answers.
     commits: u32,
+    /// The number of the `commit` that enabled the present field; none while no field is enabled.
+    since: Option<u32>,
     pending: Pending,
     preedit_active: bool,
     texts: HashMap<u32, Vec<u8>>,
@@ -122,10 +127,13 @@ impl Inner {
         }
     }
 
-    fn set_surrounding(&self, s: &(String, i32, i32)) {
+    fn set_surrounding(&self, s: &(String, i32, i32), cause: Cause) {
         if let Some(o) = &self.obj {
             o.set_surrounding_text(s.0.clone(), s.1, s.2);
-            o.set_text_change_cause(ChangeCause::Other);
+            o.set_text_change_cause(match cause {
+                Cause::InputMethod => ChangeCause::InputMethod,
+                Cause::Other => ChangeCause::Other,
+            });
         }
     }
 
@@ -146,6 +154,7 @@ impl Inner {
             o.set_cursor_rectangle(x, y, w, h);
         }
         self.commit();
+        self.since = Some(self.commits);
     }
 
     fn event(
@@ -199,6 +208,7 @@ impl TextInput {
             if let Some(o) = &i.obj {
                 o.disable();
             }
+            i.since = None;
             if let Some(w) = i.wins.get_mut(&window) {
                 w.sent_rect = None;
             }
@@ -234,6 +244,7 @@ impl TextInput {
         text: &str,
         cursor: usize,
         anchor: usize,
+        cause: Cause,
     ) -> ShellResult<bool> {
         if cursor > text.len()
             || anchor > text.len()
@@ -257,7 +268,7 @@ impl TextInput {
         if !live || !enabled {
             return Ok(false);
         }
-        i.set_surrounding(&s);
+        i.set_surrounding(&s, cause);
         i.commit();
         Ok(true)
     }
@@ -270,6 +281,7 @@ impl TextInput {
             i.entered = None;
             i.preedit_active = false;
             i.pending = Pending::default();
+            i.since = None;
         }
     }
 
@@ -299,6 +311,7 @@ impl TextInput {
     fn enter(&self, window: u64) {
         let mut i = lock(&self.inner);
         i.entered = Some(window);
+        i.since = None;
         i.pending = Pending::default();
         i.preedit_active = false;
         let on = i.wins.get(&window).is_some_and(|w| w.enabled);
@@ -312,6 +325,7 @@ impl TextInput {
         let Some(window) = i.entered.take() else {
             return;
         };
+        i.since = None;
         i.pending = Pending::default();
         if let Some(w) = i.wins.get_mut(&window) {
             w.sent_rect = None;
@@ -325,12 +339,14 @@ impl TextInput {
     /// the commit string, insert the new preedit.
     fn done(&self, serial: u32, out: &mut Vec<Record>) {
         let mut i = lock(&self.inner);
-        // foot: a `done` for an older state is ignored
-        if serial != i.commits {
+        // every `done` ends its pending state, so that no part of a dropped one comes with the next
+        let p = std::mem::take(&mut i.pending);
+        let (Some(window), Some(since)) = (i.entered, i.since) else {
+            return;
+        };
+        if !serial_since(serial, since, i.commits) {
             return;
         }
-        let p = std::mem::take(&mut i.pending);
-        let Some(window) = i.entered else { return };
         let new_preedit = p.preedit.filter(|(t, ..)| !t.is_empty());
         let commit = p.commit.filter(|t| !t.is_empty());
         if i.preedit_active && (p.delete.is_some() || commit.is_some() || new_preedit.is_none()) {

@@ -18,6 +18,7 @@
 use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
 use mynd::{BlockId, Handled, TextEv};
 use serde_json::Value;
+use skel::ime::Cause;
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
@@ -49,6 +50,8 @@ pub(crate) enum Input {
 pub(crate) struct Composing {
     field: BlockId,
     text: String,
+    /// Who changed the text since the desktop was last told; none when neither a key nor the input method did.
+    cause: Option<Cause>,
     caret: Option<[i32; 4]>,
 }
 
@@ -108,10 +111,12 @@ impl App {
             let told = self.text_inputs.entry(os).or_insert_with(|| Composing {
                 field,
                 text: String::new(),
+                cause: None,
                 caret: None,
             });
+            let cause = told.cause.take().unwrap_or_default();
             if new || told.text != text {
-                desk.text_surrounding(os, &text, skel::ime::Cause::Other);
+                desk.text_surrounding(os, &text, cause);
                 told.text = text;
             }
             if let Some(caret) = caret
@@ -133,6 +138,15 @@ impl App {
         };
         self.docs.documents().drop_preedit(old.field);
         true
+    }
+
+    /// CAUSE may have changed the text of window OS's field. The input method is the cause only when nothing else was.
+    fn changed_by(&mut self, os: u64, cause: Cause) {
+        if let Some(c) = self.text_inputs.get_mut(&os)
+            && c.cause != Some(Cause::Other)
+        {
+            c.cause = Some(cause);
+        }
     }
 
     /// Whether what window OS's input method sends now is for the field that has the focus.
@@ -167,6 +181,15 @@ impl App {
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
         for (os, input) in std::mem::take(&mut self.keys_in) {
+            match &input {
+                Input::Key(_) => self.changed_by(os, Cause::Other),
+                Input::Text(TextEv::Commit(_)) | Input::Delete { .. }
+                    if self.composes_in_focus(os) =>
+                {
+                    self.changed_by(os, Cause::InputMethod);
+                }
+                _ => {}
+            }
             let did = match input {
                 Input::Key(ev) => self.key(b, os, ev),
                 Input::Text(_) | Input::Delete { .. } if !self.composes_in_focus(os) => {

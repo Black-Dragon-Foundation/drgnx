@@ -608,13 +608,13 @@ impl ShellBackend for WaylandShell {
         &mut self,
         w: WindowId,
         s: &crate::ime::Surrounding,
-        _cause: crate::ime::Cause,
+        cause: crate::ime::Cause,
     ) -> ShellResult {
         self.live()?;
         // text-input-v3 counts bytes
         let (cursor, anchor) = s.byte_offsets();
         self.text_input_flush(self.main.surfaces.contains_key(&w), |t| {
-            t.surrounding(w, &s.text, cursor, anchor)
+            t.surrounding(w, &s.text, cursor, anchor, cause)
         })
     }
 
