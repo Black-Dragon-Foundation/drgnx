@@ -367,7 +367,7 @@ fn looked(f: &dyn Host, sid: &str, look: Look) {
 }
 
 /// The text of manager SID's digest, marked as looked at only with MARK: what a test asks to see the two apart.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn digest_seen(f: &dyn Host, sid: &str, mark: bool) -> String {
     let (text, _, look) = digest_for(f, sid, sid, None).await;
     if mark && let Some(look) = look {
