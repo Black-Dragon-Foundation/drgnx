@@ -100,6 +100,8 @@ The hub takes a document's typing from the editor's journal and puts it on the v
 - Typing that the stream has and a newer `Base` does not hold marks the text as not known too.
 - The mark is of the journal and its document (`unknown`). A save of that journal whose text the hub gets ends it; a
   later `Base` alone does not. A claim, a git merge and a runner's patch leave a marked file out and name it in a notice.
+- A typed event with no parent and no `Base` under it, at another place than the start or one that deletes, fits no text:
+  it goes to a quarantine row and the journal's position moves on.
 - A file above the limit, or on the deny list, is not read: the hub asks its one deny list before it reads. While the
   list has a problem no file is read, the document says why it is not known, the journal stays where it is, and the
   change that ends the problem runs the intake again.

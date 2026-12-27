@@ -194,9 +194,19 @@ fn set_aside(
         let stands = parents.iter().any(|p| {
             aside.stood.contains(p) || (p.writer == ev.id.writer && aside.reused.contains(p))
         }) || (parents.is_empty() && !anchored.contains(&ev.id) && aside.clashes());
+        // an event with no parent is of an empty document: one with no `Base` under it that is at another place, or takes
+        // text away, fits no text, and would make the whole document unreadable
+        let misfit = parents.is_empty()
+            && !anchored.contains(&ev.id)
+            && match &ev.op {
+                Op::Insert { pos, .. } => *pos > 0,
+                Op::Delete { .. } => true,
+                _ => false,
+            };
         let why = if ev.id.seq >= SEQ_LIMIT {
             BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
-        } else if aside.unanchored.contains(&ev.id)
+        } else if misfit
+            || aside.unanchored.contains(&ev.id)
             || parents.iter().any(|p| aside.unanchored.contains(p))
         {
             aside.unanchored.insert(ev.id);
