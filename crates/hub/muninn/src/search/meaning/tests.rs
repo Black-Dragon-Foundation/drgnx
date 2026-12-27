@@ -379,3 +379,24 @@ fn a_step_that_is_dropped_leaves_the_project_free_for_the_next_one() {
         }
     });
 }
+
+/// A step runs after the question that queued it, in the engine's turn: a list that moved since sends none of its texts.
+#[test]
+fn a_step_asks_its_projects_list_before_it_sends() {
+    run(|b| {
+        let rig = Rig::new(b, Engine::default());
+        let asides = rig.asides(b, &[("a.txt", Some("a secret line\n"))], &[]);
+        async move {
+            let meaning = Arc::new(Meaning::new(MEMORY_LIMIT));
+            let plan = meaning.rank(&owner(), &asides, rig.by()).await.unwrap();
+            let project = PathBuf::from("/project");
+            let deny = norn::deny::SharedDeny::empty();
+            let sends = crate::search::sources::Sends::new(deny.clone(), deny.held().now());
+            let gate = Gate::of_project(Arc::new(sends));
+            let step = meaning.queue(&project, FP, plan.missing, rig.engine.clone(), gate);
+            deny.set(norn::deny::SharedDeny::empty().held().now());
+            step.expect("a step").await;
+            assert_eq!(rig.got(), Vec::<String>::new());
+        }
+    });
+}
