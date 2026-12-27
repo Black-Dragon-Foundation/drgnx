@@ -385,7 +385,7 @@ fn a_give_holds_nothing_of_a_denied_file() {
         f.start_owners();
         let diff = "diff --git a/secret.md b/secret.md\n@@ -1 +1 @@\n+HIDDEN\n\
                     diff --git a/open.md b/open.md\n@@ -1 +1 @@\n+SHOWN\n";
-        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff).await;
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff, &[], "").await;
         assert!(q.text.contains("+SHOWN"), "{}", q.text);
         assert!(q.text.contains(einherjar::wheel::KEPT), "{}", q.text);
         assert!(
@@ -397,7 +397,7 @@ fn a_give_holds_nothing_of_a_denied_file() {
         crate::clock::blocking(move |b| eitri::replace_file(b, &write, b"{ not json").unwrap())
             .await
             .unwrap();
-        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff).await;
+        let q = einherjar::wheel::give_allowed(Some(&f), &work, diff, &[], "").await;
         assert!(
             !q.text.contains("SHOWN") && !q.text.contains("open.md"),
             "{}",
@@ -589,5 +589,91 @@ fn a_digest_that_is_not_marked_says_the_same_again() {
         assert_eq!(digest(true).await, first);
         assert_eq!(digest(false).await, "");
         fx.front.end_now().await;
+    })
+}
+
+/// An agent that works in a folder below the top of a linked worktree: the history's paths start at the top, the step
+/// snapshot's at the folder, and each is judged as the one file it names, in the worktree and in the main checkout.
+#[test]
+fn a_give_of_a_session_below_the_top_asks_the_files_that_the_diffs_name() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let at = eitri::fs::canonicalize_async(d.path()).await.unwrap();
+        let (main, wt) = (at.join("main"), at.join("wt"));
+        let denied = serde_json::json!({"version": 1, "entries": [
+            {"kind": "file", "path": wt.join("sub/in.md")},
+            {"kind": "file", "path": wt.join("above.md")},
+            {"kind": "file", "path": main.join("sub/in-main.md")}]})
+        .to_string();
+        let (dir, repo) = (at.clone(), main.clone());
+        let f = crate::clock::blocking(move |b| {
+            for part in ["hub", "config", "main"] {
+                eitri::fs::create_dir_all(b, dir.join(part)).unwrap();
+            }
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["commit", "-q", "--allow-empty", "-m", "init"],
+                &["worktree", "add", "-q", "-b", "wt", "../wt"],
+            ] {
+                let out = crate::proc::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&repo)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .output(b)
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}");
+            }
+            eitri::fs::create_dir_all(b, dir.join("wt/sub")).unwrap();
+            let list = dir.join("config/personal-notes-deny.json");
+            eitri::replace_file(b, &list, denied.as_bytes()).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &dir)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
+        let part = |file: &str, says: &str| {
+            format!("diff --git a/{file} b/{file}\n@@ -1 +1 @@\n+{says}\n")
+        };
+        let history = [
+            part("sub/in.md", "HIDDEN1"),
+            part("above.md", "HIDDEN2"),
+            part("sub/in-main.md", "HIDDEN3"),
+            part("sub/open.md", "SHOWN1"),
+        ]
+        .concat();
+        let tracked = ["sub/in.md", "above.md", "sub/in-main.md", "sub/open.md"].map(String::from);
+        // the same files as the snapshot of the folder names them, with one that the history does not track
+        let snapshot = [
+            part("in.md", "HIDDEN4"),
+            part("in-main.md", "HIDDEN5"),
+            part("open.md", "TWICE"),
+            part("new.md", "SHOWN2"),
+        ]
+        .concat();
+        let q = einherjar::wheel::give_allowed(
+            Some(&f),
+            &wt.join("sub"),
+            &history,
+            &tracked,
+            &snapshot,
+        )
+        .await;
+        for shown in ["SHOWN1", "SHOWN2", einherjar::wheel::KEPT] {
+            assert!(q.text.contains(shown), "{shown}: {}", q.text);
+        }
+        for hidden in ["HIDDEN", "TWICE", "above.md", "in.md", "in-main.md"] {
+            assert!(!q.text.contains(hidden), "{hidden}: {}", q.text);
+        }
+        // the snapshot's share alone, with no history
+        let q = einherjar::wheel::give_allowed(Some(&f), &wt.join("sub"), "", &[], &snapshot).await;
+        assert!(
+            q.text.contains("SHOWN2") && q.text.contains("TWICE"),
+            "{}",
+            q.text
+        );
+        assert!(!q.text.contains("HIDDEN"), "{}", q.text);
+        f.end_now().await;
     })
 }

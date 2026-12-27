@@ -127,34 +127,63 @@ pub fn resumed() -> Queued {
     give_text("", false)
 }
 
-/// The give's prompt for DIFF, the user's changes since the hold in the worktree CWD (a unified diff with no rename;
-/// empty: none), as the agent may have it: the part of a file that the deny list keeps from agents is not in it, also
-/// not its name, and where the list cannot be asked no part is.
-pub async fn give_allowed(front: Option<&dyn Host>, cwd: &Path, diff: &str) -> Queued {
+/// The give's prompt for the user's changes since the hold, as the agent may have them: the part of a file that the
+/// deny list keeps from agents is not in it, also not its name, and where the list cannot be asked no part is.  HISTORY
+/// is the edit history's diff of the files TRACKED, whose paths start at the top of the checkout; SNAPSHOT is the step
+/// snapshot's diff of the session's folder CWD, whose paths start there.  Neither has a rename.
+pub async fn give_allowed(
+    front: Option<&dyn Host>,
+    cwd: &Path,
+    history: &str,
+    tracked: &[String],
+    snapshot: &str,
+) -> Queued {
+    let top = stjorn::cleared::checkout_top(cwd).await;
     let roots = match front {
         Some(f) => stjorn::cleared::roots(f, cwd).await,
         None => None,
     };
+    // the files of the history that lie in CWD, as the snapshot names them: the history's diff covers those
+    let below = top.as_deref().and_then(|t| cwd.strip_prefix(t).ok());
+    let here: Vec<String> = tracked
+        .iter()
+        .filter_map(|t| Path::new(t).strip_prefix(below?).ok())
+        .map(|t| t.to_string_lossy().into_owned())
+        .collect();
+    let snapshot = untracked_only(snapshot, &here);
     let (mut allowed, mut kept) = (String::new(), false);
-    for (file, part) in file_parts(diff) {
-        let held = match (front, &roots, file) {
-            (Some(f), Some(roots), Some(file)) => {
-                let facts = stjorn::cleared::Facts {
-                    records: Vec::new(),
-                    files: vec![file.to_owned()],
-                    roots: roots.clone(),
-                };
-                stjorn::cleared::held_now(f, &facts).await
+    for (base, diff) in [(top.as_deref(), history), (Some(cwd), snapshot.as_str())] {
+        for (file, part) in file_parts(diff) {
+            // one place, or held
+            let at = file.filter(|f| plain(f)).zip(base).map(|(f, b)| b.join(f));
+            let held = match (front, &roots, at) {
+                (Some(f), Some(roots), Some(at)) => {
+                    let facts = stjorn::cleared::Facts {
+                        records: Vec::new(),
+                        files: vec![at.to_string_lossy().into_owned()],
+                        roots: roots.clone(),
+                    };
+                    stjorn::cleared::held_now(f, &facts).await
+                }
+                _ => true,
+            };
+            if held {
+                kept = true;
+            } else {
+                allowed.push_str(part);
             }
-            _ => true,
-        };
-        if held {
-            kept = true;
-        } else {
-            allowed.push_str(part);
         }
     }
     give_text(&allowed, kept)
+}
+
+/// Whether FILE is a path below its folder that says which file it is: no `..`, and no byte that was lost when the
+/// diff was read as text.
+fn plain(file: &str) -> bool {
+    !file.contains(char::REPLACEMENT_CHARACTER)
+        && Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// The parts of DIFF, one per file: the file that the part's header names (none where the header does not name one
@@ -163,7 +192,7 @@ fn file_parts(diff: &str) -> Vec<(Option<&str>, &str)> {
     let mut starts: Vec<usize> = Vec::new();
     let mut at = 0;
     for line in diff.split_inclusive('\n') {
-        if at == 0 || line.starts_with("diff --git ") {
+        if at == 0 || line.starts_with("diff --git ") || line.starts_with(NOT_SHOWN) {
             starts.push(at);
         }
         at += line.len();
@@ -180,8 +209,14 @@ fn file_parts(diff: &str) -> Vec<(Option<&str>, &str)> {
         .collect()
 }
 
-/// The file of a `diff --git a/P b/P` line.
+/// How the edit history names a file whose text it does not have: `# not shown: P: WHY`.
+const NOT_SHOWN: &str = "# not shown: ";
+
+/// The file of a `diff --git a/P b/P` line, or of a [`NOT_SHOWN`] line.
 fn file_of(header: &str) -> Option<&str> {
+    if let Some(said) = header.strip_prefix(NOT_SHOWN) {
+        return said.rsplit_once(": ").map(|(file, _)| file);
+    }
     let paths = header.strip_prefix("diff --git a/")?;
     let file = paths.get(..paths.len().checked_sub(3)? / 2)?;
     (paths.strip_prefix(file)?.strip_prefix(" b/")? == file).then_some(file)
@@ -745,10 +780,10 @@ mod tests {
     #[test]
     fn a_part_of_a_diff_names_its_file_or_none() {
         let diff = "diff --git a/a b/c.txt b/a b/c.txt\n+one\ndiff --git \"a/q\\n\" \"b/q\\n\"\n+two\n\
-                    diff --git a/old.md b/new.md\n+three\n";
+                    diff --git a/old.md b/new.md\n+three\n# not shown: d/e.md: the hub does not know it\n";
         let parts = file_parts(diff);
         let files: Vec<_> = parts.iter().map(|(f, _)| *f).collect();
-        assert_eq!(files, [Some("a b/c.txt"), None, None]);
+        assert_eq!(files, [Some("a b/c.txt"), None, None, Some("d/e.md")]);
         assert_eq!(parts.iter().map(|(_, p)| *p).collect::<String>(), diff);
     }
 }

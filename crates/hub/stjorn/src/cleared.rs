@@ -8,7 +8,7 @@
 //! - [`Out::relayed`]: the words of an agent. They are not judged: nobody can know what they quote.
 //! - [`Out::user`]: the words of the user.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use norn::cleared::{Id, Out};
 use serde::{Deserialize, Serialize};
@@ -92,17 +92,34 @@ pub async fn judged(front: &dyn Host, facts: Facts, text: String) -> Option<Out>
     Some(Out::with_facts(text, kept))
 }
 
-/// The folders under which a file that a session at DIR names lies: DIR, and the main checkout of its project, so a
-/// worktree's file is judged as the main checkout's file too. None when git cannot say: then the text is held.
+/// The top of the checkout that DIR is in: the nearest folder at or above it with a `.git`, else DIR. git's paths and
+/// the edit history's start there, also for a session that works in a folder below. None when the disk cannot be asked.
+pub async fn checkout_top(dir: &Path) -> Option<PathBuf> {
+    let dir = dir.to_path_buf();
+    crate::clock::blocking(move |b| {
+        dir.ancestors()
+            .find(|a| eitri::fs::symlink_metadata(b, a.join(".git")).is_ok())
+            .unwrap_or(&dir)
+            .to_path_buf()
+    })
+    .await
+    .ok()
+}
+
+/// The folders under which a file that a session at DIR names lies: DIR, the top of its checkout, and the main checkout
+/// of its project, so a worktree's file is judged as the main checkout's file too. None when git cannot say: then the
+/// text is held.
 pub async fn roots(front: &dyn Host, dir: &Path) -> Option<Vec<String>> {
     let found = norn::project::folder::repo_of(&front.writer().db, dir)
         .await
         .ok()?;
+    let top = checkout_top(dir).await?;
     let mut roots = vec![dir.to_string_lossy().into_owned()];
-    if let Some(main) = found.map(|f| f.root)
-        && main != dir
-    {
-        roots.push(main.to_string_lossy().into_owned());
+    for more in std::iter::once(top).chain(found.map(|f| f.root)) {
+        let more = more.to_string_lossy().into_owned();
+        if !roots.contains(&more) {
+            roots.push(more);
+        }
     }
     Some(roots)
 }
