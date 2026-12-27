@@ -47,6 +47,14 @@ pub fn repos(b: &saman::Blocking, records: &Path) -> Option<Vec<PathBuf>> {
     Some(out)
 }
 
+/// Whether FOLDER, which the mirrors name, is certainly the records' folder, which holds the repositories REPOS: one
+/// with repositories directly below it, or one repository that lies in no other. Any other folder with mirrors (notes
+/// beside the org, a repository's own `docs/`) does not say which file a path of the whole org means.
+pub fn certain(b: &saman::Blocking, folder: &Path, repos: &[PathBuf]) -> bool {
+    let checkout = |at: &Path| eitri::fs::present(b, at.join(".git"));
+    !repos.is_empty() || (checkout(folder) && !folder.ancestors().skip(1).any(checkout))
+}
+
 /// Every file that the path REL below RECORDS can mean, each with the folder it is taken below: RECORDS' own first,
 /// then that of each of REPOS. None for a path that is not made of plain names: it has no place.
 pub fn meanings<'a>(

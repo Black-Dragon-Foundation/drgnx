@@ -101,9 +101,19 @@ A file that a record names by a relative path must have a place, so that the lis
   below it. When the list denies one of them, the record stays out.
 - A `~/…` path means a file in your home folder.
 
+The list is asked in the widest way that the path allows:
+
+- A line, a commit or a section after a name (`notes.md:12`, `notes.md@abc1234`, `notes.md#Results`) does not change
+  which file is meant.
+- A pattern (`docs/**/*.md`) stays out when the list names anything below the folder before its first wildcard.
+- A record for the whole org also stays out when the list names a file or folder that ends as its path does, wherever
+  that is (a nested repository, a linked worktree).
+
 A record stays out when a file that it names has no such place: a path with `..`, a variable or another user's folder
-(`$X/…`, `~name/…`), or a record for the whole org while no plan, spec or research file is imported (only such a file
-says where the folder of your records is). The answer says this apart from the records that your deny list keeps out.
+(`$X/…`, `~name/…`), or a record for the whole org while the folder of your records is not certain. That folder is known
+from your imported plan, spec and research files, and it is certain when a repository lies directly below it, or when it
+is itself a repository that lies in no other. The answer says this apart from the records that your deny list keeps out.
+While the list cannot be read, the answer gives the list as the reason for every record with a path.
 
 ## The hook
 

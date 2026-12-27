@@ -971,6 +971,58 @@ impl DenyList {
         denied("personal notes (under ~/org)", Tier::Soft)
     }
 
+    /// Whether a user entry, wherever it lies, names a file that ends with the relative path REL, or a folder that holds
+    /// such a file: the file of an org-wide record can lie in a nested repository, a linked worktree or a folder that no
+    /// mirror tells of, and no walk of the disk finds them all.
+    pub(crate) fn names_ending(&self, rel: &Path) -> bool {
+        let rel = fold(rel);
+        let parts: Vec<Component<'_>> = rel.components().collect();
+        if !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+            return false;
+        }
+        self.user.iter().any(|entry| {
+            let e = fold(&entry.path);
+            (1..=parts.len()).any(|k| {
+                let head: PathBuf = parts[..k - 1].iter().collect();
+                let last = parts[k - 1].as_os_str();
+                match entry.kind {
+                    EntryKind::File | EntryKind::Folder => e.ends_with(head.join(last)),
+                    EntryKind::Glob => {
+                        let (Some(dir), Some(pattern)) = (e.parent(), e.file_name()) else {
+                            return false;
+                        };
+                        let pattern = pattern.to_string_lossy();
+                        // a pattern of wildcards alone matches the first part of every path
+                        (k > 1 || pattern.chars().any(|c| !matches!(c, '*' | '?' | '.')))
+                            && wildcard(&pattern, &last.to_string_lossy())
+                            && dir.ends_with(&head)
+                    }
+                }
+            })
+        })
+    }
+
+    /// Whether a user entry, wherever it lies, names something at or below a folder of the relative path PREFIX.
+    pub(crate) fn names_within(&self, prefix: &Path) -> bool {
+        let prefix = fold(prefix);
+        let parts: Vec<Component<'_>> = prefix.components().collect();
+        !parts.is_empty()
+            && self.user.iter().any(|entry| {
+                let e = fold(entry.zone());
+                let named: Vec<Component<'_>> = e.components().collect();
+                named.windows(parts.len()).any(|w| w == parts)
+            })
+    }
+
+    /// Whether the list names something at or below FOLDER, resolved: a pattern of files below it may mean that.
+    pub(crate) fn names_below(&self, folder: &Path) -> bool {
+        let folder = fold(folder);
+        let below = |p: &Path| fold(p).starts_with(&*folder);
+        self.user.iter().any(|e| below(e.zone()))
+            || self.sessions.iter().any(|s| below(s))
+            || (!self.org.as_os_str().is_empty() && below(&self.org))
+    }
+
     /// Whether a user entry covers P (folded).
     fn user_hit(&self, p: &Path) -> bool {
         self.user.iter().any(|entry| {

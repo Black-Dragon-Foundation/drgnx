@@ -10,10 +10,13 @@
 //! `data.sources[].path` (a finding, a decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane)
 //! and `data.owned` (a task). A relative path lies under the main checkout of the record's own project, so a removed
 //! worktree changes nothing. A record of the hub itself (one for the whole org) has no project: its relative path lies
-//! below the records' folder, and it is judged under every file that it can mean there ([`crate::records_folder`]). A
-//! `~/…` path lies below HOME. A record whose path has no such place is kept out, and the answer says that of it. A path
-//! is judged under every name it can mean ([`crate::checkout::names`]): a file of a linked worktree as the main
-//! checkout's file too, and one whose worktree is gone and cannot be told is kept out while the list names a file.
+//! below the records' folder, and it is judged under every file that it can mean there ([`crate::records_folder`]); it
+//! also stays out when the list names a file that ends as it does, wherever that lies, because not every checkout is
+//! found. A `~/…` path lies below HOME. A record whose path has no such place, or whose records' folder is not certain,
+//! is kept out, and the answer says that of it. A path is judged as written and without a line, commit or section
+//! suffix ([`crate::checkout::forms`]), a pattern by every file it can mean below its folder, and each under every name
+//! it can mean ([`crate::checkout::names`]): a file of a linked worktree as the main checkout's file too, and one whose
+//! worktree is gone and cannot be told is kept out while the list names a file.
 //!
 //! A record that names a task, a job or a plan in its `data` takes their ties too, a task the ties of its job's plan: a
 //! job's task and its brief are the plan's text.
@@ -468,13 +471,13 @@ fn ties(r: &Row) -> Vec<Tied> {
         paths.extend(
             all.split([',', ' ', '\n'])
                 .filter(|p| !p.is_empty())
-                .map(literal),
+                .map(PathBuf::from),
         );
     }
     // a lane's `owns`, a task's `owned`
     for key in ["owns", "owned"] {
         if let Some(owns) = r.data.get(key).and_then(Value::as_array) {
-            paths.extend(owns.iter().filter_map(Value::as_str).map(literal));
+            paths.extend(owns.iter().filter_map(Value::as_str).map(PathBuf::from));
         }
     }
     for list in ["sources", "test_edits"] {
@@ -499,23 +502,6 @@ fn ties(r: &Row) -> Vec<Tied> {
         .collect()
 }
 
-/// The part of the pattern PATH before its first wildcard: the folder a `dir/**` names.
-fn literal(path: &str) -> PathBuf {
-    let kept: PathBuf = Path::new(path)
-        .components()
-        .take_while(|c| {
-            !c.as_os_str()
-                .to_string_lossy()
-                .contains(['*', '?', '[', '{'])
-        })
-        .collect();
-    if kept.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        kept
-    }
-}
-
 /// PATH as it is judged: itself when absolute, `~/…` below HOME, else under ROOT. With no root, a relative path of a
 /// record of the hub itself (HUB) lies below the records' folder; of any other record it has no place.
 fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
@@ -538,8 +524,9 @@ fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
     }
 }
 
-/// The records' folders, each with the repositories directly below it (none when the folder cannot be read).
-type Folders = Vec<(PathBuf, Option<Vec<PathBuf>>)>;
+/// The records' folders, each with the repositories directly below it (none when the folder cannot be read) and
+/// whether it is certainly the records' folder.
+type Folders = Vec<(PathBuf, Option<Vec<PathBuf>>, bool)>;
 
 /// The judgement of the ties of one call, on a blocking thread.
 struct Judged {
@@ -563,6 +550,10 @@ impl Judged {
 
     /// Why a record with the ties TIES stays out; none when it may go. A denied file says more than a lost one.
     fn why(&mut self, b: &saman::Blocking, ties: &[Tied]) -> Option<Why> {
+        // while the list cannot be read, that is the reason for every record with a tie, whatever its path says
+        if !ties.is_empty() && self.list.closed().is_some() {
+            return Some(Why::Denied);
+        }
         let mut out = None;
         for tie in ties {
             match self.tie(b, tie) {
@@ -585,27 +576,39 @@ impl Judged {
         }
     }
 
-    /// REL, relative to the records' folder: denied when any file that it can mean is.
+    /// REL, relative to the records' folder: denied when any file that it can mean is, or when the list names a file
+    /// that ends as REL does.
     fn below(&mut self, b: &saman::Blocking, rel: &Path) -> Option<Why> {
+        let named = crate::checkout::forms(rel).iter().any(|form| {
+            match crate::checkout::pattern_folder(form) {
+                Some(prefix) => self.list.names_within(&prefix),
+                None => self.list.names_ending(form),
+            }
+        });
+        if named {
+            return Some(Why::Denied);
+        }
         let records = &self.records;
         let folders = self
             .folders
             .get_or_insert_with(|| {
                 records
                     .iter()
-                    .map(|r| (r.clone(), records_folder::repos(b, r)))
+                    .map(|r| {
+                        let repos = records_folder::repos(b, r);
+                        let certain = repos
+                            .as_deref()
+                            .is_some_and(|repos| records_folder::certain(b, r, repos));
+                        (r.clone(), repos, certain)
+                    })
                     .collect()
             })
             .clone();
-        if folders.is_empty() {
-            return Some(Why::NoPlace);
-        }
-        let mut out = None;
-        for (folder, repos) in &folders {
-            // a folder that cannot be listed: its own file is judged, and what else the path means is not known
-            if repos.is_none() {
-                out = Some(Why::NoPlace);
-            }
+        // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
+        let known = folders.iter().any(|(_, _, certain)| *certain)
+            && folders.iter().all(|(_, repos, _)| repos.is_some());
+        let out = (!known).then_some(Why::NoPlace);
+        for (folder, repos, _) in &folders {
             let repos = repos.as_deref().unwrap_or_default();
             let Some(files) = records_folder::meanings(folder, repos, rel) else {
                 return Some(Why::NoPlace);
@@ -619,18 +622,25 @@ impl Judged {
         out
     }
 
-    /// Whether the list keeps the file PATH from agents, under any name it can mean.
+    /// Whether the list keeps the file PATH from agents, under any name it can mean: as written and without a suffix
+    /// ([`crate::checkout::forms`]), and for a pattern any file below its folder.
     fn denied(&mut self, b: &saman::Blocking, path: &Path, home: Option<&Path>) -> bool {
         let list = &self.list;
         *self
             .seen
             .entry((path.to_owned(), home.map(Path::to_path_buf)))
             .or_insert_with(|| {
-                let (names, all) = crate::checkout::names(b, path, home);
-                names
+                let denies = |path: &Path, pattern: bool| {
+                    let (names, all) = crate::checkout::names(b, path, home);
+                    names.iter().any(|p| {
+                        crate::privacy::path_denied(b, list, p) || (pattern && list.names_below(p))
+                    }) || (!all && list.names_files())
+                };
+                crate::checkout::forms(path)
                     .iter()
-                    .any(|p| crate::privacy::path_denied(b, list, p))
-                    || (!all && list.names_files())
+                    .any(|form| denies(form, false))
+                    || crate::checkout::pattern_folder(path)
+                        .is_some_and(|folder| denies(&folder, true))
             })
     }
 }
