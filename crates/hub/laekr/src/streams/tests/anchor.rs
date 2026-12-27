@@ -2149,6 +2149,20 @@ fn any_order_of_work_gives_a_right_text_or_none() {
         .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
 }
 
+// a window that typed nothing, and a later one that was told the file: nothing is unknown
+case!(
+    a_window_with_no_typing_before_a_later_one_marks_nothing,
+    b,
+    {
+        let mut p = proj("", b).await;
+        p.open(b, 7);
+        p.write(b, "X\n");
+        p.open(b, 8);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("X\n".to_owned())));
+    }
+);
+
 // orders that the random test found, held here so that they do not depend on the seed
 case!(the_orders_that_failed_give_a_right_text, b, {
     for steps in [

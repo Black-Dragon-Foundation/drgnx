@@ -563,12 +563,17 @@ fn intake_doc(
                 // before the row: a pass that finds the row does not look at this record again
                 // a `Base` of a text that the hub never saw loses nothing while no typing stands on it and the stream holds
                 // the file: the typing that comes later is set aside above, and marks the document then
+                // a later `Base` at the same place: nothing was typed on this one, and the later one tells the file
+                let superseded = marks[i + 1..]
+                    .iter()
+                    .any(|m| m.at == mark.at && matches!(m.what, MarkWhat::Base { .. }));
                 if let Some(why) = &row.why
                     && !(why == spor::CHANGED_OUTSIDE
-                        && match &path {
-                            Some(path) => anchor::holds_file(b2, st, s, &of, path)?,
-                            None => false,
-                        })
+                        && (superseded
+                            || match &path {
+                                Some(path) => anchor::holds_file(b2, st, s, &of, path)?,
+                                None => false,
+                            }))
                 {
                     st.mark_unknown(root, doc, why)?;
                 }
