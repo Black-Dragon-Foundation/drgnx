@@ -789,6 +789,7 @@ impl Service {
             .collect();
         let (_, mut failed) = self.intake_of(taking).await?;
         let checkout = root.to_path_buf();
+        let waits = self.waits.clone();
         self.call(move |b, st| -> villa::Result<_> {
             failed.splice(0..0, unread);
             let trunk = st.trunk(&branch)?;
