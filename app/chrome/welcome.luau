@@ -4,7 +4,8 @@
 -- to get into a project, each a row: an icon, its name and its key). With no recent project the Start column is the page's
 -- one column (the draft's first run). `s` is the `Start` model that the app keeps. It shows only while the window has no
 -- project: the window's centre embeds it with `ui.embed("welcome", start)` then (`window.luau`). Opening a folder is
--- local, so the page works with no hub.
+-- local, so the page works with no hub. `v` is the window's `WindowView`, which says what the window opens now; a page
+-- that is opened with no window has none.
 local ui = require "drgnx.ui"
 
 -- The word that ends the wait for an open (`app/src/open.rs`).
@@ -36,7 +37,7 @@ end
 -- the action's key from the keymap.
 local function starts(ui, s, v, first)
   -- a folder that is no recent row is opened now: "Open folder…" says which, with "Cancel" where the key was
-  ui.switch(function() return v.opening end, function(ui, opening)
+  ui.switch(function() return v and v.opening or "" end, function(ui, opening)
     if opening == "" then
       action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
     else
@@ -62,7 +63,7 @@ ui.doc("welcome", function(ui, s, v)
         ui.when(function() return s.has_recent end, function(ui)
           ui.column({ gap = 2, width = "fill" }, function(ui)
             ui.section("Recent")
-            ui.switch(function() return v.opening_row end, function(ui, row)
+            ui.switch(function() return v and v.opening_row or 0 end, function(ui, row)
               ui.each(ui.field(s, "recent"), function(ui, r)
                 if ui.field(r, "index") + 1 == tonumber(row) then waiting_row(ui, r) else ui.show(r) end
               end)
