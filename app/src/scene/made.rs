@@ -44,6 +44,10 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if let Some(path) = opening(name) {
         app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
     }
+    // the open that waits for a place, with its notice
+    if name.starts_with("file-held") {
+        app.hold_made_held(super::WINDOW, Wanted::Path("/projects/billing".into()));
+    }
     if name.starts_with("file-counts") {
         app.made_counts(3, 12);
     }

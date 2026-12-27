@@ -26,9 +26,9 @@ use std::process::ExitCode;
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
-/// the Explorer's list. A
+/// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 76] = [
+pub const SCENES: [(&str, &str); 79] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -83,6 +83,9 @@ pub const SCENES: [(&str, &str); 76] = [
     ("file-opening-dark", "dark"),
     ("file-opening-light", "light"),
     ("file-opening-hc", "high-contrast"),
+    ("file-held-dark", "dark"),
+    ("file-held-light", "light"),
+    ("file-held-hc", "high-contrast"),
     ("file-closed-dark", "dark"),
     ("file-closed-light", "light"),
     ("file-closed-hc", "high-contrast"),

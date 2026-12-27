@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
-use crate::looks::Ends;
+use crate::looks::{Ends, MOST_ABANDONED};
 use crate::project::{Project, Wanted};
 
 /// What one window waits for.
@@ -169,6 +169,25 @@ impl App {
                 wanted,
             },
         );
+    }
+
+    /// For a scene: window WINDOW's open of WANTED waits for a place, behind the most looks that nobody waits for.
+    pub(crate) fn hold_made_held(&mut self, window: u64, wanted: Wanted) {
+        for _ in 0..MOST_ABANDONED {
+            let (look, _) = self.asks.ask();
+            self.asks.abandon(look);
+        }
+        let (look, _) = self.asks.ask();
+        let command = "project.open".into();
+        self.opens.flights.insert(
+            window,
+            Flight {
+                look,
+                command,
+                wanted,
+            },
+        );
+        self.say_held();
     }
 
     /// The chrome says what each window waits for.
