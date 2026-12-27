@@ -227,11 +227,8 @@ fn a_history_that_does_not_open_does_not_fail_the_status() {
         let p = hub.project(&*host, &root).await.unwrap();
         let state = runstav::paths::state_dir(&super::kit_tests::env_of(dir.path()));
         let db = crate::search::history::history_path(&state, p.id());
-        write(
-            b,
-            &db,
-            "this is no database, and it is long enough to be read as one\n",
-        );
+        // the store is derived, so a file that is no database is made again: a folder in its place does not open
+        eitri::fs::create_dir_all(b, &db).unwrap();
         let status = hub.status(&*host, &root).await.unwrap();
         let history = status.history.expect("the history part");
         assert!(history.error.is_some(), "{history:?}");
