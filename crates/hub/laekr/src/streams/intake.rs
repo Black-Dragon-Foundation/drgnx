@@ -394,7 +394,7 @@ impl Service {
                     for doc in docs_in(b, &journals)? {
                         // whether the file holds a save that has no save point yet is judged by the caller, who compares texts
                         match Journal::read_unsaved(b, &journals, doc, &|_| Ok(false)) {
-                            Ok(read) if read.events.is_empty() => continue,
+                            Ok(read) if read.events.is_empty() && read.aside.is_empty() => continue,
                             Ok(_) => {}
                             Err(e) => unread.push((journals.clone(), doc, e.to_string())),
                         }

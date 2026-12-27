@@ -131,6 +131,9 @@ pub struct Document {
     /// Each writer's next event number: one counter for the writer over every document of the set (spec 4.7.1). A document
     /// outside a [`Docs`] has a space of its own; [`Docs::insert`] gives it the set's.
     space: SeqSpace,
+    /// The hash of the text the journal's next events stand on, when the journal does not say it yet: written as a
+    /// `Base` record when the journal opens.
+    base: Option<[u8; 32]>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
     next_req: u64,
@@ -197,6 +200,7 @@ pub struct JournalPlan {
     root: PathBuf,
     id: DocId,
     space: SeqSpace,
+    base: Option<[u8; 32]>,
 }
 
 impl JournalPlan {
@@ -204,7 +208,11 @@ impl JournalPlan {
     /// not opened.
     pub fn open(self, b: &saman::Blocking) -> villa::Result<Arc<Journal>> {
         self.space.seed(b, &self.root)?;
-        Ok(Arc::new(Journal::open(b, &self.root, self.id)?))
+        let journal = Journal::open(b, &self.root, self.id)?;
+        if let Some(hash) = self.base {
+            journal.base(b, self.id, hash)?;
+        }
+        Ok(Arc::new(journal))
     }
 }
 
@@ -273,7 +281,12 @@ impl Document {
     /// read-only document refuses edits and has no journal.
     pub fn open_file(b: &saman::Blocking, path: &Path, read_only: bool) -> villa::Result<Document> {
         let buffer = Buffer::open_mapped(b, path)?;
+        // the load has read every byte on this thread already (the summaries), so the base of the edits is taken here:
+        // no typed event is ever in the journal before what it stands on
+        let base = skra::content_hash_of(buffer.rope().chunks());
+        buffer.rope().check()?;
         Ok(Document {
+            base: Some(base),
             id: skra::doc_id_of(path),
             stream: None,
             stream_name: None,
@@ -301,6 +314,7 @@ impl Document {
             language: LanguageId("text".to_string()),
             state: DocState::loaded(None),
             buffer: Buffer::from_bytes(b""),
+            base: Some(skra::content_hash(b"")),
             journal: None,
             journal_root: None,
             last_journaled: None,
@@ -411,8 +425,9 @@ impl Document {
     /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
     /// open for what is typed next.
     ///
-    /// A file that no longer has the text of that save was changed by another program: nothing is replayed on it, the
-    /// document is `Conflicted` with the file's text, and the journal keeps the events.
+    /// An event is replayed only on the text it was made on, by the hash in the journal. In each other case the document
+    /// is `Conflicted` (a change outside) with the file's text, and the events are set aside in the journal, which keeps
+    /// them; what is typed next stands on the file's text and comes back after the next restart.
     pub fn restore(
         b: &saman::Blocking,
         root: &Path,
@@ -425,34 +440,37 @@ impl Document {
         };
         d.id = id;
         d.journal_root = Some(root.to_path_buf());
-        let unsaved = Journal::read_unsaved(b, root, id, &|hash| match binding {
-            Some(p) => Ok(skra::content_hash(&eitri::fs::read(b, p)?) == *hash),
-            None => Ok(false),
+        let loaded = d.base.take();
+        let unsaved = Journal::read_unsaved(b, root, id, &|hash| {
+            Ok(binding.is_some() && Some(*hash) == loaded)
         })?;
-        // the file's hash, when it is not the one the events were made on; a save found to have reached the file matched
-        let outside = match (binding, unsaved.saved_hash) {
-            (Some(p), Some(saved)) if !unsaved.events.is_empty() && unsaved.resolved.is_none() => {
-                Some(skra::content_hash(&eitri::fs::read(b, p)?)).filter(|now| *now != saved)
-            }
-            _ => None,
-        };
-        if outside.is_none() {
+        let proved = unsaved.base == loaded;
+        if proved {
             for ev in &unsaved.events {
                 d.apply_event(ev)?;
             }
+        } else {
+            // the journal's open writes this text as the base, which sets the events aside for good
+            d.base = loaded;
         }
+        let conflicted = !unsaved.aside.is_empty() || (!proved && !unsaved.events.is_empty());
+        let first = unsaved
+            .aside
+            .first()
+            .or(unsaved.events.first())
+            .map(|e| e.id);
         for (w, n) in &unsaved.seqs {
             d.space.raise(*w, *n);
             d.writers.insert(*w);
         }
-        d.last_journaled = unsaved.events.last().map(|e| e.id);
+        d.last_journaled = unsaved.events.last().or(unsaved.aside.last()).map(|e| e.id);
         // the one restart story: unsaved events in the journal make the document dirty since the first of them
         d.state = DocState::Opening {
             path: binding.map(Path::to_path_buf),
         };
         d.transition(DocEvent::Restored {
-            unsaved: unsaved.events.first().map(|e| e.id),
-            outside: outside.map(Some),
+            unsaved: first,
+            outside: loaded.filter(|_| conflicted).map(Some),
         })?;
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
         // events still need their save point
@@ -570,6 +588,7 @@ impl Document {
                 root: root.clone(),
                 id: self.id,
                 space: self.space.clone(),
+                base: self.base,
             }),
             _ => None,
         }

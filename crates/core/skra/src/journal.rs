@@ -294,6 +294,12 @@ impl Journal {
         Ok(cur.seg.clone())
     }
 
+    /// Writes what the events that follow stand on: a text of `doc` with the hash `hash`, which does not hold the unsaved
+    /// events before this record. Never waits on the disk.
+    pub fn base(&self, b: &saman::Blocking, doc: DocId, hash: [u8; 32]) -> villa::Result<()> {
+        self.put(b, &Record::Base { doc, hash })
+    }
+
     /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
     /// the save took the text; events appended since come after the record and stay unsaved). `seqs` are each writer's next
     /// number. Starts the next segment, so the segments before it can be retired once the hub has taken them. Never waits
@@ -312,9 +318,10 @@ impl Journal {
         self.rotate(b)
     }
 
-    /// The events of `doc` that the file does not hold, in order: what a restart replays on the file's text. At a save
-    /// point, the events up to its `upto` are dropped (an `upto` not among the events read was dropped by an earlier
-    /// point or retired: nothing more goes); a journal with no save point gives all of its events.
+    /// The events of `doc` that the file does not hold, in order. At a save point, the events up to its `upto` are
+    /// dropped (an `upto` not among the events read was dropped by an earlier point or retired: nothing more goes); a
+    /// journal with no save point gives all of its events. At a `Base` record the events before it are set aside
+    /// ([`Unsaved::aside`]): no save point drops them.
     ///
     /// A `Saving` record with no `Saved` after it is a save that may have reached the file: `file_has` is asked whether the
     /// file's content hash is the record's; if so the save counts. The result also gives each writer's next event number.
@@ -324,47 +331,15 @@ impl Journal {
         doc: DocId,
         file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
     ) -> villa::Result<Unsaved> {
-        fn cut(events: &mut Vec<Event>, upto: Option<EventId>) {
-            if let Some(i) = upto.and_then(|id| events.iter().position(|e| e.id == id)) {
-                events.drain(..=i);
-            }
-        }
-        let dir = doc_dir(root, doc);
-        let mut out = Unsaved::default();
-        let mut pending: Option<(Option<EventId>, [u8; 32])> = None;
-        for num in segments_in(b, &dir)? {
-            for item in Segment::reader(b, &dir, &seg_name(num), 0) {
-                match item?.1 {
-                    Record::Event(ev) | Record::Applied(ev) => {
-                        let n = out.seqs.entry(ev.id.writer).or_insert(0);
-                        *n = (*n).max(ev.id.seq + 1);
-                        out.events.push(ev);
-                    }
-                    Record::Saving {
-                        upto, hash, seqs, ..
-                    } => {
-                        merge_seqs(&mut out.seqs, &seqs);
-                        pending = Some((upto, hash));
-                    }
-                    Record::Saved { upto, seqs, .. } => {
-                        merge_seqs(&mut out.seqs, &seqs);
-                        cut(&mut out.events, upto);
-                        if let Some((_, hash)) = pending.take() {
-                            out.saved_hash = Some(hash);
-                        }
-                    }
-                    Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
-                }
-            }
-        }
-        if let Some((upto, hash)) = pending
+        let mut fold = Fold::read(b, &doc_dir(root, doc))?;
+        if let Some((upto, hash)) = fold.pending
             && file_has(&hash)?
         {
-            cut(&mut out.events, upto);
-            out.resolved = Some(upto);
-            out.saved_hash = Some(hash);
+            fold.saved(upto);
+            fold.out.resolved = Some(upto);
         }
-        Ok(out)
+        fold.out.events = fold.events.into_iter().map(|(_, ev)| ev).collect();
+        Ok(fold.out)
     }
 
     /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
@@ -469,6 +444,8 @@ impl Journal {
         };
         // keep the segment of the event the file has: its later events are unsaved, and an earlier one holds nothing needed
         let mut floor = saved_seg;
+        // and all from the first event that was set aside: its text is nowhere else on this machine
+        let aside = Fold::read(b, &self.dir)?.aside_from.unwrap_or(u32::MAX);
         if let Some(id) = upto {
             'found: for &num in nums.iter().rev().filter(|n| **n <= saved_seg) {
                 for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
@@ -484,7 +461,7 @@ impl Journal {
         let dir = eitri::open_path(b, &self.dir, eitri::Kind::Dir)?;
         let mut removed = 0;
         for num in nums {
-            if num < taken.segment && num < floor && num < current {
+            if num < taken.segment && num < floor.min(aside) && num < current {
                 eitri::remove_beneath(
                     b,
                     std::os::fd::AsFd::as_fd(&dir.fd),
@@ -527,15 +504,76 @@ pub enum BadWhy {
     Clash { id: EventId, text: String },
 }
 
-/// What a restart replays: the events the file does not hold, in order, and each writer's next event number.
+/// What a restart finds: the events the file does not hold, and each writer's next event number.
 #[derive(Debug, Default)]
 pub struct Unsaved {
+    /// The events after the last `Base` record, in order: what a restart replays, on a text with the hash `base`.
     pub events: Vec<Event>,
+    /// The unsaved events before it, in order. The text of the events after it does not hold them: they are not replayed.
+    pub aside: Vec<Event>,
+    /// The hash of the text that `events` were made on. `None`: no record says, so they are replayed on no text.
+    pub base: Option<[u8; 32]>,
     pub seqs: BTreeMap<WriterId, u64>,
     /// Set when the restart found a save that reached the file but has no `Saved` record: the event it reached. The
     /// caller writes the `Saved` record that was missing.
     pub resolved: Option<Option<EventId>>,
-    /// The content hash of the file at the newest save that reached it: the text that `events` were made on. `None` with
-    /// no such save in the journal.
-    pub saved_hash: Option<[u8; 32]>,
+}
+
+/// One document's journal read to its end: what [`Journal::read_unsaved`] answers and what [`Journal::retire`] keeps.
+#[derive(Default)]
+struct Fold {
+    out: Unsaved,
+    /// The events after the last `Base`, each with its segment.
+    events: Vec<(u32, Event)>,
+    /// The segment of the first event that was set aside.
+    aside_from: Option<u32>,
+    /// The last `Saving` with no `Saved` after it.
+    pending: Option<(Option<EventId>, [u8; 32])>,
+}
+
+impl Fold {
+    fn read(b: &saman::Blocking, dir: &Path) -> villa::Result<Fold> {
+        let mut f = Fold::default();
+        for num in segments_in(b, dir)? {
+            for item in Segment::reader(b, dir, &seg_name(num), 0) {
+                match item?.1 {
+                    Record::Event(ev) | Record::Applied(ev) => {
+                        let n = f.out.seqs.entry(ev.id.writer).or_insert(0);
+                        *n = (*n).max(ev.id.seq + 1);
+                        f.events.push((num, ev));
+                    }
+                    Record::Base { hash, .. } => {
+                        if let Some((first, _)) = f.events.first() {
+                            f.aside_from.get_or_insert(*first);
+                        }
+                        f.out.aside.extend(f.events.drain(..).map(|(_, ev)| ev));
+                        f.out.base = Some(hash);
+                        f.pending = None;
+                    }
+                    Record::Saving {
+                        upto, hash, seqs, ..
+                    } => {
+                        merge_seqs(&mut f.out.seqs, &seqs);
+                        f.pending = Some((upto, hash));
+                    }
+                    Record::Saved { upto, seqs, .. } => {
+                        merge_seqs(&mut f.out.seqs, &seqs);
+                        f.saved(upto);
+                    }
+                    Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+                }
+            }
+        }
+        Ok(f)
+    }
+
+    /// The pending save reached the file: what it wrote is dropped, and the events after it stand on its text.
+    fn saved(&mut self, upto: Option<EventId>) {
+        if let Some(i) = upto.and_then(|id| self.events.iter().position(|(_, e)| e.id == id)) {
+            self.events.drain(..=i);
+        }
+        if let Some((_, hash)) = self.pending.take() {
+            self.out.base = Some(hash);
+        }
+    }
 }

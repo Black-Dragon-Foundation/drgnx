@@ -257,6 +257,7 @@ impl Log {
                     | Record::Saved { .. }
                     | Record::Applied(_)
                     | Record::Saving { .. }
+                    | Record::Base { .. }
                     | Record::End,
                 ) => {}
             }
@@ -448,6 +449,7 @@ impl Log {
                         | Record::Saved { .. }
                         | Record::Applied(_)
                         | Record::Saving { .. }
+                        | Record::Base { .. }
                         | Record::End => {}
                     }
                 }
@@ -458,6 +460,7 @@ impl Log {
                     | Record::Saved { .. }
                     | Record::Applied(_)
                     | Record::Saving { .. }
+                    | Record::Base { .. }
                     | Record::End => {}
                 }
                 skra::frame(&payload, &mut out);
