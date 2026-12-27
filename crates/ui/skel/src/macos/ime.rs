@@ -86,6 +86,9 @@ fn text_event(text: &str) -> TextEv {
     TextEv {
         id,
         len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        // the input system says no caret here: it stands at the end of the text
+        cursor_begin: i32::try_from(text.len()).unwrap_or(i32::MAX),
+        cursor_end: i32::try_from(text.len()).unwrap_or(i32::MAX),
         ..TextEv::default()
     }
 }
