@@ -359,7 +359,9 @@ impl Server {
             let busy = ("busy", "another memory report runs".to_owned());
             return write_line(&mut stream, &answer_line(&id, Err(busy)));
         }
-        let (counting, published) = (self.counting.clone(), self.published.clone());
+        // cleared when it is dropped: after the report, at a panic of the count, and when no thread starts
+        let counting = Counting(self.counting.clone());
+        let published = self.published.clone();
         let spawned = saman::spawn_thread("hub-memory", move |b| {
             let line = answer_line(&id, memory_report(b, &published));
             // the client may be slow to read: this thread waits for it, and not forever
@@ -367,14 +369,13 @@ impl Server {
                 .set_nonblocking(false)
                 .and_then(|()| stream.set_write_timeout(Some(LINE_WITHIN)));
             // the flag goes first: who has the answer may ask again
-            counting.store(false, Ordering::SeqCst);
+            drop(counting);
             match set {
                 Ok(()) => write_line(&mut stream, &line),
                 Err(e) => tracing::debug!("a memory report was not sent: {e}"),
             }
         });
         if let Err(e) = spawned {
-            self.counting.store(false, Ordering::SeqCst);
             self.log
                 .warn(format!("the memory report has no thread: {e}"));
         }
@@ -700,5 +701,14 @@ fn write_line(s: &mut UnixStream, line: &str) {
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(_) => return,
         }
+    }
+}
+
+/// The flag of the one memory report that runs, raised until this is dropped.
+struct Counting(Arc<AtomicBool>);
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
