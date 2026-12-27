@@ -6,5 +6,12 @@ use eykt::clock;
 pub mod client;
 #[cfg(feature = "test-hooks")]
 pub mod mock;
+pub mod notices;
+pub mod place;
+pub mod ready;
 #[cfg(test)]
 mod tests_client;
+#[cfg(test)]
+mod tests_place;
+#[cfg(test)]
+mod tests_ready;

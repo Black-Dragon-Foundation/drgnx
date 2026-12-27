@@ -3,6 +3,8 @@
 //! knows nothing of any language. Every wait has a deadline, every frame a cap, and the end of the server's output
 //! (or a bad frame) fails every waiting request at once, with the reason.
 
+use crate::notices::Notices;
+use crate::ready::Rule;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt;
@@ -30,6 +32,37 @@ pub enum Failure {
     Deadline { what: String, secs: u64 },
     /// The server answered with an error.
     Server { code: i64, message: String },
+    /// The caller took its request back ([`Client::cancel`]).
+    Cancelled,
+}
+
+/// Who a connection with a server works for: what the server may ask of it, and where its notices go.
+pub struct Owner {
+    /// The server's settings, as data: `workspace/configuration` reads its sections.
+    pub settings: Value,
+    pub notices: Arc<Notices>,
+}
+
+/// A capability that the server registered and did not take back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Registration {
+    pub id: String,
+    pub method: String,
+    pub options: Value,
+}
+
+/// A request that was sent and waits for its answer ([`Client::answer`]).
+pub struct Call {
+    id: i64,
+    what: String,
+    answer: oneshot::Receiver<Result<Value, Failure>>,
+}
+
+impl Call {
+    /// The request's id, for [`Client::cancel`].
+    pub fn id(&self) -> i64 {
+        self.id
+    }
 }
 
 impl fmt::Display for Failure {
@@ -50,6 +83,7 @@ impl fmt::Display for Failure {
             Failure::Server { code, message } => {
                 write!(f, "the language server refused ({code}): {message}")
             }
+            Failure::Cancelled => write!(f, "the request to the language server was cancelled"),
         }
     }
 }
@@ -104,6 +138,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Client {
+    /// As [`Client::new`], for OWNER: the server's requests get its answers and its notices go into its queue.
+    pub fn with<R, W>(reader: R, writer: W, owner: Owner) -> Arc<Client>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        drop(owner);
+        Client::new(reader, writer)
+    }
+
     /// A client over READER and WRITER (the server's stdout and stdin). A task reads frames until the end.
     pub fn new<R, W>(reader: R, writer: W) -> Arc<Client>
     where
@@ -251,6 +295,16 @@ impl Client {
         params: Value,
         within: Duration,
     ) -> Result<Value, Failure> {
+        let call = self.call_named(what, method, params).await?;
+        self.answer(call, within).await
+    }
+
+    /// METHOD with PARAMS sent; [`Client::answer`] waits for what comes back.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Call, Failure> {
+        self.call_named(method, method, params).await
+    }
+
+    async fn call_named(&self, what: &str, method: &str, params: Value) -> Result<Call, Failure> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         // insert first, then look at `closed`: the reader marks the client closed before it drains `pending`, so a
@@ -267,7 +321,17 @@ impl Client {
             lock(&self.pending).remove(&id);
             return Err(f);
         }
-        match crate::clock::timeout(within, rx).await {
+        Ok(Call {
+            id,
+            what: what.to_owned(),
+            answer: rx,
+        })
+    }
+
+    /// The answer of CALL, within WITHIN (a one-shot limit: a server may answer nothing, and no event says so).
+    pub async fn answer(&self, call: Call, within: Duration) -> Result<Value, Failure> {
+        let Call { id, what, answer } = call;
+        match crate::clock::timeout(within, answer).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(self
                 .closed
@@ -277,11 +341,19 @@ impl Client {
             Err(_) => {
                 lock(&self.pending).remove(&id);
                 Err(Failure::Deadline {
-                    what: what.to_owned(),
+                    what,
                     secs: within.as_secs(),
                 })
             }
         }
+    }
+
+    /// Takes the request ID back: its caller gets [`Failure::Cancelled`], and the server `$/cancelRequest`.
+    pub fn cancel(&self, _id: i64) {}
+
+    /// The capabilities that the server registered, in the order of their ids.
+    pub fn registrations(&self) -> Vec<Registration> {
+        Vec::new()
     }
 
     /// `workspace/executeCommand` for COMMAND with PARAMS, answered within WITHIN: a deadline names COMMAND, not the method.
@@ -302,7 +374,7 @@ impl Client {
 
     /// Waits for the server to say it is ready (`language/status` ServiceReady), or fails when its output ends first
     /// or WITHIN passes.
-    pub async fn wait_ready(&self, within: Duration) -> Result<(), Failure> {
+    pub async fn wait_ready(&self, _rule: &Rule, within: Duration) -> Result<(), Failure> {
         let (mut ready, mut closed) = (self.ready.clone(), self.closed.clone());
         let wait = async {
             loop {

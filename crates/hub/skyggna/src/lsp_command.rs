@@ -21,6 +21,12 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tulkr::client::{Client, Failure};
+use tulkr::ready::Rule;
+
+/// How the server of an `lsp-command` adapter (java-debug in jdtls) says that it is ready.
+pub(super) fn ready_rule() -> Rule {
+    Rule::Initialized
+}
 
 /// How long the server has to answer `initialize`, to become ready (the first start imports the project), to answer
 /// the debug command and each fill command, and how long the DAP server has to listen once its port is known.
@@ -671,7 +677,7 @@ impl LspLauncher {
             .map_err(step("initialized"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         client
-            .wait_ready(self.within.ready)
+            .wait_ready(&ready_rule(), self.within.ready)
             .await
             .map_err(step("start"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
