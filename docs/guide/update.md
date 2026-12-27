@@ -46,8 +46,8 @@ was the editor.
 
 - A command word (`drgnx jobs`, `drgnx update`) runs that command. `drgnx --help` and `drgnx --version` print the
   usage and the version.
-- No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`). A build that ships no
-  editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
+- No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`), and `drgnx` returns when the
+  window is open ([projects and files](projects.md)). A build that ships no editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
   `drgnx ./search`.
 - **The first install of this build** is different. The installed old program asks the new build for a program with
   the old name, `ratatoskr`. It finds none, stops and changes nothing. Run the new program one time:

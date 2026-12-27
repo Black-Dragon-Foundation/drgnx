@@ -42,7 +42,11 @@ fn a_file_starts_the_editor_beside_the_program() {
         let script = script.to_str().unwrap();
         let (code, out, err) = run(b, d.path(), &program, &[script, "a", "b"]);
         assert_eq!(code, Some(7), "{out}\n{err}");
-        assert_eq!(out, format!("{script} a b --announce-window\n"), "{err}");
+        assert_eq!(
+            out,
+            format!("{script} a b --announce-window --detach-output\n"),
+            "{err}"
+        );
     })
     .unwrap();
 }
@@ -111,11 +115,13 @@ fn wait_keeps_the_terminal_until_the_editor_ends() {
     saman::entry(|b| {
         let (d, program, script) = fake(
             b,
-            "echo 'drgnx: window open'\nsleep 1\necho late >&2\nexit 9\n",
+            "echo \"args: $@\" >&2\necho 'drgnx: window open'\nsleep 1\necho late >&2\nexit 9\n",
         );
         let (code, out, err) = run(b, d.path(), &program, &["--wait", &script]);
         assert_eq!(code, Some(9), "{out}\n{err}");
         assert!(err.contains("late"), "{err}");
+        // the editor is not told to drop the terminal
+        assert!(err.contains("args: --announce-window\n"), "{err}");
     })
     .unwrap();
 }

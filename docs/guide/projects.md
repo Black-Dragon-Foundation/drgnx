@@ -3,6 +3,13 @@
 Open a folder or a file from the command line (`drgnx PATH`) or with a command. The editor does not wait for the hub to
 open either one.
 
+`drgnx PATH` returns when the editor's window is open. The editor runs in a session of its own: Ctrl+C in the terminal
+and a closed terminal do not end it. Ctrl+C before the window is open ends only `drgnx`: the editor still opens. An
+error before the window is open goes to the terminal, and `drgnx` ends with the editor's code. After that the editor's
+output goes to `/dev/null`, so it and the programs it starts write nothing to the terminal. `drgnx PATH --wait` keeps
+the terminal until the editor ends, with the editor's errors in it, and ends with its code. `drgnx scene`,
+`drgnx --self-check` and `drgnx-editor` stay in the terminal.
+
 ## What a project is
 
 - A folder is its own project.

@@ -1095,7 +1095,8 @@ impl App {
         self.dirty(os)
     }
 
-    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
+    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame (from
+    /// its submit until it is committed, and then until `FrameDone` when the commit asked for one, [`App::committed`]);
     /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
     /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
     /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
@@ -1115,8 +1116,8 @@ impl App {
         ready.into_iter().find_map(|id| self.draw(b, id))
     }
 
-    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
-    /// frame of it until then, whatever changed.
+    /// Window ID has a frame that is not committed, or one that the compositor has not shown yet ([`App::committed`] and
+    /// `FrameDone` clear it): [`App::commit`] draws no frame of it until then, whatever changed.
     pub fn frame_in_flight(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|w| w.in_flight)
     }
@@ -1231,7 +1232,9 @@ impl App {
     /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, so a
     /// `FrameDone` follows ([`skel::shell::Window::commit`]). Without one, the window waits for nothing.
     pub fn committed(&mut self, id: u64, asked: bool) {
-        let _the_stub_keeps_the_window_waiting = (id, asked);
+        if !asked && let Some(w) = self.windows.get_mut(&id) {
+            w.in_flight = false;
+        }
     }
 
     /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the

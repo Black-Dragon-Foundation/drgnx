@@ -264,21 +264,22 @@ mod native {
             let layered = win.layers.as_mut().is_some_and(|l| l.commit(scale120));
             match win.pending.take() {
                 Some(damage) => {
-                    self.shell
+                    let asked = self
+                        .shell
                         .present_commit(at, &damage)
                         .map_err(|e| error(e, "show its frame"))?;
                     self.shell
                         .window_dirty(at)
                         .map_err(|e| error(e, "ask for its next frame"))?;
-                    Ok(true)
+                    Ok(asked)
                 }
                 None if layered => {
                     self.shell
                         .present_bare(at)
                         .map_err(|e| error(e, "show its layers"))?;
-                    Ok(true)
+                    Ok(false)
                 }
-                None => Ok(true),
+                None => Ok(false),
             }
         }
 

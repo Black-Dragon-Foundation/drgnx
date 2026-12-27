@@ -292,6 +292,7 @@ mod reader {
         ("present_begin", |s, w| s.present_begin(w, 64, 48).map(drop)),
         ("present_commit", |s, w| {
             s.present_commit(w, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
+                .map(drop)
         }),
         ("selection_own", |s, _| {
             s.selection_own(NHSHELL_SEL_CLIPBOARD, &[("text/plain", b"x")])

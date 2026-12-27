@@ -44,6 +44,10 @@ pub struct Window {
     pub wm_capabilities: u32,
     /// The size and states of the configure group in progress.
     pending: (i32, i32, u32),
+    /// The newest `xdg_toplevel.configure_bounds` (logical px; 0: no bound in that direction).
+    bounds: (i32, i32),
+    /// The size the window was made with, until its first configure.
+    first_size: Option<(i32, i32)>,
     /// What the window asked of its `xdg_toplevel`, which a reconnect asks again.
     asked: Asked,
     /// Of `ASKED_STATES`, those whose newest request asked them on (requests alone change it), and those the newest
@@ -304,6 +308,8 @@ impl ShellBackend for WaylandShell {
                 ssd: false,
                 wm_capabilities: WM_CAP_ALL,
                 pending: (0, 0, 0),
+                bounds: (0, 0),
+                first_size: Some((desc.w, desc.h)),
                 requested: asked.states,
                 granted: 0,
                 asked,
@@ -709,8 +715,9 @@ impl WaylandShell {
         self.present_begin_impl(id, dev_w, dev_h)
     }
 
-    /// Show the begun buffer; `damage` is in device pixels.
-    pub fn present_commit(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult {
+    /// Show the begun buffer; `damage` is in device pixels.  `true`: the commit asked for a frame callback, so a
+    /// `FrameDone` follows; `false`: it had no damage, and none comes.
+    pub fn present_commit(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult<bool> {
         self.live()?;
         self.present_commit_impl(id, damage)
     }
@@ -775,6 +782,8 @@ impl WaylandShell {
                 ssd: false,
                 wm_capabilities: WM_CAP_ALL,
                 pending: (0, 0, 0),
+                bounds: (0, 0),
+                first_size: None,
                 requested: asked.states,
                 granted: 0,
                 asked,
@@ -800,6 +809,13 @@ impl WaylandShell {
     }
 }
 
+/// SIZE cut to BOUNDS (0: none in that direction); `None`: it is inside them already.
+fn inside(size: (i32, i32), bounds: (i32, i32)) -> Option<(i32, i32)> {
+    let cut = |v: i32, max: i32| if max > 0 { v.min(max) } else { v };
+    let got = (cut(size.0, bounds.0), cut(size.1, bounds.1));
+    (got != size).then_some(got)
+}
+
 impl Dispatch<XdgSurface, u64> for MainState {
     fn event(
         state: &mut Self,
@@ -818,6 +834,11 @@ impl Dispatch<XdgSurface, u64> for MainState {
             && let (Some(w), Some(shared)) = (state.windows.get_mut(id), state.shared.as_ref())
         {
             let (cw, ch, states) = w.pending;
+            // the first configure that leaves the size to the window: its own, inside the compositor's bounds
+            let (cw, ch) = match w.first_size.take() {
+                Some(own) if (cw, ch) == (0, 0) => inside(own, w.bounds).unwrap_or((0, 0)),
+                _ => (cw, ch),
+            };
             // what the compositor granted is what a reconnect asks for again
             w.asked.states = states & ASKED_STATES;
             w.granted = states & ASKED_STATES;
@@ -860,6 +881,11 @@ impl Dispatch<XdgToplevel, u64> for MainState {
                         .filter_map(|v| State::try_from(v).ok())
                         .fold(0, |acc, s| acc | state_bit(s));
                     w.pending = (width, height, bits);
+                }
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                if let Some(w) = state.windows.get_mut(id) {
+                    w.bounds = (width, height);
                 }
             }
             xdg_toplevel::Event::Close => {

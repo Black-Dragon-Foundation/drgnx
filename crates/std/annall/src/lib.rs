@@ -104,6 +104,28 @@ pub fn redact<T: hulda::Redact + ?Sized>(v: &T) -> tracing::field::DisplayValue<
     tracing::field::display(v.redacted())
 }
 
+/// Points this process's stderr and stdout at `/dev/null`, for a program that lets its terminal go: what it and the
+/// programs it then starts write goes nowhere, and none of them meets a closed pipe.
+#[cfg(unix)]
+pub fn detach_output() -> villa::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: open(2) of a NUL-terminated literal.
+    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: open just made the descriptor; nothing else owns it.
+    let null = unsafe { OwnedFd::from_raw_fd(fd) };
+    // stderr first: whoever reads stdout takes its end as the sign that both are gone
+    for target in [libc::STDERR_FILENO, libc::STDOUT_FILENO] {
+        // SAFETY: dup2 of an open descriptor onto a standard one.
+        if unsafe { libc::dup2(null.as_raw_fd(), target) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
 /// LINE and a newline on stdout: a command's output.
 pub fn cli_out(line: &str) -> villa::Result<()> {
     writeln!(std::io::stdout().lock(), "{line}").map_err(villa::Error::from)

@@ -711,6 +711,60 @@ mod window {
         (n("w"), n("h"))
     }
 
+    /// Where the editor's descriptor FD points.
+    fn open_as(b: &saman::Blocking, ed: &raun::proc::TestChild, fd: i32) -> PathBuf {
+        eitri::fs::read_link(b, format!("/proc/{}/fd/{fd}", ed.pid())).unwrap()
+    }
+
+    /// Proves: an editor that `drgnx` let go of writes to `/dev/null` from its window's opening on, so neither it nor a
+    /// program it starts is left with a closed pipe.
+    #[test]
+    fn a_detached_editor_writes_to_dev_null_once_its_window_is_open() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 2] = ["--announce-window".as_ref(), "--detach-output".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
+            // the end of stdout is the redirect's own mark: stderr goes first
+            assert_eq!(ed.read_line().unwrap(), "");
+            for fd in [1, 2] {
+                assert_eq!(
+                    open_as(b, &ed, fd),
+                    Path::new("/dev/null"),
+                    "descriptor {fd}"
+                );
+            }
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// Proves: an editor that `drgnx --wait` waits for keeps its stderr.
+    #[test]
+    fn an_editor_that_is_waited_for_keeps_its_stderr() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 1] = ["--announce-window".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
+            // a later frame: the loop is past the place where it would redirect
+            let sent = rec.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":[]}"#,
+            );
+            let serial = serial(&sent);
+            rec.control(
+                b,
+                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+            );
+            assert_ne!(open_as(b, &ed, 2), Path::new("/dev/null"));
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn the_window_starts_at_the_looks_size() {
         saman::entry(|b| assert_eq!(first_size(b, "mutter"), (1440, 900))).unwrap();

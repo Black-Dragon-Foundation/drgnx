@@ -3,7 +3,8 @@
 //! wake descriptors. There is no timer: with nothing changing, it never wakes.
 //!
 //! The first frame is drawn before anything else is waited on (no hub, no file, no font beyond the UI's). A frame is
-//! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`.
+//! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`. A
+//! window waits for its frame callback only when that commit asked for one.
 
 use crate::args::Args;
 use crate::chooser::Request;
@@ -22,8 +23,9 @@ use std::collections::BTreeMap;
 use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
-/// The size a window takes until the compositor gives it one (logical pixels).
-const DEFAULT_SIZE: (i32, i32) = (1024, 768);
+/// The size a window takes until the compositor gives it one (logical pixels): the approved look's. The shell keeps it
+/// inside the compositor's bounds.
+const DEFAULT_SIZE: (i32, i32) = (1440, 900);
 
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
 pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
@@ -108,6 +110,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
+        // `drgnx` waits for this line to let the terminal go
+        let mut announce = args.announce_window;
         // the file chooser's requests whose window the compositor has not given a handle yet, by window
         let mut dialog = BTreeMap::new();
         loop {
@@ -134,14 +138,27 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 raster.set_gpu_mode(now);
                 mode = now;
             }
-            while let Some(frame) = app.commit(b) {
-                if let Some(size) = app.size_px(frame.window) {
-                    raster.submit(frame, size);
-                }
-            }
+            submit(b, &mut app, &raster);
+            // a window whose commit asked for no callback is free now: nothing else wakes the loop for what changed
+            // while its picture was composed
+            let mut free = false;
             for pic in raster.composed() {
-                present(&mut shell, &mut app, &pic)?;
+                if let Some(asked) = present(&mut shell, &mut app, &pic)? {
+                    free |= !asked;
+                    if std::mem::take(&mut announce) {
+                        annall::out_line(runstav::editor::WINDOW_OPEN);
+                        // `drgnx` returns now: what starts from here on must not inherit a pipe that it closed
+                        if args.detach_output
+                            && let Err(e) = annall::detach_output()
+                        {
+                            annall::log_error(&e);
+                        }
+                    }
+                }
                 idle_said = false;
+            }
+            if free {
+                submit(b, &mut app, &raster);
             }
             if app.presented && !idle_said {
                 trace(Trace::Idle);
@@ -164,6 +181,15 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     raster.end();
     shell.backend().close();
     outcome
+}
+
+/// Hand the raster every frame the app commits now.
+fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster) {
+    while let Some(frame) = app.commit(b) {
+        if let Some(size) = app.size_px(frame.window) {
+            raster.submit(frame, size);
+        }
+    }
 }
 
 /// What a request of the file chooser is asked over.
@@ -301,12 +327,13 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
     }
 }
 
-/// Put the raster's picture PIC into its window's root buffer and show it.
-fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<()> {
+/// Put the raster's picture PIC into its window's root buffer and show it. `None`: nothing was committed; else whether
+/// the commit asked for a frame callback.
+fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<Option<bool>> {
     let id = pic.window;
     let (w, h) = pic.size;
     if app.window(id).is_none() {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(serial) = app.take_ack(id) {
         shell
@@ -315,7 +342,7 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
             .map_err(|e| skel::shell::error(e, "acknowledge its size"))?;
     }
     let Some(win) = shell.window_mut(id) else {
-        return Ok(());
+        return Ok(None);
     };
     let (b, buf) = match win.buffer(ROOT, w, h) {
         Ok(b) => b,
@@ -323,7 +350,7 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
             // every buffer is still the compositor's: the frame is drawn again when one comes back
             tracing::debug!(error = %e, "no buffer free");
             app.uncommitted(id);
-            return Ok(());
+            return Ok(None);
         }
     };
     // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
@@ -331,7 +358,9 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
     let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
     copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
-    win.commit().map(drop)
+    let asked = win.commit()?;
+    app.committed(id, asked);
+    Ok(Some(asked))
 }
 
 /// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.

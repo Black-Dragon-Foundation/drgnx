@@ -254,12 +254,16 @@ pub struct KeyEv {
     pub utf8: [u8; 16],
 }
 
+/// The pointer on a window. `x`, `y` are its place in device pixels: where it entered (`PointerEnter`), where it moved to
+/// (`PointerMotion`), and where it is at a press or a release (`Button`, the latest place). `PointerLeave` has no place.
+/// A `Scroll` record has none either: it is at the latest place that these records gave.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerEv {
     pub x: f64,
     pub y: f64,
-    /// An evdev button code (`BTN_LEFT` = 0x110).
+    /// `Button` only: an evdev button code (`BTN_LEFT` = 0x110).
     pub button: u32,
+    /// `Button` only: `NHSHELL_BUTTON_*`.
     pub state: u32,
 }
 
