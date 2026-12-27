@@ -23,6 +23,10 @@ pub const LOOK_S: u64 = 60;
 /// The most minutes that one run keeps; a longer run says only how long it was after them.
 pub const MAX_MINUTES: usize = 360;
 
+/// The most time that one minute has, ms. A read that came late gives a longer one; with much more the minutes between
+/// were not measured, and it teaches nothing.
+pub const MOST_MS: u64 = LOOK_S * 1500;
+
 /// One minute of one job on its runner, as measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[u64; 8]", into = "[u64; 8]")]
@@ -41,6 +45,13 @@ pub struct Minute {
     pub frozen: bool,
     /// The user had paused a job on this machine in it.
     pub by_hand: bool,
+}
+
+impl Minute {
+    /// Whether it is so long that minutes were not measured: nobody knows how its waiting lies in them.
+    fn gap(&self) -> bool {
+        self.ms > MOST_MS
+    }
 }
 
 impl From<[u64; 8]> for Minute {
@@ -97,6 +108,8 @@ pub struct Run {
     pub disk_job: bool,
     /// The user paused it, while it waited or while it ran.
     pub by_hand: bool,
+    /// The hub heard of its start later (the runner's word was lost with the link): what it called the job is from then.
+    pub late: bool,
     /// What it read and wrote, MiB; none: the facts are missing (killed with its runner, lost, or an older runner).
     pub io_mib: Option<(u64, u64)>,
     /// None: missing, as above.
@@ -125,7 +138,7 @@ pub struct Rule {
     pub others: f64,
     /// A day has enough load from this many starts beside three or more disk jobs on.
     pub day_starts: usize,
-    /// How many such days the figures need. They need not follow each other.
+    /// How many such days the figures need, each with a minute that can teach. They need not follow each other.
     pub days_needed: usize,
 }
 
@@ -166,6 +179,8 @@ pub enum Skip {
     Frozen,
     /// The facts of a disk job that ran in it are missing.
     Missing,
+    /// Minutes before it were not measured, and are in one long one.
+    Gap,
     /// A disk job was in its first minute.
     Young,
     /// More of the disk's bytes than [`Rule::others`] were not from the jobs.
@@ -266,16 +281,19 @@ pub struct Shadow {
     pub would: Would,
     /// The user had paused this job, or another on the machine just before: it counts in no figure.
     pub by_hand: bool,
+    /// This run and each disk job beside it have their facts. Known only later: for the count of the days, and in no
+    /// decision.
+    pub facts: bool,
 }
 
 impl Run {
     /// Whether its facts are there: its minutes cover its time, but for the two at its ends. A runner that started again
-    /// lost the ones before.
+    /// lost the ones before: they are one long gap, which covers nothing.
     pub fn has_facts(&self) -> bool {
         let Some(minutes) = &self.minutes else {
             return false;
         };
-        let measured: u64 = minutes.iter().map(|m| m.ms).sum();
+        let measured: u64 = minutes.iter().filter(|m| !m.gap()).map(|m| m.ms).sum();
         let ran_s = self
             .ended
             .map_or(0, |e| e.saturating_sub(self.started + 2 * LOOK_S));
@@ -350,6 +368,8 @@ fn look(at: u64, of: &[(&str, Minute)], disk: &[Counted<'_>], rule: &Rule) -> Lo
         Some(Skip::Frozen)
     } else if missing {
         Some(Skip::Missing)
+    } else if of.iter().any(|(_, m)| m.gap()) {
+        Some(Skip::Gap)
     } else if here.iter().any(|c| c.run.started + LOOK_S > at) {
         Some(Skip::Young)
     } else if machine.saturating_sub(moved) as f64 > rule.others * machine as f64 {
@@ -425,7 +445,8 @@ pub fn shadows(runs: &[Run], looks: &[Look], rule: &Rule) -> Vec<Shadow> {
                 && (c.from < run.started
                     || (c.from == run.started && begun.contains(c.run.job.as_str())))
         };
-        let beside = disk.iter().filter(runs_at).count() as u32;
+        let beside_it: Vec<&Counted> = disk.iter().filter(runs_at).collect();
+        let beside = beside_it.len() as u32;
         let suffers = first.as_ref().filter(|(job, _)| {
             disk.iter()
                 .any(|c| c.run.job == *job && c.run.end() > run.started)
@@ -448,6 +469,7 @@ pub fn shadows(runs: &[Run], looks: &[Look], rule: &Rule) -> Vec<Shadow> {
             limit: st.limit,
             would,
             by_hand: run.by_hand || run.started < hand_until,
+            facts: run.has_facts() && beside_it.iter().all(|c| c.run.has_facts()),
         });
     }
     out

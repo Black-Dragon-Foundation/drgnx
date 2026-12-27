@@ -588,7 +588,7 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
   with no runs is one. The hub decides it at the start. A job called light counts from the minute in which it passed 1,000 MiB.
 - **A look** (`looks`): one minute of the machine, with the disk jobs that ran and how many of them only waited (the sum
   of their waiting shares). A look teaches nothing (`Skip`) when a job was paused by hand or frozen, when the facts of a
-  disk job are missing, in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
+  disk job are missing, when it holds minutes that were not measured (over 90 s in one), in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
 - **The number** (`State::after`): it starts at 3. Three looks with under 0.75 jobs waiting raise it by one, if as many
   jobs as the number ran and one more was there; two looks with over 1.5 lower it by one, never under 1. A look with more
   jobs than the number can only raise it. So jobs that run one by one never move it.
@@ -599,7 +599,8 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
   only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
   direction only.
 - **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
-  five or more starts beside three or more disk jobs. With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
+  five or more starts beside three or more disk jobs, when each of these starts and every disk job beside it has its facts,
+  and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
   enough load in the last 30 days", and the recording goes on. The day is the local date of the hub's machine (`Host::local_day`),
   and a start counts on its own day, though the job runs over midnight (test: `a_run_over_midnight_counts_on_the_day_of_its_start`).
 

@@ -2,7 +2,7 @@
 
 use super::replay::Curve;
 use super::{Limit, Look, Rule, Run, Shadow, Skip, Would, limits, looks, replay, shadows};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The time that a report is about.
 pub struct Span<'a> {
@@ -22,14 +22,21 @@ pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<
         .filter(|r| r.ended.is_some() && !r.has_facts())
         .count();
     let by_hand = runs.iter().filter(|r| r.by_hand).count();
+    let late = runs.iter().filter(|r| r.late).count();
     let mut out = vec![format!(
         "{machine}, the last {days} days: {} runs, {disk} of them disk jobs. This only records: no job waited for it.",
         runs.len()
     )];
     if missing > 0 {
         out.push(format!(
-            "  facts missing: {missing} runs that ended (killed or lost with their runner, a runner that started again, or an older one). Their times \
-             are known, their waiting for the disk is not, and no minute beside them teaches."
+            "  facts missing: {missing} runs that ended (killed or lost with their runner, a runner that started again, an older one, or an end that \
+             the hub did not hear). Their times are known, their waiting for the disk is not, and no minute beside them teaches."
+        ));
+    }
+    if late > 0 {
+        out.push(format!(
+            "  start heard of late: {late} runs (the link was lost when they started). The hub called them a disk job or not \
+             at that later time."
         ));
     }
     if by_hand > 0 {
@@ -43,7 +50,7 @@ pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<
     }
     let looks = looks(runs, rule);
     learned(&mut out, &looks, now, rule);
-    starts(&mut out, &shadows(runs, &looks, rule), span, rule);
+    starts(&mut out, &shadows(runs, &looks, rule), &looks, span, rule);
     curve(&mut out, &looks);
     replays(&mut out, runs, &looks, rule);
     out
@@ -75,6 +82,7 @@ fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
         (Skip::ByHand, "a job was paused by hand"),
         (Skip::Frozen, "a job was frozen"),
         (Skip::Missing, "the facts of a disk job are missing"),
+        (Skip::Gap, "the minutes before were not measured"),
         (Skip::Young, "a disk job was in its first minute"),
         (Skip::Others, "other programs used the disk"),
     ] {
@@ -93,7 +101,7 @@ fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
 }
 
 /// How often the rule would have let a disk job wait, and whether the load was enough.
-fn starts(out: &mut Vec<String>, all: &[Shadow], span: &Span<'_>, rule: &Rule) {
+fn starts(out: &mut Vec<String>, all: &[Shadow], looks: &[Look], span: &Span<'_>, rule: &Rule) {
     let of: Vec<&Shadow> = all.iter().filter(|s| !s.by_hand).collect();
     let full = |s: &&&Shadow| matches!(s.would, Would::Full { .. });
     let protect = |s: &&&Shadow| matches!(s.would, Would::Protect { .. });
@@ -107,7 +115,7 @@ fn starts(out: &mut Vec<String>, all: &[Shadow], span: &Span<'_>, rule: &Rule) {
         full + protect,
         of.len()
     ));
-    let loaded = loaded_days(&of, span, rule);
+    let loaded = loaded_days(&of, looks, span, rule);
     let (needed, days) = (rule.days_needed, span.days);
     out.push(if loaded >= needed {
         format!(
@@ -116,21 +124,32 @@ fn starts(out: &mut Vec<String>, all: &[Shadow], span: &Span<'_>, rule: &Rule) {
     } else {
         format!(
             "  load: TOO LITTLE, {loaded} of {needed} days with enough load in the last {days} days. Do not decide from \
-             these figures; the recording goes on. A day counts when {} or more disk jobs started beside three or more others.",
+             these figures; the recording goes on. A day counts when {} or more disk jobs started beside three or more others, \
+             all with their facts, and a minute of it can teach.",
             rule.day_starts
         )
     });
 }
 
-/// How many days of SPAN had enough load. A start counts on the day in which it was, also when the job, or one beside it,
-/// ran over midnight.
-fn loaded_days(starts: &[&Shadow], span: &Span<'_>, rule: &Rule) -> usize {
+/// How many days of SPAN had enough load that was measured. A start counts on the day in which it was, also when the job, or
+/// one beside it, ran over midnight; one without all facts counts nowhere, as nothing is learned from it.
+fn loaded_days(starts: &[&Shadow], looks: &[Look], span: &Span<'_>, rule: &Rule) -> usize {
     let since = span.now.saturating_sub(span.days * 24 * 3600);
     let mut days: BTreeMap<i64, usize> = BTreeMap::new();
-    for s in starts.iter().filter(|s| s.beside >= 3 && s.at >= since) {
+    let counts = |s: &&&Shadow| s.beside >= 3 && s.facts && s.at >= since;
+    for s in starts.iter().filter(counts) {
         *days.entry((span.day_of)(s.at)).or_default() += 1;
     }
-    days.values().filter(|n| **n >= rule.day_starts).count()
+    // a minute is named by its end: the one that ends at midnight is of the day before
+    let teaches = |l: &&Look| l.skip.is_none() && l.running > 0 && l.at > since;
+    let taught: BTreeSet<i64> = looks
+        .iter()
+        .filter(teaches)
+        .map(|l| (span.day_of)(l.at - 1))
+        .collect();
+    days.iter()
+        .filter(|(day, n)| **n >= rule.day_starts && taught.contains(*day))
+        .count()
 }
 
 /// What the disk jobs did together, from the minutes that can teach.

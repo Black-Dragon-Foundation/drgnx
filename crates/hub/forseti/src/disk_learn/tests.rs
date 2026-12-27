@@ -64,6 +64,9 @@ fn minutes_that_do_not_cover_the_run_are_missing_facts() {
     let mut late = whole.clone();
     late.minutes.as_mut().unwrap().drain(..10);
     assert!(!late.has_facts(), "ten of twenty minutes");
+    // the first read after the restart has all the time before in one minute
+    late.minutes.as_mut().unwrap()[0].ms = 11 * 60_000;
+    assert!(!late.has_facts(), "eleven minutes in one are not measured");
     let mut none = whole;
     none.minutes = None;
     assert!(!none.has_facts());
@@ -145,6 +148,7 @@ fn what_says_nothing_of_the_disk_teaches_nothing() {
         Skip::ByHand,
         Skip::Frozen,
         Skip::Missing,
+        Skip::Gap,
         Skip::Young,
         Skip::Others,
     ] {
@@ -180,7 +184,8 @@ fn a_minute_is_left_out_for_its_own_reason() {
     young.started = 130;
     assert_eq!(skip_of(&[young]), Some(Skip::Young));
     type Change = fn(&mut Minute);
-    let cases: [(Change, Skip); 3] = [
+    let cases: [(Change, Skip); 4] = [
+        (|m| m.ms = MOST_MS + 1, Skip::Gap),
         (|m| m.by_hand = true, Skip::ByHand),
         (|m| m.frozen = true, Skip::Frozen),
         (|m| m.machine_mib = 200, Skip::Others),
@@ -295,6 +300,49 @@ fn a_run_over_midnight_counts_on_the_day_of_its_start() {
     assert!(load(&split, midnight + 90, 120).contains("1 of 7 days"));
     let both = crowd(midnight, midnight - 5, 10);
     assert!(load(&both, midnight + 90, 0).contains("2 of 7 days"));
+}
+
+// [D] pure: load that nobody measured is no load. A start whose own facts, or those of a job beside it, are missing counts
+// on no day, and a day in which no minute can teach does not count either
+#[test]
+fn a_day_without_facts_is_no_day_with_enough_load() {
+    let noon = 10 * DAY + DAY / 2;
+    let line = |change: &dyn Fn(usize, &mut Run)| {
+        let mut runs = crowd(noon, noon, 5);
+        runs.iter_mut().enumerate().for_each(|(i, r)| change(i, r));
+        load(&runs, noon + 90, 0)
+    };
+    assert!(line(&|_, _| ()).contains("1 of 7 days"));
+    let gone = |r: &mut Run| {
+        r.minutes = None;
+        r.io_mib = None;
+    };
+    // crowd: three long ones, then the five starts
+    assert!(
+        line(&|i, r| if i == 4 {
+            gone(r)
+        })
+        .contains("0 of 7 days"),
+        "one of the five"
+    );
+    assert!(
+        line(&|i, r| if i == 0 {
+            gone(r)
+        })
+        .contains("0 of 7 days"),
+        "one beside them"
+    );
+    assert!(
+        line(&|_, r| gone(r)).contains("0 of 7 days"),
+        "none has facts"
+    );
+    let others = |_: usize, r: &mut Run| {
+        r.minutes
+            .iter_mut()
+            .flatten()
+            .for_each(|m| m.machine_mib = 9000)
+    };
+    assert!(line(&others).contains("0 of 7 days"), "no minute can teach");
 }
 
 // [D] pure: seven days with enough load are enough, with quiet days between them; a day older than the time asked for
