@@ -153,6 +153,9 @@ pub struct App {
     /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
     /// state does ([`App::made_counts`]).
     pub(crate) counts: (u64, u64),
+    /// The file words that each window's status bar showed last: the room that a file that is read keeps.
+    /// [`App::status_of`] is its writer.
+    pub(crate) status_words: BTreeMap<u64, crate::nav::FileStatus>,
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -373,6 +376,7 @@ impl App {
             hub_state,
             rows,
             counts: (0, 0),
+            status_words: BTreeMap::new(),
             workbench,
             chrome,
             views: models::view::Views::default(),
@@ -934,6 +938,7 @@ impl App {
             self.palette.at = None;
         }
         self.windows.remove(&id);
+        self.status_words.remove(&id);
         self.close_window_docs(id);
         self.abandon_closed_reads();
         self.say_held();

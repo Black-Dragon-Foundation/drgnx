@@ -1134,6 +1134,58 @@ fn each_try_again_starts_a_read_and_abandons_the_one_before(b) {
     (stub, app, rt)
 }
 
+// Proves: while a file is read, the words of the status bar keep their room, so no other part of the bar moves; the two
+// lines of the wait stand 21 px apart; the icons of the bar are 14 px.
+fn the_status_bar_keeps_its_room_while_a_file_is_read(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let bar = |app: &mut App| {
+        common::draw(app, b, 1);
+        let all = app.window_boxes(1);
+        let low = all.iter().map(|x| x.rect.y.0 + x.rect.h.0).fold(0.0, f32::max) - 24.0;
+        all.into_iter()
+            .filter(|x| x.rect.y.0 >= low && (x.kind == "text" || x.kind == "icon"))
+            .map(|x| (x.kind, x.text, x.rect))
+            .collect::<Vec<_>>()
+    };
+    let read = bar(&mut app);
+    assert!(read.iter().any(|(_, t, _)| t == "UTF-8"), "{read:?}");
+    for (kind, name, rect) in &read {
+        if *kind == "icon" {
+            assert_eq!((rect.w.0, rect.h.0), (14.0, 14.0), "the icon {name}");
+        }
+    }
+
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let frame = app.commit(b).expect("a frame for the new tab");
+    app.step(Record::new(
+        ShellEvent::FrameDone(FrameDoneEv::default()),
+        frame.window,
+        0,
+    ))
+    .expect("the frame done");
+    assert_eq!(bar(&mut app), read, "a part of the status bar moved");
+
+    let all = app.window_boxes(1);
+    let middle = |start: &str| {
+        let x = all
+            .iter()
+            .find(|x| x.kind == "text" && x.text.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start}"));
+        x.rect.y.0 + x.rect.h.0 / 2.0
+    };
+    assert_eq!(middle("Try again") - middle("Waiting for"), 21.0);
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    (stub, app, rt)
+}
+
 // Proves: the words of a wait show only after a frame that was drawn after the ask: a read that answers at once never
 // flashes "Waiting for".
 fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {

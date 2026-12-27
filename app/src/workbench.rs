@@ -23,6 +23,7 @@ use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar,
 use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
+use crate::nav::FileStatus;
 use crate::project::Wanted;
 
 /// What a file command says that the editor cannot do yet.
@@ -443,6 +444,23 @@ impl App {
         Some(name.to_string_lossy().into_owned())
     }
 
+    /// The words of the file that tab TAB of window OS shows, and whether they only hold their room: a file that is
+    /// read keeps the room of the words that the window showed before.
+    fn status_of(&mut self, os: u64, tab: Option<TabId>) -> (FileStatus, bool) {
+        let unread = tab.and_then(|t| self.first_read(t)).map(Path::to_path_buf);
+        if let Some(path) = unread {
+            let held = self.status_words.get(&os).cloned();
+            return (held.unwrap_or_else(|| FileStatus::unread(&path)), true);
+        }
+        let file = tab.map(|t| self.file_status(t)).unwrap_or_default();
+        if file.cursor.is_empty() {
+            self.status_words.remove(&os);
+        } else {
+            self.status_words.insert(os, file.clone());
+        }
+        (file, false)
+    }
+
     /// What window OS's chrome holds: the project, the hub link, the index, the attention count, and what that window (WIN
     /// in the workbench) shows.
     fn chrome_parts(&mut self, os: u64, win: WinId, parts: &Parts, draft: &Draft) -> ChromeParts {
@@ -458,9 +476,8 @@ impl App {
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
-        let file = crate::nav::shown_tab(parts, win)
-            .map(|tab| self.file_status(tab))
-            .unwrap_or_default();
+        let (file, hold) = self.status_of(os, crate::nav::shown_tab(parts, win));
+        let empty = self.shows_start(os);
         // a window on its start page says it there
         let opening = match self.opening_name(os) {
             Some(name) if !self.shows_start(os) => name,
@@ -477,7 +494,7 @@ impl App {
             status: StatusBar {
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
-                index,
+                index: if empty { String::new() } else { index },
                 needs_you: attention,
                 cursor: file.cursor,
                 errors: self.counts.0,
@@ -487,6 +504,8 @@ impl App {
                 eol: file.eol,
                 language: file.language,
                 opening,
+                hold,
+                empty,
                 ..StatusBar::default()
             },
             left: DockHeader {

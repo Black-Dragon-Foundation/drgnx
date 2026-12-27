@@ -223,6 +223,9 @@ impl Emit<'_> {
         let Some(n) = tree.get(b) else {
             return Ok(());
         };
+        if tree.unseen(b) {
+            return Ok(());
+        }
         let (t, s) = (self.theme, self.scale);
         let name = n.key;
         // a block's own surface and ring (a chip, a tab, a search box)
@@ -613,7 +616,12 @@ impl Emit<'_> {
                 let focused = self.focus == Some(b);
                 // a box around a plain field may show its focus already
                 let boxed = self.above(b, |m, _| m.mods.focus_within && m.mods.ring.is_some());
-                if !n.mods.plain || (focused && !boxed) {
+                let ringed = if n.mods.head {
+                    focused && t.current_rings()
+                } else {
+                    !n.mods.plain || (focused && !boxed)
+                };
+                if ringed {
                     self.push(Prim::Ring {
                         id: name.item(0),
                         rect: r,

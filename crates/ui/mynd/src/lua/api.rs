@@ -323,6 +323,16 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.plain();
                 }
             }
+            "head" => {
+                if truthy(&v) {
+                    b.head();
+                }
+            }
+            "unseen" => {
+                if truthy(&v) {
+                    b.unseen();
+                }
+            }
             "colour" => {
                 b.colour(token(&v)?);
             }

@@ -442,9 +442,14 @@ fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
         move |r| !model.get(r).sentence.is_empty(),
         move |ui| {
             ui.column(move |ui| {
-                ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
-                    .colour(mot::Token::Muted)
-                    .cut();
+                // two lines, 21 px from one to the next (`opening.html`, `.waits`)
+                ui.row(move |ui| {
+                    ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
+                        .colour(mot::Token::Muted)
+                        .cut();
+                })
+                .centre()
+                .height(Lp(21.0));
                 ui.row(move |ui| {
                     for (words, command) in [
                         ("Try again", "file.read-again"),
@@ -454,7 +459,9 @@ fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
                             .press(command, Some(model.erase()));
                     }
                 })
-                .gap(Lp(14.0));
+                .centre()
+                .gap(Lp(14.0))
+                .height(Lp(21.0));
             })
             .pad(mynd::Pad {
                 left: 53.0,
@@ -503,6 +510,13 @@ impl App {
             .iter()
             .find(|(_, t)| Rc::ptr_eq(&t.view, view))
             .map(|(id, _)| TabId(*id))
+    }
+
+    /// The file of tab TAB, while it is read for the first time.
+    pub(crate) fn first_read(&self, tab: TabId) -> Option<&Path> {
+        let path = self.panes.tabs.get(&tab.0)?.path.as_deref()?;
+        let file = self.panes.files.get(path)?;
+        (matches!(file.shows, Shows::Nothing) && !file.reads.is_empty()).then_some(path)
     }
 
     /// Where tab TAB's view is, once the tab has one.

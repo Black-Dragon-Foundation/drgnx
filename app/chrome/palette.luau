@@ -12,7 +12,7 @@ ui.doc("palette", function(ui, p)
       ui.row({ width = "fill", center = true, gap = 8, pad = { x = 6, y = 4 } }, function(ui)
         ui.icon("search", { colour = "subtle" })
         ui.input(q, "query", { width = "fill", group = "palette", autofocus = true, label = "Type to filter",
-                               hint = "Type a command, or part of a file's name", plain = true })
+                               hint = "Type a command, or part of a file's name", head = true })
       end)
       -- the field has no box of its own: a line parts it from the list
       ui.row({ width = "fill", height = 1, fill = "border" }, function() end)

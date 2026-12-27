@@ -44,6 +44,10 @@ tafl::model! {
         pub encoding: String,
         pub eol: String,
         pub language: String,
+        /// The file's words keep their room and are not shown: the file is still read.
+        pub hold: bool,
+        /// The window has no project: only the hub is shown.
+        pub empty: bool,
         /// The name of the folder or file the window opens now (empty: it waits for nothing).
         pub opening: String,
     }

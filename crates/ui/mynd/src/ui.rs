@@ -179,6 +179,14 @@ impl BlockRef<'_> {
     pub fn plain(&mut self) -> &mut Self {
         self.mods(|m| m.plain = true)
     }
+    /// The field is the head of its card: no ring of its own, except where the theme needs one (high contrast).
+    pub fn head(&mut self) -> &mut Self {
+        self.mods(|m| m.head = true)
+    }
+    /// The block keeps its room and shows nothing.
+    pub fn unseen(&mut self) -> &mut Self {
+        self.mods(|m| m.unseen = true)
+    }
     /// The block's ring takes the focus colour while the focus is in it.
     pub(crate) fn focus_within(&mut self) -> &mut Self {
         self.mods(|m| m.focus_within = true)
