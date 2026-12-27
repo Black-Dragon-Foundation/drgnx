@@ -19,12 +19,14 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::Caller;
-use crate::generated::drgnx_api_v0_1_0 as api;
+use crate::generated::drgnx_api_v0_2_0 as api;
+use crate::ports::{AgentAct, Change, Documents, Facts, Rights, Table};
+use crate::rights::Through;
+use crate::{Asked, Caller, Place};
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
-use skjal::surface::Surface;
+use mal::rights::Right;
 
 /// The longest an extension's question waits for the user.
 pub const MAX_QUESTION_MS: u32 = 300_000;
@@ -33,6 +35,8 @@ pub const MAX_PER_EXTENSION: usize = 20;
 
 struct Pending {
     extension: String,
+    /// The call that asked, whole.
+    asked: Asked,
     id: u64,
     task: saman::Task<spurn::Answer>,
 }
@@ -44,6 +48,8 @@ pub struct Delivery {
     pub question: u64,
     pub choice: String,
     pub how: AnsweredHow,
+    /// The call that asked, whole; its place is none when it is gone.
+    pub asked: Asked,
 }
 
 /// An extension's command that something ran: the host calls the extension's `run` with `id`.
@@ -52,6 +58,8 @@ pub struct Invocation {
     pub extension: String,
     pub id: String,
     pub args: Value,
+    /// Who ran it, through which extensions, and from where.
+    pub asked: Asked,
 }
 
 /// The action of a key-clash notice.
@@ -62,11 +70,29 @@ pub trait ChordPrompt {
     fn chord(&self, command: &str) -> Option<String>;
 }
 
+/// What the UI reads of the editor. It takes no lock of the [`Editor`], so a slow extension holds nothing that the UI
+/// reads.
+#[derive(Clone, Default)]
+pub struct UiReads {
+    commands: Arc<Table<bod::Registry>>,
+    keys: Arc<Table<lykill::Keymap>>,
+}
+
+impl UiReads {
+    /// The command registry as it is now.
+    pub fn commands(&self) -> Arc<bod::Registry> {
+        self.commands.now()
+    }
+
+    /// The key map as it is now.
+    pub fn keys(&self) -> Arc<lykill::Keymap> {
+        self.keys.now()
+    }
+}
+
 pub struct Editor {
     /// Shared: a caller that reads or reloads files takes its own handle and leaves the editor's lock first.
     pub settings: Arc<skipan::Settings>,
-    pub registry: bod::Registry,
-    pub keymap: lykill::Keymap,
     pub notices: tidindi::Notices,
     ask: spurn::Ask,
     questions: Vec<Pending>,
@@ -76,18 +102,25 @@ pub struct Editor {
     rebinds: BTreeMap<u64, (String, Vec<lykill::KeyEvent>)>,
     invocations: Arc<Mutex<Vec<Invocation>>>,
     /// The editor's documents and views, held by their owner: the API calls through it and keeps no list of its own.
-    surface: Option<Box<dyn Surface>>,
+    documents: Option<Arc<dyn Documents>>,
+    /// The command registry and the key map: the one store of each, which the UI reads too.
+    reads: UiReads,
     /// The writer the hub's registry gave each extension.
     extension_writers: BTreeMap<String, skra::WriterId>,
     /// The `ui` interface's types, handles and queued patches.
     ui: UiState,
+    /// What the editor says of documents and places.
+    pub(crate) facts: Option<Arc<dyn Facts>>,
+    /// The rights of each extension's version.
+    pub(crate) rights: BTreeMap<String, Arc<dyn Rights>>,
 }
 
-/// The most chars one `buffers.text` call reads, and the most rows one `views.projection` call reads.
-pub const MAX_READ_CHARS: u64 = 1 << 20;
+/// The most rows one `views.projection` call reads.
 pub const MAX_READ_ROWS: u32 = 10_000;
+/// The most bytes of text that one call reads or inserts; a larger text is read in parts.
+pub const MAX_READ_BYTES: usize = 1 << 20;
 
-fn err(kind: ErrorKind, message: &str) -> Error {
+pub(crate) fn err(kind: ErrorKind, message: &str) -> Error {
     Error {
         kind,
         message: message.to_string(),
@@ -182,8 +215,6 @@ impl Editor {
         };
         Editor {
             settings: Arc::new(skipan::Settings::new()),
-            registry: bod::Registry::new(),
-            keymap: lykill::Keymap::new(),
             notices: tidindi::Notices::new(),
             ask,
             questions: Vec::new(),
@@ -191,17 +222,58 @@ impl Editor {
             owners: BTreeMap::new(),
             rebinds: BTreeMap::new(),
             invocations: Arc::new(Mutex::new(Vec::new())),
-            surface: None,
+            documents: None,
+            reads: UiReads::default(),
             extension_writers: BTreeMap::new(),
             ui: UiState::default(),
+            facts: None,
+            rights: BTreeMap::new(),
         }
+    }
+
+    /// Gives the API what the editor says of documents and places.
+    pub fn set_facts(&mut self, facts: Arc<dyn Facts>) {
+        self.facts = Some(facts);
+    }
+
+    /// Gives EXTENSION the rights of the version that runs. Without them it has none.
+    pub fn set_rights(&mut self, extension: &str, rights: Arc<dyn Rights>) {
+        self.rights.insert(extension.to_string(), rights);
     }
 
     /// Gives the API the editor's documents and views (their owner). Until then every `buffers` and `views` call is
     /// `unavailable`.
-    pub fn set_surface(&mut self, surface: Box<dyn Surface>) {
-        self.surface = Some(surface);
+    pub fn set_documents(&mut self, documents: Arc<dyn Documents>) {
+        self.documents = Some(documents);
     }
+
+    /// The command registry as it is now.
+    pub fn registry(&self) -> Arc<bod::Registry> {
+        self.reads.commands()
+    }
+
+    /// Changes the command registry.
+    pub fn change_registry<R>(&self, f: impl FnOnce(&mut bod::Registry) -> R) -> R {
+        self.reads.commands.change(f)
+    }
+
+    /// The key map as it is now.
+    pub fn keys(&self) -> Arc<lykill::Keymap> {
+        self.reads.keys()
+    }
+
+    /// Changes the key map.
+    pub fn change_keys<R>(&self, f: impl FnOnce(&mut lykill::Keymap) -> R) -> R {
+        self.reads.keys.change(f)
+    }
+
+    /// The handle that the UI reads commands and keys from.
+    pub fn ui_reads(&self) -> UiReads {
+        self.reads.clone()
+    }
+
+    /// Ends EXTENSION at once: its calls are refused, and its open questions, keys and commands go.
+    pub fn stop_extension(&mut self, _extension: &str) {}
 
     /// The writer of EXTENSION's edits: the one the hub's writer registry gave it (`assign_extension_writer`); none
     /// until then. The editor makes no id of its own.
@@ -223,8 +295,8 @@ impl Editor {
         }
     }
 
-    fn surface(&self) -> Result<&dyn Surface, Error> {
-        self.surface.as_deref().ok_or_else(|| {
+    fn documents(&self) -> Result<Arc<dyn Documents>, Error> {
+        self.documents.clone().ok_or_else(|| {
             err(
                 ErrorKind::Unavailable,
                 "The editor has no documents open yet.",
@@ -235,7 +307,7 @@ impl Editor {
     /// Lay a key profile over the keymap (the user's, a later one). An extension's binding that would now shadow a
     /// prefix is dropped, and the user is told in a notice that offers another key.
     pub fn layer_profile(&mut self, profile: &lykill::Profile) {
-        for d in self.keymap.layer(profile) {
+        for d in self.change_keys(|k| k.layer(profile)) {
             let body = format!(
                 "The extension `{}` bound `{}`, which is the start of a chord in the profile `{}`.",
                 d.extension, d.command, profile.name
@@ -295,7 +367,7 @@ impl Editor {
         let (command, turn) = {
             let ed = saman::lock(editor);
             let (command, _) = ed.rebinds.get(&notice.0).ok_or_else(no_rebinding)?;
-            (command.clone(), ed.keymap.user_turn())
+            (command.clone(), ed.keys().user_turn())
         };
         let Some(to) = chords.chord(&command) else {
             return Ok(());
@@ -309,7 +381,7 @@ impl Editor {
                 .get(&notice.0)
                 .cloned()
                 .ok_or_else(no_rebinding)?;
-            ed.keymap.rebind_by_user(&command, &from, &to)?
+            ed.change_keys(|k| k.rebind_by_user(&command, &from, &to))?
         };
         write.write(b)?;
         let mut ed = saman::lock(editor);
@@ -332,11 +404,12 @@ impl Editor {
     /// (`std::future::poll_fn`) is woken when one is answered or fails, instead of polling in a loop.
     pub fn poll_answers_with(&mut self, cx: &mut Context<'_>) -> Vec<Delivery> {
         let mut out = Vec::new();
+        let facts = self.facts.clone();
         self.questions
             .retain_mut(|p| match Pin::new(&mut p.task).poll(cx) {
                 Poll::Pending => true,
                 Poll::Ready(r) => {
-                    let (choice, how) = match r {
+                    let (mut choice, mut how) = match r {
                         Ok(a) => (
                             a.choice,
                             match a.by {
@@ -347,11 +420,24 @@ impl Editor {
                         ),
                         Err(_) => (String::new(), AnsweredHow::Cancelled),
                     };
+                    let mut asked = p.asked.clone();
+                    // the tile of the call is gone: the answer has nowhere to go
+                    let gone = asked.place.as_ref().is_some_and(|place| {
+                        facts
+                            .as_ref()
+                            .is_some_and(|f| f.window_of(place.tile).is_none())
+                    });
+                    if gone {
+                        asked.place = None;
+                        choice = String::new();
+                        how = AnsweredHow::Cancelled;
+                    }
                     out.push(Delivery {
                         extension: p.extension.clone(),
                         question: p.id,
                         choice,
                         how,
+                        asked,
                     });
                     false
                 }
@@ -368,27 +454,113 @@ impl Editor {
 }
 
 impl api::types::Api for Editor {}
+impl Editor {
+    /// The place of the call CALL, which must be the one that runs.
+    fn place_of<'a>(&self, caller: &'a Caller, call: u64) -> Result<Option<&'a Place>, Error> {
+        if call != caller.call {
+            return Err(err(ErrorKind::NotFound, "That call is over."));
+        }
+        Ok(caller.place.as_ref())
+    }
+
+    /// The window that the tile of PLACE is in now; none: the tile is gone.
+    fn window_now(&self, place: &Place) -> Option<u64> {
+        match &self.facts {
+            Some(f) => f.window_of(place.tile),
+            None => Some(place.window),
+        }
+    }
+}
+
+impl api::places::Api for Editor {
+    fn window(&mut self, caller: &Caller, call: u64) -> Result<u64, Error> {
+        let place = self.place_of(caller, call)?;
+        Ok(place.and_then(|p| self.window_now(p)).unwrap_or(0))
+    }
+
+    fn tile(&mut self, caller: &Caller, call: u64) -> Result<u64, Error> {
+        let place = self.place_of(caller, call)?;
+        Ok(place
+            .filter(|p| self.window_now(p).is_some())
+            .map_or(0, |p| p.tile))
+    }
+
+    fn view(&mut self, caller: &Caller, call: u64) -> Result<u64, Error> {
+        let place = self.place_of(caller, call)?;
+        Ok(place
+            .filter(|p| self.window_now(p).is_some())
+            .map_or(0, |p| p.view))
+    }
+
+    fn document(&mut self, caller: &Caller, call: u64) -> Result<u64, Error> {
+        let place = self.place_of(caller, call)?;
+        Ok(place.map_or(0, |p| p.document))
+    }
+
+    fn project(&mut self, caller: &Caller, call: u64) -> Result<u64, Error> {
+        let place = self.place_of(caller, call)?;
+        Ok(place
+            .and_then(|p| p.project.as_ref())
+            .map_or(0, |p| p.number))
+    }
+
+    fn asked_by(&mut self, caller: &Caller, call: u64) -> Result<api::types::Asker, Error> {
+        self.place_of(caller, call)?;
+        Ok(match &caller.origin {
+            bod::Origin::User => api::types::Asker::User(String::new()),
+            bod::Origin::Agent(a) => api::types::Asker::Agent(a.clone()),
+            bod::Origin::Extension(e) => api::types::Asker::Extension(e.clone()),
+        })
+    }
+
+    fn via(&mut self, caller: &Caller, call: u64) -> Result<Vec<String>, Error> {
+        self.place_of(caller, call)?;
+        Ok(caller.via.clone())
+    }
+}
+
 impl api::buffers::Api for Editor {
-    fn text(&mut self, _caller: &Caller, doc: u64, start: u64, end: u64) -> Result<String, Error> {
-        if start > end || end - start > MAX_READ_CHARS {
+    fn open(&mut self, caller: &Caller) -> Result<Vec<u64>, Error> {
+        self.readable(caller)
+    }
+
+    fn text(
+        &mut self,
+        caller: &Caller,
+        doc: u64,
+        start: u64,
+        end: u64,
+        version: u64,
+    ) -> Result<api::buffers::Part, Error> {
+        let documents = self.documents()?;
+        self.may_read(caller, doc, Through::Number)?;
+        if start > end {
             return Err(err(
                 ErrorKind::Invalid,
-                "Read a range that ends after it starts, of at most 1048576 chars.",
+                "Read a range that ends after it starts.",
             ));
         }
-        self.surface()?
-            .text(doc, index(start)?, index(end)?)
-            .map_err(fail)
+        let snapshot = documents.snapshot(doc).map_err(fail)?;
+        if version != 0 && version != snapshot.version() {
+            return Err(err(ErrorKind::Conflict, "The document changed."));
+        }
+        let (next, text) = snapshot.read(index(start)?, index(end)?, MAX_READ_BYTES);
+        Ok(api::buffers::Part {
+            version: snapshot.version(),
+            next: next as u64,
+            text,
+        })
     }
 
     fn edit(
         &mut self,
         caller: &Caller,
         doc: u64,
-        at: u64,
-        del: u64,
-        ins: String,
-    ) -> Result<(), Error> {
+        version: u64,
+        changes: Vec<api::buffers::Change>,
+    ) -> Result<u64, Error> {
+        let documents = self.documents()?;
+        let expect = self.may_change(caller, doc)?;
         let by = self
             .extension_writers
             .get(&caller.extension)
@@ -400,38 +572,67 @@ impl api::buffers::Api for Editor {
                 )
             })?;
         // bounded like a read: a runaway extension cannot ask the editor for a text of any size
-        if ins.chars().take(MAX_READ_CHARS as usize + 1).count() as u64 > MAX_READ_CHARS {
+        let inserted: usize = changes.iter().map(|c| c.ins.len()).sum();
+        if inserted > MAX_READ_BYTES {
             return Err(err(
-                ErrorKind::Invalid,
-                "Insert at most 1048576 chars in one edit.",
+                ErrorKind::Limit,
+                "Insert at most 1048576 bytes in one edit.",
             ));
         }
-        let (at, del) = (index(at)?, index(del)?);
-        match self.surface.as_deref_mut() {
-            // the extension host's own thread, which no runtime owns: the edit's write takes the blocking token
-            Some(s) => saman::entry(|b| s.edit(b, doc, by, at, del, ins))
-                .and_then(|r| r)
-                .map_err(fail),
-            None => Err(err(
-                ErrorKind::Unavailable,
-                "The editor has no documents open yet.",
-            )),
+        let mut all = Vec::with_capacity(changes.len());
+        for c in changes {
+            all.push(Change {
+                at: index(c.at)?,
+                del: index(c.del)?,
+                ins: c.ins,
+            });
         }
+        let mut spans: Vec<(usize, usize)> = all.iter().map(|c| (c.at, c.del)).collect();
+        spans.sort_unstable();
+        if spans
+            .windows(2)
+            .any(|w| w[0].0.saturating_add(w[0].1) > w[1].0)
+        {
+            return Err(err(ErrorKind::Invalid, "The changes of one edit overlap."));
+        }
+        // the extension host's own thread, which no runtime owns: the edit's write takes the blocking token
+        saman::entry(|b| documents.edit(b, doc, &expect, version, by, &all))
+            .and_then(|r| r)
+            .map_err(fail)
     }
 
-    fn language(&mut self, _caller: &Caller, doc: u64) -> Result<String, Error> {
-        self.surface()?.language(doc).map_err(fail)
+    fn language(&mut self, caller: &Caller, doc: u64) -> Result<String, Error> {
+        let documents = self.documents()?;
+        self.may_read(caller, doc, Through::Number)?;
+        documents.language(doc).map_err(fail)
     }
 
-    fn writers(&mut self, _caller: &Caller, doc: u64) -> Result<Vec<String>, Error> {
-        let ids = self.surface()?.writers(doc).map_err(fail)?;
+    fn writers(&mut self, caller: &Caller, doc: u64) -> Result<Vec<String>, Error> {
+        let documents = self.documents()?;
+        self.may_read(caller, doc, Through::Number)?;
+        let ids = documents.writers(doc).map_err(fail)?;
         Ok(ids.into_iter().map(|w| self.writer_name(w)).collect())
     }
 }
 
+impl Editor {
+    /// The call may read the document that VIEW shows now.
+    fn may_view(&self, caller: &Caller, view: u64) -> Result<(), Error> {
+        let doc = self
+            .facts
+            .as_ref()
+            .and_then(|f| f.view_document(view))
+            .ok_or_else(|| err(ErrorKind::NotFound, "There is no such view."))?;
+        self.may_read(caller, doc, Through::View(view))?;
+        Ok(())
+    }
+}
+
 impl api::views::Api for Editor {
-    fn cursors(&mut self, _caller: &Caller, view: u64) -> Result<Vec<api::views::Range>, Error> {
-        let sels = self.surface()?.cursors(view).map_err(fail)?;
+    fn cursors(&mut self, caller: &Caller, view: u64) -> Result<Vec<api::views::Range>, Error> {
+        let documents = self.documents()?;
+        self.may_view(caller, view)?;
+        let sels = documents.cursors(view).map_err(fail)?;
         Ok(sels
             .into_iter()
             .map(|(anchor, head)| api::views::Range {
@@ -443,7 +644,7 @@ impl api::views::Api for Editor {
 
     fn projection(
         &mut self,
-        _caller: &Caller,
+        caller: &Caller,
         view: u64,
         start: u32,
         end: u32,
@@ -454,8 +655,10 @@ impl api::views::Api for Editor {
                 "Read rows that end after they start, at most 10000 of them.",
             ));
         }
-        self.surface()?
-            .projection(view, start as usize..end as usize)
+        let documents = self.documents()?;
+        self.may_view(caller, view)?;
+        documents
+            .projection(view, start as usize..end as usize, MAX_READ_BYTES)
             .map_err(fail)
     }
 }
@@ -471,48 +674,71 @@ impl api::commands::Api for Editor {
         if command.id.trim().is_empty() {
             return Err(err(ErrorKind::Invalid, "A command needs an id."));
         }
-        // the user decides, per extension, whether its commands are open to agents; there is no way to say so yet
-        if matches!(command.exposure, Exposure::Agent) {
+        // the user decides, per extension, whether its commands are open to agents
+        if matches!(command.exposure, Exposure::Agent)
+            && self.holds(caller, Right::AgentsRun, None).is_err()
+        {
             return Err(err(
                 ErrorKind::Refused,
-                "An extension's commands are open to agents only with the user's approval for that extension (the agent-exposure permission, which does not exist yet).",
+                "An extension's commands are open to agents only with the user's approval for that extension (the right `agents-run`).",
             ));
         }
         // an extension's ids are its own: `ext/vim/visit`, never `buffer.save`
         let full = format!("ext/{}/{}", caller.extension, command.id);
         let queue = Arc::clone(&self.invocations);
         let (extension, id) = (caller.extension.clone(), command.id.clone());
-        self.registry
-            .register(
+        let rights = self.rights.get(&caller.extension).cloned();
+        let args = parse_args(&command.args)?;
+        let exposure = exposure_of(command.exposure);
+        let title = command.title;
+        let doc = command.doc;
+        let source = bod::SourceLoc {
+            file: format!("extension {}", caller.extension),
+            line: 0,
+        };
+        self.change_registry(|registry| {
+            registry.register(
                 bod::Command {
                     id: bod::CommandId(full),
-                    title: command.title,
-                    doc: command.doc,
-                    args: parse_args(&command.args)?,
-                    source: bod::SourceLoc {
-                        file: format!("extension {}", caller.extension),
-                        line: 0,
-                    },
-                    exposure: exposure_of(command.exposure),
+                    title,
+                    doc,
+                    args,
+                    source,
+                    exposure,
+                    needs: Some(Vec::new()),
                 },
                 // the extension's code runs in its host: the command is queued for it
-                bod::handler(move |_cx, args| {
+                bod::handler(move |cx, args| {
+                    // the right may be taken away after the command was offered
+                    let agents = || {
+                        rights.as_ref().is_some_and(|r| {
+                            r.now().granted.iter().any(|g| g.right == Right::AgentsRun)
+                        })
+                    };
+                    if matches!(cx.origin, bod::Origin::Agent(_)) && !agents() {
+                        return Err(villa::Error::refused(
+                            "Agents may no longer run this extension's commands.",
+                        ));
+                    }
                     saman::lock(&queue).push(Invocation {
                         extension: extension.clone(),
                         id: id.clone(),
                         args,
+                        asked: Asked {
+                            via: cx.via.clone(),
+                            ..Asked::from(cx.origin.clone())
+                        },
                     });
                     Ok(Value::Null)
                 }),
             )
-            .map_err(fail)
+        })
+        .map_err(fail)
     }
 
-    fn describe(&mut self, _caller: &Caller, id: String) -> Result<CommandSpec, Error> {
-        let c = self
-            .registry
-            .get(&id)
-            .ok_or_else(|| err(ErrorKind::NotFound, "There is no such command."))?;
+    fn describe(&mut self, caller: &Caller, id: String) -> Result<CommandSpec, Error> {
+        let registry = self.registry();
+        let c = visible(&registry, caller, &id)?;
         Ok(CommandSpec {
             id: c.id.0.clone(),
             title: c.title.clone(),
@@ -539,15 +765,88 @@ impl api::commands::Api for Editor {
             serde_json::from_str(&args)
                 .map_err(|_| err(ErrorKind::Invalid, "The arguments are not JSON."))?
         };
-        // the origin that started the chain goes through, and the extension is the one the call goes through
-        let mut cx = bod::Cx::through_extension(caller.origin.clone(), caller.extension.clone());
-        let out = self.registry.run(&id, args, &mut cx).map_err(fail)?;
+        let registry = self.registry();
+        self.may_run(caller, &registry, &id)?;
+        // the origin that started the chain goes through, and the extensions that the call goes through
+        let mut via = caller.via.clone();
+        via.push(caller.extension.clone());
+        let mut cx = bod::Cx {
+            origin: caller.origin.clone(),
+            via,
+        };
+        let queued = saman::lock(&self.invocations).len();
+        let out = registry.run(&id, args, &mut cx).map_err(fail)?;
+        // what the command queued for an extension starts from the place of this call
+        for call in saman::lock(&self.invocations).iter_mut().skip(queued) {
+            call.asked.place = caller.place.clone();
+        }
         Ok(out.to_string())
     }
 
-    fn find_source(&mut self, _caller: &Caller, id: String) -> Result<String, Error> {
-        let at = self.registry.find_source(&id).map_err(fail)?;
-        Ok(format!("{}:{}", at.file, at.line))
+    fn find_source(&mut self, caller: &Caller, id: String) -> Result<String, Error> {
+        let registry = self.registry();
+        let c = visible(&registry, caller, &id)?;
+        Ok(format!("{}:{}", c.source.file, c.source.line))
+    }
+}
+
+/// Whether the command C is the extension's own.
+fn is_own(caller: &Caller, id: &str) -> bool {
+    id.strip_prefix("ext/")
+        .and_then(|rest| rest.strip_prefix(caller.extension.as_str()))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether an extension may run the command C: its own, or one that is open to extensions and says what it needs.
+fn open_to(caller: &Caller, c: &bod::Command) -> bool {
+    is_own(caller, &c.id.0) || (c.exposure == bod::Exposure::Extension && c.needs.is_some())
+}
+
+/// The command ID, when the extension may be told of it.
+fn visible<'a>(
+    registry: &'a bod::Registry,
+    caller: &Caller,
+    id: &str,
+) -> Result<&'a bod::Command, Error> {
+    registry
+        .get(id)
+        .filter(|c| open_to(caller, c))
+        .ok_or_else(|| err(ErrorKind::NotFound, "There is no such command."))
+}
+
+impl Editor {
+    /// The one check of a command's needs, before its handler runs. A command that does not say what it needs is closed.
+    fn may_run(&self, caller: &Caller, registry: &bod::Registry, id: &str) -> Result<(), Error> {
+        let Some(c) = registry.get(id) else {
+            return Ok(());
+        };
+        let Some(needs) = &c.needs else {
+            return Err(err(
+                ErrorKind::Refused,
+                "The command does not say what it needs, so no extension runs it.",
+            ));
+        };
+        // what an agent started runs extensions' commands, never the editor's
+        if matches!(caller.origin, bod::Origin::Agent(_))
+            && !(id.starts_with("ext/") && self.agent_allows(caller, AgentAct::Run(id)))
+        {
+            return Err(err(ErrorKind::Refused, "The agent may not run this."));
+        }
+        let document = caller.place.as_ref().map_or(0, |p| p.document);
+        for need in needs {
+            match need {
+                bod::Need::Read => {
+                    self.may_read(caller, document, Through::Number)?;
+                }
+                bod::Need::Change => {
+                    self.may_change(caller, document)?;
+                }
+                bod::Need::SettingsRead(key) => self.may_setting(caller, key, false)?,
+                bod::Need::SettingsSet(key) => self.may_setting(caller, key, true)?,
+                bod::Need::Ask => self.may_ask(caller)?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -560,9 +859,8 @@ impl api::keys::Api for Editor {
         context: String,
     ) -> Result<(), Error> {
         // an extension binds its own commands, and commands that are open to extensions: not the editor's
-        let own = format!("ext/{}/", caller.extension);
-        match self.registry.get(&command) {
-            Some(c) if command.starts_with(&own) || c.exposure == bod::Exposure::Extension => {}
+        match self.registry().get(&command) {
+            Some(c) if open_to(caller, c) => {}
             Some(_) => {
                 return Err(err(
                     ErrorKind::Refused,
@@ -572,7 +870,7 @@ impl api::keys::Api for Editor {
             None => return Err(err(ErrorKind::NotFound, "There is no such command.")),
         }
         let by = bod::Origin::Extension(caller.extension.clone());
-        match self.keymap.bind_by(&by, &chord, &command, &context) {
+        match self.change_keys(|k| k.bind_by(&by, &chord, &command, &context)) {
             Ok(()) => Ok(()),
             Err(e) => {
                 // a refused binding is kept as a wanted one, and the user is offered another key for it
@@ -612,7 +910,7 @@ impl api::keys::Api for Editor {
             };
         }
         let chord = lykill::parse_chord(&chord).map_err(fail)?;
-        Ok(match self.keymap.resolve(&chord, &cx) {
+        Ok(match self.keys().resolve(&chord, &cx) {
             lykill::Resolution::Command(c) => c,
             lykill::Resolution::Prefix => "prefix".to_string(),
             lykill::Resolution::None => String::new(),
@@ -621,11 +919,17 @@ impl api::keys::Api for Editor {
 }
 
 impl api::settings::Api for Editor {
-    fn get(&mut self, _caller: &Caller, key: String) -> Result<String, Error> {
+    fn get(&mut self, caller: &Caller, key: String) -> Result<String, Error> {
+        self.may_setting(caller, &key, false)?;
+        // read where the call is
+        let scope = match (&self.facts, &caller.place) {
+            (Some(f), Some(place)) => f.scope(place),
+            _ => skipan::Scope::default(),
+        };
         let v = self
             .settings
             .snapshot()
-            .value_in(&key, &skipan::Scope::default())
+            .value_in(&key, &scope)
             .map_err(fail)?;
         Ok(v.to_string())
     }
@@ -638,6 +942,7 @@ impl api::settings::Api for Editor {
         at: api::settings::ScopedLevel,
         scope_id: String,
     ) -> Result<(), Error> {
+        self.may_setting(caller, &key, true)?;
         let level = match at {
             api::settings::ScopedLevel::Stream => skipan::Level::Stream,
             api::settings::ScopedLevel::Language => skipan::Level::Language,
@@ -656,7 +961,8 @@ impl api::settings::Api for Editor {
     }
 
     /// The level a value comes from, and no more: a file's path is the user's business.
-    fn provenance(&mut self, _caller: &Caller, key: String) -> Result<String, Error> {
+    fn provenance(&mut self, caller: &Caller, key: String) -> Result<String, Error> {
+        self.may_setting(caller, &key, false)?;
         Ok(self
             .settings
             .provenance(&key)
@@ -677,6 +983,7 @@ impl api::ask::Api for Editor {
         default_choice: String,
         timeout_ms: u32,
     ) -> Result<u64, Error> {
+        self.may_ask(caller)?;
         // an extension's question always has a timeout, and a short one: the user is not held up by it
         if timeout_ms == 0 || timeout_ms > MAX_QUESTION_MS {
             return Err(err(
@@ -711,6 +1018,12 @@ impl api::ask::Api for Editor {
         let task = self.ask.choose(q);
         self.questions.push(Pending {
             extension: caller.extension.clone(),
+            asked: Asked {
+                call: caller.call,
+                origin: caller.origin.clone(),
+                via: caller.via.clone(),
+                place: caller.place.clone(),
+            },
             id,
             task,
         });
@@ -805,6 +1118,8 @@ pub(crate) struct UiState {
     surface: Option<Box<dyn UiSurface>>,
     types: BTreeMap<String, Vec<api::ui::FieldDef>>,
     held: BTreeMap<u64, Held>,
+    /// The panes that a `show` of an extension opened: the only ones it reads.
+    panes: BTreeMap<u64, String>,
     next: u64,
     queued: Vec<(String, u64, Vec<api::ui::ModelOp>)>,
 }
@@ -984,15 +1299,28 @@ impl api::ui::Api for Editor {
 
     fn show(
         &mut self,
-        _caller: &Caller,
+        caller: &Caller,
         document: String,
         args: Vec<api::ui::Value>,
         placement: api::ui::PlacementIntent,
     ) -> Result<u64, Error> {
-        self.ui_surface()?.show(&document, &args, placement)
+        if caller.place.is_none() || !self.agent_allows(caller, AgentAct::Show) {
+            return Err(err(
+                ErrorKind::Refused,
+                "A call that nobody made from a place opens nothing.",
+            ));
+        }
+        // an extension shows its own documents only
+        let own = format!("ext/{}/{document}", caller.extension);
+        let pane = self.ui_surface()?.show(&own, &args, placement)?;
+        self.ui.panes.insert(pane, caller.extension.clone());
+        Ok(pane)
     }
 
-    fn read(&mut self, _caller: &Caller, pane: u64, from: u32, to: u32) -> Result<String, Error> {
+    fn read(&mut self, caller: &Caller, pane: u64, from: u32, to: u32) -> Result<String, Error> {
+        if self.ui.panes.get(&pane) != Some(&caller.extension) {
+            return Err(err(ErrorKind::NotFound, "There is no such pane."));
+        }
         if to.saturating_sub(from) > MAX_READ_ROWS {
             return Err(err(ErrorKind::Refused, "Too many rows."));
         }

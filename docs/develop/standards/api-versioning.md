@@ -27,24 +27,42 @@ change to the package needs the version bump it deserves.
   `r_dropped` (the handle is gone: dropped, collected, or its extension unloaded; called once per handle). The extension
   never sees a rep, and the editor never sees a handle.
 
-**Documents and views** (`buffers`, `views`): the API keeps no list of documents. The editor gives `Editor::set_surface` its
-document owner, a `skjal::surface::Surface` (the owner, `mynd::Documents`, implements it; the API names a document or a view by the number the owner gave it), and
-every call goes through it; without one each call is `unavailable`. `buffers.text` reads at most 1048576 chars,
-`views.projection` at most 10000 rows. `buffers.edit` is an edit by the extension's own writer, the id the hub's writer
-registry gave it (`Editor::assign_extension_writer`, kind `Extension`); an extension with no such id is refused as
-`unavailable`, and the editor makes no id of its own. `buffers.writers` names an extension's writer `ext/<name>`.
-`views.cursors` gives the user's selections as `{ anchor, head }` in chars.
+**Ports** (`sattr::ports`). The editor gives the API what it needs through `Send + Sync` traits: `Documents` (text
+snapshots, versions, edits, cursors, rows), `Facts` (a document's project, file and hidden state, the tile's window,
+what an agent may do, the settings scope of a place) and `Rights` (what one version of an extension was granted). A port
+gives a value or a snapshot, never a guard. Without `Documents`, each `buffers` and `views` call is `unavailable`.
 
-**Who is calling.** Every `Api` method gets the `Caller` first: the extension's id, and the origin of the request it is
-serving (an agent that has an extension act stays the agent). The editor (`sattr::editor::Editor`) decides on it:
-namespaced command ids, notice keys and ids owned per extension (and a cap of 20), settings through
-`set_by_extension`, no reserved keys, `commands.run` through the extension's door. Both hosts hold an extension to the
-same `Limits`: Luau a step budget and a memory limit; a component fuel, a memory limit (a `ResourceLimiter`) and an epoch
+**Places.** A call into an extension carries one number. `places` answers from it: window, tile, view, document,
+project, who asked, and the extensions that the call went through. A number that is 0 is absent. The export `event`
+brings the result of something that the extension started (now: the answer of a question) with the same number. An
+answer for a tile that is gone is `cancelled`.
+
+**Documents and views.** `buffers.text` gives a part of the text with its version and the position of the next part;
+one call reads at most 1048576 bytes. `buffers.edit` takes that version and a list of changes: all or none, one undo
+step, `conflict` when the version is old, `limit` above 1048576 inserted bytes. It is an edit by the extension's own
+writer, the id that the hub's writer registry gave it (`Editor::assign_extension_writer`, kind `Extension`); an
+extension with no such id gets `unavailable`. `buffers.writers` names an extension's writer `ext/<name>`.
+`views.projection` reads at most 10000 rows of the document that the view shows now.
+
+**Rights** (`mal::rights`, judged only in `sattr::rights`). Each right is `read-started`, `read-project`, `change`,
+`settings-read`, `settings-set`, `agents-run` or `ask`, for all projects or for a list of them, with file patterns or
+setting names. What counts is what the origin, each extension that the call went through and the one that runs may
+all do. What an extension may not see is `not-found`; what it sees and may not do is `refused`. A file on the deny list
+is never seen. No grant lets an extension set a setting under a key in `mal::rights::CLOSED_SETTINGS`. A panel is read
+only by the extension that opened it.
+
+**Who is calling.** Every `Api` method gets the `Caller` first: the extension, the call's number, the origin of the
+request (an agent that has an extension act stays the agent), the chain of extensions and the place. The editor also
+decides on: namespaced command ids, notice keys and ids owned per extension (and a cap of 20), no reserved keys, and
+`commands.run` through the extension's door. An extension runs, describes and finds only its own commands and commands
+that are open to extensions and declare what they need (`bod::Need`). Both hosts hold an extension to the same
+`Limits`: Luau a step budget and a memory limit; a component fuel, a memory limit (a `ResourceLimiter`) and an epoch
 deadline (the `wasm::ticker`). A panic that poisoned the API's lock stops the extension: no call after it succeeds.
-Every list is bounded by `Limits.max_list` (Luau before it reads or writes one; the component host on what the guest sent). A guest runs only through `wasm::Guest`, whose every call arms fuel and the epoch, sets the origin and puts it back after, as `LuauHost`
-does. Extension names are `[a-z0-9-]`, so the ids made from them cannot collide. A message tells an extension what happened, and never a file path.
-`settings.set` takes `scoped-level` (stream, language, document, pane) and a scope id; `ask.choose` returns a question id and
-the answer comes to `entry.answered`.
+Every list is bounded by `Limits.max_list` (Luau before it reads or writes one; the component host on what the guest
+sent). A guest runs only through `wasm::Guest`, whose every call arms fuel and the epoch, sets the caller and puts it
+back after, as `LuauHost` does. Extension names are `[a-z0-9-]`, so the ids made from them cannot collide. A message
+tells an extension what happened, and never a file path. `settings.set` takes `scoped-level` (stream, language,
+document, pane) and a scope id; `ask.choose` returns a question id and the answer comes to `event`.
 
 **Resource handles** (`sattr`, generated by `mal-gen`; the fixture world is `crates/ext/sattr/tests/wit-res`):
 

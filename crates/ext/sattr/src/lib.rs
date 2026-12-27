@@ -10,12 +10,57 @@
 //!
 //! - [`generated`]: the traits, the enums, `install_luau`, `WasmApi`, `wasm_link` and the callers of the exports;
 //! - [`luau`]: the Luau host, sandboxed, with a step budget and a memory limit;
+//! - [`fleet`]: the threads of the extensions;
+//! - [`ports`]: what the API asks the editor;
 //! - [`wasm`]: the component host's bindings, store state, engine, fuel, memory limit and epoch ticker;
 //! - [`editor`]: the API's implementation.
 
 pub mod editor;
+pub mod fleet;
 pub mod luau;
+pub mod ports;
+mod rights;
 pub mod wasm;
+
+/// A project, as a call knows it: the number that the extension gets, and the root that the rights judge.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectRef {
+    pub number: u64,
+    pub root: std::path::PathBuf,
+}
+
+/// Where a call comes from. A number that is 0 is absent.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Place {
+    pub window: u64,
+    pub tile: u64,
+    pub view: u64,
+    pub document: u64,
+    pub project: Option<ProjectRef>,
+}
+
+/// What a call into a host carries: its number, who asked, through which extensions, and from where. A call that
+/// nobody made from a place has none.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Asked {
+    /// The number that the extension asks `places` about; 0: the host gives the call a new one.
+    pub call: u64,
+    pub origin: bod::Origin,
+    /// The extensions that the call went through, the first one first.
+    pub via: Vec<String>,
+    pub place: Option<Place>,
+}
+
+impl From<bod::Origin> for Asked {
+    fn from(origin: bod::Origin) -> Asked {
+        Asked {
+            call: 0,
+            origin,
+            via: Vec::new(),
+            place: None,
+        }
+    }
+}
 
 /// Who is calling the API: the extension, and the origin of the request it is serving (the user, an agent, or the
 /// extension itself): an agent that has an extension act stays the agent.
@@ -25,6 +70,38 @@ pub struct Caller {
     pub origin: bod::Origin,
     /// Which host the call came through: a script's model patch applies at once, a component's at the next frame.
     pub host: HostKind,
+    /// The place of the call that is running. Each right is judged by it, not by what an extension says.
+    pub place: Option<Place>,
+    /// The number of the call that is running.
+    pub call: u64,
+    /// The extensions that the running call went through.
+    pub via: Vec<String>,
+}
+
+impl Caller {
+    /// Makes this caller that of ASKED, and gives what it was.
+    pub(crate) fn enter(&mut self, asked: Asked) -> Asked {
+        Asked {
+            call: std::mem::replace(&mut self.call, asked.call),
+            origin: std::mem::replace(&mut self.origin, asked.origin),
+            via: std::mem::replace(&mut self.via, asked.via),
+            place: std::mem::replace(&mut self.place, asked.place),
+        }
+    }
+}
+
+/// The flag that ends an extension: the host's interrupt reads it, so a long call ends too.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// The host an extension runs in.
@@ -51,6 +128,8 @@ pub struct Limits {
     /// The resource handles an extension may hold at once, over all resource types (see the `drgnx:api` WIT's
     /// resources): the next one is refused until a handle is dropped.
     pub handles: usize,
+    /// The calls that may fail one after another; at the next one the extension is off. The user's setting.
+    pub failures: u32,
 }
 
 impl Limits {
@@ -62,6 +141,7 @@ impl Limits {
         table_elements: 10_000,
         max_list: 256,
         handles: 4096,
+        failures: 3,
     };
 }
 

@@ -8,17 +8,29 @@ use wasmtime::component::Component;
 use wit_component::{ComponentEncoder, StringEncoding, embed_component_metadata};
 use wit_parser::{Resolve, UnresolvedPackageGroup};
 
+/// `run`'s parameters in a core module: the name (0, 1), the arguments (2, 3) and the call's number (4).
+const RUN_PARAMS: &str = "(param i32 i32 i32 i32 i64)";
+
+/// `event`'s parameters: the call's number, then the event flattened (its case, and the joined values of the cases).
+const EVENT_PARAMS: &str = "(param i64 i32 i64 i64 i32 i32)";
+
 /// A core module whose `init` runs BODY (and whose other exports do nothing). IMPORTS are extra core imports.
 pub fn core_module(imports: &str, data: &str, init: &str) -> String {
+    module(imports, data, init, "")
+}
+
+/// A core module whose `init` runs INIT, and whose `run` runs RUN and then succeeds; each traps to say that what it saw
+/// is wrong.
+pub fn module(imports: &str, data: &str, init: &str, run: &str) -> String {
     format!(
         r#"(module
   {imports}
   (memory (export "memory") 1)
   {data}
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 256))
-  (func (export "drgnx:api/entry@0.1.0#init") {init})
-  (func (export "drgnx:api/entry@0.1.0#run") (param i32 i32) (result i32) (i32.const 512))
-  (func (export "drgnx:api/entry@0.1.0#answered") (param i64 i32 i32 i32)))"#
+  (func (export "drgnx:api/entry@0.2.0#init") {init})
+  (func (export "drgnx:api/entry@0.2.0#run") {RUN_PARAMS} (result i32) {run} (i32.const 512))
+  (func (export "drgnx:api/entry@0.2.0#event") {EVENT_PARAMS}))"#
     )
 }
 

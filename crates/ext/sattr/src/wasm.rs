@@ -13,12 +13,12 @@ use bod::Origin;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, ResourceLimiter, Store};
 
-use crate::generated::drgnx_api_v0_1_0::entry::AnsweredHow;
-use crate::generated::drgnx_api_v0_1_0::exports::entry;
-use crate::generated::drgnx_api_v0_1_0::types::Error;
+use crate::generated::drgnx_api_v0_2_0::entry::{Answer, AnsweredHow, Outcome};
+use crate::generated::drgnx_api_v0_2_0::exports::entry;
+use crate::generated::drgnx_api_v0_2_0::types::Error;
 use crate::generated::rt::HandleTable;
 use crate::generated::{Api, WasmApi};
-use crate::{Caller, Limits};
+use crate::{Asked, Caller, Limits, Stop};
 
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -37,12 +37,12 @@ pub struct State<A> {
 }
 
 impl<A> State<A> {
-    fn set_origin(&self, origin: Origin) -> Origin {
+    fn enter(&self, asked: Asked) -> Asked {
         let mut c = match self.api.1.write() {
             Ok(c) => c,
             Err(p) => p.into_inner(),
         };
-        std::mem::replace(&mut c.origin, origin)
+        c.enter(asked)
     }
 
     fn origin(&self) -> Origin {
@@ -159,6 +159,9 @@ pub struct Guest<A: Send + 'static> {
     store: Store<State<A>>,
     ext: bindings::Extension,
     limits: Limits,
+    stop: Stop,
+    /// The number of the last call that the host gave one.
+    calls: u64,
     /// the epoch's clock: held for as long as the guest lives, ticking only while one of its calls runs
     clock: EpochClock,
     /// the extension's resource handles, held to `limits.handles`
@@ -187,6 +190,9 @@ impl<A: Api + Send + 'static> Guest<A> {
             extension: extension.to_string(),
             origin: Origin::Extension(extension.to_string()),
             host: crate::HostKind::Wasm,
+            place: None,
+            call: 0,
+            via: Vec::new(),
         }));
         let handles = Arc::new(Mutex::new(HandleTable::new(limits.handles)));
         let unload = {
@@ -219,6 +225,8 @@ impl<A: Api + Send + 'static> Guest<A> {
             store,
             ext,
             limits,
+            stop: Stop::default(),
+            calls: 0,
             clock: clock.clone(),
             handles,
             unload,
@@ -236,42 +244,70 @@ impl<A: Api + Send + 'static> Guest<A> {
         &self.handles
     }
 
-    /// F, the guest's call, armed with fuel and the epoch, for ORIGIN; the origin is put back whatever F does.
+    /// The flag that ends this extension.
+    pub fn stop_flag(&self) -> Stop {
+        self.stop.clone()
+    }
+
+    /// ASKED with a number: its own, or the next one.
+    fn numbered(&mut self, asked: impl Into<Asked>) -> Asked {
+        let mut asked = asked.into();
+        if asked.call == 0 {
+            self.calls += 1;
+            asked.call = self.calls;
+        }
+        asked
+    }
+
+    /// F, the guest's call, armed with fuel and the epoch, as ASKED; the caller is put back whatever F does.
     fn call<T>(
         &mut self,
-        origin: Origin,
+        asked: Asked,
         f: impl FnOnce(&mut Store<State<A>>, &bindings::Extension) -> wasmtime::Result<T>,
     ) -> villa::Result<T> {
         arm(&mut self.store, &self.limits)?;
-        let before = self.store.data().set_origin(origin);
+        let before = self.store.data().enter(asked);
         let ticks = self.clock.calling();
         let r = f(&mut self.store, &self.ext);
         drop(ticks);
-        self.store.data().set_origin(before);
+        self.store.data().enter(before);
         r.map_err(|e| guest_error("The extension's call", e))
     }
 
     /// The extension's `init`.
-    pub fn init(&mut self, origin: Origin) -> villa::Result<()> {
-        self.call(origin, |s, e| entry::wasm_init(s, e))
+    pub fn init(&mut self, asked: impl Into<Asked>) -> villa::Result<()> {
+        let asked = self.numbered(asked);
+        self.call(asked, |s, e| entry::wasm_init(s, e))
     }
 
-    /// The extension's `run` of the command NAME.
-    pub fn run(&mut self, origin: Origin, name: &str) -> villa::Result<Result<(), Error>> {
-        self.call(origin, |s, e| entry::wasm_run(s, e, name))
+    /// The extension's `run` of the command NAME, with ARGS (JSON text), at the place of ASKED.
+    pub fn run(
+        &mut self,
+        asked: impl Into<Asked>,
+        name: &str,
+        args: &str,
+    ) -> villa::Result<Result<(), Error>> {
+        let asked = self.numbered(asked);
+        let call = asked.call;
+        self.call(asked, |s, e| entry::wasm_run(s, e, name, args, call))
     }
 
-    /// The extension's `answered`.
+    /// The answer to a question that the extension asked, as its `event`.
     pub fn answered(
         &mut self,
-        origin: Origin,
+        asked: impl Into<Asked>,
         question: u64,
         choice: &str,
         how: AnsweredHow,
     ) -> villa::Result<()> {
-        self.call(origin, |s, e| {
-            entry::wasm_answered(s, e, question, choice, how)
-        })
+        let asked = self.numbered(asked);
+        let call = asked.call;
+        let what = Outcome::Answered(Answer {
+            question,
+            choice: choice.to_string(),
+            how,
+        });
+        self.call(asked, |s, e| entry::wasm_event(s, e, call, what))
     }
 
     /// For whom the guest's calls into the API are, between calls: always the extension itself.
