@@ -126,21 +126,21 @@ fn pump(
     common::turn(app, b, 1);
 }
 
-/// The hub drops the connection, the editor sees it, and the link comes back.
+/// The hub drops the connection, and the editor takes the one that comes back. It waits for what the editor took, not for
+/// the link's state now: the link may be ready again before the editor read the message that says so.
 fn lose_the_link(b: &saman::Blocking, rt: &saman::Executor, stub: &Wire, app: &mut App) {
+    let before = app.connection_taken();
     stub.drop_connection();
-    for ready in [false, true] {
-        rt.drive(async {
-            stund::timeout(std::time::Duration::from_secs(10), async {
-                while app.hub_state().is_some_and(|s| s.is_ready()) != ready {
-                    woken(app).await;
-                    app.poll_hub_told(b).unwrap();
-                }
-            })
-            .await
-            .expect("the link did not change");
-        });
-    }
+    rt.drive(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            while app.connection_taken() == before {
+                woken(app).await;
+                app.poll_hub_told(b).unwrap();
+            }
+        })
+        .await
+        .expect("the editor never took a new connection");
+    });
     common::turn(app, b, 1);
 }
 

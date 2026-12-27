@@ -298,8 +298,9 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
     assert_eq!(app.window_rows(1), ["other text"]);
     assert_eq!(app.selected_explorer_row(1).as_deref(), Some("other.txt"));
 
+    // its tab in each of the two windows
     eitri::fs::remove_file(b, &odd).unwrap();
-    until_app(b, &rt, &mut app, |app| app.crossed_out_tabs() == [name]);
+    until_app(b, &rt, &mut app, |app| app.crossed_out_tabs() == [name, name]);
     (stub, app, rt)
 }
 

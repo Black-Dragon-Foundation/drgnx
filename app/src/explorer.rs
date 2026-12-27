@@ -1326,6 +1326,12 @@ impl App {
         }
     }
 
+    /// The number of the hub connection that the editor took last, with an Explorer: for a test.
+    #[doc(hidden)]
+    pub fn connection_taken(&self) -> Option<u64> {
+        self.explorer.as_ref().map(|x| x.connection)
+    }
+
     /// The hub's link changed. The watches end with their connection, and an answer of it is none: on another
     /// connection every listed folder is listed again, also when the link was lost and ready again before this thread
     /// looked. True when the rows changed.
