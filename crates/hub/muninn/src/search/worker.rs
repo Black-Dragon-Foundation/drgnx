@@ -1121,6 +1121,16 @@ impl super::DocEmbedder for WorkerEmbedder {
     }
 }
 
+impl crate::embed::RecordEmbedder for WorkerEmbedder {
+    fn embed_records<'a>(
+        &'a self,
+        texts: &'a [String],
+        judged: &'a crate::embed::Judged,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move { self.embed_docs(texts, false, &judged.gate()).await })
+    }
+}
+
 impl Embedder for WorkerEmbedder {
     fn embed_query<'a>(
         &'a self,
@@ -1130,15 +1140,8 @@ impl Embedder for WorkerEmbedder {
         Box::pin(WorkerEmbedder::embed_query(self, q, instruction))
     }
 
-    fn embed<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        // the urdr trait is the records' door: files go by `DocEmbedder`
-        Box::pin(async move {
-            let gate = Gate::not_of_files(NotOfFiles::Records);
-            self.embed_docs(texts, false, &gate).await
-        })
+    fn embed<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        crate::embed::no_list_to_ask()
     }
 
     /// The fingerprint's hex: the key of the entity vectors the built-in model makes.

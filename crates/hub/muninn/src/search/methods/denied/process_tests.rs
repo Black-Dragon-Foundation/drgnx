@@ -8,7 +8,7 @@ use super::super::kit_tests::{FakeHost, env_of, rig, rig_under};
 use super::super::{Hub, w};
 use super::{deny_status, refuse_denied};
 use crate::host::ProjectMove;
-use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
+use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels, judged_at};
 use crate::search::caches::Caches;
 use crate::search::project::{Project, ProjectSpec};
 use crate::search::send::Gate;
@@ -67,7 +67,10 @@ async fn answers_nothing(search: &Here, root: &Path) {
         by: LocalModel::Builtin,
         model: "any".into(),
         caller: "test".into(),
-        texts: EmbedTexts::Docs(vec!["a text".into()]),
+        texts: EmbedTexts::Records {
+            texts: vec!["a text".into()],
+            generation: 1,
+        },
     };
     let refused = search.embed(ask).await.unwrap_err();
     assert_eq!(refused.0, "the model cannot embed now");
@@ -512,4 +515,21 @@ fn a_pack_stays_only_under_the_list_that_it_was_written_under() {
             host.end().await;
         });
     }
+}
+
+/// Records that the hub judged under one list do not go out in this process under another.
+#[test]
+fn records_judged_under_another_list_are_refused() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let deny = SharedDeny::empty();
+        let generation = *deny.changes().borrow();
+        let judged = judged_at(Some(deny.clone()), generation).await;
+        assert!(judged.is_ok(), "{judged:?}");
+
+        let other = list(b, dir.path(), &denies(&dir.path().join("a.txt")));
+        deny.set(Arc::new(other));
+        let judged = judged_at(Some(deny), generation).await;
+        assert!(judged.is_err(), "{judged:?}");
+    })
 }

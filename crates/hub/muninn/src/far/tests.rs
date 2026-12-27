@@ -1074,7 +1074,13 @@ async fn each_index_answer(index: &dyn Index, s: &Script) -> Vec<String> {
         instruction: s.names.first().cloned(),
     };
     for (by, texts) in [
-        (LocalModel::Engine, EmbedTexts::Docs(s.names.clone())),
+        (
+            LocalModel::Engine,
+            EmbedTexts::Records {
+                texts: s.names.clone(),
+                generation: epoch,
+            },
+        ),
         (LocalModel::Builtin, question),
     ] {
         let ask = EmbedAsk {

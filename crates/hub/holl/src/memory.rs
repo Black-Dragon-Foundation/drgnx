@@ -51,13 +51,17 @@ impl Search for HrafnSearch {
         Box::pin(async move {
             let db = self.front.tools().db().clone();
             let entries = crate::front::index::embed_entries(&self.front).await;
-            let each: Vec<&dyn urdr::graph::search::Embedder> =
+            let each: Vec<&dyn muninn::embed::RecordEmbedder> =
                 entries.iter().map(|(_, e)| e.as_ref()).collect();
             // close the lag at read time: the memories with no vector yet (at most 16) go through the entity round
             if let Some(g) = self.front.tools.graph() {
                 muninn::embed::fill_kind(&db, &each, &g.deny, "memory", MEANING_FILL).await;
             }
-            stjorn::recall::meaning_over(&db, &each, query, k).await
+            let asked: Vec<&dyn urdr::graph::search::Embedder> = entries
+                .iter()
+                .map(|(_, e)| e.as_ref() as &dyn urdr::graph::search::Embedder)
+                .collect();
+            stjorn::recall::meaning_over(&db, &asked, query, k).await
         })
     }
 

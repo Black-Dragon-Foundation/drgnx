@@ -29,11 +29,6 @@ pub enum NotOfFiles {
     /// The texts `drgnx embed serve` receives. The sender asked its own list before it sent them; this machine has the
     /// text and no path, so no list of its own can judge it.
     Served,
-    /// **An open gap, not a reason** (task search-sends owns it). Work records and memory notes go by the urdr
-    /// `Embedder` trait, which carries no gate. The hub's indexer (`crate::embed`) judges each record by its source's path
-    /// and looks once before it asks; a batch that then waits (the search process, the engine's queue) is not asked about
-    /// again, so a list that changes during that wait does not stop it.
-    Records,
     /// `drgnx search eval`, run by hand over a corpus that its caller names.
     Eval,
 }
@@ -106,17 +101,13 @@ mod tests {
     const USES: &[(&str, &str, usize)] = &[
         ("muninn/src/embed.rs", "Fixed", 2),
         ("muninn/src/embed.rs", "Question", 1),
-        ("muninn/src/embed.rs", "Records", 1),
         ("muninn/src/embed_direct.rs", "Eval", 1),
         ("muninn/src/embed_serve.rs", "Served", 1),
         ("muninn/src/eval_cli.rs", "Eval", 1),
         ("muninn/src/search/engine.rs", "Fixed", 3),
         ("muninn/src/search/engine.rs", "Question", 1),
-        ("muninn/src/search/engine.rs", "Records", 1),
         ("muninn/src/search/engine/reranker.rs", "Fixed", 1),
-        ("muninn/src/search/engine_pool.rs", "Records", 1),
         ("muninn/src/search/worker.rs", "Question", 1),
-        ("muninn/src/search/worker.rs", "Records", 1),
     ];
 
     fn sources(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
@@ -151,7 +142,7 @@ mod tests {
                     continue;
                 }
                 let text = eitri::fs::read_to_string(b, &file).unwrap();
-                for why in ["Question", "Fixed", "Served", "Records", "Eval"] {
+                for why in ["Question", "Fixed", "Served", "Eval"] {
                     let n = text.matches(&format!("NotOfFiles::{why}")).count();
                     if n > 0 {
                         found.push((at.clone(), why, n));

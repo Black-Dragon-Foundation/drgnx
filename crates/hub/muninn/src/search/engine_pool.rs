@@ -6,7 +6,7 @@
 //! ([`super::engine_pick::Pin`]): the next start begins from it.
 
 use super::engine::ENGINE_BATCH;
-use super::send::{Gate, NotOfFiles};
+use super::send::Gate;
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::Identity;
 use std::sync::{Arc, Mutex};
@@ -506,6 +506,16 @@ impl hrafn::TokenCount for PoolTokens {
     }
 }
 
+impl crate::embed::RecordEmbedder for EnginePool {
+    fn embed_records<'a>(
+        &'a self,
+        texts: &'a [String],
+        judged: &'a crate::embed::Judged,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move { EnginePool::embed_docs(self, texts, &judged.gate()).await })
+    }
+}
+
 impl urdr::graph::search::Embedder for EnginePool {
     fn embed_query<'a>(
         &'a self,
@@ -515,15 +525,8 @@ impl urdr::graph::search::Embedder for EnginePool {
         Box::pin(EnginePool::embed_query(self, q, instruction))
     }
 
-    fn embed<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        // the urdr trait is the records' door: files go by [`super::DocEmbedder`]
-        Box::pin(async move {
-            let gate = Gate::not_of_files(NotOfFiles::Records);
-            EnginePool::embed_docs(self, texts, &gate).await
-        })
+    fn embed<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        crate::embed::no_list_to_ask()
     }
 
     /// The fingerprint's hex: the key of the entity vectors it makes.

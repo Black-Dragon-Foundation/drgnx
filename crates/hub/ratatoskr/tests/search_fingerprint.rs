@@ -483,7 +483,7 @@ fn ollama_requests_set_truncate_false_and_num_ctx() {
             let e = g.embedders(&chain).unwrap().remove(0);
             let id = e.probe().await.unwrap();
             assert_eq!(id.record.max_tokens, 4096, "the mock's context length");
-            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            e.embed_query("(defun f ())", None).await.unwrap();
             let embeds: Vec<_> = server
                 .requests(b)
                 .into_iter()

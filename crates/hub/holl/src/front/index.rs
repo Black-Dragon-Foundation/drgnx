@@ -16,6 +16,7 @@ mod read;
 use super::Front;
 use crate::services::Services;
 use mimir::BoxFuture;
+use muninn::embed::RecordEmbedder;
 use muninn::far::FarIndex;
 use muninn::host::EditorTexts;
 use muninn::index::{Asked, Index, LocalEmbedder, LocalModel};
@@ -31,7 +32,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use straumr::Cursor;
-use urdr::graph::search::Embedder;
 
 pub(crate) use muninn::search::kept::take_over as take_over_kept;
 
@@ -294,7 +294,9 @@ async fn runs(f: &Front) -> bool {
 /// answers on this machine (each states its model first), the local engine when the role names it and it may run, and the
 /// built-in model. The entity rounds and the memory recall's meaning route read the same chain; nothing falls back to
 /// the CPU that the user's chain does not name.
-pub(crate) async fn embed_entries(f: &Front) -> Vec<(muninn::embed::Label, Arc<dyn Embedder>)> {
+pub(crate) async fn embed_entries(
+    f: &Front,
+) -> Vec<(muninn::embed::Label, Arc<dyn RecordEmbedder>)> {
     let current = f.settings.current();
     let steps = crate::settings::providers::role_chain(
         &current.loaded.values.ai_roles,
@@ -309,7 +311,7 @@ pub(crate) async fn embed_entries(f: &Front) -> Vec<(muninn::embed::Label, Arc<d
         annall::done(p.probe().await, "a provider's probe");
     }
     let models = f.search.index().local_models().await;
-    let local = |by, model| -> Arc<dyn Embedder> {
+    let local = |by, model| -> Arc<dyn RecordEmbedder> {
         Arc::new(LocalEmbedder::new(f.search.shared().clone(), by, model))
     };
     let builtin = models.builtin.map(|m| local(LocalModel::Builtin, m));

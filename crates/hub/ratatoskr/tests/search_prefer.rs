@@ -262,7 +262,7 @@ fn server_query_carries_the_instruction() {
                 .await
                 .unwrap();
             assert_eq!(q.len(), 8);
-            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            e.embed_query("(defun f ())", None).await.unwrap();
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/embed");
             assert_eq!(
@@ -362,7 +362,7 @@ fn localhost_resolves_to_127() {
             let g = gate(b, dir.path(), json!([tei(&base)])).await;
             let e = g.embedders(&tei_chain()).unwrap().remove(0);
             e.probe().await.unwrap();
-            assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
+            assert!(!e.embed_query("x", None).await.unwrap().is_empty());
             assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
             let down = dead_port();
             assert_eq!(

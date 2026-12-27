@@ -767,6 +767,11 @@ impl Hub {
         }
     }
 
+    /// The hub's deny-list as this process has it; none before the hub is set up.
+    pub(crate) fn shared_deny(&self) -> Option<norn::deny::SharedDeny> {
+        self.dirs.get().map(|d| d.deny.clone())
+    }
+
     fn dirs(&self) -> Result<&Dirs, Error> {
         self.dirs
             .get()
