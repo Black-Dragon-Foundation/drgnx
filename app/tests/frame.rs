@@ -135,10 +135,11 @@ fn a_window_is_free_again_once_the_display_reconnected() {
         app.step(configure(1, 0)).unwrap();
         app.commit(b).expect("the first frame");
         app.committed(W, true);
-        // the old compositor's callback never comes
+        // the old compositor's callback never comes, and the new one never sent the old surface's configure
         app.step(Record::new(ShellEvent::Reconnected, 0, 0))
             .unwrap();
         assert!(!app.frame_in_flight(W));
+        assert_eq!(app.take_ack(W), None, "no ack of the old surface");
     })
     .unwrap();
 }
@@ -851,6 +852,71 @@ mod window {
                 &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
             );
             assert_ne!(open_as(b, &ed, 2), Path::new("/dev/null"));
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// An editor on a manual clock whose compositor never answers the callback of its first frame.
+    fn stuck_editor(b: &saman::Blocking) -> (Recorder, tempfile::TempDir, raun::proc::TestChild) {
+        let rec = Recorder::start("mutter");
+        let home = tempfile::tempdir().unwrap();
+        let ed = editor(&rec, home.path(), &[], &[]);
+        rec.wait_buffer_commits(b, 1);
+        rec.control(b, r#"{"cmd":"mode","forget_frames":true}"#);
+        (rec, home, ed)
+    }
+
+    /// A configure of `size`; its serial.
+    fn resize(b: &saman::Blocking, rec: &Recorder, size: (i32, i32)) -> u64 {
+        let (w, h) = size;
+        serial(&rec.control(
+            b,
+            &format!(r#"{{"cmd":"configure","surface":"toplevel","size":[{w},{h}],"states":[]}}"#),
+        ))
+    }
+
+    /// Wait until N frame callbacks wait: the editor asked again for one that did not come.
+    fn asked_again(b: &saman::Blocking, rec: &Recorder, n: u64) {
+        rec.control(
+            b,
+            &format!(r#"{{"cmd":"wait","for":"frames","n":{n},"timeout_ms":10000}}"#),
+        );
+    }
+
+    /// The compositor shows a frame, and the editor draws what configure `serial` asks for.
+    fn shows_and_draws(b: &saman::Blocking, rec: &Recorder, serial: u64) {
+        rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+        rec.control(
+            b,
+            &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+        );
+    }
+
+    #[test]
+    fn a_window_draws_again_when_a_frame_callback_is_never_answered() {
+        saman::entry(|b| {
+            let (rec, _home, ed) = stuck_editor(b);
+            let serial = resize(b, &rec, (800, 600));
+            asked_again(b, &rec, 1);
+            shows_and_draws(b, &rec, serial);
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// Proves: a `FRAME_READY` that says only that a commit is owed frees no window. Freed, it would draw a frame for
+    /// the first size too, before the compositor showed anything.
+    #[test]
+    fn a_window_that_owes_only_a_commit_is_not_freed() {
+        saman::entry(|b| {
+            let (rec, _home, ed) = stuck_editor(b);
+            resize(b, &rec, (800, 600));
+            asked_again(b, &rec, 1);
+            let serial = resize(b, &rec, (1000, 700));
+            asked_again(b, &rec, 2);
+            shows_and_draws(b, &rec, serial);
+            assert_eq!(rec.buffers(b), 2, "the first frame and the last size's");
             close(b, &rec, ed);
         })
         .unwrap();
