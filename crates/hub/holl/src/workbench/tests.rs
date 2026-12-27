@@ -574,3 +574,22 @@ fn a_tag_is_taken_off_a_handle_and_not_off_what_is_none() {
     assert_eq!(args["changes"][0]["handle"], handle);
     assert_eq!(args["changes"][1]["handle"], "nothing~0123456789ab");
 }
+
+/// The tag is of the checkout's top that git names, also when a folder under it was asked about.
+#[test]
+fn the_tag_of_a_folder_is_the_tag_of_its_checkout() {
+    saman::Executor::new(1).unwrap().block_on(async {
+        let top = std::path::PathBuf::from("/no/such/worktree");
+        let found = Ok((
+            std::path::PathBuf::from("/no/such/main"),
+            Some(top.display().to_string()),
+        ));
+        let below = super::tree::checkout_from(&top.join("src"), &found)
+            .await
+            .unwrap();
+        assert_eq!(
+            below.tag(),
+            Some(hefill::handle::checkout_tag(&top.to_string_lossy()).as_str())
+        );
+    });
+}
