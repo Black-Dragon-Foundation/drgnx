@@ -9,7 +9,7 @@
 //! block, "Waiting for PATH" with "Try again" and "Cancel" while the file is read, or the reason why there is no text.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -74,6 +74,9 @@ const SHOWS_LAST: &str = "The editor shows the last text that it read.";
 const LOADING: u64 = 0;
 const READY: u64 = 1;
 const FAILED: u64 = 2;
+
+/// The most read threads of one path at once: one hung path takes no more.
+const MOST_READS: usize = 2;
 
 /// A file that a tab shows. The reading threads and the watches say what happened; [`App::take_read`] is what
 /// changes it.
@@ -154,6 +157,9 @@ pub(crate) struct Panes {
     rx: mpsc::Receiver<Read>,
     /// The number of the last read that was started.
     ticket: u64,
+    /// One handle for each read thread of a path, held until the thread ends: a path has [`MOST_READS`] at once at
+    /// most. It stays when the file's tabs close, because a hung read stays too.
+    alive: HashMap<PathBuf, Arc<()>>,
     /// A file above this size is mapped, not read into memory ([`HUGE`]; a test makes it small).
     huge: u64,
     /// The next read of a huge file meets the other side of it between the start and the whole: a test holds the whole
@@ -180,6 +186,7 @@ impl Panes {
             tx,
             rx,
             ticket: 0,
+            alive: HashMap::new(),
             huge: HUGE,
             hold: None,
             parsers: None,
@@ -465,7 +472,8 @@ impl App {
             .map(|(id, _)| TabId(*id))
     }
 
-    /// Read the file of tab TAB again, when it still waits for it: the read that runs counts no more.
+    /// Read the file of tab TAB again, when it still waits for it: the read that runs counts no more. With
+    /// [`MOST_READS`] threads of the path on their way already, the ask waits for the newest one with them.
     pub(crate) fn read_again(&mut self, tab: TabId) {
         let Some(path) = self.panes.tabs.get(&tab.0).and_then(|t| t.path.clone()) else {
             return;
@@ -474,6 +482,15 @@ impl App {
             return;
         };
         if !matches!(file.shows, Shows::Nothing) {
+            return;
+        }
+        // the map holds one handle of its own
+        if self
+            .panes
+            .alive
+            .get(&path)
+            .is_some_and(|reads| Arc::strong_count(reads) > MOST_READS)
+        {
             return;
         }
         file.stop.cancel();
@@ -902,7 +919,12 @@ impl App {
             .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
         file.started = now.checked_add(wait);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
+        self.panes
+            .alive
+            .retain(|_, reads| Arc::strong_count(reads) > 1);
+        let alive = Arc::clone(self.panes.alive.entry(path.clone()).or_default());
         let started = saman::spawn_thread("app:open-file", move |b| {
+            let _alive = alive;
             if !wait.is_zero() {
                 // a file that changes all the time (a log) is left alone for a pause after each read. No event says that
                 // its writer is done, so this is a one-time wait, on the reading thread
