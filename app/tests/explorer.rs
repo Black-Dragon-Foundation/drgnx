@@ -949,6 +949,48 @@ fn a_second_window_shares_the_git_marks_and_their_watch(b) {
     (stub, app, rt)
 }
 
+// Proves: the filter's command in one window gives the keys to that window's field and takes none of another's.
+fn the_explorers_filter_takes_the_keys_of_its_own_window_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 2);
+    let all = lines(&mut app);
+    common::type_keys(&mut app, b, 1, "fr");
+    assert_eq!(lines(&mut app), all, "window 1's keys went into the filter");
+    common::type_keys(&mut app, b, 2, "fr");
+    assert_eq!(lines(&mut app).len(), 1, "{:?}", lines(&mut app));
+    (stub, app, rt)
+}
+
+// Proves: the answer of an open moves the keys only from where they were at the ask: a user who went to the Explorer in
+// the meantime stays there.
+fn an_opens_answer_leaves_the_keys_where_the_user_went(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+    let file = root.join("a.rs");
+    eitri::fs::write(b, &file, "a\n").unwrap();
+    app.pin_file_tab(1, &file).unwrap();
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1).map(|(p, _)| p), Some(file.clone()));
+    let other = dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    let path = other.to_str().unwrap();
+    app.open_command(1, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    app.run_id(b, 1, "explorer.focus", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::settle(&mut app, b);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), None, "the answer took the keys from the Explorer");
+    (stub, app, rt)
+}
+
 fn the_wheel_scrolls_the_explorer(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

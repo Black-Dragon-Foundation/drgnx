@@ -263,6 +263,107 @@ fn a_held_enter_does_not_open_the_row_that_the_focus_moves_to(b) {
     (app, rt)
 }
 
+// Proves: a given focus looks first in the part that was built again under it: after the open of the third row fails,
+// the keys are on that row and Enter asks it again, not the first one.
+fn a_failed_open_leaves_the_keys_on_the_row_that_asked(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, three) = (
+        folder(b, dir.path(), "one"),
+        folder(b, dir.path(), "two"),
+        folder(b, dir.path(), "three"),
+    );
+    // `one` is the oldest, so it stands third; its folder is gone, so its open fails
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two, &three], &[&one]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    let at = crate::common::middle(&mut app, W, "one");
+    crate::common::click(&mut app, b, W, at);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert!(!says_opening(&mut app, b, W, "one"), "after the failure");
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    (app, rt)
+}
+
+// Proves: the same for "Open folder…": after the open of its folder fails, Enter asks for a folder again.
+fn a_failed_open_of_a_chosen_folder_leaves_the_keys_on_open_folder(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    let at = crate::common::middle(&mut app, W, "Open folder\u{2026}");
+    crate::common::click(&mut app, b, W, at);
+    app.take_chooser()
+        .expect("a dialog")
+        .answer(skel::dialog::Answer::Cancelled);
+    app.poll_hub(b).unwrap();
+    let gone = dir.path().join("gone");
+    let path = gone.to_str().unwrap();
+    app.open_command(W, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    assert!(says_opening(&mut app, b, W, "gone"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert!(!says_opening(&mut app, b, W, "gone"), "after the failure");
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
+    (app, rt)
+}
+
+// Proves: Enter acts only on what was on the screen: a second press that comes before the frame with the wait is shown
+// cancels nothing.
+fn a_second_enter_before_the_wait_is_shown_cancels_nothing(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    let press = |app: &mut App| {
+        let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+        app.queue_key(W, enter);
+        app.run_keys(b).unwrap();
+        app.run_start().unwrap();
+    };
+    let shown = |app: &mut App| {
+        let done = ShellEvent::FrameDone(FrameDoneEv::default());
+        app.step(Record::new(done, W, 0)).expect("the frame done");
+    };
+    press(&mut app);
+    app.commit(b).expect("the frame after the ask");
+    shown(&mut app);
+    app.commit(b).expect("the frame with the wait");
+    press(&mut app);
+    shown(&mut app);
+    assert!(says_opening(&mut app, b, W, "two"), "a press cancelled a wait that was not shown");
+    press(&mut app);
+    assert!(!says_opening(&mut app, b, W, "two"), "Enter on the shown wait cancels");
+    (app, rt)
+}
+
+// Proves: a recent folder that hangs does not keep the app from ending.
+fn the_app_ends_while_a_recent_folder_hangs(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let one = folder(b, dir.path(), "one");
+    let files = Files::in_dir(dir.path());
+    Recent::at(files.recent.clone()).remember(b, &one).unwrap();
+    let waited = crate::common::calls_here(b, &one, || {
+        let pool = rt.handle();
+        let hub = erindi::Hub::open_at(dir.path().join("none.sock"), erindi::Opts::default(), &pool);
+        drop(App::open(b, &files, hub, pool).unwrap());
+    });
+    assert!(!waited, "the end of the app waited for a folder that hangs");
+    rt
+}
+
 // Proves: a root whose name is not UTF-8 opens from its row and from a command's path text, and its X takes it out.
 fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
     let rt = saman::Executor::new(1).unwrap();

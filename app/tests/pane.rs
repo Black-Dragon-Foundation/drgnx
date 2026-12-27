@@ -1559,6 +1559,98 @@ fn the_whole_of_a_huge_file_comes_when_the_first_tab_closes(b) {
     assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
     (stub, app, rt)
 }
+
+// Proves: a window that closes while it shows the start of a huge file leaves no half file: the next window that opens
+// it gets the whole.
+fn a_window_that_closes_with_the_start_of_a_file_shown_leaves_no_half_file(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.set_mapped_above(16);
+    let release = app.hold_next_whole();
+    let big = small.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.pin_file_tab(2, &big).unwrap();
+    read_done(b, &rt, &mut app, &big);
+    app.window_closed(2);
+    release.wait();
+    app.pin_file_tab(1, &big).unwrap();
+    until_app(b, &rt, &mut app, |app| {
+        app.pane_state(&big) == Some("ready") && !app.is_reading(&big)
+    });
+    common::draw(&mut app, b, 1);
+    app.run_id(b, 1, "view.bottom", serde_json::json!({}));
+    common::draw(&mut app, b, 1);
+    let rows = app.window_rows(1);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    (stub, app, rt)
+}
+
+// Proves: a window that closes while its file is read again leaves no old text: the next window that opens the file
+// shows what it holds now.
+fn a_window_that_closes_with_a_reload_on_its_way_leaves_no_old_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    let file = small.with_file_name("f.txt");
+    eitri::fs::write(b, &file, "one\n").unwrap();
+    app.pin_file_tab(2, &file).unwrap();
+    read_done(b, &rt, &mut app, &file);
+    // a change that is heard starts a read, whose answer waits for the next turn
+    for _ in 0..20 {
+        eitri::replace_file(b, &file, b"two\n").unwrap();
+        rt.drive(stund::timeout(std::time::Duration::from_secs(10), woken(&app)))
+            .expect("the write was not heard");
+        app.poll_hub_told(b).unwrap();
+        if app.is_reading(&file) {
+            break;
+        }
+    }
+    assert!(app.is_reading(&file), "no read runs");
+    app.window_closed(2);
+    app.pin_file_tab(1, &file).unwrap();
+    until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["two"]);
+    (stub, app, rt)
+}
+
+// Proves: a drop that covers the text with the keys gives them to the tab that covers it.
+fn a_drop_over_the_text_with_the_keys_gives_them_to_the_tab_that_covers_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    app.pin_file_tab(1, &bee).unwrap();
+    read_done(b, &rt, &mut app, &bee);
+    app.split_file_tab(1, &bee).unwrap();
+    app.pin_file_tab(1, &sea).unwrap();
+    read_done(b, &rt, &mut app, &sea);
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "c.txt");
+    let at = mid(tab);
+    let right = app
+        .cards(1)
+        .into_iter()
+        .find(|c| c.x.0 <= at.0 && at.0 < c.x.0 + c.w.0 && c.y.0 <= at.1 && at.1 < c.y.0 + c.h.0)
+        .expect("the card of c.txt");
+    let over = (right.x.0 + right.w.0 / 2.0, right.y.0 + 300.0);
+    common::click(&mut app, b, 1, over);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "a click in the text");
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "a.txt");
+    common::drag(&mut app, b, 1, mid(tab), over);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((a.clone(), true)), "after the drop");
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.

@@ -952,6 +952,69 @@ fn a_given_focus_follows_autofocus_and_a_chosen_one_stays() {
     .unwrap();
 }
 
+/// Proves: a chosen focus that is nowhere stays so when an overlay opens and closes: no `autofocus` takes it.
+#[test]
+fn a_chosen_focus_that_is_nowhere_stays_so_under_an_overlay() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        let gone = e.state(slab, false);
+        docs.register("page", move |ui, _| {
+            ui.column(move |ui| {
+                ui.row(|ui| {
+                    ui.label("first");
+                })
+                .press("x.first", None)
+                .autofocus();
+                ui.switch(
+                    move |r| gone.get(r),
+                    |ui, gone| {
+                        if !*gone {
+                            ui.row(|ui| {
+                                ui.label("second");
+                            })
+                            .press("x.second", None);
+                        }
+                    },
+                );
+            });
+            Ok(())
+        });
+        docs.register("over", move |ui, _| {
+            ui.label("over");
+            Ok(())
+        });
+        let page = docs
+            .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let mut roots = vec![page];
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        e.write(Origin::User, |wr| gone.set(wr, true));
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(docs.focused(1).is_none(), "its block is gone");
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        roots.push(over);
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        docs.close(&mut e, over);
+        roots.pop();
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(
+            docs.focused(1).is_none(),
+            "`autofocus` took a focus of the user"
+        );
+    })
+    .unwrap();
+}
+
 /// Proves: `autofocus` lands on the first block inside it that does something with Enter, and on a `show` block only
 /// when nothing inside does.
 #[test]
