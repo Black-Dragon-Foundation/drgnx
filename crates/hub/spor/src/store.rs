@@ -123,6 +123,8 @@ pub enum Crash {
     AfterDiskTake,
     /// The intake has committed the editor's events of a part of a journal ([`Store::crash_point`]).
     AfterEditorTake,
+    /// The intake has committed the row of a `Base`, and no event that stands on it ([`Store::crash_point`]).
+    AfterBase,
 }
 
 /// The store of streams.

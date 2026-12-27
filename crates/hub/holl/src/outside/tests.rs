@@ -19,6 +19,8 @@ use std::sync::Arc;
 use urdr::graph::entity::Home;
 use verk::Hub as _;
 
+mod intake;
+
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
         .args([

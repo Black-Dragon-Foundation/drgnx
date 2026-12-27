@@ -131,7 +131,13 @@ pub struct Hooks {
     pub note: Arc<dyn Fn(&Violation) + Send + Sync>,
     /// Called once for each record of an editor journal that intake skipped (it is whole but is no record).
     pub quarantined: Arc<dyn Fn(&Quarantined) + Send + Sync>,
+    /// Why the user keeps each of these paths out ([`crate::host::Host::refusals`]): asked before intake reads a file.
+    /// An error: nobody knows, so it reads none of them.
+    pub refusals: Arc<RefusalsFn>,
 }
+
+/// How intake asks what the deny list keeps out ([`Hooks::refusals`]).
+pub type RefusalsFn = dyn Fn(Vec<PathBuf>) -> villa::Result<crate::host::Refusals> + Send + Sync;
 
 impl Default for Hooks {
     fn default() -> Hooks {
@@ -139,6 +145,7 @@ impl Default for Hooks {
             declared: Arc::new(|_| None),
             note: Arc::new(|_| {}),
             quarantined: Arc::new(|_| {}),
+            refusals: Arc::new(|paths| Ok(vec![None; paths.len()])),
         }
     }
 }
@@ -243,11 +250,6 @@ impl Service {
     /// The intake reads no file above `max` bytes for the version that typing stands on.
     pub fn set_anchor_limit(&self, max: u64) {
         self.waits.set_limit(max);
-    }
-
-    /// `why` says why a file is on the deny list: the intake does not read such a file.
-    pub fn set_denied(&self, why: fn(&Path) -> Option<String>) {
-        self.waits.set_denied(why);
     }
 
     pub fn set_hooks(&self, hooks: Hooks) {
@@ -452,7 +454,11 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
 }
 
 /// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
-pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::tree::Tree) {
+pub fn start<H: crate::host::Host + 'static>(
+    b: &saman::Blocking,
+    front: &Arc<H>,
+    tree: &saman::tree::Tree,
+) {
     let Some(dirs) = front.dirs().get() else {
         return;
     };
@@ -469,14 +475,33 @@ pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::t
             return;
         }
     };
+    wire(front, &svc, tree);
+    if let Err(e) = front.add_disk_source(Arc::new(StreamsSource::new(svc))) {
+        tracing::warn!("the streams are not in the disk register: {}", e.message);
+    }
+}
+
+/// What the running service SVC asks of the hub ([`Hooks`]), and the intake again at each change of the deny list. In a
+/// runtime's context.
+pub fn wire<H: crate::host::Host + 'static>(
+    front: &Arc<H>,
+    svc: &Arc<Service>,
+    tree: &saman::tree::Tree,
+) {
     let (rt, db, writer) = (
         tokio::runtime::Handle::current(),
         front.writer().db.clone(),
         front.writer().clone(),
     );
+    let (lists, asks) = (rt.clone(), Arc::downgrade(front));
     // one owner for every note written, so none is queued behind the work.db writer's stop
     let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
+        // asked on the thread that reads the files, never on the runtime's or the store's
+        refusals: Arc::new(move |paths| match asks.upgrade() {
+            Some(front) => lists.block_on(front.refusals(paths)),
+            None => Err(villa::Error::cancelled("the hub is ending")),
+        }),
         // read on the store's own thread, never on the runtime's
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
@@ -493,9 +518,19 @@ pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::t
             );
         }),
     });
-    if let Err(e) = front.add_disk_source(Arc::new(StreamsSource::new(svc))) {
-        tracing::warn!("the streams are not in the disk register: {}", e.message);
-    }
+    // the event that ends a list with a problem, or one that keeps another file out: the journals are looked at again
+    let Some(mut moved) = front.deny_changes() else {
+        return;
+    };
+    let weak = Arc::downgrade(svc);
+    crate::clock::Shots::new(tree, "streams:deny").spawn("streams:deny", async move {
+        while moved.changed().await.is_ok() {
+            let Some(svc) = weak.upgrade() else { break };
+            if let Err(e) = svc.intake_once().await {
+                tracing::warn!("streams: a pass over the journals failed: {}", e.message());
+            }
+        }
+    });
 }
 
 #[cfg(test)]

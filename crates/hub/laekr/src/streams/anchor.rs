@@ -12,11 +12,14 @@
 //! of its records is the order in which the editor made them. The order of saves is that order and never a clock. Two
 //! windows of one file will have to write one journal, or this rule needs a new design.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use skra::{DocId, Event, EventId, Mark, MarkWhat, Op, StreamId, Version, content_hash};
 use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store, TakeFrom};
 
+use super::RefusalsFn;
 use super::door::tool_writer;
 use super::edit::{By, Onto, whole_text_events};
 use super::sessions::DISK_BASE;
@@ -24,30 +27,77 @@ use super::sessions::DISK_BASE;
 /// A file above this size is not read for an anchor.
 pub(super) const ANCHOR_LIMIT: u64 = 64 << 20;
 
-/// What the intake may read of a project's files.
-#[derive(Clone, Copy)]
+/// What the intake has of one file of a project: read on a thread that is not the store's, before the job that needs it.
+#[derive(Clone, Debug)]
+pub(super) enum Read {
+    /// Its text. Its hash is checked where the text is used.
+    Text(String),
+    /// Why the hub does not have it.
+    Not(String),
+    /// Nobody knows what the deny list keeps out, for this reason, so no file is read.
+    NoList(String),
+}
+
+/// How a `why` starts when it is the deny list's problem: such a row is not final, and the record is read again.
+pub(super) const NO_LIST: &str = "the deny list has a problem, so no file is read";
+
+/// The files of one intake. The store's job asks for a file; what it has not got it notes, and it leaves that journal
+/// where it is. The files are then read ([`Files::fetch`]), and the job runs again.
+#[derive(Debug, Default)]
 pub(super) struct Files {
-    /// A file above this size is not read.
-    pub limit: u64,
-    /// Why a file is on the deny list; none: it is not.
-    pub denied: Option<fn(&Path) -> Option<String>>,
+    read: BTreeMap<PathBuf, Read>,
+    wanted: RefCell<BTreeSet<PathBuf>>,
 }
 
 impl Files {
-    /// The text of the file at `path`, or why the hub does not have it.
-    fn read(&self, b: &saman::Blocking, path: &Path) -> Result<String, String> {
-        if let Some(why) = self.denied.and_then(|f| f(path)) {
-            return Err(why);
+    fn get(&self, path: &Path) -> Option<&Read> {
+        let read = self.read.get(path);
+        if read.is_none() {
+            self.wanted.borrow_mut().insert(path.to_path_buf());
         }
-        let meta =
-            eitri::fs::metadata(b, path).map_err(|e| format!("its file cannot be read: {e}"))?;
-        if meta.len() > self.limit {
-            return Err(format!(
-                "its file is larger than the limit of {} bytes",
-                self.limit
-            ));
+        read
+    }
+
+    /// Whether a job asked for a file that is not read yet.
+    pub(super) fn asks(&self) -> bool {
+        !self.wanted.borrow().is_empty()
+    }
+
+    /// Reads each file that was asked for, but none that `refusals` keeps out and none above `limit` bytes.
+    pub(super) fn fetch(&mut self, b: &saman::Blocking, limit: u64, refusals: &RefusalsFn) {
+        let paths: Vec<PathBuf> = std::mem::take(self.wanted.get_mut()).into_iter().collect();
+        match refusals(paths.clone()) {
+            Ok(whys) => {
+                for (path, why) in paths.into_iter().zip(whys) {
+                    let read = match why {
+                        Some(why) => Read::Not(why),
+                        None => read_file(b, &path, limit),
+                    };
+                    self.read.insert(path, read);
+                }
+            }
+            Err(e) => {
+                let why = e.message().to_owned();
+                self.read
+                    .extend(paths.into_iter().map(|p| (p, Read::NoList(why.clone()))));
+            }
         }
-        eitri::fs::read_to_string(b, path).map_err(|e| format!("its file cannot be read: {e}"))
+    }
+}
+
+fn read_file(b: &saman::Blocking, path: &Path, limit: u64) -> Read {
+    let cannot = |e: std::io::Error| Read::Not(format!("its file cannot be read: {e}"));
+    match eitri::fs::metadata(b, path) {
+        Err(e) => cannot(e),
+        // a pipe or a device can give no end
+        Ok(meta) if !meta.is_file() => Read::Not("it is not a file".to_owned()),
+        Ok(meta) if meta.len() > limit => Read::Not(format!(
+            "its file is larger than the limit of {limit} bytes"
+        )),
+        Ok(_) => match eitri::fs::read_to_string(b, path) {
+            Ok(text) => Read::Text(text),
+            Err(e) => cannot(e),
+        },
     }
 }
 
@@ -55,8 +105,9 @@ impl Files {
 pub(super) struct Doc<'a> {
     /// The project's folder.
     pub project: &'a Path,
+    /// The stream's document that the journal's events are of from the `Base` that is looked at.
     pub id: DocId,
-    pub files: Files,
+    pub files: &'a Files,
 }
 
 pub(super) fn is_text(op: &Op) -> bool {
@@ -204,7 +255,7 @@ pub(super) fn resolve(
     path: Option<&Path>,
     s: StreamId,
     branch: &str,
-) -> villa::Result<JournalBase> {
+) -> villa::Result<Option<JournalBase>> {
     let rel = path
         .and_then(|p| p.strip_prefix(doc.project).ok())
         .map(Path::to_path_buf);
@@ -213,6 +264,7 @@ pub(super) fn resolve(
         offset: mark.offset,
         hash,
         stream: s,
+        stream_doc: doc.id,
         anchor: None,
         why: None,
         unsaved: false,
@@ -224,7 +276,7 @@ pub(super) fn resolve(
         && content_hash(text.as_bytes()) == hash
     {
         row.anchor = Some(version.clone());
-        return Ok(row);
+        return Ok(Some(row));
     }
     let rows = on_disk(st, s, branch, doc.id)?;
     let older = |rows: &[OnDisk]| {
@@ -236,30 +288,27 @@ pub(super) fn resolve(
     // a journal with no path: only a version that the hub knows
     let (Some(path), Some(rel)) = (path, rel) else {
         row.anchor = older(&rows);
-        return Ok(row);
+        return Ok(Some(row));
     };
-    // the stream may hold the file under the id that a tool gave it: a version of that document is no parent for these
-    // events
-    if now.is_none() && st.paths(b, s)?.contains_key(&rel) {
-        row.why = Some("the hub holds this file under another document".to_owned());
-        return Ok(row);
-    }
     let last = rows.last().map(|r| &r.version);
-    match doc.files.read(b, path) {
-        Ok(file) if content_hash(file.as_bytes()) == hash => {
+    let Some(read) = doc.files.get(path) else {
+        return Ok(None);
+    };
+    match read {
+        Read::Text(file) if content_hash(file.as_bytes()) == hash => {
             row.anchor = Some(match rows.last() {
                 Some(r) if r.hash == hash => r.version.clone(),
                 // a change outside, also when an older version had this text
-                _ => disk_take(b, st, s, doc.id, &rel, &file, last, doc.project)?,
+                _ => disk_take(b, st, s, doc.id, &rel, file, last, doc.project)?,
             });
         }
-        Ok(file) => {
+        Read::Text(file) => {
             row.anchor = older(&rows);
             if row.anchor.is_none() {
                 // typed and saved before the hub had the text under the typing: the save without its events
                 let before = journal
-                    .saved_since(mark, &file)
-                    .and_then(|since| undone(&file, since))
+                    .saved_since(mark, file)
+                    .and_then(|since| undone(file, since))
                     .filter(|t| content_hash(t.as_bytes()) == hash);
                 match before {
                     Some(text) => {
@@ -270,14 +319,20 @@ pub(super) fn resolve(
                 }
             }
         }
-        Err(why) => {
+        Read::Not(why) => {
             row.anchor = older(&rows);
             if row.anchor.is_none() {
-                row.why = Some(why);
+                row.why = Some(why.clone());
+            }
+        }
+        Read::NoList(why) => {
+            row.anchor = older(&rows);
+            if row.anchor.is_none() {
+                row.why = Some(format!("{NO_LIST}: {why}"));
             }
         }
     }
-    Ok(row)
+    Ok(Some(row))
 }
 
 /// A save of the text up to `upto` with `hash`, its record at `mark`.
@@ -291,23 +346,42 @@ pub(super) struct Save<'a> {
     pub typed: Option<EventId>,
 }
 
+/// What [`saved`] did.
+pub(super) enum Saved {
+    /// The save is placed.
+    Placed,
+    /// It has no `Saved` record and the file does not have its text yet.
+    NotYet,
+    /// The file is not read yet ([`Files`]), or there is no deny list to read it under: the record is read again.
+    NotRead,
+}
+
 /// A save after the `Base` of `row`. The row that the events after it stand on, with the save's place when the save gave a
-/// text back that was not known. `false`: the save has no `Saved` record and the file does not have its text yet.
+/// text back that was not known.
 pub(super) fn saved(
     b: &saman::Blocking,
     st: &mut Store,
     doc: &Doc<'_>,
     row: &mut JournalBase,
     save: &Save<'_>,
-) -> villa::Result<bool> {
+) -> villa::Result<Saved> {
     let s = row.stream;
-    let file = |row: &JournalBase| {
-        let rel = row.rel.as_ref()?;
-        let file = doc.files.read(b, &doc.project.join(rel)).ok()?;
-        (content_hash(file.as_bytes()) == save.hash).then_some(file)
-    };
-    if !save.done && file(row).is_none() {
-        return Ok(false);
+    // the file's text, when it is the text of this save; it is looked at only when the journal does not say enough
+    let mut file = None;
+    let known = row.why.is_none() && row.anchor.is_some();
+    if (!save.done || !known)
+        && let Some(rel) = &row.rel
+    {
+        match doc.files.get(&doc.project.join(rel)) {
+            None | Some(Read::NoList(_)) => return Ok(Saved::NotRead),
+            Some(Read::Text(text)) if content_hash(text.as_bytes()) == save.hash => {
+                file = Some(text);
+            }
+            Some(Read::Text(_) | Read::Not(_)) => {}
+        }
+    }
+    if !save.done && file.is_none() {
+        return Ok(Saved::NotYet);
     }
     if row.why.is_none()
         && let Some(anchor) = row.anchor.clone()
@@ -335,26 +409,27 @@ pub(super) fn saved(
                 "streams: a save of an editor's journal is not the text of the hub's version"
             );
         }
-        return Ok(true);
+        return Ok(Saved::Placed);
     }
     // the text is not known, and the file has what this save wrote: it comes in as the disk's change
-    let (Some(rel), Some(text)) = (row.rel.clone(), file(row)) else {
-        return Ok(true);
+    let (Some(rel), Some(text)) = (row.rel.clone(), file) else {
+        return Ok(Saved::Placed);
     };
     let last = st.on_disk(s, doc.id)?.last().map(|r| r.version.clone());
-    let version = disk_take(b, st, s, doc.id, &rel, &text, last.as_ref(), doc.project)?;
+    let version = disk_take(b, st, s, doc.id, &rel, text, last.as_ref(), doc.project)?;
     *row = JournalBase {
         segment: save.mark.segment,
         offset: save.mark.offset,
         hash: save.hash,
         stream: s,
+        stream_doc: doc.id,
         anchor: Some(version),
         why: None,
         unsaved: false,
         rel: Some(rel),
         replaces: save.upto,
     };
-    Ok(true)
+    Ok(Saved::Placed)
 }
 
 /// Gives each typed event of `events` that stands on the `Base` of `row` the version the row found: the events that now

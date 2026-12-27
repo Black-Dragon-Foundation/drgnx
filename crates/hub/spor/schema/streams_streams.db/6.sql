@@ -27,7 +27,7 @@ CREATE TABLE overlay(stream integer primary key, key text not null, worktree tex
 CREATE INDEX overlay_key on overlay(key, worktree);
 CREATE TABLE writer_top(writer blob primary key, next integer not null);
 CREATE TABLE seq_folded(stream integer not null, writer blob not null, first integer not null, last integer not null, exact integer not null,primary key(stream, writer, exact, first));
-CREATE TABLE journal_base(root text not null, doc integer not null, segment integer not null, offset integer not null, hash blob not null,stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,primary key(root, doc, segment, offset)) without rowid;
+CREATE TABLE journal_base(root text not null, doc integer not null, segment integer not null, offset integer not null, hash blob not null,stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,stream_doc integer not null,primary key(root, doc, segment, offset)) without rowid;
 CREATE TABLE on_disk(stream integer not null, doc integer not null, n integer not null, hash blob not null, version text not null,primary key(stream, doc, n)) without rowid;
 CREATE TABLE outbox(effect_id integer primary key autoincrement, store text not null, kind text not null, payload text not null, delivery text not null, state text not null default 'pending', at integer not null);
 CREATE INDEX outbox_state on outbox(store, state);

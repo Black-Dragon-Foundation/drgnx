@@ -75,7 +75,8 @@ create index overlay_key on overlay(key, worktree);";
 /// `journal_base` has a row for each `Base` record that the intake took: the version (`anchor`) that the typed events
 /// after it stand on, why the document's text is not known (`why`), and whether events taken under it are in no saved
 /// file (`unsaved`); `rel` is the file's path below its project, and `replaces` an event that was kept out of the stream,
-/// which a later event may name and which `anchor` stands for (a save gave its text back). `on_disk` has the versions of a
+/// which a later event may name and which `anchor` stands for (a save gave its text back); `stream_doc` is the stream's document
+/// that those events are of, where the journal (`doc`) has the editor's id for the file. `on_disk` has the versions of a
 /// document whose text was on disk, in the order the hub learned them.
 const STEP_6: &str = "\
 create table writer_top(writer blob primary key, next integer not null);\
@@ -90,6 +91,7 @@ alter table quarantine add column event blob;\
 create table journal_base(\
  root text not null, doc integer not null, segment integer not null, offset integer not null, hash blob not null,\
  stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,\
+ stream_doc integer not null,\
  primary key(root, doc, segment, offset)) without rowid;\
 create table on_disk(\
  stream integer not null, doc integer not null, n integer not null, hash blob not null, version text not null,\

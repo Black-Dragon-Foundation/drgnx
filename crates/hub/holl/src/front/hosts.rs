@@ -549,6 +549,9 @@ impl laekr::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
+    fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.search.deny_changes()
+    }
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,
