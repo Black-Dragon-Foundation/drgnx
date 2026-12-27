@@ -1,5 +1,6 @@
 //! What a folder's listing shows: the names left out, and the order of the rest (folders first, natural order).
 
+use runstav::path_text;
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -102,7 +103,8 @@ fn name_key(name: &str) -> Vec<Tok> {
 }
 
 /// DIR's entries as (NAME, FOLDER), folders first, then in natural, case-insensitive order (`file2` before `file10`);
-/// EXCLUDE's names left out. A link to a folder is a folder. The reason, when DIR cannot be read.
+/// EXCLUDE's names left out. A link to a folder is a folder. The reason, when DIR cannot be read. NAME is the whole
+/// name as the wire writes it ([`path_text`]); the order and EXCLUDE see it as it is shown.
 pub(crate) fn read_folder(
     b: &saman::Blocking,
     dir: &Path,
@@ -111,8 +113,8 @@ pub(crate) fn read_folder(
     let mut out: Vec<(String, bool)> = eitri::fs::read_dir(b, dir)?
         .flatten()
         .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if exclude.matches(&name) {
+            let name = path_text::encode(e.file_name());
+            if exclude.matches(&path_text::shown(&name)) {
                 return None;
             }
             let folder = match e.file_type() {
@@ -123,6 +125,11 @@ pub(crate) fn read_folder(
             Some((name, folder))
         })
         .collect();
-    out.sort_by_cached_key(|(name, folder)| (std::cmp::Reverse(*folder), name_key(name)));
+    out.sort_by_cached_key(|(name, folder)| {
+        (
+            std::cmp::Reverse(*folder),
+            name_key(&path_text::shown(name)),
+        )
+    });
     Ok(out)
 }

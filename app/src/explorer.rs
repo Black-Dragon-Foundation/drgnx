@@ -25,6 +25,7 @@ use crate::link::{Link, Msg};
 use crate::views::Head;
 use kvardi::Lp;
 use runstav::methods::explorer::{ListAnswer, Mark};
+use runstav::path_text;
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -74,9 +75,14 @@ tafl::model! {
     }
 }
 
+/// The path that the text of a row, or of the hub, stands for ([`path_text`]).
+fn path_of(text: &str) -> PathBuf {
+    PathBuf::from(path_text::decode(text))
+}
+
 impl File {
     fn row(kind: &str, path: &Path, name: String, depth: u32) -> File {
-        let path = path.to_string_lossy().into_owned();
+        let path = path_text::encode(path);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (kind, &path).hash(&mut h);
         File {
@@ -657,7 +663,7 @@ impl Explorer {
                 entries
                     .iter()
                     .filter(|it| !it.folder)
-                    .map(|it| dir.join(&it.name))
+                    .map(|it| dir.join(path_text::decode(&it.name)))
             })
             .collect()
     }
@@ -767,7 +773,7 @@ impl Explorer {
             let back: Vec<PathBuf> = new
                 .iter()
                 .filter(|n| n.folder)
-                .map(|n| (dir.join(&n.name), n))
+                .map(|n| (dir.join(path_text::decode(&n.name)), n))
                 .filter(|(d, n)| self.listed.contains_key(d) && !were.contains(n.name.as_str()))
                 .map(|(d, _)| d)
                 .collect();
@@ -801,7 +807,7 @@ impl Explorer {
     /// comes.
     pub fn changed(&mut self, dirs: &[String]) {
         for d in dirs {
-            let d = PathBuf::from(d);
+            let d = path_of(d);
             if self.listed.contains_key(&d) {
                 self.want_list(d);
             }
@@ -913,25 +919,19 @@ impl Explorer {
         for r in raised {
             match r {
                 Raised::Preview(a) => match find(a) {
-                    Some(f) if f.kind == "folder" => self.toggle(&q, PathBuf::from(&f.path)),
-                    Some(f) if f.kind == "file" => {
-                        out.push(Intent::Preview(PathBuf::from(&f.path)))
-                    }
+                    Some(f) if f.kind == "folder" => self.toggle(&q, path_of(&f.path)),
+                    Some(f) if f.kind == "file" => out.push(Intent::Preview(path_of(&f.path))),
                     _ => {}
                 },
                 Raised::Open(a) => match find(a) {
-                    Some(f) if f.kind == "folder" => self.open_folder(PathBuf::from(&f.path)),
-                    Some(f) if f.kind == "file" => out.push(Intent::Open(PathBuf::from(&f.path))),
+                    Some(f) if f.kind == "folder" => self.open_folder(path_of(&f.path)),
+                    Some(f) if f.kind == "file" => out.push(Intent::Open(path_of(&f.path))),
                     _ => {}
                 },
-                Raised::Reveal(a) => {
-                    out.extend(find(a).map(|f| Intent::Reveal(f.path.clone().into())))
-                }
-                Raised::Rename(a) => {
-                    out.extend(find(a).map(|f| Intent::Rename(f.path.clone().into())))
-                }
+                Raised::Reveal(a) => out.extend(find(a).map(|f| Intent::Reveal(path_of(&f.path)))),
+                Raised::Rename(a) => out.extend(find(a).map(|f| Intent::Rename(path_of(&f.path)))),
                 Raised::CopyPath(a) => {
-                    out.extend(find(a).map(|f| Intent::CopyPath(f.path.clone().into())));
+                    out.extend(find(a).map(|f| Intent::CopyPath(path_of(&f.path))));
                 }
                 Raised::Move(from, into) => {
                     if let (Some(from), Some(into)) = (find(from), find(into))
@@ -939,8 +939,8 @@ impl Explorer {
                         && from.kind != "note"
                     {
                         out.push(Intent::Move {
-                            from: from.path.clone().into(),
-                            into: into.path.clone().into(),
+                            from: path_of(&from.path),
+                            into: path_of(&into.path),
                         });
                     }
                 }
@@ -977,14 +977,14 @@ impl Explorer {
 
     /// Whether the entry IT passes the filter Q and the chip.
     fn passes(&self, q: &str, it: &Item) -> bool {
-        crate::views::matches(q, &it.name)
+        crate::views::matches(q, &path_text::shown(&it.name))
             && (!self.changed_only || (!it.git.is_empty() && it.git != "ignored"))
     }
 
     fn walk(&self, q: &str, dir: &Path, depth: u32, out: &mut Vec<File>) {
         let note = |text: String| {
             let mut n = File::row("note", &dir.join("#note"), text, depth);
-            n.path = format!("{}#note", dir.to_string_lossy());
+            n.path = format!("{}#note", path_text::encode(dir));
             n
         };
         match self.listed.get(dir) {
@@ -1014,7 +1014,7 @@ impl Explorer {
                 let mut n = note(format!("{why}: {}", dir.display()));
                 n.tone = "error".into();
                 // the folder itself: what "Copy path" copies
-                n.path = dir.to_string_lossy().into_owned();
+                n.path = path_text::encode(dir);
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
@@ -1033,11 +1033,12 @@ impl Explorer {
                     }
                 }
                 for it in entries {
-                    let path = dir.join(&it.name);
+                    let path = dir.join(path_text::decode(&it.name));
                     if it.folder {
                         self.folder_row(q, path, it, depth, out);
                     } else if self.passes(q, it) {
-                        let mut f = File::row("file", &path, it.name.clone(), depth);
+                        let name = path_text::shown(&it.name).into_owned();
+                        let mut f = File::row("file", &path, name, depth);
                         f.git.clone_from(&it.git);
                         out.push(f);
                     }
@@ -1052,7 +1053,7 @@ impl Explorer {
                         format!("{left} more.")
                     };
                     let mut more = File::row("more", &dir.join("#more"), text, depth);
-                    more.path = format!("{}#more", dir.to_string_lossy());
+                    more.path = format!("{}#more", path_text::encode(dir));
                     if whole {
                         more.tone = "whole".into();
                     }
@@ -1065,14 +1066,15 @@ impl Explorer {
     /// A folder's row: an open folder whose only entry is a folder shares its row with it (`src/app`), as far as the
     /// chain goes; the row stands for the last folder.
     fn folder_row(&self, q: &str, path: PathBuf, it: &Item, depth: u32, out: &mut Vec<File>) {
-        let (mut node, mut label, mut git) = (path, it.name.clone(), it.git.clone());
+        let shown = |name: &str| path_text::shown(name).into_owned();
+        let (mut node, mut label, mut git) = (path, shown(&it.name), it.git.clone());
         while self.open.contains(&node)
             && let Some(Listed::Ready { entries, .. }) = self.listed.get(&node)
             && let [only] = entries.as_slice()
             && only.folder
         {
-            node = node.join(&only.name);
-            label = format!("{label}/{}", only.name);
+            node = node.join(path_text::decode(&only.name));
+            label = format!("{label}/{}", shown(&only.name));
             git.clone_from(&only.git);
         }
         // while the rows are narrowed, a folder whose listing is here opens to show what it holds that passes
@@ -1189,7 +1191,7 @@ pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<(Want
             (true, false) => WINDOW,
         };
         let params = json!({
-            "dir": dir.to_string_lossy(),
+            "dir": path_text::encode(&dir),
             "limit": limit,
             "repo": root.to_string_lossy(),
             "watch": watch,
@@ -1482,7 +1484,7 @@ impl App {
             "explorer.collapse-all" => x.collapse_all(),
             "file.new" => {
                 let dir = match row {
-                    Some(f) if f.kind == "folder" => PathBuf::from(f.path),
+                    Some(f) if f.kind == "folder" => path_of(&f.path),
                     _ => x.root().to_path_buf(),
                 };
                 self.file_intents.push(Intent::New(dir));
@@ -1496,7 +1498,7 @@ impl App {
                 if let Some(f) = row
                     && let Some(dir) = f.path.strip_suffix("#more")
                 {
-                    x.show_all(PathBuf::from(dir));
+                    x.show_all(path_of(dir));
                 }
             }
             _ => return Changed::Nothing,

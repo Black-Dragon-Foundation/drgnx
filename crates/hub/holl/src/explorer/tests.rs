@@ -238,6 +238,34 @@ fn the_status_of_git_is_read_as_marks() {
     );
 }
 
+/// A folder and a file whose names are not UTF-8 are listed with their bytes, the folder is listed again under that
+/// name, and git's mark of such a path reaches its entry.
+#[test]
+fn a_name_that_is_not_utf8_keeps_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = |bytes: &'static [u8]| std::ffi::OsStr::from_bytes(bytes);
+    let dir = made(&[], &[]);
+    let folder = dir.path().join(odd(b"d\xe9"));
+    saman::entry(|b| {
+        eitri::fs::create_dir(b, &folder).unwrap();
+        eitri::fs::write(b, folder.join(odd(b"f\xff")), "x").unwrap();
+    })
+    .unwrap();
+    let mut top = all(dir.path());
+    assert_eq!(names(&top), ["d\u{0}E9/"]);
+    let within = dir
+        .path()
+        .join(runstav::path_text::decode(&top.entries[0].name));
+    assert_eq!(within, folder);
+    assert_eq!(names(&all(&within)), ["f\u{0}FF"]);
+    let st = marks::parse(b"? d\xe9/\0");
+    mark(&mut top.entries, dir.path(), dir.path(), &st);
+    assert_eq!(
+        marked(&top),
+        [("d\u{0}E9".to_owned(), Some(Mark::Untracked))]
+    );
+}
+
 fn told() -> (Tell, Receiver<PathBuf>) {
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);

@@ -7,10 +7,11 @@
 //! ([`App::sync_chrome`]). A click is a hit on the documents' last frame, and the button's own command ([`App::click`]).
 
 use kvardi::Lp;
+use runstav::path_text;
 use serde_json::{Value, json};
 use smidja::{
     Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
-    Region, TabId, WinId, WinSize, WorkbenchRead,
+    Region, TabFields, TabId, WinId, WinSize, WorkbenchRead,
 };
 use std::path::Path;
 
@@ -344,11 +345,13 @@ impl App {
         let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
             return Crumbs::default();
         };
+        let path = std::path::PathBuf::from(path_text::decode(path));
         let rel = self
             .project
             .as_ref()
-            .and_then(|p| std::path::Path::new(path).strip_prefix(p.root()).ok())
-            .map_or_else(|| path.clone(), |r| r.to_string_lossy().into_owned());
+            .and_then(|p| path.strip_prefix(p.root()).ok())
+            .unwrap_or(&path)
+            .to_string_lossy();
         Crumbs {
             path: rel
                 .split('/')
@@ -508,19 +511,29 @@ impl App {
 
     /// The file PATH shows in a tab of window OS (HOW: the preview tab, or one of its own).
     pub(crate) fn open_tab(&mut self, os: u64, path: &Path, how: How) -> villa::Result<Changed> {
-        let path = path
+        // a tab's path keeps every byte of the name; a title made from such a path would show the escapes
+        let title = path
             .to_str()
-            .ok_or_else(|| villa::Error::invalid("The path is not text."))?
-            .to_owned();
+            .is_none()
+            .then(|| path.file_name().unwrap_or(path.as_os_str()))
+            .map(|n| n.to_string_lossy().into_owned());
+        let path = path_text::encode(path);
         self.intent(os, |d, w| {
-            d.open(
+            let (_, tab) = d.open(
                 w,
                 Ref::File { path, at: None },
                 how,
                 OpenOpts::default(),
                 Origin::User,
-            )
-            .map(|_| ())
+            )?;
+            if let Some((tab, title)) = tab.zip(title) {
+                let fields = TabFields {
+                    title: Some(title),
+                    ..TabFields::default()
+                };
+                d.update_tab(tab, fields)?;
+            }
+            Ok(())
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         Ok(self.all_dirty())

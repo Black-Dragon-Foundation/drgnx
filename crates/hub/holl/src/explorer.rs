@@ -65,7 +65,7 @@ fn read_window(
 /// call names `repo`, and DIR watched for this connection (or no longer) as `watch` says. The watch is set before the
 /// folder is read, so a change made once the answer is read is never missed.
 pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAnswer, Error> {
-    let dir = PathBuf::from(p.dir.as_str());
+    let dir = PathBuf::from(runstav::path_text::decode(p.dir.as_str()));
     let exclude = p.exclude.map_or_else(Exclude::default, Exclude::new);
     let offset = p.offset.unwrap_or(0) as usize;
     let limit = p.limit.unwrap_or(LIMIT_DEFAULT) as usize;

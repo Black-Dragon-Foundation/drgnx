@@ -76,7 +76,7 @@ impl Dirs {
         let owner = straumr::Volatile::new(bus, "explorer", instance);
         Dirs::telling(Arc::new(move |dir: &Path| {
             owner.transition(straumr::Delta::Folders {
-                dirs: BTreeSet::from([dir.to_string_lossy().into_owned()]),
+                dirs: BTreeSet::from([runstav::path_text::encode(dir)]),
             });
         }))
     }

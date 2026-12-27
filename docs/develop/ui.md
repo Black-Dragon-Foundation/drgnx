@@ -428,6 +428,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **One owner.** `Explorer` keeps, for each open or kept folder, one `Listed` state: `Loading`, `Ready` (the entries and
   how many the folder holds) or `Failed` (the hub's reason). `Explorer::sync` is the only writer of the `List<File>` that
   the `explorer` document reads. One `File` model is used for files, folders and the notes that say a state.
+- **Names that are not UTF-8.** The hub sends a name as path text (hub.md, "The Explorer's listing"). `File::path`,
+  `Ref::File` and the `path` argument of `file.open` hold such text: decode it (`runstav::path_text::decode`) before it
+  is a path. A row, a filter and a tab's title see the name as it is shown, with U+FFFD for each byte that is not UTF-8.
 - **Fresh.** A folder is listed with `watch`. The hub tells every change of a watched folder on the bus store
   `explorer` (delta kind `folders`), and the editor lists that folder again; the old rows stay until the new listing
   comes. A resync of the store lists every folder again, which also puts the watches back after a redial. A closed folder

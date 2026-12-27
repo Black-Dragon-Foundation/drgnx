@@ -10,6 +10,7 @@ use super::Tell;
 use super::marks::{self, Status};
 use crate::repo_watch::{Heard, git_dirs, watch_repo};
 use runstav::methods::explorer::Mark;
+use runstav::path_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -168,7 +169,7 @@ impl Repos {
         let rel = at
             .dir
             .strip_prefix(&at.top)
-            .map(|r| r.to_string_lossy().into_owned())
+            .map(path_text::encode)
             .unwrap_or_default();
         let folder = Folder {
             dir: at.dir.clone(),

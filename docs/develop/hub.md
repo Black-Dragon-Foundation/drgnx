@@ -3832,6 +3832,12 @@ row: the editor owns the open folders, the order it shows and its compact folder
 - **The entries.** Folders first, then names in natural, case-insensitive order (`file2` before `file10`); a link to a
   folder is a folder. The names of `exclude` (at most 256, exact or globs with `*` and `?`) are left out and do not
   count in `total`; without it: `.git`, `.hg`, `.svn`, `.DS_Store`, `__pycache__` and `.#*`.
+- **Names that are not UTF-8.** A name on disk may hold any byte, and JSON holds only Unicode. `dir`, each entry's
+  `name` and the `dirs` of the `folders` change are path text (`runstav::path_text`): what is UTF-8 is written as it is,
+  and each byte that is not part of UTF-8 as NUL and two upper-case hex digits (`caf`, byte `E9`: `caf\u0000E9`). No
+  name holds a NUL, so no real name reads as such a byte. A client decodes it before it uses it as a path, and shows
+  each such byte as U+FFFD. The order and `exclude` see the name as it is shown. `repo` is a plain path: it only asks
+  for marks.
 - **Git marks.** With `repo` (it asks for the marks; the editor sends the project's folder), each entry has `git` when
   git has something to say of it:
   `ignored`, `untracked`, `added`, `renamed`, `modified`, `deleted` or `conflict`. A file has its own mark; a folder its

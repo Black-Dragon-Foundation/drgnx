@@ -309,9 +309,10 @@ proptest! {
                 // a status holds only what git said of its own repository
                 if let Some(status) = repos.status(top) {
                     let own = format!("{}/", top.display());
-                    prop_assert!(status.keys().all(|k| {
-                        k.strip_prefix(&own).is_some_and(|n| !n.contains('/'))
-                    }));
+                    let direct = status
+                        .keys()
+                        .all(|k| k.strip_prefix(&own).is_some_and(|n| !n.contains('/')));
+                    prop_assert!(direct);
                 }
             }
         }

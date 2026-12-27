@@ -23,6 +23,7 @@ pub mod jsonrpc;
 pub mod line;
 pub mod methods;
 pub mod page;
+pub mod path_text;
 pub mod paths;
 pub mod proof;
 pub mod recording;
