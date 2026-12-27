@@ -4589,6 +4589,7 @@ dependencies = [
  "villa",
  "vitni",
  "vordr",
+ "zbus",
 ]
 
 [[package]]

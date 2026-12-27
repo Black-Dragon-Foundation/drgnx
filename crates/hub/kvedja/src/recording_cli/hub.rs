@@ -257,7 +257,7 @@ struct FolderWake<'a> {
 }
 
 impl crate::supervise::Wake for FolderWake<'_> {
-    fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
+    fn wake(&mut self, _what: crate::supervise::For<'_>, within: Duration) -> bool {
         self.watch.word(self.b, within) != Heard::Bound
     }
 }

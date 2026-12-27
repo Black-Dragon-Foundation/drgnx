@@ -233,8 +233,9 @@ pub enum Holder {
 
 /// Who holds the lock at PATH.  Its directory must pass [`runstav::paths::trusted_dir`] first (refused: an error; not
 /// there: nobody), and the file is read through it, never through a link, and only when it is this user's.  A
-/// Ratatoskr's file is probed with `flock(LOCK_EX|LOCK_NB)`: it succeeding means nobody holds it (released again at
-/// by an explicit unlock), so a stale file naming a live pid is no holder at all.
+/// Ratatoskr's file is probed with `flock(LOCK_SH|LOCK_NB)`: it succeeding means nobody holds it (released again
+/// by an explicit unlock), so a stale file naming a live pid is no holder at all. The probe is shared, so two probes at
+/// the same moment do not take each other for a holder.
 pub fn holder(b: &saman::Blocking, path: &Path) -> io::Result<Holder> {
     let dir = match runstav::paths::trusted_dir(b, path.parent().unwrap_or(Path::new("/"))) {
         Ok(d) => d,
@@ -390,6 +391,23 @@ mod tests {
                 eitri::fs::read_to_string(b, path.join("pid")).unwrap(),
                 "100"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] a look of another process at the same moment is no holder: both see that nobody holds the lock
+    #[test]
+    fn a_look_at_the_lock_is_not_taken_for_a_holder() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let path = dir.path().join("hub-x.sock.lock");
+            eitri::fs::write(b, &path, "100 7\n").unwrap();
+            // the other look, held in the middle
+            let other = eitri::fs::open(b, &path).unwrap();
+            rustix::fs::flock(&other, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+            assert_eq!(holder(b, &path).unwrap(), Holder::Nobody);
         })
         .unwrap();
     }
