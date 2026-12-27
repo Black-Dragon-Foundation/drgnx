@@ -187,6 +187,29 @@ mod extras_cases {
         .unwrap();
     }
 
+    /// A compositor that takes the export and sends no handle: once its answer is in, the window has none.
+    #[test]
+    fn export_with_no_handle_says_unsupported() {
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "mutter");
+            rec.control(b, r#"{"cmd":"export_mute"}"#);
+            let mut shell = rec.open(b);
+            let id = mapped_window(&mut shell, 200, 100);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let answer = loop {
+                match shell.window_export(id) {
+                    Ok(None) if Instant::now() < deadline => {
+                        readable_within(shell.wake_fd(), 50);
+                        while shell.next_event().unwrap().is_some() {}
+                    }
+                    other => break other,
+                }
+            };
+            assert!(matches!(answer, Err(ShellError::Unsupported)), "{answer:?}");
+        })
+        .unwrap();
+    }
+
     #[test]
     fn export_unsupported_without_the_exporter() {
         saman::entry(|b| {

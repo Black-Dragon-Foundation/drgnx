@@ -16,7 +16,7 @@ use crate::turn::Desktop;
 use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
 use kvardi::Px;
-use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
+use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, ShellResult, WindowDesc};
 use skel::shell::{Native, Shell};
 use std::collections::BTreeMap;
 use std::os::fd::BorrowedFd;
@@ -161,21 +161,44 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     outcome
 }
 
-/// Ask the desktop's chooser for REQUEST over its window, off the UI thread. It waits for nothing: while the compositor
-/// has not given the window's handle, REQUEST comes back, to be asked again after the next events. A compositor that
-/// gives no handle means a dialog with no parent; a request that ended meanwhile (its window closed) asks nothing.
-fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -> Option<Request> {
+/// What a request of the file chooser is asked over.
+pub enum Parent {
+    /// The compositor has not answered for the window yet: ask again after the next events.
+    Waits(Request),
+    /// The request ended meanwhile (its window closed): it asks nothing.
+    Gone,
+    /// Ask over this parent; empty when the compositor gives the window no handle.
+    Is(String, Request),
+}
+
+/// What REQUEST is asked over, from EXPORT's word about its window (`ShellBackend::window_export`). It waits for
+/// nothing.
+pub fn chooser_parent(
+    request: Request,
+    export: impl FnOnce(u64) -> ShellResult<Option<String>>,
+) -> Parent {
     if request.stop.is_cancelled() {
-        return None;
+        return Parent::Gone;
     }
-    let parent = match shell.backend().window_export(request.window) {
-        Ok(Some(handle)) => format!("wayland:{handle}"),
-        Ok(None) => return Some(request),
+    match export(request.window) {
+        Ok(Some(handle)) => Parent::Is(format!("wayland:{handle}"), request),
+        Ok(None) => Parent::Waits(request),
         Err(e) => {
             tracing::debug!("the file chooser has no parent window: {e:?}");
-            String::new()
+            Parent::Is(String::new(), request)
         }
-    };
+    }
+}
+
+/// Ask the desktop's chooser for REQUEST over its window, off the UI thread; the request comes back while it waits for
+/// the window's handle.
+fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -> Option<Request> {
+    let (parent, request) =
+        match chooser_parent(request, |window| shell.backend().window_export(window)) {
+            Parent::Waits(request) => return Some(request),
+            Parent::Gone => return None,
+            Parent::Is(parent, request) => (parent, request),
+        };
     pool.spawn("app:file-chooser", async move {
         let answer =
             skel::dialog::choose(&parent, request.ask.clone(), request.stop.cancelled()).await;

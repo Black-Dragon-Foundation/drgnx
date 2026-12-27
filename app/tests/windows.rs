@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use drgnx::frame::App;
 use drgnx::project::Recent;
+use drgnx::run::{Parent, chooser_parent};
 use drgnx::settings::Files;
 use serde_json::json;
 
@@ -123,6 +124,37 @@ fn each_window_has_its_own_dialog() {
         settle(&mut app, b);
         assert_eq!(root(&app), Some(two));
         assert_eq!(app.notices().len(), 0);
+    })
+    .unwrap();
+}
+
+/// Proves: a dialog is asked over its window's handle, waits while the compositor has not answered, has no parent when
+/// the compositor gives none, and asks nothing once its window closed while it waited.
+#[test]
+fn a_dialog_waits_for_its_windows_handle_and_ends_with_the_window() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        let ask = |app: &mut App, window| {
+            app.press(window, "file.open-folder", None);
+            app.take_chooser().expect("a dialog")
+        };
+        let Parent::Waits(waiting) = chooser_parent(ask(&mut app, A), |_| Ok(None)) else {
+            panic!("a dialog with no answer for its window yet does not wait");
+        };
+        app.window_closed(A);
+        let gone = chooser_parent(waiting, |_| panic!("a closed window was exported"));
+        assert!(matches!(gone, Parent::Gone));
+        let none = |_| Err(skel::api::ShellError::Unsupported);
+        let Parent::Is(parent, request) = chooser_parent(ask(&mut app, B), none) else {
+            panic!("a window with no handle has a dialog with no parent");
+        };
+        assert_eq!(parent, "");
+        let Parent::Is(parent, _) = chooser_parent(request, |_| Ok(Some("h1".to_owned()))) else {
+            panic!("no dialog over the handle");
+        };
+        assert_eq!(parent, "wayland:h1");
     })
     .unwrap();
 }
