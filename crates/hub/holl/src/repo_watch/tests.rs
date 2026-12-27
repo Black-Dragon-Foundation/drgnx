@@ -2,6 +2,7 @@
 //! git, where each wait has a bound of seconds.
 
 use super::*;
+use runstav::methods::explorer::Mark;
 use std::collections::VecDeque;
 use std::sync::mpsc::channel;
 
@@ -64,7 +65,7 @@ fn ran(script: Vec<(Duration, Heard)>, took: Duration) -> Ran {
 #[test]
 fn an_idle_repository_has_no_timer() {
     let idle = ran(vec![], ms(10));
-    assert_eq!(idle.reads, []);
+    assert!(idle.reads.is_empty(), "{:?}", idle.reads);
     assert_eq!(idle.last_wait, Some(None));
     let after = ran(vec![(ms(100), Heard::Changed)], ms(10));
     assert_eq!(after.reads, [ms(100) + SETTLE]);
@@ -177,24 +178,114 @@ fn git_in_a_terminal_starts_a_read() {
         let (owner, watched) = (tx.clone(), root.clone());
         let thread = saman::spawn_thread("test-repo-watch", move |b| {
             watch_repo(b, &watched, &tx, &rx, || {
-                let ok = crate::explorer::read_status(b, &watched).is_ok();
-                read_tx.send(ok).is_ok()
+                let status = crate::explorer::read_status(b, &watched).ok();
+                read_tx.send(status).is_ok()
             });
         })
         .unwrap();
         owner.send(Heard::Asked).unwrap();
-        let next = |what: &str| {
-            let ok = saman::recv_timeout(b, &reads, Duration::from_secs(10));
-            assert_eq!(ok, Ok(true), "a read after {what}");
+        // a read is told apart by what it found, so a late read of one step is not taken for the next one's
+        let next = |what: &str, found: Option<Mark>| loop {
+            let status = saman::recv_timeout(b, &reads, Duration::from_secs(10));
+            let status = status.unwrap_or_else(|e| panic!("no read after {what}: {e}"));
+            if status.expect("git status").get("b").copied() == found {
+                break;
+            }
         };
-        next("the first ask");
+        next("the first ask", None);
         eitri::fs::write(b, root.join("b"), "2").unwrap();
         git(b, &root, &["add", "b"]);
-        next("git add");
-        // a second read of the add's burst is not the commit's
-        while reads.try_recv().is_ok() {}
+        next("git add", Some(Mark::Added));
         git(b, &root, &["commit", "-qm", "two"]);
-        next("git commit");
+        next("git commit", None);
+        owner.send(Heard::Stop).unwrap();
+        saman::join(b, thread).unwrap();
+    })
+    .unwrap();
+}
+
+/// A status read wakes no watch of its own repository, with a plain index and with a split one (git sets the time of
+/// the shared index each time it reads it). The flush hands over each event of the read before the queue is looked at.
+#[test]
+fn a_status_read_wakes_no_watch() {
+    saman::entry(|b| {
+        for split in [false, true] {
+            let (_dir, root) = repository(b);
+            if split {
+                git(b, &root, &["config", "core.splitIndex", "true"]);
+                git(b, &root, &["update-index", "--split-index"]);
+            }
+            let (tx, rx) = channel();
+            let held = watches(b, &root, &tx);
+            crate::explorer::read_status(b, &root).unwrap();
+            held.first().expect("the git dir is watched").flush();
+            assert_eq!(rx.try_recv().ok(), None, "split index: {split}");
+        }
+    })
+    .unwrap();
+}
+
+/// The git dirs of a linked worktree and of a submodule are the ones their `.git` files name, and a linked worktree's
+/// common dir is the repository's.
+#[test]
+fn a_git_file_names_the_git_dirs() {
+    saman::entry(|b| {
+        let (_dir, root) = repository(b);
+        let root = eitri::fs::canonicalize(b, root).unwrap();
+        let (_other, sub) = repository(b);
+        let tree = root.join("tree");
+        git(b, &root, &["worktree", "add", "-q", "tree"]);
+        let sub = sub.to_str().expect("a temporary path").to_owned();
+        let allow = "protocol.file.allow=always";
+        git(
+            b,
+            &root,
+            &["-c", allow, "submodule", "add", "-q", &sub, "module"],
+        );
+        let dirs = |top: &Path| {
+            let (gitdir, common) = git_dirs(b, top).expect("a repository");
+            let real = |p: PathBuf| eitri::fs::canonicalize(b, p).unwrap();
+            (real(gitdir), real(common))
+        };
+        let own = root.join(".git");
+        assert_eq!(dirs(&tree), (own.join("worktrees/tree"), own.clone()));
+        let module = own.join("modules/module");
+        assert_eq!(dirs(&root.join("module")), (module.clone(), module));
+    })
+    .unwrap();
+}
+
+/// After [`Heard::Lost`] the watches are set again: here another `.git` stands in the old one's place, whose events the
+/// old watches do not see.
+#[test]
+fn a_lost_watch_is_set_again() {
+    saman::entry(|b| {
+        let (_dir, root) = repository(b);
+        let (tx, rx) = channel();
+        let (read_tx, reads) = channel();
+        let (owner, watched) = (tx.clone(), root.clone());
+        let thread = saman::spawn_thread("test-repo-lost", move |b| {
+            watch_repo(b, &watched, &tx, &rx, || {
+                let status = crate::explorer::read_status(b, &watched).ok();
+                read_tx.send(status).is_ok()
+            });
+        })
+        .unwrap();
+        let next = |what: &str| {
+            let status = saman::recv_timeout(b, &reads, Duration::from_secs(10));
+            status
+                .unwrap_or_else(|e| panic!("no read after {what}: {e}"))
+                .expect("git status")
+        };
+        owner.send(Heard::Asked).unwrap();
+        next("the first ask");
+        eitri::fs::rename(b, root.join(".git"), root.join("old")).unwrap();
+        git(b, &root, &["init", "-q"]);
+        owner.send(Heard::Lost).unwrap();
+        owner.send(Heard::Asked).unwrap();
+        next("the loss");
+        git(b, &root, &["add", "a"]);
+        while next("git add in the new repository").get("a") != Some(&Mark::Added) {}
         owner.send(Heard::Stop).unwrap();
         saman::join(b, thread).unwrap();
     })

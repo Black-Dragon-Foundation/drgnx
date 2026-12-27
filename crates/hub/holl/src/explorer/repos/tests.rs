@@ -163,9 +163,13 @@ fn repositories() -> (tempfile::TempDir, Vec<PathBuf>) {
 }
 
 fn repos(made: &Made) -> Arc<Repos> {
+    repos_telling(made, Arc::new(|_: &Path| {}))
+}
+
+fn repos_telling(made: &Made, tell: Tell) -> Arc<Repos> {
     let made = made.clone();
     Repos::with_start(
-        Arc::new(|_: &Path| {}),
+        tell,
         Box::new(move |_: Weak<Repos>, top: &Path, id: u64| {
             let (tx, rx) = channel();
             saman::lock(&made).push((top.to_path_buf(), id, rx));
@@ -319,4 +323,49 @@ proptest! {
             prop_assert_eq!(repos.status(top).map(|s| (*s).clone()), Some(truth));
         }
     }
+}
+
+/// A listing of a folder whose repository's last read failed asks for a read.
+#[test]
+fn a_listing_after_a_failed_read_asks_again() {
+    let (_dir, folders) = repositories();
+    let outer = folders[0].clone();
+    let made = Made::default();
+    let repos = repos(&made);
+    let at = At {
+        top: outer.clone(),
+        dir: outer.clone(),
+    };
+    repos.hold(1, &outer, Some(&at));
+    let (top, id, rx) = saman::lock(&made).remove(0);
+    assert_eq!(rx.try_recv(), Ok(Heard::Asked));
+    repos.end(&top, id, Err(villa::Error::io("git failed")));
+    repos.hold(1, &outer, Some(&at));
+    assert_eq!(rx.try_recv(), Ok(Heard::Asked));
+}
+
+/// A folder that becomes a repository takes over the held folders below it: they are told, to be listed again.
+#[test]
+fn a_folder_that_becomes_a_repository_tells_the_folders_below_it() {
+    let (_dir, folders) = repositories();
+    let (outer, a) = (folders[0].clone(), folders[1].clone());
+    let deep = a.join("deep");
+    let told: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let heard = told.clone();
+    let made = Made::default();
+    let repos = repos_telling(
+        &made,
+        Arc::new(move |d: &Path| saman::lock(&heard).push(d.to_path_buf())),
+    );
+    saman::entry(|b| {
+        eitri::fs::create_dir(b, &deep).unwrap();
+        for (conn, dir) in [(1, &outer), (2, &deep), (1, &a)] {
+            repos.hold(conn, dir, innermost(b, dir).as_ref());
+        }
+        eitri::fs::create_dir(b, a.join(".git")).unwrap();
+        eitri::fs::write(b, a.join(".git/HEAD"), "x").unwrap();
+        repos.hold(1, &a, innermost(b, &a).as_ref());
+    })
+    .unwrap();
+    assert_eq!(*saman::lock(&told), [deep]);
 }

@@ -456,3 +456,72 @@ fn a_listing_does_not_wait_for_git() {
     .unwrap();
     dirs.gone(1);
 }
+
+/// A folder that was removed and made again under the same name asks for a read when it is watched again: what it
+/// holds now came with no event of its own.
+#[test]
+fn a_folder_made_again_asks_for_the_marks_again() {
+    let dir = made(&[".git/HEAD"], &["d"]);
+    let d = saman::entry(|b| eitri::fs::canonicalize(b, dir.path().join("d")).unwrap()).unwrap();
+    let (tell, got) = told();
+    type Tasks = Vec<Receiver<crate::repo_watch::Heard>>;
+    let tasks: Arc<std::sync::Mutex<Tasks>> = Arc::default();
+    let made_tasks = tasks.clone();
+    let repos = repos::Repos::with_start(
+        tell.clone(),
+        Box::new(move |_: std::sync::Weak<repos::Repos>, _: &Path, _: u64| {
+            let (tx, rx) = channel();
+            saman::lock(&made_tasks).push(rx);
+            Ok(tx)
+        }),
+    );
+    let dirs = Dirs::over(tell, repos);
+    let watch = || {
+        saman::entry(|b| {
+            let at = repos::innermost(b, &d);
+            dirs.set(b, 1, d.clone(), true, at.as_ref())
+        })
+        .unwrap()
+        .unwrap();
+    };
+    watch();
+    saman::entry(|b| {
+        eitri::fs::remove_dir(b, &d)?;
+        eitri::fs::create_dir_all(b, &d)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(next(&got, 10), d, "the folder's end is told");
+    assert!(saman::lock(&tasks)[0].try_iter().count() > 0);
+    watch();
+    let heard: Vec<_> = saman::lock(&tasks)[0].try_iter().collect();
+    assert!(
+        heard.contains(&crate::repo_watch::Heard::Written),
+        "{heard:?}"
+    );
+    dirs.gone(1);
+}
+
+/// A folder whose `.git` git is still making has its marks once git is ready, with no further listing.
+#[test]
+fn a_folder_has_marks_once_git_has_made_its_repository() {
+    let dir = made(&["a"], &[".git"]);
+    let root = saman::entry(|b| eitri::fs::canonicalize(b, dir.path()).unwrap()).unwrap();
+    let (tell, got) = told();
+    let repos = repos::Repos::new(tell);
+    saman::entry(|b| {
+        repos.hold(1, &root, repos::innermost(b, &root).as_ref());
+        let out = crate::proc::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output(b)
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    })
+    .unwrap();
+    assert_eq!(next(&got, 10), root);
+    let status = repos.status(&root).expect("a status");
+    assert_eq!(status.get("a"), Some(&Mark::Untracked));
+}
