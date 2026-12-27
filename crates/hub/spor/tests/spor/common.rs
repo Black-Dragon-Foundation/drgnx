@@ -45,6 +45,16 @@ pub fn fresh_writer(st: &mut Store, next: &mut u64) -> WriterId {
     writer(st, &name)
 }
 
+/// A writer of an editor run: what a journal may name.
+pub fn editor(st: &mut Store, name: &str) -> WriterId {
+    st.writer(WriterSpec {
+        kind: WriterKind::Person,
+        name: name.into(),
+        machine: "editor".into(),
+    })
+    .expect("a writer")
+}
+
 pub fn take(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
     st.take(b, s, evs, &Cause::default(), TakeFrom::Tool)
         .expect("a take")

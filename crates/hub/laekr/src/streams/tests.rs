@@ -46,7 +46,7 @@ async fn person(svc: &Service, name: &str) -> WriterId {
     let spec = WriterSpec {
         kind: WriterKind::Person,
         name: name.into(),
-        machine: "m1".into(),
+        machine: "editor".into(),
     };
     svc.call(move |_b, st| st.writer(spec))
         .await
@@ -144,42 +144,6 @@ async fn editor_writer(svc: &Service) -> WriterId {
         .await
         .unwrap()
         .unwrap()
-}
-
-/// The journal answer gives the editor the next number of its writer in the trunk: what the editor's one counter for the
-/// writer starts above (spec 4.7.1), so a restart or a second document never draws a number the stream holds.
-#[test]
-fn the_journal_answer_names_the_next_number_of_the_editors_writer() {
-    saman::entry(|b| {
-        run(async {
-            let d = tempfile::tempdir().unwrap();
-            let svc = service(d.path()).await;
-            trunk_of(&svc, d.path()).await;
-            let root = journal_root(&svc, d.path());
-            let w = editor_writer(&svc).await;
-            let ask = || runstav::methods::streams::JournalParams {
-                root: d.path().display().to_string(),
-                paths: Vec::new(),
-                limit: None,
-                cursor: None,
-            };
-            assert_eq!(
-                svc.journal(ask()).await.unwrap().next_seq,
-                0,
-                "nothing taken yet"
-            );
-            let mut e = Editor::new(b, &root, w, 1, "a.txt", None);
-            e.type_text(b, "hello\n");
-            e.type_text(b, "again\n");
-            svc.intake_once().await.unwrap();
-            assert_eq!(
-                svc.journal(ask()).await.unwrap().next_seq,
-                e.seq,
-                "one above the highest number the stream holds for the writer"
-            );
-        })
-    })
-    .unwrap();
 }
 
 /// A record that is whole but is no record does not stop intake: it is skipped and told, the position moves on, and the

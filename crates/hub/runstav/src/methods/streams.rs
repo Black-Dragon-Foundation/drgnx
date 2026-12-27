@@ -375,11 +375,6 @@ pub struct Journal {
     /// How many `taken` rows follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
-    /// The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.
-    pub writer: String,
-    /// The next event number of that writer in the project's trunk (one more than the highest the stream holds, at least the
-    /// stream's floor; 0 when no branch is open): the editor's one counter for the writer starts at or above it.
-    pub next_seq: u64,
     /// The document id of each path asked for, in the order asked (at most [`JOURNAL_PATHS_MAX`]: the paths' own cap).
     #[schemars(length(max = 256))]
     pub docs: Vec<JournalDoc>,

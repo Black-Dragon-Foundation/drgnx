@@ -5,7 +5,7 @@ use skra::WriterId;
 use urdr::Connection;
 
 use crate::db;
-use crate::types::{WriterKind, WriterSpec};
+use crate::types::{EDITOR_MACHINE, WriterKind, WriterSpec};
 
 /// The id of a spec: the first 16 bytes of the SHA-256 of `kind NUL name NUL machine`.
 pub(crate) fn id_of(spec: &WriterSpec) -> WriterId {
@@ -30,6 +30,17 @@ pub(crate) fn register(c: &Connection, spec: &WriterSpec) -> villa::Result<Write
     )
     .map_err(db)?;
     Ok(id)
+}
+
+/// The row of an editor run's writer `id`, which no hub computed: its name is the id.
+pub(crate) fn register_editor(c: &Connection, id: WriterId) -> villa::Result<()> {
+    let name: String = id.0.iter().map(|b| format!("{b:02x}")).collect();
+    c.execute(
+        "insert or ignore into writers(id, kind, name, machine) values (?1, ?2, ?3, ?4)",
+        (&id.0[..], WriterKind::Person.word(), name, EDITOR_MACHINE),
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The ids of the writers of `kind` on `machine`.

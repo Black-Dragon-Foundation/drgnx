@@ -133,8 +133,7 @@ The hub drops an event whose `(writer, seq)` its stream already has, so two docu
 number. `Docs` holds one `SeqSpace`: one counter for each writer, shared by every document of the set (a document gets it
 when it joins with `Docs::insert`). An edit draws its number under the counter's lock and sets the next one when its journal
 append and buffer change have succeeded. The counters start above every journal under the journal root (read once for each
-root, at a document's first journal open) and above the hub's `next_seq` from `streams/journal`
-(`Docs::seq_space().raise(writer, next)`).
+root, at a document's first journal open). Each editor run is a writer of its own, so no other process draws its numbers.
 
 ## Excerpts and the text projection
 

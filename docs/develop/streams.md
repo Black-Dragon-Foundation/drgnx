@@ -66,15 +66,18 @@ processes the target's own stream last, so a repeat of the call finishes what a 
 than 8 chars.
 
 `streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
-document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each
+document is taken and, for each
 path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
 parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
 editor does through this answer.
 
-The answer also gives `next_seq`: the user's writer's next event number. The
-editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
-document or a restart never draws a number the store already has (the hub drops an event whose `(writer, seq)` it holds).
+**One writer for each editor run.** The editor makes its writer itself, with no hub: 16 random bytes, sent as 32 hex
+digits in text. It numbers from 0, with one counter for all files of the run, and a run that starts again makes a new
+writer. The intake registers a writer that it does not know (kind `person`, machine `editor`, the name is the id in hex)
+in the transaction of the first take that has a whole event of it; a damaged or empty journal makes no row. A journal that
+names a writer of another kind (an agent, a tool, the hub) is not taken: it keeps its file and place, and one notice
+tells the user. A run that only reads leaves nothing in the store.
 
 **Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come

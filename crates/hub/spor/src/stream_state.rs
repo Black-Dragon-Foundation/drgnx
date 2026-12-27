@@ -29,6 +29,8 @@ pub struct TakeWrite {
     pub docs: Vec<(DocId, u32, u32, u64)>,
     /// For each writer of the batch, the number above its highest one: the writer's top for the whole store.
     pub tops: Vec<(WriterId, u64)>,
+    /// The editor writers that this batch of a journal brought first: a row each, in this transaction.
+    pub editors: Vec<WriterId>,
     /// The segment number and the length the stream's log has after the batch: what a restart keeps.
     pub committed: (u32, u64),
     /// Notices the batch causes: `(dedup key, text)`.
@@ -294,6 +296,9 @@ fn require_open(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
 
 fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Result<()> {
     let sid = s.0 as i64;
+    for w in &tw.editors {
+        crate::writers::register_editor(tx, *w)?;
+    }
     for (w, next) in &tw.tops {
         tx.execute(
             "insert into writer_top(writer, next) values (?1, ?2) \

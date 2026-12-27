@@ -10,6 +10,10 @@ use skra::{DocId, EventId, JournalPos, StreamId, TaskId, Version, WriterId};
 
 use crate::coarse::MergeMode;
 
+/// The `machine` of an editor's writer in the registry. Each editor run makes its own writer (a random id), and the
+/// intake of its journal registers it.
+pub const EDITOR_MACHINE: &str = "editor";
+
 /// What a writer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WriterKind {

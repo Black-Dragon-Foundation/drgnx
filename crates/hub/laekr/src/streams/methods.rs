@@ -381,9 +381,9 @@ impl Service {
         let root = PathBuf::from(&p.root);
         let branch = self.opened_branch(&root);
         let asked = p.paths.clone();
-        let (taken, writer, next_seq, docs) = self
+        let (taken, docs) = self
             .call(
-                move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
+                move |b, st| -> villa::Result<(Vec<Taken>, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
                     for doc in docs_in(b, &at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
@@ -394,11 +394,6 @@ impl Service {
                             });
                         }
                     }
-                    let w = st.writer(WriterSpec {
-                        kind: WriterKind::Person,
-                        name: "user".into(),
-                        machine: "editor".into(),
-                    })?;
                     // a file the trunk has already is its document (a tool made it); any other is the editor's own id
                     let (stream, known) = match &branch {
                         Some(br) => {
@@ -407,8 +402,6 @@ impl Service {
                         }
                         None => (None, Default::default()),
                     };
-                    // the editor's one counter for this writer starts at or above the store's next number for it
-                    let next_seq = st.next_seq(w)?;
                     let mut docs = Vec::new();
                     for path in &asked {
                         let rel = Path::new(path);
@@ -427,7 +420,7 @@ impl Service {
                             parents,
                         });
                     }
-                    Ok((out, w, next_seq, docs))
+                    Ok((out, docs))
                 },
             )
             .await??;
@@ -436,8 +429,6 @@ impl Service {
             taken,
             next: None,
             remaining: None,
-            writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
-            next_seq,
             docs,
         })
     }

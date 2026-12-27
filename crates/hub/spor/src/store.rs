@@ -26,8 +26,8 @@ use crate::stream_state::{
     Effect, STORE, StreamEvent, TakeWrite, id_str, query_ids, read_base, read_stream, transition,
 };
 use crate::types::{
-    Cause, CloseWhy, Stream, StreamState, TakeFrom, Taken, WorktreeState, WriterKind, WriterSpec,
-    WtEvent,
+    Cause, CloseWhy, EDITOR_MACHINE, Stream, StreamState, TakeFrom, Taken, WorktreeState,
+    WriterKind, WriterSpec, WtEvent,
 };
 use crate::{db, writers};
 
@@ -893,6 +893,13 @@ impl Store {
             )));
         }
         self.ensure_view(b, s)?;
+        // a journal writes as an editor only, so that nothing writes as somebody else through it
+        let editors = match &from {
+            TakeFrom::Journal { root, doc, .. } | TakeFrom::JournalChecked { root, doc, .. } => {
+                self.editors_of(b, s, evs, root, *doc)?
+            }
+            _ => Vec::new(),
+        };
         // before anything is written: a number that holds another event is never left out without a word
         if let Some(id) = self.clash(s, evs)? {
             let text = format!(
@@ -992,6 +999,7 @@ impl Store {
             docs: written.as_ref().map_or_else(Vec::new, |w| w.docs.clone()),
             committed: written.as_ref().map_or(committed, |w| (w.seg, w.end)),
             tops: tops.into_iter().collect(),
+            editors,
             notices,
             quarantined: bad,
         };
@@ -1044,6 +1052,44 @@ impl Store {
             duplicates,
             version,
         })
+    }
+
+    /// The writers of `evs`, a batch of the editor's journal of `doc` in `root`, that the registry does not know: the take
+    /// registers them. A writer that it knows as anything but an editor's refuses the whole journal, and the user is told.
+    fn editors_of(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+        root: &Path,
+        doc: DocId,
+    ) -> villa::Result<Vec<WriterId>> {
+        let of: BTreeSet<WriterId> = evs.iter().map(|e| e.id.writer).collect();
+        let mut new = Vec::new();
+        for w in of {
+            let Some(spec) = writers::lookup(self.owned.conn(), w)? else {
+                new.push(w);
+                continue;
+            };
+            if spec.kind == WriterKind::Person && spec.machine == EDITOR_MACHINE {
+                continue;
+            }
+            let text = format!(
+                "the journal of document {} in {} names writer {} ({}), which is no editor's",
+                doc.0,
+                root.display(),
+                writer_hex(w),
+                spec.kind.word()
+            );
+            self.tell_once(
+                b,
+                s,
+                format!("writer:{}:{}:{}", root.display(), doc.0, writer_hex(w)),
+                format!("An edit was not taken: {text}. The journal keeps its text."),
+            )?;
+            return Err(villa::Error::refused(text));
+        }
+        Ok(new)
     }
 
     /// The first id of `evs` that stands for another event too: one that stream `s` holds, or an earlier one of `evs`.

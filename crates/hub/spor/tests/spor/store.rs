@@ -1,6 +1,6 @@
 //! Task 7: the store: the writers' registry, the log, the index, the seals, the causes.
 
-use super::common::{Author, bus, open, seg_path, take, text_of, writer};
+use super::common::{Author, bus, editor, open, seg_path, take, text_of, writer};
 use skra::{DocId, JournalPos, TaskId, Version};
 use spor::{Cause, Keep, Step, TakeFrom, WriterKind, WriterSpec};
 
@@ -177,7 +177,7 @@ fn a_take_writes_its_cause_and_journal_position_in_one_transaction() {
         let (s, evs, doc) = {
             let mut st = open(b2, d.path(), &b);
             let s = st.trunk("main").expect("a trunk");
-            let w = writer(&mut st, "a");
+            let w = editor(&mut st, "a");
             let mut au = Author::new(w);
             let (doc, evs) = au.create("a.txt", "abc");
             // a crash after the segment was written and before the commit: neither row is there
@@ -280,7 +280,7 @@ fn a_journal_that_clashes_keeps_its_place_and_the_user_is_told() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         let s = st.trunk("main").expect("a trunk");
-        let w = writer(&mut st, "a");
+        let w = editor(&mut st, "a");
         let (doc, evs) = Author::new(w).create("a.txt", "hello");
         take(b, &mut st, s, &evs);
         let (_, other) = Author::new(w).create("a.txt", "HELLO");
