@@ -370,6 +370,10 @@ pub fn render(
             app.choose(WINDOW, crate::chooser::Purpose::OpenFolder, None);
         }
     }
+    if name.starts_with("start-opening-folder") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        made::press_open_folder(b, &mut app)?;
+    }
     if name == "explorer-filter" {
         // the filter's field takes the focus at the first frame, and typing selects the first file that passes
         app.scene_frame(b, WINDOW, &theme)?;

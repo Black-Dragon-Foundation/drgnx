@@ -51,19 +51,53 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     Ok(())
 }
 
-/// What the window of the scene NAME opens now: another project from a project's window (`file-opening-*`), a recent
-/// project (`start-opening-*`) or a folder that is no recent one (`start-opening-folder-*`) from the start page.
+/// What the window of the scene NAME opens now: another project from a project's window (`file-opening-*`) or a recent
+/// project from the start page (`start-opening-*`). A folder that is no recent one is asked by the action
+/// ([`press_open_folder`], `start-opening-folder-*`).
 fn opening(name: &str) -> Option<&'static str> {
     if name.starts_with("file-opening") {
         Some("/projects/billing")
     } else if name.starts_with("start-opening-folder") {
-        Some("/projects/notes")
+        None
     } else if name.starts_with("start-opening") {
         // the first row, as the approved picture has it: the waiting row has the focus
         Some("/projects/aurora")
     } else {
         None
     }
+}
+
+/// The user presses "Open folder…" on the start page, which was drawn: the focus goes to the action, Enter runs it,
+/// and the open of what the dialog answers is on its way.
+pub(super) fn press_open_folder(b: &saman::Blocking, app: &mut App) -> villa::Result<()> {
+    let boxes = app.window_boxes(super::WINDOW);
+    let mut at = boxes
+        .iter()
+        .find(|x| x.kind == "text" && x.text == "Open folder\u{2026}")
+        .map(|x| x.id);
+    // the words take no focus: the row around them does
+    while let Some(id) = at {
+        if app.docs.documents().set_focus(super::WINDOW, id) {
+            break;
+        }
+        at = boxes.iter().find(|x| x.id == id).and_then(|x| x.parent);
+    }
+    if at.is_none() {
+        return Err(villa::Error::internal(
+            "The scene has no \"Open folder…\" to focus.",
+        ));
+    }
+    let enter = lykill::KeyCode::Named(lykill::Named::Enter);
+    app.key(b, super::WINDOW, lykill::KeyEvent::plain(enter));
+    // no desktop shows the dialog: the scene is its answer
+    if app.take_chooser().is_none() {
+        return Err(villa::Error::internal(
+            "\"Open folder…\" asked for no dialog.",
+        ));
+    }
+    app.hold_made_open(super::WINDOW, Wanted::Path("/projects/notes".into()));
+    app.sync_chrome();
+    Ok(())
 }
 
 /// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).
