@@ -2,6 +2,7 @@
 //! (the stub hub of `erindi::stub`); the files are real ones in a temp folder.
 
 use drgnx::frame::{App, Changed};
+use mynd::LpRect;
 use serde_json::json;
 use skel::event::{FrameDoneEv, Record, ShellEvent};
 
@@ -147,6 +148,35 @@ fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
                 .expect("the line is in a card")
         })
         .collect()
+}
+
+/// The box of the tab NAME in a tab strip of window WINDOW (a row 34 px high), and the strip's: of the leftmost strip that
+/// has it. A file's name is in other places too (the breadcrumbs), so a tab is found by its strip.
+fn tab_in_strip(app: &mut App, b: &saman::Blocking, window: u64, name: &str) -> (LpRect, LpRect) {
+    common::draw(app, b, window);
+    let all = app.window_boxes(window);
+    let strip_of = |x: &mynd::BoxFact| {
+        std::iter::successors(x.parent, |p| all.iter().find(|y| y.id == *p)?.parent)
+            .filter_map(|p| all.iter().find(|y| y.id == p))
+            .find(|y| y.kind == "row" && (y.rect.h.0 - 34.0).abs() < 0.5)
+            .map(|y| y.rect)
+    };
+    all.iter()
+        .filter(|x| x.kind == "text" && x.text == name)
+        .filter_map(|x| Some((x.rect, strip_of(x)?)))
+        .min_by(|a, b| a.1.x.0.total_cmp(&b.1.x.0))
+        .unwrap_or_else(|| panic!("window {window} has no tab {name}"))
+}
+
+/// The middle of R.
+fn mid(r: LpRect) -> (f32, f32) {
+    (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+}
+
+/// A click on the tab NAME in its strip.
+fn click_tab(app: &mut App, b: &saman::Blocking, window: u64, name: &str) {
+    let (tab, _) = tab_in_strip(app, b, window, name);
+    common::click(app, b, window, mid(tab));
 }
 
 /// Clicks the text WORD as window WINDOW draws it now.
@@ -1218,7 +1248,7 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     };
 
     // tab 3 of 3: the click shows it, and the strip is built again
-    click_word(&mut app, b, 1, "c.txt");
+    click_tab(&mut app, b, 1, "c.txt");
     assert_eq!(enter(&mut app, b, 1), ["c"], "Enter went to another tab");
 
     // an event that changes a mark of another tab
@@ -1232,9 +1262,9 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     assert_eq!(enter(&mut app, b, 1), ["c"], "after an event");
 
     // the other window's tab has its own focus
-    click_word(&mut app, b, 2, "a.txt");
+    click_tab(&mut app, b, 2, "a.txt");
     assert_eq!(enter(&mut app, b, 2), ["a"], "window 2");
-    click_word(&mut app, b, 1, "c.txt");
+    click_tab(&mut app, b, 1, "c.txt");
 
     // the dock changes its width
     app.intent(1, |d, w| {
@@ -1257,7 +1287,7 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     app.pin_file_tab(2, &sea).unwrap();
     app.pin_file_tab(2, &a).unwrap();
     app.pin_file_tab(2, &bee).unwrap();
-    click_word(&mut app, b, 2, "c.txt");
+    click_tab(&mut app, b, 2, "c.txt");
     app.close_file_tab(2, &sea).unwrap();
     common::draw(&mut app, b, 2);
     assert!(app.keys_in(2).is_some_and(|(_, text)| text), "no text has the keys");
@@ -1285,7 +1315,7 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     common::configure(&mut app, 2, (1440, 900));
     app.pin_file_tab(2, &a).unwrap();
     common::draw(&mut app, b, 2);
-    click_word(&mut app, b, 2, "a.txt");
+    click_tab(&mut app, b, 2, "a.txt");
     common::draw(&mut app, b, 2);
     let other = app.keys_in(2);
     assert_eq!(other, Some((a.clone(), false)));
@@ -1296,7 +1326,7 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
         app.keys_in(1)
     };
 
-    click_word(&mut app, b, 1, "b.txt");
+    click_tab(&mut app, b, 1, "b.txt");
     app.split_file_tab(1, &bee).unwrap();
     assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a split");
     // tabs without the keys close: the keys stay
@@ -1304,7 +1334,7 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     app.close_file_tab(1, &sea).unwrap();
     assert_eq!(keys(&mut app, b), Some((bee.clone(), true)));
     // the last tab of a group that has the keys closes: the active group's text
-    click_word(&mut app, b, 1, "b.txt");
+    click_tab(&mut app, b, 1, "b.txt");
     assert_eq!(keys(&mut app, b), Some((bee.clone(), false)));
     app.close_file_tab(1, &bee).unwrap();
     assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a group");
@@ -1312,7 +1342,7 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     // a tab that closes by no command of the user: nowhere, and Tab starts at the active group
     app.pin_file_tab(1, &a).unwrap();
     common::draw(&mut app, b, 1);
-    click_word(&mut app, b, 1, "a.txt");
+    click_tab(&mut app, b, 1, "a.txt");
     app.intent(1, |d, w| {
         let Some(tab) = d.active_tab(w) else {
             return Ok(());
@@ -1339,6 +1369,66 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     // the last tab of the only group: no text, no keys
     app.close_file_tab(1, &bee).unwrap();
     assert_eq!(keys(&mut app, b), None);
+    (stub, app, rt)
+}
+
+// Proves: a drag of a split divider, a drop of a tab into another group and the markup beside move the blocks of a text
+// that has the keys, and it keeps them; the other window's keys do not move.
+fn a_drag_and_the_markup_beside_leave_the_keys_on_their_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    app.start_chrome(b, drgnx::chrome::Mode::Overrides(dir.path().join("chrome")))
+        .unwrap();
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    app.pin_file_tab(1, &bee).unwrap();
+    read_done(b, &rt, &mut app, &bee);
+    app.split_file_tab(1, &bee).unwrap();
+    app.pin_file_tab(1, &sea).unwrap();
+    read_done(b, &rt, &mut app, &sea);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &a).unwrap();
+    click_tab(&mut app, b, 2, "a.txt");
+    common::draw(&mut app, b, 2);
+    let other = app.keys_in(2);
+    assert_eq!(other, Some((a.clone(), false)));
+    let keys = |app: &mut App, b: &saman::Blocking| {
+        common::draw(app, b, 1);
+        common::draw(app, b, 2);
+        assert_eq!(app.keys_in(2), other, "the other window's keys moved");
+        app.keys_in(1)
+    };
+
+    let (_, right) = tab_in_strip(&mut app, b, 1, "c.txt");
+    common::click(&mut app, b, 1, (right.x.0 + right.w.0 / 2.0, right.y.0 + 200.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "a click in the text");
+
+    let (_, left) = tab_in_strip(&mut app, b, 1, "a.txt");
+    let divider = (left.x.0 + left.w.0 + right.x.0) / 2.0;
+    common::drag(&mut app, b, 1, (divider, 400.0), (divider + 80.0, 400.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a resize");
+    let (_, resized) = tab_in_strip(&mut app, b, 1, "c.txt");
+    assert!(resized.w.0 < right.w.0, "the divider did not move");
+
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "c.txt");
+    let (_, left) = tab_in_strip(&mut app, b, 1, "a.txt");
+    common::drag(&mut app, b, 1, mid(tab), (left.x.0 + left.w.0 / 2.0, left.y.0 + 300.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a drop");
+    let (_, to) = tab_in_strip(&mut app, b, 1, "c.txt");
+    assert!((to.x.0 - left.x.0).abs() < 0.5, "the tab was not dropped");
+
+    app.ui_command(
+        b,
+        1,
+        "ui.show-markup",
+        serde_json::json!({ "document": "notices" }),
+    )
+    .unwrap();
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after the markup");
     (stub, app, rt)
 }
 }
