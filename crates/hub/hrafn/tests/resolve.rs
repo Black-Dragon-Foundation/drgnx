@@ -157,13 +157,19 @@ fn an_aliased_import_is_a_site_at_its_path_only() {
 fn the_line_of_a_definition_names_it() {
     saman::entry(|b| {
         let text = "pub struct A;\nimpl A {\n    pub fn go(&self) {}\n}\nmod inner {\n    pub fn deep() {}\n}\n";
-        let (def, col) = def_at(b, crate::set(b), "src/a.rs", text, 3).unwrap();
+        let (def, col) = def_at(b, crate::set(b), "src/a.rs", text, 3, None).unwrap();
         assert_eq!(
             (def.name.as_str(), def.definer.as_deref(), col),
             ("go", Some("A"), 12)
         );
-        assert!(def_at(b, crate::set(b), "src/a.rs", text, 4).is_err(), "no definition");
-        assert!(def_at(b, crate::set(b), "src/a.rs", text, 6).is_err(), "inline module");
+        assert!(
+            def_at(b, crate::set(b), "src/a.rs", text, 4, None).is_err(),
+            "no definition"
+        );
+        assert!(
+            def_at(b, crate::set(b), "src/a.rs", text, 6, None).is_err(),
+            "inline module"
+        );
     })
     .unwrap();
 }

@@ -118,6 +118,8 @@ pub struct Context {
     /// `change` does not answer for the file of a refused write: the edit hook lets the agent's own tools write it, so
     /// the refusal names them.
     pub edit_free: bool,
+    /// The record's mirror that a refused read names: the refusal then names the tools of the record.
+    pub mirror: Option<String>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -902,13 +904,15 @@ fn judge_text(argv: &[String], d: &str, cx: &Context) -> Verdict {
     if !given && !ops.is_empty() {
         ops.remove(0);
     }
-    let files: Vec<String> = ops.iter().map(|p| cx.norm(d, p)).collect();
+    let mut files: Vec<String> = ops.iter().map(|p| cx.norm(d, p)).collect();
     if !files.iter().any(|p| cx.guarded(p)) {
         return Verdict::of("allow");
     }
     if files.iter().any(|p| unknown(p)) {
         return Verdict::of("allow-unknown");
     }
+    // the refusal is about the files that the rule guards, not about every operand
+    files.retain(|p| cx.guarded(p));
     Verdict::about(if in_place { "deny-edit" } else { "deny-read" }, &files)
 }
 
@@ -916,19 +920,22 @@ static REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>]+)").expect("a fixed pattern")
 });
 
-/// The served file a heredoc is written into, if any.
-fn heredoc_write(cmd: &str, cwd: &str, cx: &Context) -> Option<String> {
+/// The served files that a heredoc is written into.
+fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
     if !cmd.contains("<<") {
-        return None;
+        return Vec::new();
     }
-    REDIRECT.captures_iter(cmd).find_map(|m| {
-        let p = m[1].trim_matches(|c| c == '"' || c == '\'');
-        if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
-            return None;
-        }
-        let p = cx.norm(cwd, p);
-        cx.guarded(&p).then_some(p)
-    })
+    REDIRECT
+        .captures_iter(cmd)
+        .filter_map(|m| {
+            let p = m[1].trim_matches(|c| c == '"' || c == '\'');
+            if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
+                return None;
+            }
+            let p = cx.norm(cwd, p);
+            cx.guarded(&p).then_some(p)
+        })
+        .collect()
 }
 
 /// The order refusals rank in when a command holds several: the first named wins.
@@ -970,8 +977,9 @@ fn rank(rule: &str) -> usize {
 /// Every verdict of the search-and-edit rule on CMD run in CWD: the heredoc, each pipe and each command of the line.
 fn search_verdicts(cmd: &str, cwd: &str, cx: &Context) -> Vec<Verdict> {
     let mut out = Vec::new();
-    if let Some(p) = heredoc_write(cmd, cwd, cx) {
-        out.push(Verdict::about("deny-heredoc", &[p]));
+    let written = heredoc_writes(cmd, cwd, cx);
+    if !written.is_empty() {
+        out.push(Verdict::about("deny-heredoc", &written));
     }
     let Some(segs) = segments(cmd, cwd, cx) else {
         out.push(Verdict::of("allow-unparsed"));
@@ -1408,7 +1416,9 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
 /// The tool that writes a project file, for each refusal that ends in a write: what the edit hook ([`decide_edit`]) lets
 /// this agent use for it. This is the one place of these words.
 fn write_words(cx: &Context, rel: &str) -> String {
-    if cx.search_relaxed || cx.edit_free {
+    if let Some(file) = &cx.mirror {
+        mirror_message(&Verdict::of_path("deny-mirror", Path::new(file)))
+    } else if cx.search_relaxed || cx.edit_free {
         "Edit to add to a file, Write for a new one.".into()
     } else {
         change_words(cx, rel)

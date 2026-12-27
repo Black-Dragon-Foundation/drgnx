@@ -116,8 +116,8 @@ pub(super) fn plan(
         return Err(bad(format!("{path}: no such file")));
     };
     File::new(path, &text, checkout).definition(&moving.def.lines, seen)?;
-    let line = def_line(b, set, &text, &moving.def, moving.name.as_deref(), checkout)?;
-    let (def, _) = def_at(b, set, path, &text, line)?;
+    let (line, name) = def_line(b, set, &text, &moving.def, moving.name.as_deref(), checkout)?;
+    let (def, _) = def_at(b, set, path, &text, line, name.as_deref())?;
     // a move that cannot be made is refused for that, before any question about a use
     can_move(set, view, &def, &moving.to)?;
 
