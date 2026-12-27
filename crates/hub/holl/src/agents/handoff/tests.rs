@@ -8,7 +8,16 @@ use urdr::graph::entity::Home;
 fn summary_up_to_names_nothing_of_an_abandoned_line() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        // with the graph store and the user's lists, as the hub has it: with no list to ask, the summary has nothing
+        // of the graph
+        let at = d.path().to_owned();
+        let f = crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, at.join("hub")).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &at)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
         f.writer
             .db
             .write(
