@@ -19,8 +19,8 @@ use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
 use kvardi::Px;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NhShellBuffer, ShellBackend, ShellResult,
-    WindowDesc,
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, NhShellBuffer, ShellBackend,
+    ShellResult, WindowDesc,
 };
 use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
@@ -120,13 +120,20 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         let mut dialog = BTreeMap::new();
         loop {
             while let Some(rec) = shell.next_event() {
-                // a `FRAME_READY` says that the pacer changed; only one that lets the window draw says that the frame
-                // callback came
-                if matches!(rec.event, ShellEvent::FrameReady)
-                    && shell.backend().window_ready(rec.window).unwrap_or(0) & NHSHELL_READY_CONTENT
-                        == 0
-                {
-                    continue;
+                if matches!(rec.event, ShellEvent::FrameReady) {
+                    let bits = shell.backend().window_ready(rec.window).unwrap_or(0);
+                    // what the pacer owes goes now, as a commit with no buffer: an ack, surface state, or a new frame
+                    // callback in place of one that the compositor may never answer
+                    if bits & NHSHELL_READY_OWED != 0 {
+                        shell
+                            .backend()
+                            .present_bare(rec.window)
+                            .map_err(|e| skel::shell::error(e, "send what its window owes"))?;
+                    }
+                    // only one that lets the window draw says that the frame callback came
+                    if bits & NHSHELL_READY_CONTENT == 0 {
+                        continue;
+                    }
                 }
                 let window = rec.window;
                 if app.step(rec)? == Changed::Quit {

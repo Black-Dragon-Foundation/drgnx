@@ -418,10 +418,11 @@ A window draws its next frame only when the last one is done with. It is in flig
 run loop commits the picture. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
 with damage does, a commit with none (a configure that changed nothing) does not. The app gets that answer with
 `App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
-pacer then posts `FRAME_READY`, and the run loop passes on a `FRAME_READY` only when `window_ready` says that the window
-may draw. Presentation feedback (`FrameDone`) is statistics and the first-presented trace: a compositor may discard it or
-have no `wp_presentation`. After a reconnect the old callbacks never come, so `RECONNECTED` frees every window. No timer
-takes part.
+pacer then posts `FRAME_READY`, and the run loop passes it on only when `window_ready` says that the window may draw. A
+`FRAME_READY` can also say that a commit is owed: the run loop then sends a bare commit (`present_bare`). That is how a
+window asks again for a callback that the compositor never answers, after a configure. Presentation feedback
+(`FrameDone`) is statistics and the first-presented trace: a compositor may discard it or have no `wp_presentation`. The
+editor does not reconnect today: `DISCONNECTED` ends it. No timer takes part.
 
 A frame acks the configure that it was drawn for. A configure that arrives while the raster composes is acked by the next
 frame.

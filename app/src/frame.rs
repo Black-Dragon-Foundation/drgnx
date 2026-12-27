@@ -943,12 +943,15 @@ impl App {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
         }
-        // the old compositor's frame callbacks never come
+        // windows made again on a new connection: the old compositor's frame callbacks never come, and its configures
+        // are no longer to be acked (the editor does not get here today: `Disconnected` ends it)
         if matches!(ev.event, ShellEvent::Reconnected) {
             for w in self.windows.values_mut() {
                 if w.flight == Flight::Shown {
                     w.flight = Flight::Free;
                 }
+                w.ack = None;
+                w.drawn_ack = None;
             }
         }
         // outputs are no window's: the displays hear every record
