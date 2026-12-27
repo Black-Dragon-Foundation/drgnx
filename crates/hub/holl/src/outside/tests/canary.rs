@@ -8,12 +8,82 @@ use norn::deny::DENY_FILE;
 use norn::write::decisions::{Decide, decide};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
+use norn::write::work::{CommentNew, new_comment, new_reply};
+use stjorn::records::mirror;
+use stjorn::records::worker::Worker;
 use urdr::graph::TxMeta;
 use urdr::graph::entity::{self, Changes};
+use urdr::graph::entity::{EntityNew, Origin};
 use verk::table::{TOOL_TABLE, ToolRow, Writes};
 
 /// In every text field of every record of the fixture.
 const MARK: &str = "CANARY7q";
+
+/// The kinds that [`seed`] makes with their own writers.
+const WRITTEN: &[&str] = &[
+    "task", "plan", "spec", "memory", "finding", "decision", "lane", "comment", "note",
+];
+
+/// The other kinds: each is made as a bare entity with the mark in its texts and a tie to the denied file.
+const BARE: &[&str] = &[
+    "agent",
+    "session",
+    "commit",
+    "branch",
+    "file",
+    "symbol",
+    "step",
+    "ruling",
+    "todo",
+    "worktree",
+    "exec",
+    "report",
+    "proposal",
+    "ask",
+    "runner",
+    "cloud_spend",
+    "key_sent",
+    "key_use",
+    "key_lease",
+    "huddle",
+    "always",
+    "evidence",
+    "rule_pack",
+    "batch",
+    "followup",
+    "debug_run",
+    "debug_hypothesis",
+    "anchor",
+    "stream",
+    "merge",
+    "move",
+    "flake",
+    "review",
+    "recap",
+    "dead_end",
+    "entity",
+    "source",
+    "research",
+    "dispatch",
+    "impl_report",
+    "review_package",
+    "review_finding",
+];
+
+/// The kinds that the fixture does not have, each with why.
+const NOT_MADE: &[(&str, &str)] = &[
+    (
+        "grant",
+        "its rule takes its own writer only; it holds no record text",
+    ),
+    ("option", "its rule takes its own writer only"),
+    ("project", "its path is a root, not a file of a record"),
+    (
+        "binding",
+        "the world's own `bind` makes them; they hold no record text",
+    ),
+    ("run", "a run holds results, no record text"),
+];
 
 /// The reads that this test does not call, each with why. `(body, verb)`, the keys of the tool table.
 const NOT_CALLED: &[(&str, &str, &str)] = &[
@@ -35,11 +105,6 @@ const NOT_CALLED: &[(&str, &str, &str)] = &[
         "compares branches in git: ids and paths",
     ),
     ("debug_read", "", "debugger sessions, not records"),
-    (
-        "record_conflict_read",
-        "",
-        "needs a held mirror; its door is `records::read::refuse_kept`",
-    ),
     ("procedure_get", "", "rule packs, not records"),
     ("read_file", "", "files: the stream door judges them"),
     (
@@ -64,6 +129,7 @@ const SHOWS: &[&str] = &[
     "why ",
     "plan_read ",
     "records_read ",
+    "record_conflict_read ",
 ];
 
 struct Ids {
@@ -72,6 +138,10 @@ struct Ids {
     spec: String,
     finding: String,
     lane: String,
+    /// The record of a held mirror.
+    conflict: String,
+    /// Every record of the fixture: `graph_read history` is asked of each.
+    every: Vec<String>,
     files: Vec<PathBuf>,
 }
 
@@ -95,6 +165,7 @@ fn args_of(row: &ToolRow, ids: &Ids) -> Option<Value> {
         ("why", "") => json!({"id": ids.finding}),
         ("plan_read", "") => json!({"plan": ids.plan}),
         ("records_read", "") => json!({"record": ids.spec}),
+        ("record_conflict_read", "") => json!({"id": ids.conflict}),
         ("lane_read", "") => json!({"lane": ids.lane}),
         ("work_next", "") => json!({"task": ids.task}),
         _ => return None,
@@ -110,6 +181,19 @@ fn reads() -> impl Iterator<Item = &'static ToolRow> {
 }
 
 #[test]
+fn every_kind_of_record_has_its_fixture_or_its_reason() {
+    let mut listed: Vec<&str> = WRITTEN.iter().chain(BARE).copied().collect();
+    listed.extend(NOT_MADE.iter().map(|(kind, _)| *kind));
+    listed.sort_unstable();
+    let mut kinds = norn::kinds::ENTITY_KINDS.to_vec();
+    kinds.sort_unstable();
+    assert_eq!(
+        listed, kinds,
+        "a new kind of record needs its fixture here (WRITTEN or BARE), or its reason in NOT_MADE"
+    );
+}
+
+#[test]
 fn every_read_of_the_table_is_called_or_listed_with_its_reason() {
     let ids = Ids {
         plan: "plan:x".into(),
@@ -117,6 +201,8 @@ fn every_read_of_the_table_is_called_or_listed_with_its_reason() {
         spec: "spec:x".into(),
         finding: "finding:x".into(),
         lane: "lane:x".into(),
+        conflict: "plan:y".into(),
+        every: Vec::new(),
         files: vec![PathBuf::from("/x")],
     };
     for row in reads() {
@@ -259,15 +345,132 @@ async fn seed(w: &World) -> Ids {
             })
             .await
             .unwrap();
-    let files = vec![secret, w.root.join(plan_file), w.root.join(spec_file)];
+    let (others, held, conflict) = seed_others(w, &secret, &spec, &task).await;
+    let mut every = vec![
+        plan.clone(),
+        task.clone(),
+        spec.clone(),
+        finding.clone(),
+        lane.clone(),
+        conflict.clone(),
+    ];
+    every.extend(others);
+    let files = vec![secret, w.root.join(plan_file), w.root.join(spec_file), held];
     Ids {
         plan,
         task,
         spec,
         finding,
         lane,
+        conflict,
+        every,
         files,
     }
+}
+
+/// A comment and a reply on the spec, a note about the task, a bare record of each kind of [`BARE`], and a plan whose
+/// mirror is held: (their ids, the held file, the record of the held mirror).
+async fn seed_others(
+    w: &World,
+    secret: &Path,
+    spec: &str,
+    task: &str,
+) -> (Vec<String>, PathBuf, String) {
+    let project: i64 = {
+        let id = w.mine.clone();
+        w.f.writer
+            .db
+            .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
+            .await
+            .unwrap()
+    };
+    let (tied, on, about) = (secret.to_path_buf(), spec.to_owned(), task.to_owned());
+    let others =
+        w.f.writer
+            .db
+            .write(TxMeta::new("hub", Class::System, "canary"), move |tx| {
+                let words = |text: &str| CommentNew {
+                    text: format!("{MARK} {text}"),
+                    author: "user".into(),
+                    at: 1.0,
+                };
+                let comment = new_comment(tx, words("comment"), &on, json!({}))?;
+                let reply = new_reply(tx, words("reply"), &comment)?;
+                let caller = norn::lifecycle::caller_of(tx);
+                let (note, _) = norn::write::notes::add(
+                    tx,
+                    &caller,
+                    norn::write::notes::NewNote {
+                        about: &about,
+                        kind: "progress",
+                        text: &format!("{MARK} note"),
+                        sources: None,
+                        at: None,
+                    },
+                )?;
+                let mut made = vec![comment, reply, note];
+                for kind in BARE {
+                    let id = format!("{kind}:canary-{kind}");
+                    entity::create(
+                        tx,
+                        EntityNew {
+                            id: id.clone(),
+                            kind: (*kind).to_owned(),
+                            home: Home::project(project),
+                            title: Some(format!("{MARK} {kind}")),
+                            status: None,
+                            body: Some(format!("{MARK} {kind} body")),
+                            priority: None,
+                            assignee: None,
+                            data: json!({"records": {"file": tied}, "text": MARK}),
+                            origin: Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                    made.push(id);
+                }
+                Ok(made)
+            })
+            .await
+            .unwrap();
+
+    let held = w.root.join("docs/plans/org/held.md");
+    let text = format!("# {MARK} held\n\n### Task 1: {MARK} held task\n\n- [ ] x\n");
+    eitri::fs::write_async(&held, &text).await.unwrap();
+    let (db, records) = (w.f.writer.db.clone(), w.f.records().clone());
+    let one = std::slice::from_ref(&held);
+    let report = stjorn::records::adopt::adopt(records.lane(), &db, &w.root, one, false, false)
+        .await
+        .unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let worker = Worker::start(
+        records.clone(),
+        db.clone(),
+        w.dir.path().join("hub"),
+        Arc::new(|_: &str, _| {}),
+    );
+    // a text that does not parse is held
+    let unknown = text.replace("- [ ] x", "**Status:** wibble\n\n- [ ] x");
+    eitri::fs::write_async(&held, &unknown).await.unwrap();
+    let author = mirror::author_of(&db, &held).await.unwrap();
+    let state = worker
+        .send(&held, mirror::Event::FileSeen { author })
+        .await
+        .unwrap();
+    assert_eq!(state.reason(), Some("parse"), "{state:?}");
+    let file = held.to_string_lossy().into_owned();
+    let conflict: String = db
+        .read(move |c| {
+            Ok(c.query_row(
+                "select id from entity where kind = 'plan' and retired_tx is null \
+                 and json_extract(data, '$.records.file') = ?1",
+                [file],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    (others, held, conflict)
 }
 
 /// Write TEXT as the user's deny list.
@@ -290,6 +493,16 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
         let Some(args) = args_of(row, ids) else {
             continue;
         };
+        // the conflict tool's body goes through the hub's door to the records
+        if row.name == "record_conflict_read" {
+            let text =
+                w.f.tool_hub
+                    .proposal(ids.conflict.clone(), None, who.id().map(str::to_owned))
+                    .await;
+            let text = text.unwrap_or_else(|fail| fail.to_string());
+            out.push((format!("{} {}", row.name, row.verb), text));
+            continue;
+        }
         let tool = tools
             .iter()
             .find(|t| t.name() == row.name)
@@ -311,6 +524,26 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
             mimir::ToolResult::Err(fail) => fail.to_string(),
         };
         out.push((format!("{} {}", row.name, row.verb), text));
+    }
+    let graph = tools
+        .iter()
+        .find(|t| t.name() == "graph_read")
+        .expect("the graph tool");
+    let walks = ids
+        .every
+        .iter()
+        .map(|id| ("history", id))
+        .chain([("neighbors", &ids.spec), ("neighbors", &ids.task)]);
+    for (op, id) in walks {
+        let args = json!({"op": op, "id": id});
+        let text = match graph.call(&(w.f.mcp.coord(), who.clone()), args).await {
+            mimir::ToolResult::Ok { text, structured }
+            | mimir::ToolResult::Rich {
+                text, structured, ..
+            } => format!("{text} {}", structured.unwrap_or(Value::Null)),
+            mimir::ToolResult::Err(fail) => fail.to_string(),
+        };
+        out.push((format!("{op} of {id}"), text));
     }
     let sid = who.id().expect("an outside identity").to_owned();
     let brief = stjorn::brief::for_dispatch(&*w.f, &ids.task, None).await;
@@ -339,6 +572,9 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let w = world().await;
             let ids = seed(&w).await;
+            // the records' door the conflict tools go through (the hub opens it at start)
+            let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+            stjorn::records::install_tool(&host);
             w.bind("claude", &w.root, "manager").await;
             let a = w.attach(b, &w.root).await;
 
@@ -346,6 +582,11 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
             let open = answers(&w, &a.who, &ids).await;
             for name in SHOWS {
                 let shown = open.iter().any(|(n, t)| n == name && t.contains(MARK));
+                assert!(shown, "{name}: no mark with nothing denied: {open:?}");
+            }
+            for id in &ids.every {
+                let name = format!("history of {id}");
+                let shown = open.iter().any(|(n, t)| *n == name && t.contains(MARK));
                 assert!(shown, "{name}: no mark with nothing denied: {open:?}");
             }
 
