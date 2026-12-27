@@ -328,20 +328,110 @@ fn handle(symbol: Option<&str>, start: u32, end: u32) -> String {
         .text(&hefill::handle::Checkout::main())
 }
 
-/// The handle of a `symbols` answer names the definition, and so does the handle of a `search` hit that holds more than
-/// the definition: its `#name` says which one.
+/// The handle of a `symbols` answer names the definition, also when it holds the doc comment above it.
 #[test]
 fn a_handle_of_the_definition_names_it() {
-    for def in [handle(Some("helper"), 1, 2), handle(Some("helper"), 1, 6)] {
-        let (got, _) = run(&[("src/a.rs", TWO)], json!({"def": def, "to": "assist"})).unwrap();
-        assert_eq!(
-            got["src/a.rs"],
+    for (def, want) in [
+        (
+            handle(Some("helper"), 1, 2),
             "/// Does it.\npub fn assist() {}\n\npub fn two() {\n    assist();\n}\n",
-            "{def}"
-        );
+        ),
+        (
+            handle(Some("two"), 4, 6),
+            "/// Does it.\npub fn helper() {}\n\npub fn assist() {\n    helper();\n}\n",
+        ),
+    ] {
+        let (got, _) = run(&[("src/a.rs", TWO)], json!({"def": def, "to": "assist"})).unwrap();
+        assert_eq!(got["src/a.rs"], want, "{def}");
     }
 }
 
+/// The handle of a `search` hit has as `#name` only the first symbol of its chunk: one that holds two definitions names
+/// neither, and the refusal gives both.
+#[test]
+fn a_search_hit_over_two_definitions_is_refused_with_them() {
+    let why = run(
+        &[("src/a.rs", TWO)],
+        json!({"def": handle(Some("helper"), 1, 6), "to": "assist"}),
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string();
+    for place in [
+        at("src/a.rs", 2, "pub fn helper() {}"),
+        at("src/a.rs", 4, "pub fn two() {"),
+    ] {
+        assert!(why.contains(&place), "no {place}: {why}");
+    }
+}
+
+/// Two methods whose lines are the same text: the place that the refusal gives for each proves which one it is.
+#[test]
+fn a_place_of_a_refusal_holds_when_its_line_repeats() {
+    const SAME: &str = "pub struct A;\nimpl A {\n    pub fn new() -> Self {\n        A\n    }\n}\npub struct B;\n\
+                        impl B {\n    pub fn new() -> Self {\n        B\n    }\n}\n";
+    let def = hefill::handle::Handle::in_file("src/a.rs", None, SAME, 1, 12)
+        .text(&hefill::handle::Checkout::main());
+    let why = run(&[("src/a.rs", SAME)], json!({"def": def, "to": "make"}))
+        .map(|(all, _)| all)
+        .unwrap_err()
+        .to_string();
+    let place = why
+        .split([' ', ','])
+        .find(|w| w.starts_with("src/a.rs:9@"))
+        .unwrap_or_else(|| panic!("no place of line 9: {why}"));
+    let (got, _) = run(&[("src/a.rs", SAME)], json!({"def": place, "to": "make"})).unwrap();
+    assert_eq!(
+        got["src/a.rs"],
+        SAME.replace("new() -> Self {\n        B", "make() -> Self {\n        B")
+    );
+}
+
+/// Two definitions on one line.
+const ONE_LINE: &str = "pub const A: u8 = 1; pub const B: u8 = 2;\n";
+
+/// A handle of one line says by its `#name` which of the definitions on the line it is.
+#[test]
+fn a_handle_of_one_line_takes_the_definition_of_its_name() {
+    let def = hefill::handle::Handle::in_file("src/a.rs", Some("B"), ONE_LINE, 1, 1)
+        .text(&hefill::handle::Checkout::main());
+    let (got, _) = run(&[("src/a.rs", ONE_LINE)], json!({"def": def, "to": "C"})).unwrap();
+    assert_eq!(
+        got["src/a.rs"],
+        "pub const A: u8 = 1; pub const C: u8 = 2;\n"
+    );
+}
+
+/// A place of a line cannot say which of two definitions on it is meant: the refusal gives a handle of each.
+#[test]
+fn a_line_with_two_definitions_is_refused_with_their_handles() {
+    let why = run(
+        &[("src/a.rs", ONE_LINE)],
+        json!({"def": "src/a.rs:1", "to": "C"}),
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string();
+    for name in ["H:src/a.rs#A:1-1@", "H:src/a.rs#B:1-1@"] {
+        assert!(why.contains(name), "no {name}: {why}");
+    }
+}
+
+/// A handle of many lines of a file that is not Rust is refused for that.
+#[test]
+fn a_handle_of_a_file_that_is_not_rust_is_refused_for_that() {
+    const PY: &str = "def f():\n    pass\n";
+    let def = hefill::handle::Handle::in_file("src/a.py", Some("f"), PY, 1, 2)
+        .text(&hefill::handle::Checkout::main());
+    let why = run(&[("src/a.py", PY)], json!({"def": def, "to": "g"}))
+        .map(|(all, _)| all)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("only a Rust definition can be resolved"),
+        "{why}"
+    );
+}
 /// A handle with no name over two definitions: the refusal gives the place of each, to pass as `def`.
 #[test]
 fn a_handle_over_two_definitions_is_refused_with_their_places() {

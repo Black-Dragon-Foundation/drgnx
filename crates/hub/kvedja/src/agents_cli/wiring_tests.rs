@@ -986,3 +986,118 @@ fn a_shell_write_is_refused_with_the_call_that_the_edit_hook_allows() {
     })
     .unwrap();
 }
+
+/// The refusal of the shell command CMD of the agent in the sandbox: its rule and its words.
+fn refused_write(
+    b: &saman::Blocking,
+    s: &Sandbox,
+    hub: &mut FakeHub,
+    cmd: &str,
+) -> (String, String) {
+    let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(),
+                       "tool_input": {"command": cmd}});
+    let d = run(b, s, hub, HookEvent::PreBash, input).unwrap();
+    (d.rule, d.out.unwrap_or_default())
+}
+
+/// The two forms of a shell write of FILE, each with the rule that refuses it.
+fn shell_writes(file: &Path) -> [(&'static str, String); 2] {
+    let file = file.display();
+    [
+        (
+            "deny-heredoc",
+            format!("cat >> {file} <<EOF\nfn x() {{}}\nEOF"),
+        ),
+        ("deny-edit", format!("sed -i s/needle/x/ {file}")),
+    ]
+}
+
+/// The edit hook lets the agent's own tools write a file that Hrafn does not hold: a refused shell write of it names
+/// them.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_file_that_hrafn_does_not_hold_names_the_agents_tools() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for (rule, cmd) in shell_writes(&code.join("src/local.rs")) {
+            let (got, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(got, rule);
+            assert!(
+                out.contains("Write for a new") && !out.contains("op=edit"),
+                "{rule}: {out}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// A record's mirror is refused by the edit hook for every agent: so is a shell write of it, with the same words.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_record_mirror_is_refused_as_an_edit_of_it() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let file = code.join("src/held.rs");
+        for (_, cmd) in shell_writes(&file) {
+            let mut hub = serving(&s, &code).answering(
+                "records/mirrors",
+                json!({"mirrors": [{"path": file, "state": "clean"}]}),
+            );
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, "deny-mirror", "{out}");
+            assert!(out.contains("mirror of the hub's records"), "{out}");
+        }
+    })
+    .unwrap();
+}
+
+/// The edit hook makes a record write of an Edit of a memory file: a refused shell write of one names the agent's tools.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_memory_file_names_the_agents_tools() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for (rule, cmd) in shell_writes(&code.join("src/held.rs")) {
+            let mut hub =
+                serving(&s, &code).answering("records/mirror-kind", json!({"kind": "memory"}));
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, rule);
+            assert!(out.contains("Write for a new"), "{rule}: {out}");
+        }
+    })
+    .unwrap();
+}
+
+/// With several files the words are about those that the rule guards: the one that the edit hook refuses names the
+/// call, and one in the overlay refuses the command.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_several_files_is_judged_by_each_guarded_one() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let (local, held) = (code.join("src/local.rs"), code.join("src/held.rs"));
+        let outside = s.dir.path().join("scratch.txt");
+        for first in [&local, &outside] {
+            let cmd = format!("sed -i s/needle/x/ {} {}", first.display(), held.display());
+            let (got, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(got, "deny-edit");
+            assert!(
+                out.contains("src/held.rs")
+                    && !out.contains("src/local.rs")
+                    && !out.contains("scratch.txt"),
+                "{out}"
+            );
+            let mut hub = serving(&s, &code).answering(
+                &format!("tx/holds:{}", held.display()),
+                json!({"held": true}),
+            );
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, "deny-overlay", "{out}");
+        }
+    })
+    .unwrap();
+}

@@ -106,3 +106,13 @@ fn help_of_tx_says_that_check_runs_no_build() {
     let text = help_text("tx", &crate::tx::OPS, None);
     assert!(text.contains("runs no build"), "{text}");
 }
+
+/// `tx check` also runs the user's two commands: help names both settings.
+#[test]
+fn help_of_tx_names_the_commands_that_check_runs() {
+    let text = help_text("tx", &crate::tx::OPS, None);
+    assert!(
+        text.contains("workbench.format-command") && text.contains("workbench.file-rules-command"),
+        "{text}"
+    );
+}
