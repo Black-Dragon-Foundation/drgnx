@@ -1166,3 +1166,85 @@ fn an_org_record_of_a_branch_a_line_or_a_pattern_is_shown() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_pattern_means_a_folder_that_ends_with_a_leading_part_of_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &[]).await;
+            let folder = org.join("forks/x/docs");
+            file(b, &folder.join("private/a.md"));
+            let entries = json!([{"kind": "folder", "path": folder}]);
+            fx.entries(b, &json!({"version": 1, "entries": entries}).to_string());
+            hub_note(&fx, "note:p", json!({"owns": ["docs/private/*.md"]})).await;
+            let ids = ["note:p".to_owned()];
+            assert_eq!(judged(&fx, b, &ids).await.0, ids.to_vec());
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_locator_of_one_word_that_names_a_file_is_judged() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &["secret.md"]).await;
+            denies(&fx, b, &[org.join("secret.md")]);
+            let locators = [
+                "secret.md",
+                "secret.md:12",
+                "secret.md@abc1234",
+                "The Art of Computer Programming, vol. 1",
+                "https://example.org/a",
+                "isbn:9780201896831",
+                "example.org",
+            ];
+            let ids: Vec<String> = (0..locators.len()).map(|n| format!("note:{n}")).collect();
+            for (id, locator) in ids.iter().zip(locators) {
+                hub_note(&fx, id, json!({"locator": locator})).await;
+            }
+            assert_eq!(judged(&fx, b, &ids).await.0, ids[..3].to_vec());
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_glob_of_the_dot_files_is_no_pattern_of_wildcards_alone() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &[]).await;
+            let folder = org.join("drgnx/vendor");
+            file(b, &folder.join(".env"));
+            let entries = json!([{"kind": "glob", "path": folder.join(".*")}]);
+            fx.entries(b, &json!({"version": 1, "entries": entries}).to_string());
+            let ids = [memory(&fx, "env", Scope::Org, &["file:.env"]).await];
+            assert_eq!(judged(&fx, b, &ids).await.0, ids.to_vec());
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_entry_in_a_linked_repository_names_its_files() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            let org = records_folder(&fx, b, &[]).await;
+            let away = eitri::fs::canonicalize(b, fx.home.parent().unwrap())
+                .unwrap()
+                .join("away");
+            let denied = away.join("vendor/docs/x.md");
+            file(b, &denied);
+            eitri::fs::create_dir_all(b, away.join(".git")).unwrap();
+            eitri::fs::symlink(b, &away, org.join("linked")).unwrap();
+            denies(&fx, b, &[denied]);
+            let ids = [memory(&fx, "linked", Scope::Org, &["file:docs/x.md"]).await];
+            assert_eq!(judged(&fx, b, &ids).await.0, ids.to_vec());
+        })
+    })
+    .unwrap();
+}
