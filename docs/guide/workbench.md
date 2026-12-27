@@ -192,7 +192,9 @@ that drgnx runs): commit or discard first.
   file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
   token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next
   step. That is `tx rebase` when the two changes can be merged, and `tx discard` with `paths` of the file (then read it
-  again and make the change again) when the disk changed the same lines. `paths` of the other files checks and commits
+  again and make the change again) when the disk changed the same lines. The words name a file that was removed, one
+  that was made on the disk, and one that cannot be read (not text, a folder, no permission), with its step; such a
+  file stops no other one. A commit that the disk refuses says the same. `paths` of the other files checks and commits
   them alone. A check of a part
   judges the disk with those files only, so a name that only another file of the overlay defines is reported.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
@@ -237,7 +239,8 @@ its key. So use one writing agent for each worktree: give each agent that edits 
   to pass. The same relative path is never written in another tree.
 - A handle or a place in an answer for a linked worktree ends in `~TAG`, after its whole proof. Give it back as it is:
   `changes[].handle`, `handles`, `def`, `include`, `skip` and `code read` take it. A call for another checkout refuses
-  it, and a call for a worktree refuses a handle of the base checkout.
+  it, and `change` for a worktree refuses a handle of the base checkout. `code read` changes nothing: in a call for a
+  worktree it takes a handle of the base checkout when its proof fits the worktree's text.
 
 ### Binding
 

@@ -136,13 +136,38 @@ fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// [`take_handles`] for a `code` call that names the worktree ASKED.
-pub(crate) async fn code_args(args: &mut Value, asked: Option<&str>) -> Result<(), String> {
+/// The arguments of `code` that hold a handle or a place. Its `include` is a list of globs.
+pub(super) const CODE_PLACE_KEYS: [&str; 1] = ["handle"];
+
+/// Takes the tag off the handle of a `code` call of SESSION that names the worktree ASKED. A read changes nothing: a
+/// handle of the base checkout is taken too, when its proof fits the text that the worktree has.
+pub(crate) async fn code_args(
+    f: &Arc<Front>,
+    session: Option<&str>,
+    args: &mut Value,
+    asked: Option<&str>,
+) -> Result<(), String> {
     let tag = match asked {
         Some(asked) => tag_of(Path::new(asked)).await,
         None => None,
     };
-    take_handles(args, tag.as_deref())
+    for key in CODE_PLACE_KEYS {
+        let Some(handle) = args.get_mut(key) else {
+            continue;
+        };
+        if let Err(why) = take_handle(handle, tag.as_deref()) {
+            let fits = match (asked, handle.as_str()) {
+                (Some(root), Some(text)) => {
+                    crate::front::index::fits(f, session, Path::new(root), text).await
+                }
+                _ => false,
+            };
+            if !fits {
+                return Err(why);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The paths that the arguments of a `change` name.

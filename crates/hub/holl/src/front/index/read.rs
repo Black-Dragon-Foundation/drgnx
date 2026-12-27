@@ -10,7 +10,7 @@ use runstav::methods::search::{
     NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams, not_known,
 };
 use runstav::wire::{Error, ErrorCode};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The most lines a read of a file with no lines named answers.
 const DEFAULT_LINES: u32 = 100;
@@ -29,22 +29,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
     let (target, limit) = target_of(f, &p).await?;
-    // a session reads its overlay's text of a file it changed
-    let overlay = match &p.session {
-        Some(key) => super::overlay_texts(f, key, &root)
-            .await
-            .map_err(internal)?,
-        None => Vec::new(),
-    };
-    let file = match overlay.into_iter().find(|(path, _)| *path == target.path) {
-        Some((_, Body::Text(t))) => Ok(String::from_utf8_lossy(&t).into_owned()),
-        Some((path, Body::Gone)) => {
-            Err(invalid("path", format!("{path}: deleted in your overlay")))
-        }
-        None => file_text(&root, &target.path)
-            .await
-            .map_err(|e| invalid("path", e)),
-    };
+    let file = text_of(f, p.session.as_deref(), &root, &target.path).await?;
     // after the read, so the list that decides is the one in force when the text is there
     let path = root.join(&target.path);
     let notice = f.search.refuse_denied(path, "path").await?;
@@ -91,6 +76,39 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
             })?,
     };
     Ok(ReadAnswer { text, notice })
+}
+
+/// The text of the file at PATH of ROOT as SESSION reads it: its overlay's text of a file it changed. The outer error
+/// is of the hub, the inner one of the file.
+async fn text_of(
+    f: &Front,
+    session: Option<&str>,
+    root: &Path,
+    path: &str,
+) -> Result<Result<String, Error>, Error> {
+    let overlay = match session {
+        Some(key) => super::overlay_texts(f, key, root).await.map_err(internal)?,
+        None => Vec::new(),
+    };
+    Ok(match overlay.into_iter().find(|(p, _)| p == path) {
+        Some((_, Body::Text(t))) => Ok(String::from_utf8_lossy(&t).into_owned()),
+        Some((path, Body::Gone)) => {
+            Err(invalid("path", format!("{path}: deleted in your overlay")))
+        }
+        None => file_text(root, path).await.map_err(|e| invalid("path", e)),
+    })
+}
+
+/// Whether the proof of the handle TEXT names the lines of its numbers in the file of ROOT that SESSION reads.
+pub(crate) async fn fits(f: &Front, session: Option<&str>, root: &Path, text: &str) -> bool {
+    let Some(h) = hefill::handle::Handle::parse(text) else {
+        return false;
+    };
+    let Ok(Ok(file)) = text_of(f, session, root, &h.path).await else {
+        return false;
+    };
+    let lines: Vec<&str> = file.split_inclusive('\n').collect();
+    hefill::handle::find(&lines, h.start, h.end, &h.hash) == hefill::handle::Found::At(h.start)
 }
 
 /// The lines a read of P is about, and the most it answers when P names no lines and no symbol.

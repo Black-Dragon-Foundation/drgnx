@@ -34,6 +34,7 @@ use std::time::Duration;
 use straumr::Cursor;
 
 pub(crate) use muninn::search::kept::take_over as take_over_kept;
+pub(crate) use read::fits;
 
 /// What the hub knows once it has its folders.
 struct Doors {

@@ -68,6 +68,8 @@ pub struct Left {
 /// What a rebase left: the files whose changes met a change of the disk on the same lines. Their overlay text is as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rebased {
+    /// For each of the conflicts, what happened and the step that goes on.
+    pub ways: Vec<String>,
     pub conflicts: Vec<String>,
 }
 
@@ -247,11 +249,114 @@ fn rebased(c: &Changed, disk: Option<&str>) -> Option<String> {
 }
 
 /// The way on for FILES, which keep the overlay's text because a change of the disk meets it.
-pub(crate) fn redo(files: &[String]) -> String {
+fn redo(files: &[String]) -> String {
     format!(
         "`tx discard` with `paths` {}, read the file again and make the change again",
         json!(files)
     )
+}
+
+/// What the disk did to a file of the overlay since the overlay first touched it, as far as it stops a commit of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Since {
+    /// Both changed the same lines.
+    Meets,
+    /// The file is not on the disk any more.
+    Removed,
+    /// The overlay makes the file, and it is on the disk with another text.
+    Made,
+    /// The two changes can be merged.
+    Merges,
+    /// A commit or a rebase found the disk's text to differ, and it does not now.
+    Back,
+    /// The disk's file cannot be read as text (why).
+    Unreadable(String),
+}
+
+/// What the disk did to C; none when a commit can write it. BASE and DIVERGED are the state's.
+fn since(
+    b: &saman::Blocking,
+    root: &Path,
+    c: &Changed,
+    base: &BTreeMap<String, String>,
+    diverged: &[String],
+) -> Option<Since> {
+    let disk = match disk_text(b, root, &c.path) {
+        Ok(disk) => disk,
+        Err(e) => return Some(Since::Unreadable(e.to_string())),
+    };
+    let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
+    let first = base.get(&c.path);
+    // as at a commit: the disk may have the overlay's text already
+    if first == Some(&hash) || c.after == disk {
+        return diverged.contains(&c.path).then_some(Since::Back);
+    }
+    Some(match disk {
+        None => Since::Removed,
+        Some(_) if first.is_some_and(|h| h == ABSENT) => Since::Made,
+        Some(disk) if rebased(c, Some(&disk)).is_some() => Since::Merges,
+        Some(_) => Since::Meets,
+    })
+}
+
+/// What keeps each file of FOUND from a commit and the step that goes on, one sentence for each kind.
+fn way_on(found: &[(String, Since)]) -> Vec<String> {
+    let of = |kind: &Since| -> Vec<String> {
+        found
+            .iter()
+            .filter(|(_, s)| s == kind)
+            .map(|(p, _)| p.clone())
+            .collect()
+    };
+    let mut out = Vec::new();
+    let meets = of(&Since::Meets);
+    if !meets.is_empty() {
+        out.push(format!(
+            "the disk changed the same lines of {}, and the overlay keeps your text: {}",
+            meets.join(", "),
+            redo(&meets)
+        ));
+    }
+    let removed = of(&Since::Removed);
+    if !removed.is_empty() {
+        out.push(format!(
+            "{}: removed on the disk, and the overlay keeps your text: `tx discard` with `paths` {}; make the file \
+             again with `change` if it must be there",
+            removed.join(", "),
+            json!(removed)
+        ));
+    }
+    let made = of(&Since::Made);
+    if !made.is_empty() {
+        out.push(format!(
+            "{}: made on the disk while the overlay makes it too: {}",
+            made.join(", "),
+            redo(&made)
+        ));
+    }
+    let merges = of(&Since::Merges);
+    if !merges.is_empty() {
+        out.push(format!(
+            "the disk changed under {}: `tx rebase` merges it, then `tx check`",
+            merges.join(", ")
+        ));
+    }
+    let back = of(&Since::Back);
+    if !back.is_empty() {
+        out.push(format!(
+            "{}: the disk differed before and does not now: `tx rebase`, then `tx check`",
+            back.join(", ")
+        ));
+    }
+    for (path, kind) in found {
+        if let Since::Unreadable(why) = kind {
+            out.push(format!(
+                "{path} cannot be read ({why}): `tx discard` with `paths` {}",
+                json!([path])
+            ));
+        }
+    }
+    out
 }
 
 /// Why a check of the files CHECKED (of FILES, all that the overlay holds) gives no token: the disk under ROOT is not
@@ -263,48 +368,26 @@ fn disk_refuses(
     checked: &[String],
     base: &BTreeMap<String, String>,
     diverged: &[String],
-) -> villa::Result<Option<String>> {
-    let (mut meet, mut moved, mut free) = (Vec::new(), Vec::new(), Vec::new());
+) -> Option<String> {
+    let (mut found, mut free) = (Vec::new(), Vec::new());
     for c in files {
-        let disk = disk_text(b, root, &c.path)?;
-        let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
-        // as at a commit: the disk may have the overlay's text already
-        let differs = base.get(&c.path) != Some(&hash) && c.after != disk;
-        let into = if !differs && !diverged.contains(&c.path) {
-            &mut free
-        } else if !checked.contains(&c.path) {
-            continue;
-        } else if differs && rebased(c, disk.as_deref()).is_none() {
-            &mut meet
-        } else {
-            &mut moved
-        };
-        into.push(c.path.clone());
+        match since(b, root, c, base, diverged) {
+            None => free.push(c.path.clone()),
+            Some(kind) if checked.contains(&c.path) => found.push((c.path.clone(), kind)),
+            Some(_) => {}
+        }
     }
-    let mut why = Vec::new();
-    if !meet.is_empty() {
-        why.push(format!(
-            "the disk changed the same lines of {}, and the overlay keeps your text: {}",
-            meet.join(", "),
-            redo(&meet)
-        ));
+    if found.is_empty() {
+        return None;
     }
-    if !moved.is_empty() {
-        why.push(format!(
-            "the disk changed under {}: `tx rebase` merges it, then `tx check`",
-            moved.join(", ")
-        ));
-    }
-    if why.is_empty() {
-        return Ok(None);
-    }
+    let mut why = way_on(&found);
     if !free.is_empty() {
         why.push(format!(
             "to commit the other files now, `tx check` with `paths` {}",
             json!(free)
         ));
     }
-    Ok(Some(format!("no token. {}", why.join(". "))))
+    Some(format!("no token. {}", why.join(". ")))
 }
 
 /// The three-way merge of the lines: OURS and THEIRS both changed BASE. None when a change of one meets a change of the other.
@@ -1079,7 +1162,7 @@ impl Service {
         let seen = files.clone();
         let checked = paths.clone();
         let verdict = crate::clock::blocking(move |b| {
-            if let Some(why) = disk_refuses(b, &root, &held, &checked, &base, &diverged)? {
+            if let Some(why) = disk_refuses(b, &root, &held, &checked, &base, &diverged) {
                 return Err(villa::Error::conflict(why));
             }
             let texts = texts_of(&seen);
@@ -1114,6 +1197,27 @@ impl Service {
         })
         .await??;
         Ok(verdict)
+    }
+
+    /// For a commit of FILES that the disk refuses: what happened to each and the step that goes on, as `check` says it.
+    pub(crate) async fn overlay_way_on(
+        &self,
+        seat: &Seat,
+        files: &[String],
+    ) -> villa::Result<Vec<String>> {
+        let state = self.overlay_state(seat).await?;
+        let (base, diverged) = (base_of(&state), diverged_of(&state));
+        let mut held = self.overlay_files(seat).await?;
+        held.retain(|c| files.contains(&c.path));
+        let root = seat.root.clone();
+        Ok(crate::clock::blocking(move |b| {
+            let found: Vec<(String, Since)> = held
+                .iter()
+                .filter_map(|c| Some((c.path.clone(), since(b, &root, c, &base, &diverged)?)))
+                .collect();
+            way_on(&found)
+        })
+        .await?)
     }
 
     /// The files that a commit with TOKEN would write, or why it writes nothing.
@@ -1466,6 +1570,7 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
     let Some(s) = find(st, seat)? else {
         return Ok(Rebased {
             conflicts: Vec::new(),
+            ways: Vec::new(),
         });
     };
     let state = st.overlay_state(s)?;
@@ -1477,6 +1582,7 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
     if base.is_empty() {
         return Ok(Rebased {
             conflicts: Vec::new(),
+            ways: Vec::new(),
         });
     }
     let cause = Cause {
@@ -1493,14 +1599,25 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
     )?;
     let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut conflicts = Vec::new();
+    let mut found = Vec::new();
     for c in &files_in(b, st, seat)? {
-        let disk = disk_text(b, &seat.root, &c.path)?;
+        // one file that cannot be read stops no other one
+        let disk = match disk_text(b, &seat.root, &c.path) {
+            Ok(disk) => disk,
+            Err(e) => {
+                conflicts.push(c.path.clone());
+                found.push((c.path.clone(), Since::Unreadable(e.to_string())));
+                continue;
+            }
+        };
         let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
         if base.get(&c.path) == Some(&hash) {
             continue;
         }
         let Some(merged) = rebased(c, disk.as_deref()) else {
             conflicts.push(c.path.clone());
+            let kind = since(b, &seat.root, c, &base, &[]).unwrap_or(Since::Meets);
+            found.push((c.path.clone(), kind));
             continue;
         };
         let rel = Path::new(&c.path);
@@ -1527,7 +1644,10 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
             },
         )?;
     }
-    Ok(Rebased { conflicts })
+    Ok(Rebased {
+        conflicts,
+        ways: way_on(&found),
+    })
 }
 
 #[cfg(test)]

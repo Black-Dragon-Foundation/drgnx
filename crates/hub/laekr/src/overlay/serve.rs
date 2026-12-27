@@ -89,9 +89,9 @@ pub async fn serve(
                 ok("rebased: every file is on the disk's text now".to_owned())
             } else {
                 ok(format!(
-                    "rebased; these files meet a change of the disk on the same lines, and keep your text: {}. {}",
+                    "rebased; these files keep your text: {}. {}",
                     r.conflicts.join(", "),
-                    super::redo(&r.conflicts)
+                    r.ways.join(". ")
                 ))
             }
         }),
@@ -585,10 +585,7 @@ async fn commit(
     let files = match svc.overlay_token_files(seat, token).await? {
         Ok(files) => files,
         Err(why) => {
-            return Ok(not_committed(
-                why,
-                !svc.overlay_files(seat).await?.is_empty(),
-            ));
+            return not_committed(svc, seat, why).await;
         }
     };
     if let Some(mut said) = paths_of(args)? {
@@ -608,10 +605,7 @@ async fn commit(
     let unsaved = f.editor_unsaved(&seat.root).await?;
     if by == By::Agent {
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
-            return Ok(not_committed(
-                why,
-                !svc.overlay_files(seat).await?.is_empty(),
-            ));
+            return not_committed(svc, seat, why).await;
         }
         if let Err(why) =
             super::door::commit(f, &seat.key, &seat.root, &files, message.as_deref(), token).await
@@ -669,23 +663,34 @@ async fn commit(
                 if let Refusal::NotWritten { written, .. } = &why {
                     report_edit(f, seat, written).await;
                 }
-                not_committed(why, !svc.overlay_files(seat).await?.is_empty())
+                not_committed(svc, seat, why).await?
             }
         },
     )
 }
 
 /// The answer to a commit that wrote nothing, or not all.
-fn not_committed(why: Refusal, kept: bool) -> WorkbenchAnswer {
-    refused(if let Refusal::Denied(why) = &why {
-        format!("nothing is written: {why}. Your overlay is kept.")
-    } else if kept {
-        format!(
-            "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
-        )
-    } else {
-        format!("nothing is committed: {why}. The overlay is empty.")
-    })
+async fn not_committed(svc: &Service, seat: &Seat, why: Refusal) -> villa::Result<WorkbenchAnswer> {
+    let kept = !svc.overlay_files(seat).await?.is_empty();
+    let way = match &why {
+        Refusal::Denied(why) => {
+            return Ok(refused(format!(
+                "nothing is written: {why}. Your overlay is kept."
+            )));
+        }
+        _ if !kept => {
+            return Ok(refused(format!(
+                "nothing is committed: {why}. The overlay is empty."
+            )));
+        }
+        // the same words as `check`: a rebase helps only where the changes merge
+        Refusal::DiskDiffers { files } => svc.overlay_way_on(seat, files).await?.join(". "),
+        // its own words say the check
+        Refusal::StaleToken => String::new(),
+        _ => "Then `tx check` again.".to_owned(),
+    };
+    let said = format!("nothing is committed: {why}. Your overlay is kept. {way}");
+    Ok(refused(said.trim_end().to_owned()))
 }
 
 /// [`super::door::paths`] of the files that the overlay of SEAT holds, or of the ones of ONLY among them.

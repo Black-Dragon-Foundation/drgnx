@@ -504,3 +504,60 @@ fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
         }
     }
 }
+
+/// Each argument of `code` too: the one that holds a handle loses its tag, and a new one is sorted when it is added.
+#[test]
+fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
+    const NO_PLACE: [&str; 35] = [
+        "author",
+        "base",
+        "budget",
+        "case",
+        "cursor",
+        "docs",
+        "exact",
+        "exclude",
+        "file",
+        "focus",
+        "fresh",
+        "git_base",
+        "git_scope",
+        "include",
+        "include_ignored",
+        "items",
+        "kind",
+        "lang",
+        "limit",
+        "line",
+        "lines",
+        "match",
+        "mode",
+        "name",
+        "names",
+        "path",
+        "query",
+        "ref",
+        "scope",
+        "sha",
+        "since",
+        "symbol",
+        "until",
+        "word",
+        "worktree",
+    ];
+    for tool in crate::search_mcp::code_tools().iter() {
+        let schema = tool.input_schema();
+        for key in schema["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k)
+        {
+            assert!(
+                tree::CODE_PLACE_KEYS.contains(&key.as_str()) || NO_PLACE.contains(&key.as_str()),
+                "{}: is `{key}` a handle or a place? Sort it here or in `tree::CODE_PLACE_KEYS`",
+                tool.name(),
+            );
+        }
+    }
+}
