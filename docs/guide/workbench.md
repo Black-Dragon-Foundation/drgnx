@@ -120,7 +120,7 @@ that drgnx runs): commit or discard first.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
 - **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
-  (`path:line`, or the place or handle that a search gave), `to` is the new name. The answer shows each changed line
+  (the place or handle that a search gave; a `path:line` with no hash is the user's only), `to` is the new name. The answer shows each changed line
   before and after (at most 30).
   - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
     in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
@@ -231,8 +231,9 @@ its key. So use one writing agent for each worktree: give each agent that edits 
 
 - A path that lies in another checkout, relative or absolute, is refused. The refusal names the `worktree` and the path
   to pass. The same relative path is never written in another tree.
-- A handle in an answer for a linked worktree ends in `~TAG`. A call for another checkout refuses it, and a call for a
-  worktree refuses a handle of the base checkout.
+- A handle or a place in an answer for a linked worktree ends in `~TAG`, after its whole proof. Give it back as it is:
+  `changes[].handle`, `handles`, `def`, `include`, `skip` and `code read` take it. A call for another checkout refuses
+  it, and a call for a worktree refuses a handle of the base checkout.
 
 ### Binding
 

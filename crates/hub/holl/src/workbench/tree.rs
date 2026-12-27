@@ -7,26 +7,17 @@
 //! - An agent whose project has no binding is refused at its first `change`, not at `tx commit`.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use laekr::overlay::serve::By;
 use mimir::ToolResult;
 use muninn::index::{AnswerOp as Question, CanAnswer as Asked};
-use regex::Regex;
 use runstav::methods::workbench::{AnswerOp, CanAnswer, CanAnswerParams};
 use runstav::wire::Error;
 use serde_json::Value;
 use stjorn::host::Host as _;
 
 use crate::front::Front;
-
-/// The hex characters of a checkout's tag.
-const TAG_HEX: usize = 12;
-
-/// A handle (`H:PATH:A-B@HASH`) or a place with its hash (`PATH:LINE@HASH`, as a search answer shows it).
-static HANDLE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"H:[^\s"'`\\]+@[0-9a-f]{12}\b|[^\s"'`\\:]+:[0-9]+(?:-[0-9]+)?@[0-9a-f]{6}\b"#).ok()
-});
 
 /// The checkout that holds AT: the git top level of the nearest folder that exists.
 async fn top_of(f: &Arc<Front>, at: &Path) -> Option<PathBuf> {
@@ -73,28 +64,8 @@ async fn real(p: &Path) -> PathBuf {
 async fn tag_of(checkout: &Path) -> Option<String> {
     let (_, worktree) = crate::search_mcp::code_root(checkout.to_path_buf()).await;
     worktree?;
-    let mut tag = hefill::handle::hash_of(&real(checkout).await.to_string_lossy());
-    tag.truncate(TAG_HEX);
-    Some(tag)
-}
-
-/// TEXT with TAG after each handle that has none.
-fn tag_text(text: &str, tag: &str) -> String {
-    let Some(handle) = HANDLE.as_ref() else {
-        return text.to_owned();
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for found in handle.find_iter(text) {
-        out.push_str(&text[done..found.end()]);
-        done = found.end();
-        if !text[done..].starts_with('~') {
-            out.push('~');
-            out.push_str(tag);
-        }
-    }
-    out.push_str(&text[done..]);
-    out
+    let path = real(checkout).await;
+    Some(hefill::handle::checkout_tag(&path.to_string_lossy()))
 }
 
 /// A `code` answer for the worktree ASKED, its handles tagged.
@@ -106,35 +77,23 @@ pub(crate) async fn tag_answer(answer: ToolResult, asked: Option<String>) -> Too
         return answer;
     };
     let text = match tag_of(Path::new(&asked)).await {
-        Some(tag) => tag_text(&text, &tag),
+        Some(tag) => hefill::handle::tagged(&text, &tag),
         None => text,
     };
     ToolResult::Ok { text, structured }
 }
 
-/// The handle without its tag, and the tag.
-fn split_tag(handle: &str) -> (&str, Option<&str>) {
-    match handle.rsplit_once('~') {
-        Some((plain, tag))
-            if tag.len() == TAG_HEX
-                && tag.bytes().all(|c| c.is_ascii_hexdigit())
-                && plain.contains('@') =>
-        {
-            (plain, Some(tag))
-        }
-        _ => (handle, None),
-    }
-}
+/// The keys of the arguments of `code`, `change` and `tx` that hold a handle or a place: one, or a list of them. A
+/// change of `changes` has its own `handle`. A new argument is sorted here or in the list of those that hold none
+/// (`workbench::tests`).
+pub(super) const PLACE_KEYS: [&str; 5] = ["handle", "handles", "def", "include", "skip"];
 
 /// HANDLE, which a call for the checkout tagged CALL names, without its tag: refused when it is of another checkout.
 fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
     let Some(text) = handle.as_str() else {
         return Ok(());
     };
-    let (plain, tag) = split_tag(text);
-    let hashed = HANDLE
-        .as_ref()
-        .is_some_and(|h| h.find(plain).is_some_and(|m| m.as_str() == plain));
+    let (plain, tag) = hefill::handle::untagged(text);
     match (tag, call) {
         (Some(tag), Some(call)) if tag == call => {}
         (Some(_), _) => {
@@ -142,7 +101,7 @@ fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
                 "{text}: a handle of another worktree: pass the `worktree` that the `code` call which gave it had"
             ));
         }
-        (None, Some(_)) if hashed => {
+        (None, Some(_)) if hefill::handle::is_proven(plain) => {
             return Err(format!(
                 "{text}: a handle of the base checkout, and this call is for a worktree: read the file with that \
                  `worktree` first"
@@ -154,6 +113,7 @@ fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes the tag off every handle and place of ARGS, for a call for the checkout tagged CALL.
 fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
     if let Some(changes) = args.get_mut("changes").and_then(Value::as_array_mut) {
         for change in changes {
@@ -162,12 +122,27 @@ fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
             }
         }
     }
-    if let Some(handles) = args.get_mut("handles").and_then(Value::as_array_mut) {
-        for handle in handles {
-            take_handle(handle, call)?;
+    for key in PLACE_KEYS {
+        match args.get_mut(key) {
+            Some(Value::Array(list)) => {
+                for handle in list {
+                    take_handle(handle, call)?;
+                }
+            }
+            Some(handle) => take_handle(handle, call)?,
+            None => {}
         }
     }
     Ok(())
+}
+
+/// [`take_handles`] for a `code` call that names the worktree ASKED.
+pub(crate) async fn code_args(args: &mut Value, asked: Option<&str>) -> Result<(), String> {
+    let tag = match asked {
+        Some(asked) => tag_of(Path::new(asked)).await,
+        None => None,
+    };
+    take_handles(args, tag.as_deref())
 }
 
 /// The paths that the arguments of a `change` name.
@@ -180,13 +155,13 @@ fn paths_of(args: &Value) -> Vec<String> {
     }
     // a place is `PATH:LINES`
     let before_lines = |s: &str| s.split(':').next().unwrap_or_default().to_owned();
-    for list in ["handles", "include", "skip"] {
-        for item in args[list].as_array().into_iter().flatten() {
-            let text = item.as_str().filter(|s| !s.starts_with("H:"));
-            out.extend(text.map(before_lines));
-        }
+    let listed = ["handles", "include", "skip"]
+        .iter()
+        .flat_map(|list| args[*list].as_array().into_iter().flatten());
+    for item in listed.chain(args.get("def")) {
+        let text = item.as_str().filter(|s| !s.starts_with("H:"));
+        out.extend(text.map(before_lines));
     }
-    out.extend(args["def"].as_str().map(before_lines));
     out.extend(args["to"].as_str().map(str::to_owned));
     out
 }
@@ -306,7 +281,7 @@ pub(crate) async fn agent_call(
     let mut done =
         laekr::overlay::serve::serve(&**f, By::Agent, root, session, tool, op, args).await;
     if let Some(tag) = tag {
-        done.text = tag_text(&done.text, &tag);
+        done.text = hefill::handle::tagged(&done.text, &tag);
     }
     done
 }

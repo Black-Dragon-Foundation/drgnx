@@ -505,24 +505,101 @@ impl Handle {
     }
 }
 
+// A handle or a place of a linked worktree ends in `~TAG`, after its whole proof. This is the one owner of that form:
+// who writes it ([`tagged`]) and who takes it apart ([`untagged`]) asks here.
+
+/// The hex characters of a checkout's tag.
+const TAG_HEX: usize = 12;
+
 /// The tag of the handles of the checkout at PATH (its real path).
 pub fn checkout_tag(path: &str) -> String {
-    hash_of(path)
+    let mut tag = hash_of(path);
+    tag.truncate(TAG_HEX);
+    tag
+}
+
+/// The length of the proof with HEX characters of text hash that TEXT starts with: the longest form that stands there
+/// ([`is_proof`]), so that a sentence end or a quote after it is no part of it. None when TEXT starts with no such proof.
+fn proof_len(text: &str, hex: usize) -> Option<usize> {
+    let hex_run = |s: &str| s.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let ends_at =
+        |n: usize| !text[n..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if hex_run(text) != hex {
+        return None;
+    }
+    let long = text[hex..].strip_prefix('.').and_then(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let k = hex + 1 + digits;
+        if &rest[..digits] == "0" {
+            return Some(k);
+        }
+        let window = rest[digits..].strip_prefix('.')?;
+        Some(k + 1 + hex_run(window))
+    });
+    long.filter(|n| ends_at(*n) && is_proof(&text[..*n], hex))
+        .or_else(|| ends_at(hex).then_some(hex))
+}
+
+/// Where the proof ends of the handle or the place whose `@` is at AT in TEXT: `:LINE` or `:A-B` before the `@`, and
+/// after it the proof of a line (a place) or of a range (a handle, which has its `H:` earlier on the same line).
+fn proof_end(text: &str, at: usize) -> Option<usize> {
+    let before = &text[..at];
+    let lines = before.rsplit_once(':')?.1;
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if !lines
+        .split_once('-')
+        .map_or(number(lines), |(a, b)| number(a) && number(b))
+    {
+        return None;
+    }
+    let after = &text[at + 1..];
+    let handle = before.rsplit('\n').next().is_some_and(|l| l.contains("H:"));
+    let len = handle
+        .then(|| proof_len(after, 2 * HASH_BYTES))
+        .flatten()
+        .or_else(|| proof_len(after, LINE_HASH_HEX))?;
+    Some(at + 1 + len)
 }
 
 /// TEXT with `~TAG` after each handle and place that has none.
-pub fn tagged(text: &str, _tag: &str) -> String {
-    text.to_owned()
+pub fn tagged(text: &str, tag: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices('@') {
+        let Some(end) = proof_end(text, at) else {
+            continue;
+        };
+        if !text[end..].starts_with('~') {
+            out.push_str(&text[done..end]);
+            out.push('~');
+            out.push_str(tag);
+            done = end;
+        }
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
-/// S without its tag, and the tag.
+/// S without its tag, and the tag: S as it is when it is no handle or place with a tag.
 pub fn untagged(s: &str) -> (&str, Option<&str>) {
-    (s, None)
+    match s.rsplit_once('~') {
+        Some((plain, tag))
+            if tag.len() == TAG_HEX
+                && tag.bytes().all(|c| c.is_ascii_hexdigit())
+                && is_proven(plain) =>
+        {
+            (plain, Some(tag))
+        }
+        _ => (s, None),
+    }
 }
 
-/// Whether S is a handle or a place with the proof of its text.
-pub fn is_proven(_s: &str) -> bool {
-    false
+/// Whether S, whole, is a handle or a place with the proof of its text.
+pub fn is_proven(s: &str) -> bool {
+    Handle::parse(s).is_some()
+        || s.rsplit_once('@').is_some_and(|(place, proof)| {
+            is_proof(proof, LINE_HASH_HEX) && proof_end(s, place.len()) == Some(s.len())
+        })
 }
 
 #[cfg(test)]

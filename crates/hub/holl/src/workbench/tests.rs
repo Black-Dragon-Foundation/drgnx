@@ -482,3 +482,25 @@ fn a_session_is_sent_the_text_by_every_read() {
     })
     .unwrap();
 }
+
+/// An argument that holds a handle or a place must lose its tag before the hub reads it: each argument of `change` and
+/// `tx` is on one of the two lists, so a new one is sorted when it is added.
+#[test]
+fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
+    /// `changes` holds a `handle` in each of its own items.
+    const NO_PLACE: [&str; 14] = [
+        "changes", "patch", "old", "new", "word", "pattern", "rewrite", "partial", "to", "add",
+        "remove", "prune", "edits", "paths",
+    ];
+    const TEXT: [&str; 2] = ["token", "message"];
+    for op in runstav::methods::workbench::OP_ARGS {
+        for key in op.required.iter().chain(op.optional) {
+            assert!(
+                tree::PLACE_KEYS.contains(key) || NO_PLACE.contains(key) || TEXT.contains(key),
+                "{} {}: is `{key}` a handle or a place? Sort it here or in `tree::PLACE_KEYS`",
+                op.tool,
+                op.op,
+            );
+        }
+    }
+}

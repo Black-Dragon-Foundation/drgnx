@@ -710,6 +710,10 @@ impl Hub for ToolHub {
                 .get("worktree")
                 .and_then(|w| w.as_str())
                 .map(str::to_owned);
+            let mut args = args;
+            if let Err(why) = crate::workbench::tree::code_args(&mut args, asked.as_deref()).await {
+                return mimir::ToolResult::Err(mimir::Fail::refused(why));
+            }
             let tools = crate::search_mcp::code_tools();
             let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
             crate::workbench::tree::tag_answer(answer, asked).await
