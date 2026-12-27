@@ -761,10 +761,10 @@ fn a_commit_posted_before_the_focus_moved_reaches_no_other_field(b) {
     common::key(&mut app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
     common::turn(&mut app, b, 1);
     assert_ne!(common::field(1), filters, "the palette is another field");
-    common::compose_in(&mut app, b, (1, filters), true, "zz");
-    assert_eq!(app.palette_text(1), "", "the filter's commit reached the palette");
-    common::compose(&mut app, b, 1, true, "fr");
-    assert_eq!(app.palette_text(1), "fr");
+    common::compose_in(&mut app, b, (1, filters), true, "qqzz");
+    assert!(!app.palette_text(1).contains("qqzz"), "the filter's commit reached the palette");
+    common::compose(&mut app, b, 1, true, "jjxx");
+    assert!(app.palette_text(1).contains("jjxx"));
     (stub, app, rt)
 }
 

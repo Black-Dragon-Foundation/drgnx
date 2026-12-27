@@ -37,18 +37,26 @@ pub(crate) enum Input {
     Composed {
         id: u32,
         commit: bool,
+        /// The number of the field that the shell posted it under ([`Desktop::text_input`]).
+        enable: u32,
     },
     /// The same, read.
-    Text(TextEv),
+    Text {
+        text: TextEv,
+        enable: u32,
+    },
     /// An input method deletes BEFORE bytes of UTF-8 before the cursor (a field has nothing after it).
     Delete {
         before: u32,
+        enable: u32,
     },
 }
 
 /// The field of a window that an input method composes in, and what the desktop was told about it.
 pub(crate) struct Composing {
     field: BlockId,
+    /// The number the shell gave the field when it was turned on: what it posts for the field carries it.
+    enable: u32,
     text: String,
     /// Who changed the text since the desktop was last told; none when neither a key nor the input method did.
     cause: Option<Cause>,
@@ -73,13 +81,14 @@ impl App {
     /// The texts of the input method that wait are read from DESK. A text the shell no longer has is empty.
     pub(crate) fn read_composed(&mut self, desk: &mut dyn Desktop) {
         for (_, input) in &mut self.keys_in {
-            if let Input::Composed { id, commit } = *input {
+            if let Input::Composed { id, commit, enable } = *input {
                 let text = desk.text(id).unwrap_or_default();
-                *input = Input::Text(if commit {
+                let text = if commit {
                     TextEv::Commit(text)
                 } else {
                     TextEv::Preedit(text)
-                });
+                };
+                *input = Input::Text { text, enable };
             }
         }
     }
@@ -110,6 +119,7 @@ impl App {
             let new = !self.text_inputs.contains_key(&os);
             let told = self.text_inputs.entry(os).or_insert_with(|| Composing {
                 field,
+                enable: 0,
                 text: String::new(),
                 cause: None,
                 caret: None,
@@ -126,7 +136,7 @@ impl App {
                 told.caret = Some(caret);
             }
             if new {
-                desk.text_input(os, true);
+                told.enable = desk.text_input(os, true);
             }
         }
     }
@@ -149,12 +159,12 @@ impl App {
         }
     }
 
-    /// Whether what window OS's input method sends now is for the field that has the focus.
-    fn composes_in_focus(&mut self, os: u64) -> bool {
+    /// Whether what window OS's input method posted under field number ENABLE is for the field that has the focus.
+    fn composes_in_focus(&mut self, os: u64, enable: u32) -> bool {
         let focused = self.docs.docs().focused(os);
         self.text_inputs
             .get(&os)
-            .is_some_and(|c| Some(c.field) == focused)
+            .is_some_and(|c| Some(c.field) == focused && c.enable == enable)
     }
 
     /// The input method of window OS deletes BEFORE bytes before the cursor. It may name bytes after the cursor too; a
@@ -183,8 +193,12 @@ impl App {
         for (os, input) in std::mem::take(&mut self.keys_in) {
             match &input {
                 Input::Key(_) => self.changed_by(os, Cause::Other),
-                Input::Text(TextEv::Commit(_)) | Input::Delete { .. }
-                    if self.composes_in_focus(os) =>
+                Input::Text {
+                    text: TextEv::Commit(_),
+                    enable,
+                }
+                | Input::Delete { enable, .. }
+                    if self.composes_in_focus(os, *enable) =>
                 {
                     self.changed_by(os, Cause::InputMethod);
                 }
@@ -192,11 +206,13 @@ impl App {
             }
             let did = match input {
                 Input::Key(ev) => self.key(b, os, ev),
-                Input::Text(_) | Input::Delete { .. } if !self.composes_in_focus(os) => {
+                Input::Text { enable, .. } | Input::Delete { enable, .. }
+                    if !self.composes_in_focus(os, enable) =>
+                {
                     Changed::Nothing
                 }
-                Input::Text(text) => self.field_input(b, os, text),
-                Input::Delete { before } => self.delete_around(b, os, before),
+                Input::Text { text, .. } => self.field_input(b, os, text),
+                Input::Delete { before, .. } => self.delete_around(b, os, before),
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };

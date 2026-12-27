@@ -471,7 +471,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   turn `App::sync_text_input` tells the shell which field may compose: the field's text (`text_surrounding`, never
   logged), its caret in surface pixels as the last frame drew it (`text_cursor`), then `text_input`; later only the
   changes. When the focus leaves the field or the window closes, the composition ends and the field's preedit goes, and
-  what still arrives for it is dropped. `skel` enables again by itself at each keyboard enter. It applies an answer
+  what still arrives for it is dropped. The shell numbers each field it turns on and puts the number in the
+  field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
   of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
   UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value; `mynd` does not draw it yet.

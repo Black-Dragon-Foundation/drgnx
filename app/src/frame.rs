@@ -998,6 +998,7 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: false,
+                        enable: t.enable,
                     },
                 ));
                 return Ok(scaled);
@@ -1008,12 +1009,16 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: true,
+                        enable: t.enable,
                     },
                 ));
                 return Ok(scaled);
             }
             ShellEvent::DeleteSurrounding(t) => {
-                let delete = Input::Delete { before: t.before };
+                let delete = Input::Delete {
+                    before: t.before,
+                    enable: t.enable,
+                };
                 self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
             }
