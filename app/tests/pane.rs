@@ -190,6 +190,112 @@ fn a_split_window_keeps_to_the_group_worked_in_last(b) {
     (stub, app, rt)
 }
 
+/// The texts inside the card NTH of window WINDOW, in reading order: the Explorer's card is the first, then the centre's
+/// groups.
+fn said_in_card(app: &mut App, window: u64, nth: usize) -> Vec<String> {
+    let card = app.cards(window)[nth];
+    app.window_boxes(window)
+        .into_iter()
+        .filter(|x| {
+            x.kind == "text"
+                && x.rect.x.0 >= card.x.0
+                && x.rect.x.0 < card.x.0 + card.w.0
+                && x.rect.y.0 >= card.y.0
+                && x.rect.y.0 < card.y.0 + card.h.0
+        })
+        .map(|x| x.text)
+        .collect()
+}
+
+/// Card NTH of window WINDOW has a breadcrumb that says the folder YES, and none that says a folder of NO.
+fn crumbs_are(app: &mut App, window: u64, nth: usize, yes: &str, no: &[&str]) {
+    let said = said_in_card(app, window, nth);
+    assert!(said.iter().any(|t| t == yes), "card {nth} has no {yes}: {said:?}");
+    assert!(
+        !said.iter().any(|t| no.contains(&t.as_str())),
+        "card {nth} says the folder of another: {said:?}"
+    );
+}
+
+/// The tops of the files' views of window WINDOW, one for each group.
+fn view_tops(app: &mut App, window: u64) -> Vec<f32> {
+    app.window_boxes(window)
+        .into_iter()
+        .filter(|x| x.kind == "view")
+        .map(|x| x.rect.y.0)
+        .collect()
+}
+
+// Proves: each group that shows a file has the breadcrumb of its own file, whatever has the focus, so that the first row
+// of text of two groups stands at one height; a tab that changes in a group changes that group's breadcrumb only; a
+// second window has its own.
+fn each_group_has_the_breadcrumb_of_its_own_file(b) {
+    use smidja::{FocusTarget, How, OpenOpts, Origin, Ref, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let root = file.parent().unwrap().to_path_buf();
+    let [one, two, three, four] = ["deep", "inner", "other", "far"].map(|folder| {
+        let path = root.join(folder).join(format!("{folder}.txt"));
+        eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &path, "text\n").unwrap();
+        path
+    });
+    app.split_file_tab(1, &file).unwrap();
+    app.pin_file_tab(1, &two).unwrap();
+    read_done(b, &rt, &mut app, &two);
+    let groups = app.group_ids(1);
+    let focus = |app: &mut App, to| {
+        app.intent(1, |d, w| d.focus(w, to, Origin::User))
+            .expect("the focus moves");
+    };
+    focus(&mut app, FocusTarget::Group(groups[0]));
+    app.pin_file_tab(1, &one).unwrap();
+    read_done(b, &rt, &mut app, &one);
+    let tops = |app: &mut App| {
+        let tops = view_tops(app, 1);
+        assert_eq!(tops.len(), 2, "{tops:?}");
+        assert_eq!(tops[0], tops[1], "the text of the two groups stands at two heights");
+        tops[0]
+    };
+    crumbs_are(&mut app, 1, 1, "deep", &["inner"]);
+    crumbs_are(&mut app, 1, 2, "inner", &["deep"]);
+    let top = tops(&mut app);
+    focus(&mut app, FocusTarget::Region(Region::Left));
+    common::draw(&mut app, b, 1);
+    crumbs_are(&mut app, 1, 1, "deep", &["inner"]);
+    crumbs_are(&mut app, 1, 2, "inner", &["deep"]);
+    assert_eq!(tops(&mut app), top);
+
+    // another tab comes to show in the group that has no focus
+    focus(&mut app, FocusTarget::Group(groups[0]));
+    let path = three.to_str().unwrap().to_owned();
+    app.intent(1, |d, w| {
+        let opts = OpenOpts {
+            group: Some(groups[1]),
+            focus: Some(false),
+            ..OpenOpts::default()
+        };
+        d.open(w, Ref::File { path, at: None }, How::Pin, opts, Origin::User)
+    })
+    .expect("the file opens");
+    read_done(b, &rt, &mut app, &three);
+    crumbs_are(&mut app, 1, 1, "deep", &["inner", "other"]);
+    crumbs_are(&mut app, 1, 2, "other", &["deep", "inner"]);
+    assert_eq!(tops(&mut app), top);
+
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &four).unwrap();
+    read_done(b, &rt, &mut app, &four);
+    common::draw(&mut app, b, 2);
+    crumbs_are(&mut app, 2, 1, "far", &["deep", "other"]);
+    crumbs_are(&mut app, 1, 1, "deep", &["far"]);
+    crumbs_are(&mut app, 1, 2, "other", &["far"]);
+    (stub, app, rt)
+}
+
 // Proves: a window that shows no file does nothing to another window's: a view command there is refused, and its status
 // bar names no line.
 fn a_window_with_no_file_does_nothing_to_another(b) {
