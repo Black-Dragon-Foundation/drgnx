@@ -605,7 +605,8 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
   minute. A pause, a minute that is missing, and a minute whose end nobody measured end it
   (test: `a_row_of_windows_goes_on_only_where_nothing_is_missing`). The windows are the machine's: all jobs of a minute carry
   the same ones, and the report takes them once (test: `the_windows_of_a_minute_count_once_for_all_its_jobs`). A minute has
-  places for 32 windows; the report says how many minutes had more, and does not count them. A real pause changes what comes
+  places for 32 windows; the report says how many minutes had more, and does not count them. A machine with its own `disk-freeze`
+  judges by that, and the report says so (test: `the_disk_report_names_a_machines_own_rule_for_a_full_disk`). A real pause changes what comes
   after it, so the report compares how often a rule starts, not how long it holds. No rule reads the field
   (test: `what_a_window_was_is_told_and_never_read`).
 - **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with

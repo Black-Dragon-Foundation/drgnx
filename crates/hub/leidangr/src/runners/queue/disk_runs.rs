@@ -22,6 +22,8 @@ pub struct DiskRuns {
     pub of: BTreeMap<String, Vec<Run>>,
     /// How many writes of the recording failed since the hub started.
     pub failed: u64,
+    /// By machine, the controller's targets as the settings say them now.
+    pub targets: BTreeMap<String, forseti::control::Targets>,
 }
 
 /// What the hub knows of an attempt when it starts.
@@ -211,7 +213,13 @@ impl Queue {
             .read(move |c| read_runs(c, since, &open))
             .await
             .map_err(|e| villa::Error::io(format!("jobs.db: {e}")))?;
-        Ok(DiskRuns { of, failed })
+        let targets = |m: &String| (m.clone(), self.local.sizing_of(m).control);
+        let targets = of.keys().map(targets).collect();
+        Ok(DiskRuns {
+            of,
+            failed,
+            targets,
+        })
     }
 }
 
