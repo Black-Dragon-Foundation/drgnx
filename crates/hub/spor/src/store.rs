@@ -143,6 +143,8 @@ pub struct Store {
     pub(crate) armed: Option<(String, String)>,
     /// A crash a test asked for ([`Store::inject_crash`]): it happens once, at its point.
     crash: Option<Crash>,
+    /// The notices [`Store::tell_once`] has put since the store opened.
+    told: HashSet<String>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -155,6 +157,51 @@ pub fn doc_of(op: &Op) -> Option<DocId> {
         | Op::Conflict { doc, .. } => Some(*doc),
         _ => None,
     }
+}
+
+/// Whether STORED and SENT, which have one id, are one event: equal, or STORED is SENT with its text redacted (a
+/// journal still holds the text that the store removed).
+pub(crate) fn same_event(stored: &Event, sent: &Event) -> bool {
+    if stored == sent {
+        return true;
+    }
+    let redacted = |held: &str, text: &str| {
+        !held.is_empty()
+            && held.chars().all(|c| c == skra::REDACTED)
+            && held.chars().count() == text.chars().count()
+    };
+    let op = match (&stored.op, &sent.op) {
+        (
+            Op::Insert { doc, pos, text },
+            Op::Insert {
+                doc: d,
+                pos: p,
+                text: t,
+            },
+        ) => doc == d && pos == p && redacted(text, t),
+        (
+            Op::Delete {
+                doc,
+                pos,
+                len,
+                text,
+            },
+            Op::Delete {
+                doc: d,
+                pos: p,
+                len: l,
+                text: t,
+            },
+        ) => doc == d && pos == p && len == l && redacted(text, t),
+        _ => false,
+    };
+    op && stored.parents == sent.parents
+        && stored.task == sent.task
+        && stored.time_ms == sent.time_ms
+}
+
+pub(crate) fn writer_hex(w: WriterId) -> String {
+    w.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether the op is one the text engines take.
@@ -310,6 +357,7 @@ impl Store {
             budget: MergeBudget::default(),
             armed: None,
             crash: None,
+            told: HashSet::new(),
         };
         st.restart()?;
         Ok(st)
@@ -774,7 +822,8 @@ impl Store {
     // ---- takes ----
 
     /// Writes `evs` to stream `s`'s segment and syncs it. Nothing counts until [`Store::commit`]. An event the stream has
-    /// already is a duplicate and is left out.
+    /// already is a duplicate and is left out. Another event under a number that the stream holds is an error: nothing of
+    /// the batch is taken, and a journal keeps its place.
     pub fn stage(
         &mut self,
         b: &saman::Blocking,
@@ -804,6 +853,33 @@ impl Store {
             )));
         }
         self.ensure_view(b, s)?;
+        // before anything is written: a number that holds another event is never left out without a word
+        if let Some(id) = self.clash(s, evs)? {
+            let text = format!(
+                "stream {}: writer {} already has another event with number {}",
+                s.0,
+                writer_hex(id.writer),
+                id.seq
+            );
+            if let TakeFrom::Journal { root, doc, .. }
+            | TakeFrom::JournalChecked { root, doc, .. } = &from
+            {
+                self.tell_once(
+                    b,
+                    s,
+                    format!("clash:{}:{}:{}", root.display(), doc.0, id_str(&id)),
+                    format!(
+                        "An edit of document {} was not taken from the editor's journal: {text}. The text is still in the \
+                         journal of {}.",
+                        doc.0,
+                        root.display()
+                    ),
+                )?;
+            }
+            return Err(villa::Error::conflict(format!(
+                "{text}: nothing of this batch is taken"
+            )));
+        }
         let floors = self.floors(s)?;
         let (prefix, log) = self.parts(s)?;
         let has = |id: &EventId| {
@@ -925,6 +1001,57 @@ impl Store {
             duplicates,
             version,
         })
+    }
+
+    /// The first id of `evs` that stands for another event too: one that stream `s` holds, or an earlier one of `evs`.
+    /// An event that a compaction has folded is a number below the writer's floor only: its content is gone, so it cannot
+    /// be compared and counts as the same. The view of `s` is loaded.
+    fn clash(&self, s: StreamId, evs: &[Event]) -> villa::Result<Option<EventId>> {
+        let (prefix, log) = self.parts(s)?;
+        let repeats: HashSet<EventId> = evs
+            .iter()
+            .map(|e| e.id)
+            .filter(|id| log.known.contains(id) || prefix.ids.contains(id))
+            .collect();
+        // one pass over the stream, and only when something is sent again
+        let held: HashMap<EventId, &Event> = if repeats.is_empty() {
+            HashMap::new()
+        } else {
+            prefix
+                .events
+                .iter()
+                .chain(log.events.iter())
+                .filter(|e| repeats.contains(&e.id))
+                .map(|e| (e.id, &**e))
+                .collect()
+        };
+        let mut batch: HashMap<EventId, &Event> = HashMap::new();
+        Ok(evs
+            .iter()
+            .find(|ev| {
+                held.get(&ev.id).is_some_and(|h| !same_event(h, ev))
+                    || batch.insert(ev.id, ev).is_some_and(|first| first != *ev)
+            })
+            .map(|ev| ev.id))
+    }
+
+    /// Puts one notice for the user in the outbox. The same `key` is told once from the open of the store to its end: the
+    /// cause stays (a journal is read again on every pass), and an acknowledged notice must not come back each time.
+    fn tell_once(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        key: String,
+        text: String,
+    ) -> villa::Result<()> {
+        if self.told.contains(&key) {
+            return Ok(());
+        }
+        let mut staged = self.stage(b, s, &[], &Cause::default(), TakeFrom::Tool)?;
+        staged.tw.notices.push((key.clone(), text));
+        self.commit(staged)?;
+        self.told.insert(key);
+        Ok(())
     }
 
     /// Stages and commits `evs` as one batch.

@@ -87,6 +87,13 @@ on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quaranti
 position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
 the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
 
+**One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It
+first compares the content. Another event under an id that the stream holds is an error that names the writer and the
+number: nothing of that batch is taken. For a journal, the position stays, so the text stays in the journal, each pass
+reads it again, and one notice (`clash:<folder>:<doc>:<id>`) tells the user. An event that the store redacted is the
+same event as its original. An event that a compaction folded away leaves only the writer's floor, so it cannot be
+compared and counts as the same.
+
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.
 
