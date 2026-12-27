@@ -285,8 +285,11 @@ pub(crate) fn take(
     hunks: &[w::TakeHunk],
     key: &str,
 ) -> villa::Result<Taken> {
-    let key = |name: &str| super::sessions::repo_branch(b2, root, name);
-    let (Some(sf), Some(st_to)) = (trunk_of(st, &key(from))?, trunk_of(st, &key(to))?) else {
+    let branch_of = |name: &str| super::sessions::repo_branch(b2, root, name);
+    let (Some(sf), Some(st_to)) = (
+        trunk_of(st, &branch_of(from))?,
+        trunk_of(st, &branch_of(to))?,
+    ) else {
         return Err(villa::Error::invalid(format!(
             "no history holds both {from} and {to}"
         )));

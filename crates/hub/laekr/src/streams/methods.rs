@@ -4,7 +4,6 @@
 //! A command that changes a stream takes a request key: the service arms it in the store (`Store::request`), the store's one
 //! `transition` keeps the outcome with the change, and a repeat of the key answers the first outcome.
 
-use spor::RepoBranch;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
