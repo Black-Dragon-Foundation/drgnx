@@ -189,8 +189,10 @@ a file that is a secret is never in an agent's answer (see "What the index holds
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
 **A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
-open: the hub looks at your list for each question, so the first question after your save has it. If the hub cannot look at
-the list in 5 seconds (a disk that hangs), it shows no file, and the error says why; ask again. The hub closes each open
+open: the hub looks at your list for each question, so the first question after your save has it. If a disk hangs, the hub
+shows no file, and the error says why; ask again. The error comes after 5 seconds, or after 10 when your question first had
+to wait for the look of another one. For a question that the search answers, each of the two waits is 10 seconds, so the
+error comes after 20 seconds at most. The hub closes each open
 project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
 history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
 waits for the project. A text that waits to be sent to a provider is not sent, and a vector pack that is being written
