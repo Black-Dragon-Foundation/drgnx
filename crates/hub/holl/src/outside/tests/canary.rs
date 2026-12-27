@@ -3,8 +3,10 @@
 //! denies the files and with a list that cannot be read. The reads come from the tool table: a new op that is neither
 //! called nor listed with a reason fails the test.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use super::*;
-use norn::deny::DENY_FILE;
+use norn::deny::{DENY_FILE, Step};
 use norn::write::decisions::{Decide, decide};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
@@ -1061,6 +1063,92 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
                     .collect();
                 assert!(held.is_empty(), "with {state}:\n{}", held.join("\n"));
             }
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// What each answer says that the hub judges and then looks at the list again for, by name.
+async fn asked_twice(w: &World, sid: &str, ids: &Ids) -> Vec<(&'static str, String)> {
+    let caller = Caller {
+        class: Class::Agent,
+        sid: Some(sid.to_owned()),
+        job: None,
+        conn_id: 0,
+    };
+    let recall = json!({"query": "x", "task": ids.task});
+    let recall =
+        crate::memory::op(&w.f, Class::Agent, "recall", recall, Some(w.root.clone())).await;
+    let record = serde_json::from_value(json!({"record": ids.spec})).expect("records/read");
+    let record = stjorn::records::read::records_read(&*w.f, &caller, record).await;
+    let plan = serde_json::from_value(json!({"plan": ids.plan})).expect("plans/get");
+    let plan = stjorn::runner::effects::plans_get(&*w.f, &caller, plan).await;
+    let brief = stjorn::brief::build(&*w.f, &ids.task, None, true).await;
+    let hand_over = einherjar::handoff::summary(&*w.f, sid, &w.root, Some(&ids.task), None).await;
+    vec![
+        ("memory", recall.unwrap_or_else(|e| e.to_string())),
+        (
+            "records/read",
+            record.map_or_else(|e| e.message, |v| json!(v).to_string()),
+        ),
+        (
+            "plans/get",
+            plan.map_or_else(|e| e.message, |v| json!(v).to_string()),
+        ),
+        ("brief", brief.map_or_else(|e| e.message, |v| v.text)),
+        ("hand-over", hand_over),
+    ]
+}
+
+/// Another list comes in force between the judgement and the answer: no answer leaves, and the manager's digest is not
+/// marked as looked at. Each look at the files finds a new list here, so every judgement is of an older one.
+#[test]
+fn no_answer_of_an_agent_leaves_under_a_list_that_moved() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let ids = seed(&w).await;
+            let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+            stjorn::records::install_tool(&host);
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let sid = a.who.id().expect("an outside identity").to_owned();
+            deny_list(&w, json!({"version": 1, "entries": []}).to_string()).await;
+            // the manager's first look marks where its digest starts; the plan is a change after it
+            stjorn::manager::outside_digest(&*w.f, &sid).await;
+            let project = w.project(&w.root).await;
+            w.user_plan(&project, "docs/plans/x/p.md").await;
+
+            let moving = Arc::new(AtomicBool::new(true));
+            let on = Arc::clone(&moving);
+            let file = w.dir.path().join("config").join(DENY_FILE);
+            let looks = AtomicUsize::new(0);
+            let graph = w.f.tools().graph().expect("the graph store");
+            graph.deny.at_each_step(move |b, step| {
+                if step == Step::Stamps && on.load(Ordering::SeqCst) {
+                    let n = looks.fetch_add(1, Ordering::SeqCst);
+                    let other = format!("/nowhere/{n}");
+                    let list =
+                        json!({"version": 1, "entries": [{"kind": "folder", "path": other}]});
+                    eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+                }
+            });
+            for (name, said) in asked_twice(&w, &sid, &ids).await {
+                assert!(said.contains(norn::deny::LIST_MOVED), "{name}: {said}");
+            }
+            let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
+            assert_eq!(digest, None, "the digest left");
+
+            moving.store(false, Ordering::SeqCst);
+            for (name, said) in asked_twice(&w, &sid, &ids).await {
+                assert!(!said.contains(norn::deny::LIST_MOVED), "{name}: {said}");
+            }
+            let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
+            assert!(
+                digest.as_ref().is_some_and(|d| d.contains("graph changes")),
+                "the change is still to be told: {digest:?}"
+            );
             w.f.end_now().await;
         })
     })
