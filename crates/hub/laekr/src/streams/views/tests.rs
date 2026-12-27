@@ -460,7 +460,7 @@ fn a_hunk_revert_of_an_ignored_file_asks() {
         })
         .await
         .unwrap();
-        assert!(matches!(done, Outcome::Conflict(_)), "{done:?}");
+        assert!(matches!(done, Outcome::Conflict(_)), "it must ask");
         let text = eitri::fs::read_to_string_async(f.root.join("x.log"))
             .await
             .unwrap();
