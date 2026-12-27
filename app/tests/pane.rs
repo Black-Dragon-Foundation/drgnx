@@ -3,6 +3,7 @@
 
 use drgnx::frame::{App, Changed};
 use serde_json::json;
+use skel::event::{FrameDoneEv, Record, ShellEvent};
 
 use crate::common;
 use crate::explorer::{Wire, app_at, listing, pool, told_listed, until, woken};
@@ -96,6 +97,56 @@ macro_rules! tests {
             }
         )*
     };
+}
+
+/// The centre cards of window WINDOW (by their number, the Explorer's is 0) that draw the line of the group worked in last
+/// on a tab: an accent line 2 px high at scale 1. Sizes the window again, so that all of it is drawn.
+fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
+    let accent = mot::Theme::builtin()
+        .into_iter()
+        .find(|t| t.name() == "dark")
+        .expect("the theme")
+        .colour(mot::Token::Accent)
+        .to_argb();
+    let mut marks = Vec::new();
+    for size in [(1440, 901), (1440, 900)] {
+        common::configure(app, window, size);
+        marks.clear();
+        while let Some(frame) = app.commit(b) {
+            let prims = frame
+                .layers
+                .iter()
+                .filter(|c| c.kind == glitnir::layer::LayerKind::Content)
+                .filter_map(|c| c.scene.as_ref())
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()));
+            if frame.window == window {
+                marks.extend(prims.filter_map(|p| match p {
+                    glitnir::prim::Prim::Quad { rect, fill, .. }
+                        if *fill == accent && rect.h == 2 && rect.w > 20 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                }));
+            }
+            app.step(Record::new(
+                ShellEvent::FrameDone(FrameDoneEv::default()),
+                frame.window,
+                0,
+            ))
+            .expect("the frame done");
+        }
+    }
+    let cards = app.cards(window);
+    marks
+        .into_iter()
+        .map(|x| {
+            cards
+                .iter()
+                .position(|c| (x as f32) >= c.x.0 && (x as f32) < c.x.0 + c.w.0)
+                .expect("the line is in a card")
+        })
+        .collect()
 }
 
 tests! {
@@ -939,6 +990,40 @@ fn a_view_that_was_scrolled_after_a_jump_stays_when_the_whole_is_there(b) {
     let after = app.window_rows(1);
     assert!(before.len() > 30, "{before:?}");
     assert_eq!(after.get(..before.len()), Some(before.as_slice()), "{after:?}");
+    (stub, app, rt)
+}
+
+// Proves: with two groups or more in a window, the active tab of the group worked in last has the line, also when the
+// focus is in the Explorer; one group alone has none; each window has its own.
+fn the_group_worked_in_last_has_a_line_on_its_tab_in_each_window(b) {
+    use smidja::{FocusTarget, Origin, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let other = file.parent().unwrap().join("b.txt");
+    eitri::fs::write(b, &other, "b\n").unwrap();
+    assert_eq!(marked_cards(&mut app, b, 1), Vec::<usize>::new(), "one group alone");
+    app.split_file_tab(1, &file).unwrap();
+    app.pin_file_tab(1, &other).unwrap();
+    read_done(b, &rt, &mut app, &other);
+    let groups = app.group_ids(1);
+    let focus = |app: &mut App, to: FocusTarget| {
+        app.intent(1, |d, w| d.focus(w, to, Origin::User))
+            .expect("the focus moves");
+    };
+    focus(&mut app, FocusTarget::Group(groups[0]));
+    assert_eq!(marked_cards(&mut app, b, 1), [1]);
+    focus(&mut app, FocusTarget::Region(Region::Left));
+    assert_eq!(marked_cards(&mut app, b, 1), [1], "the focus left the groups");
+    focus(&mut app, FocusTarget::Group(groups[1]));
+    assert_eq!(marked_cards(&mut app, b, 1), [2]);
+
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &file).unwrap();
+    assert_eq!(marked_cards(&mut app, b, 2), Vec::<usize>::new(), "one group alone");
+    assert_eq!(marked_cards(&mut app, b, 1), [2], "another window");
     (stub, app, rt)
 }
 
