@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
 pub(crate) use ngram::{drop_building, tier};
+pub use tier1::{revive_keys, skip_key};
 
 /// The base's files whose parse is owed. Each question reads them.
 pub const OWED_PATHS_SQL: &str = "select path from file where tree = 0 and owed = 1 order by path";
@@ -1367,6 +1368,20 @@ fn sync_keys_of(c: &Connection, paths: &[String]) -> urdr::Result<()> {
         } else {
             delete.execute([&d])?;
         }
+    }
+    Ok(())
+}
+
+/// One chunk row for each key of KEYS with the embed text TEXT, for a test of a read over the corpus: its rows are
+/// written here, by their owner.
+#[cfg(test)]
+pub(crate) fn seed_chunks(c: &Connection, keys: &[[u8; 32]], text: &str) -> rusqlite::Result<()> {
+    for key in keys {
+        c.execute(
+            "insert into chunk(start, end, line_start, line_end, key, embed_text, parse)
+             values (0, 0, 0, 0, ?1, ?2, 'p')",
+            params![key.as_slice(), text],
+        )?;
     }
     Ok(())
 }

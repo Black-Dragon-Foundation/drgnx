@@ -564,6 +564,10 @@ struct Inner {
     history: tokio::sync::OnceCell<Arc<History>>,
     /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
     history_held: Mutex<HashSet<String>>,
+    /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
+    history_new: std::sync::atomic::AtomicBool,
+    /// `search.history-vectors`: off, no commit message is sent. Its one writer is [`Project::set_history_vectors`].
+    history_vectors: std::sync::atomic::AtomicBool,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -595,6 +599,9 @@ struct Inner {
     /// Test-hooks: holds the next drop of a worktree between its choice and its turn ([`Project::hold_drop`]).
     #[cfg(feature = "test-hooks")]
     drop_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next opening of a worktree before it writes the tree's row ([`Project::hold_open`]).
+    #[cfg(feature = "test-hooks")]
+    open_hold: Mutex<Option<Arc<RoundHold>>>,
     /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
     #[cfg(feature = "test-hooks")]
     tree_fail: std::sync::atomic::AtomicBool,
@@ -878,6 +885,8 @@ impl Project {
                 listing: Default::default(),
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
+                history_new: std::sync::atomic::AtomicBool::new(false),
+                history_vectors: std::sync::atomic::AtomicBool::new(true),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
@@ -897,6 +906,8 @@ impl Project {
                 listing_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 drop_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                open_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 tree_fail: false.into(),
                 #[cfg(feature = "test-hooks")]
@@ -1195,6 +1206,12 @@ impl Project {
         Ok(())
     }
 
+    /// Whether an `index now` still runs.
+    #[cfg(feature = "test-hooks")]
+    pub fn index_now_runs(&self) -> bool {
+        self.inner.user_set().now
+    }
+
     /// More sources for tier 2 (a lookup source, an engine): before [`start_tier2`](Self::start_tier2).
     pub fn add_sources(&self, more: Vec<Arc<dyn Source>>) {
         {
@@ -1490,6 +1507,18 @@ impl Project {
         hold
     }
 
+    /// Test-hooks: the next opening of a worktree, and no later one, stops before it writes the tree's row until the
+    /// test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_open(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.open_hold) = Some(hold.clone());
+        hold
+    }
+
     /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
     #[cfg(feature = "test-hooks")]
     pub fn fail_tree_job_once(&self) {
@@ -1649,11 +1678,6 @@ impl Project {
         self.refresh_now().await
     }
 }
-
-/// Keys of the history one tier-2 round asks a slot for.
-const HISTORY_BATCH: usize = 64;
-/// The most missing history keys [`Project::history_status`] counts.
-const HISTORY_COUNT_CAP: usize = 100_000;
 
 /// The store's meta key naming the checkout its base was built from.
 pub const META_BASE_ROOT: &str = "base_root";
@@ -1873,6 +1897,11 @@ impl Inner {
             held.insert(cache.fp_hex().to_string());
         }
         Ok(())
+    }
+
+    fn history_vectors(&self) -> bool {
+        self.history_vectors
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The history, when it has been opened (a project nobody asked about history of has none to fill).

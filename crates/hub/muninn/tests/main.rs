@@ -14,6 +14,7 @@ mod search_record;
 mod search_rerank;
 mod search_states;
 mod search_tei_support;
+mod search_work;
 
 /// `autotests = false` means a file nobody lists never runs, and nothing says so: a new `tests/*.rs` must be a `mod`
 /// line above.

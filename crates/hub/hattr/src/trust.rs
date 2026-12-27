@@ -334,6 +334,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ),
     ("search.off", A, "search off for the project"),
     (
+        "search.history-vectors",
+        A,
+        "whether the commit messages of the project's history get vectors",
+    ),
+    (
         "search.base",
         P,
         "the checkout the search base is built from",

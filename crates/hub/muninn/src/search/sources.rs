@@ -27,6 +27,7 @@ use super::DocEmbedder;
 use super::project::REQUEST_KEYS;
 use crate::chain::{Chain, Change, Health};
 use hrafn::state::SkipReason;
+use hrafn::work::{Cursor, Files, Needs};
 use hrafn::{CodeStore, KeyKind, QuantRow, StoreError, VectorCache};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use norn::deny::{DenyList, SharedDeny};
@@ -36,8 +37,7 @@ use std::time::Duration;
 use stund::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
-/// One key to fill: its kind, its key and the text its key was made of.
-pub type Item = (KeyKind, [u8; 32], String);
+pub use hrafn::work::Item;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -103,11 +103,52 @@ pub trait Source: Send + Sync {
         items: &'a [Item],
         overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
+    /// [`Source::embed`], which also says whether the failure can be a text's.
+    fn embed_marked<'a>(
+        &'a self,
+        items: &'a [Item],
+        overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
+        Box::pin(async move { Ok(self.embed(items, overriding).await?) })
+    }
     /// Asks it what its model is now.
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>>;
     /// Why it waits now (a game or a job uses its GPU); none while it works.
     fn holding(&self) -> Option<String> {
         None
+    }
+}
+
+/// A request for vectors that failed.
+pub struct Failed {
+    pub error: EmbedError,
+    /// Where the error was made it is known that no text is the cause: no connection, a refused login, a spent quota,
+    /// no deny-list.
+    pub not_the_text: bool,
+}
+
+impl Failed {
+    /// A failure that is no text's.
+    pub fn certain(error: EmbedError) -> Failed {
+        Failed {
+            error,
+            not_the_text: true,
+        }
+    }
+}
+
+impl From<Failed> for EmbedError {
+    fn from(failed: Failed) -> EmbedError {
+        failed.error
+    }
+}
+
+impl From<EmbedError> for Failed {
+    fn from(error: EmbedError) -> Failed {
+        Failed {
+            error,
+            not_the_text: false,
+        }
     }
 }
 
@@ -147,6 +188,17 @@ impl Source for Guarded {
             return Box::pin(async move { Err(EmbedError(format!("{id} may not be sent text"))) });
         }
         self.0.embed(items, overriding)
+    }
+    fn embed_marked<'a>(
+        &'a self,
+        items: &'a [Item],
+        overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
+        if !self.may_send_text() {
+            let refused = self.embed(items, overriding);
+            return Box::pin(async move { refused.await.map_err(Failed::certain) });
+        }
+        self.0.embed_marked(items, overriding)
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         self.0.probe()
@@ -243,11 +295,6 @@ pub struct SourceChain {
     hold_local: bool,
     overriding: bool,
     why: Option<String>,
-    /// The chunk id the next read of the store starts after: the keys before it were read already (see
-    /// [`hrafn::missing_window`]); none yet, or a fill that failed, means from the start.
-    cursor: i64,
-    /// The next window, read while the last one was in the source's hands, so the engine never waits on the store.
-    ahead: Option<Vec<Item>>,
     /// The keys a source refused alone since the last [`take_skipped`](Self::take_skipped), and why.
     skipped: Vec<(KeyKind, [u8; 32], SkipReason)>,
 }
@@ -261,9 +308,25 @@ fn reason_of(why: &str) -> SkipReason {
     }
 }
 
-/// What a source did with a batch, split when it failed: the vectors of the items it answered (by their place in the
-/// batch) and the items it refused alone, with why.
-type Split = (Vec<(usize, Vec<f32>)>, Vec<(usize, SkipReason)>);
+/// What a source did with a batch, split when it failed.
+struct Split {
+    /// The vectors of the items it answered, by their place in the batch.
+    good: Vec<(usize, Vec<f32>)>,
+    /// The items it refused alone, with why.
+    bad: Vec<(usize, SkipReason)>,
+    /// Why the source is down, when it answered a part and then no control text: the items in neither list are left.
+    down: Option<String>,
+}
+
+impl Split {
+    fn whole(good: Vec<Vec<f32>>) -> Split {
+        Split {
+            good: good.into_iter().enumerate().collect(),
+            bad: Vec::new(),
+            down: None,
+        }
+    }
+}
 
 impl SourceChain {
     /// The chain of FP over SOURCES, which are asked only while SENDS lets something out.
@@ -276,8 +339,6 @@ impl SourceChain {
             hold_local: false,
             overriding: false,
             why: None,
-            cursor: 0,
-            ahead: None,
             skipped: Vec::new(),
         };
         c.sync(sources);
@@ -322,29 +383,35 @@ impl SourceChain {
         std::mem::take(&mut self.skipped)
     }
 
+    /// Whether S answers a short fixed text now: it is up, and a failure can be a text's.
+    async fn control_answers(&self, s: &Arc<dyn Source>) -> bool {
+        let control = [(KeyKind::Chunk, [0; 32], "control".to_owned())];
+        let answer = s.embed(&control, self.overriding).await;
+        answer.is_ok_and(|v| v.len() == 1)
+    }
+
     /// BATCH to S, cut in halves while it fails (F6): one text a source breaks on is that text's failure, and the others
     /// are filled by the same source. The source has failed (an error, the caller marks it down) when both halves of a
     /// cut fail before it answered anything in this batch, unless each half's error says a text is over the model's
-    /// tokens (that is never the source's failure). A down source is asked three times, not once.
+    /// tokens (that is never the source's failure), and at once on a failure that is known to be no text's ([`Failed`]).
+    ///
+    /// A text is held against the model (poison) only on this proof, in this order: the source answers a control text,
+    /// and the text, sent alone once more, fails again. The source may end at it then; its restart says whether it is
+    /// down. A source that does not answer the control records nothing. At most one control text for each batch.
     ///
     /// Each request asks [`Sends`] first: a long batch can be cut many times, and the list can move meanwhile.
     async fn embed_split(&self, s: &Arc<dyn Source>, batch: &[Item]) -> Result<Split, NoVectors> {
         let miscounted =
             |got: usize, of: usize| Err(NoVectors::Source(format!("{got} vectors for {of} texts")));
         self.sends.may().await.map_err(NoVectors::Held)?;
-        let first = match s.embed(batch, self.overriding).await {
+        let first = match s.embed_marked(batch, self.overriding).await {
             Ok(v) if v.len() == batch.len() => {
-                return Ok((v.into_iter().enumerate().collect(), Vec::new()));
+                return Ok(Split::whole(v));
             }
             Ok(v) => return miscounted(v.len(), batch.len()),
-            Err(e) => e.0,
+            Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
+            Err(f) => f.error.0,
         };
-        if batch.len() == 1 {
-            return match reason_of(&first) {
-                SkipReason::TooLong => Ok((Vec::new(), vec![(0, SkipReason::TooLong)])),
-                _ => Err(NoVectors::Source(first)),
-            };
-        }
         let (mut good, mut bad) = (Vec::new(), Vec::new());
         let mut answered = false;
         let mut pending: Vec<(usize, usize, String)> = vec![(0, batch.len(), first.clone())];
@@ -358,13 +425,15 @@ impl SourceChain {
             for (x, y) in [(a, mid), (mid, b)] {
                 // no fault of these texts: written down as one, they would never get a vector
                 self.sends.may().await.map_err(NoVectors::Held)?;
-                match s.embed(&batch[x..y], self.overriding).await {
+                match s.embed_marked(&batch[x..y], self.overriding).await {
                     Ok(v) if v.len() == y - x => {
                         answered = true;
                         good.extend(v.into_iter().enumerate().map(|(i, v)| (x + i, v)));
                     }
                     Ok(v) => return miscounted(v.len(), y - x),
-                    Err(e) => failed.push((x, y, e.0)),
+                    // no fault of these texts: written down as one, they would never get a vector
+                    Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
+                    Err(f) => failed.push((x, y, f.error.0)),
                 }
             }
             let texts = failed
@@ -375,8 +444,35 @@ impl SourceChain {
             }
             pending.extend(failed);
         }
+        let mut down = None;
+        if bad.iter().any(|(_, why)| *why == SkipReason::Poison) {
+            self.sends.may().await.map_err(NoVectors::Held)?;
+            if self.control_answers(s).await {
+                let mut proved = Vec::new();
+                for (i, why) in bad {
+                    if why != SkipReason::Poison {
+                        proved.push((i, why));
+                        continue;
+                    }
+                    self.sends.may().await.map_err(NoVectors::Held)?;
+                    match s.embed_marked(&batch[i..=i], self.overriding).await {
+                        Ok(v) if v.len() == 1 => good.extend(v.into_iter().map(|v| (i, v))),
+                        Ok(v) => return miscounted(v.len(), 1),
+                        Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
+                        Err(f) => proved.push((i, reason_of(&f.error.0))),
+                    }
+                }
+                bad = proved;
+            } else {
+                bad.retain(|(_, why)| *why != SkipReason::Poison);
+                if good.is_empty() && bad.is_empty() {
+                    return Err(NoVectors::Source(first));
+                }
+                down = Some(first);
+            }
+        }
         good.sort_by_key(|(i, _)| *i);
-        Ok((good, bad))
+        Ok(Split { good, bad, down })
     }
 
     /// The most keys a request to the chain's embedders carries.
@@ -609,7 +705,11 @@ impl SourceChain {
             while !left.is_empty() {
                 let n = left.len().min(s.max_batch().max(1));
                 match self.embed_split(&s, &left[..n]).await {
-                    Ok((vectors, refusals)) => {
+                    Ok(Split {
+                        good: vectors,
+                        bad: refusals,
+                        down,
+                    }) => {
                         // the fingerprint says how long a vector is: another length writes nothing of the batch
                         if let Some((_, v)) = vectors.iter().find(|(_, v)| v.len() != dims) {
                             let why = format!("{} dims, the fingerprint says {dims}", v.len());
@@ -643,8 +743,21 @@ impl SourceChain {
                         if !vectors.is_empty() {
                             from = s.id().to_owned();
                         }
-                        left.drain(..n);
-                        self.answered(s.id());
+                        // only what has a vector or a refusal is done: the rest goes to the next source
+                        let done: HashSet<usize> = vectors
+                            .iter()
+                            .map(|(i, _)| *i)
+                            .chain(refusals.iter().map(|(i, _)| *i))
+                            .collect();
+                        let mut at = 0..;
+                        left.retain(|_| at.next().is_none_or(|i| i >= n || !done.contains(&i)));
+                        match down {
+                            Some(why) => {
+                                self.failed(s.id(), why, now);
+                                continue 'embedders;
+                            }
+                            None => self.answered(s.id()),
+                        }
                     }
                     Err(NoVectors::Held(held)) => return self.list_moved(held),
                     Err(NoVectors::Source(why)) => {
@@ -673,105 +786,67 @@ impl SourceChain {
         out
     }
 
-    /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys the CACHE lacks
-    /// (the chunks of ORDER's paths first) are read, counted in READS, and filled.
+    /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys of OF that the
+    /// CACHE lacks, from CURSOR, are read, counted in READS, and filled.
     pub async fn step(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
+        cursor: &mut Cursor,
         cache: &VectorCache,
-        order: &[String],
         now: Instant,
         reads: &mut usize,
     ) -> Result<FillOutcome, StoreError> {
-        self.step_with(store, cache, order, now, reads, &|| {})
-            .await
+        self.step_with(of, cursor, cache, now, reads, &|| {}).await
     }
 
     /// [`step`](Self::step), calling ON_WORK once keys are found and before they are filled (tier 2 is `Running`
     /// while a request is in flight).
     pub async fn step_with(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
+        cursor: &mut Cursor,
         cache: &VectorCache,
-        order: &[String],
         now: Instant,
         reads: &mut usize,
         on_work: &(dyn Fn() + Sync),
     ) -> Result<FillOutcome, StoreError> {
         if !self.ready(now) {
-            self.restart();
+            cursor.restart();
             return Ok(FillOutcome::AllDown);
         }
         *reads += 1;
         let limit = self.batch() as u32;
-        let keys = match self.ahead.take() {
-            Some(keys) if !keys.is_empty() => keys,
-            _ => {
-                let mut w = window(store, cache, limit, order, self.cursor).await?;
-                if w.items.is_empty() && self.cursor > 0 {
-                    // the end of the store from the cursor on: what is left behind it (a vector dropped, a failed fill)
-                    self.cursor = 0;
-                    w = window(store, cache, limit, order, 0).await?;
-                }
-                // nothing else is missing: the skips whose retry has come are missing again
-                if w.items.is_empty()
-                    && hrafn::state::revive_keys(store, cache.fp_hex(), wall_ms()).await? > 0
-                {
-                    w = window(store, cache, limit, order, 0).await?;
-                }
-                self.cursor = w.last_id.unwrap_or(self.cursor);
-                w.items
-            }
-        };
+        let keys = cursor.next(of, cache, limit, wall_ms()).await?;
         if keys.is_empty() {
             return Ok(FillOutcome::Nothing);
         }
         on_work();
-        // the next window is read while this one is filled
-        let cursor = self.cursor;
+        // the next window is read while this one is filled, so the engine never waits on the store
         let (out, next) = tokio::join!(
             self.fill(cache, &keys, now),
-            window(store, cache, limit, order, cursor)
+            cursor.look_ahead(of, cache, limit)
         );
         // (the refused keys are out of the next window too: it skips this batch's keys)
-        self.record_skipped(store, cache).await?;
+        self.record_skipped(of, cache).await?;
         match (&out, next) {
-            (FillOutcome::Filled { .. }, Ok(next)) => {
-                let taken: HashSet<(KeyKind, [u8; 32])> =
-                    keys.iter().map(|(k, key, _)| (*k, *key)).collect();
-                let items: Vec<Item> = next
-                    .items
-                    .into_iter()
-                    .filter(|(k, key, _)| !taken.contains(&(*k, *key)))
-                    .collect();
-                if !items.is_empty() {
-                    self.cursor = next.last_id.unwrap_or(self.cursor);
-                    self.ahead = Some(items);
-                }
-            }
-            _ => self.restart(),
+            (FillOutcome::Filled { .. }, Ok(next)) => cursor.keep(next, &keys),
+            _ => cursor.restart(),
         }
         Ok(out)
     }
 
-    /// The keys a source refused alone since the last call are the store's to keep (`key_state`, for CACHE's
-    /// fingerprint): every fill's caller that holds the store calls this after it.
+    /// The keys a source refused alone since the last call are the owner's to keep (`key_state`, for CACHE's
+    /// fingerprint): every fill's caller that holds the owner calls this after it.
     pub async fn record_skipped(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
         cache: &VectorCache,
     ) -> Result<(), StoreError> {
-        let at = wall_ms();
-        for (kind, key, why) in self.take_skipped() {
-            hrafn::state::skip_key(store, cache.fp_hex(), kind, key, why, at).await?;
+        let refused = self.take_skipped();
+        if refused.is_empty() {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    /// The next read starts at the first chunk again.
-    fn restart(&mut self) {
-        self.cursor = 0;
-        self.ahead = None;
+        of.refuse(cache.fp_hex(), &refused, wall_ms()).await
     }
 }
 
@@ -780,34 +855,22 @@ fn wall_ms() -> i64 {
     (crate::clock::wall_secs() * 1000.0) as i64
 }
 
-/// The window of keys the cache lacks after chunk id AFTER (the chunks of ORDER's paths first).
-async fn window(
-    store: &CodeStore,
-    cache: &VectorCache,
-    limit: u32,
-    order: &[String],
-    after: i64,
-) -> Result<hrafn::Window, StoreError> {
-    hrafn::missing_window(
-        store,
-        cache,
-        limit,
-        hrafn::query::DIR_WEIGHT > 0.0,
-        order,
-        after,
-    )
-    .await
-}
-
-/// A chain with the cache its vectors go to.
+/// A chain with the cache its vectors go to, and its place in the files and in the history.
 pub struct Slot {
     pub chain: SourceChain,
     pub cache: Arc<VectorCache>,
+    pub files: Cursor,
+    pub history: Cursor,
 }
 
 impl Slot {
     pub fn new(chain: SourceChain, cache: Arc<VectorCache>) -> Slot {
-        Slot { chain, cache }
+        Slot {
+            chain,
+            cache,
+            files: Cursor::default(),
+            history: Cursor::default(),
+        }
     }
 
     /// Whether the cache's disk takes no more now. Its chain is not asked then, in the middle of a pass too: the pass ends,
@@ -866,9 +929,10 @@ pub async fn run_pass_with(
                 out.slow = true;
                 continue;
             }
+            let files = Files { store, order };
             match slot
                 .chain
-                .step_with(store, &slot.cache, order, now, reads, on_work)
+                .step_with(&files, &mut slot.files, &slot.cache, now, reads, on_work)
                 .await?
             {
                 FillOutcome::Filled { n, .. } => {

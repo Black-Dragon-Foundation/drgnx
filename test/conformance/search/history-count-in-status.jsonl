@@ -1,0 +1,12 @@
+{"scenario": "search/history-count-in-status", "requires": ["v1"], "doc": "`search/status` says how far the history's messages have their vectors. A project that nobody asked about commits has no history and no such part. With three commits and no engine, none of the three has a vector."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "search.builtin = false\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && c() { printf '%s\\n' \"$1\" > \"$1.txt\" && git add -A && git -c user.name=t -c user.email=t@t commit -q -m \"add $1\"; } && c one && c two && c three"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"history": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/commits", "params": {"root": "$ROOT/p", "path": "one.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"history": {"commits": 3, "missing": 3}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"history": {"on": true, "done": 0, "needed": 3, "refused": 0}}}, "within_ms": 30000}

@@ -19,6 +19,8 @@ pub enum Scope {
     Tests,
     Docs,
     All,
+    /// The hits of `code`, then a few of `docs`, marked.
+    Auto,
 }
 
 /// How a query reads its text (Hrafn one-engine design §3, "The planner").
@@ -301,6 +303,9 @@ pub struct Hit {
     pub routes: Vec<String>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// One of the docs hits of an `auto` answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docs: bool,
     /// Where its text is from, when it is not the disk's: the lines are those of that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TextSource>,
@@ -399,10 +404,30 @@ pub struct WorkerStatus {
     pub crashes: u32,
 }
 
+/// How far the history's messages have their vectors.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryVectors {
+    /// Whether messages get vectors (`search.history-vectors`).
+    pub on: bool,
+    /// Vectors made.
+    pub done: u64,
+    /// Vectors wanted: one for each distinct message with a text, for each model.
+    pub needed: u64,
+    /// Messages a source refused.
+    pub refused: u64,
+    /// Why the history cannot be read; the counts are then 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct StatusAnswer {
+    /// The vectors of the history's messages; none when the project has no history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryVectors>,
     /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
     /// `hrafn-state/<id>`.
     pub id: String,

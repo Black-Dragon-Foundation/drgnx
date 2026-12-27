@@ -52,6 +52,15 @@ gives the text to no embedding provider and to no reranker, so a ranked answer n
 - `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
   a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
 
+## Code first, then a few docs
+
+With no `scope`, `search` answers in two groups. The first is the code, tests below it: the same hits in the same order
+as `scope: code`. The second, under the line `docs:`, holds up to 3 documents, each marked `[docs]` with two lines of
+preview; when the code does not fill the `limit`, more docs fill the rest. So a note that explains the thing is in
+sight and takes no place from the code. A `path`, `include` or `git_scope` cuts both groups first. An explicit `scope`
+(`code`, `tests`, `docs`, `all`) answers that one list alone. On the command line it is `--scope auto` of
+`drgnx search query`.
+
 ## Narrowing a search: globs and git scopes
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
@@ -299,9 +308,22 @@ and in one that changes another line of it. A history built before this rule is 
 keeps its whole list and the changed lines of its first 50 files.
 
 The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
-rebase, a deleted branch) stays 14 days, then goes. Its vectors are made by the same engine, under the same pauses
-(battery, load, the disk floor, your pause) as the files', after them; until then the words and paths still answer, and
-the last line says how many vectors wait and why.
+rebase, a deleted branch) stays 14 days, then goes.
+
+Only commit messages get new vectors. The changed lines are found by their words and paths, and a vector that they got
+earlier still answers. The messages are embedded by the same engine, under the same pauses (battery, load, the disk
+floor, your pause) as the files', after them; until then the words and paths still answer, and the last line says how
+many messages wait and why. A message that is too long for the model is not sent again. When a request fails and the
+source still answers a short fixed text, the message that fails again alone is the fault: it is sent again after a wait
+that grows. A source that answers no message is down, and no message is held against it. A commit with no message gets
+no vector. Once a project's history was asked about, its messages are filled after a restart
+too, with no new question.
+
+`search.history-vectors = false` sends no commit message to the model (default: true; you or the repository's settings
+file can set it). A vector that exists stays and still answers, and the search of the history by words, names and paths
+needs no vector. A change counts at once, also in a fill that runs (the request that is out ends). Set it to true again and the
+messages that are left are filled. `drgnx search status` and the status that
+agents get say how far the messages are: `history: N of M message vectors` (a message counts once for each model).
 
 A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
 import, rows of commits your clone does not have are dropped with their vectors.

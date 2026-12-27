@@ -1451,3 +1451,80 @@ fn a_hub_without_grammars_says_that_it_cannot_know() {
     })
     .unwrap();
 }
+
+/// An agent's `search` with no scope in a folder that has docs only gives the docs, not `no results`.
+#[test]
+fn a_path_with_only_docs_answers_with_no_scope() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, _wt) = project(b, &root, "proj");
+            eitri::fs::create_dir_all(b, proj.join("docs/develop")).unwrap();
+            eitri::fs::write(
+                b,
+                proj.join("docs/develop/sizes.md"),
+                "# Sizes\n\nHow to give a widget its size.\n",
+            )
+            .unwrap();
+            // docs outside the path that rank above the one inside it
+            for i in 0..6 {
+                eitri::fs::write(
+                    b,
+                    proj.join(format!("docs/a{i}.md")),
+                    "# Widget\n\nwidget widget widget widget.\n",
+                )
+                .unwrap();
+            }
+            git(b, &proj, &["add", "-A"]);
+            git(b, &proj, &["commit", "-q", "-m", "docs"]);
+            let (hub, mut c) = ready(b, &root);
+            base_pass_done(b, &root, &proj).await;
+            let a = call(
+                &mut c,
+                1,
+                "mcp/session",
+                json!({"agent": "s-docs", "cwd": proj, "owner": std::process::id()}),
+            );
+            let sock = PathBuf::from(
+                a["result"]["socket"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{a}")),
+            );
+            let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
+                .await
+                .unwrap();
+            let (r, w) = stream.into_split();
+            let client = mcp_on!(r, w);
+            let r = client
+                .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+                    json!({"query": "widget", "path": "docs/develop", "limit": 1}),
+                )))
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.contains("docs/develop/sizes.md") && text.contains("[docs]"),
+                "{text}"
+            );
+            // the premise: with no path, the one best docs file is another one
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "widget", "limit": 1}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            // (its exact lines name every file with the word, this one too)
+            let ranked: Vec<&str> = text.lines().filter(|l| l.contains("[docs]")).collect();
+            assert!(
+                !ranked.is_empty() && !ranked.iter().any(|l| l.starts_with("docs/develop/")),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+            hub.end(b);
+        })
+    })
+    .unwrap();
+}

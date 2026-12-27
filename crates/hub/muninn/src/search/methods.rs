@@ -313,6 +313,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
                 preview: h.preview.clone(),
                 routes: h.routes.iter().map(|r| (*r).to_string()).collect(),
                 reanchored: h.reanchored,
+                docs: h.docs,
                 source: None,
             })
             .collect(),
@@ -462,6 +463,7 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
         Some(w::Scope::Tests) => Scope::Tests,
         Some(w::Scope::Docs) => Scope::Docs,
         Some(w::Scope::All) => Scope::All,
+        Some(w::Scope::Auto) => Scope::Auto,
         Some(w::Scope::Code) | None => Scope::Code,
     }
 }
@@ -1059,6 +1061,10 @@ impl Hub {
         let battery_engine = reads::BATTERY_ENGINE
             .get(&*host.reads())
             .map_err(internal)?;
+        // `search.history-vectors` of the project as it is now: a change counts with no reopen
+        let history_vectors = reads::HISTORY_VECTORS
+            .strict_for(&*host.reads(), &names)
+            .map_err(internal)?;
         let deny = deny.search()?;
         let stays = match open.as_ref() {
             Some(o) => o.said == said && !denied::touched(o, &deny).await,
@@ -1069,6 +1075,7 @@ impl Hub {
         {
             o.project.follow_list(deny);
             o.project.set_battery_engine(battery_engine);
+            o.project.set_history_vectors(history_vectors);
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
@@ -1132,6 +1139,7 @@ impl Hub {
             );
         }
         project.set_token_count(tokens);
+        project.set_history_vectors(history_vectors);
         // tier 2's state follows the engine owner's snapshots from now on
         if let Some(search) = self.search.get() {
             project.set_engine_view(search.engine_owner().view());
@@ -1275,11 +1283,13 @@ impl Hub {
             wide.k = Some(100);
             let (mut o, unranked) = self.ranked(host, servers, &wide, &p, &of, &asides).await?;
             o.hits.retain(|h| narrow.allows(&h.path));
-            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
             (o, unranked)
         } else {
             self.ranked(host, servers, q, &p, &of, &asides).await?
         };
+        // after the files in scope are cut, so that `auto` shows the docs of those files
+        let shown = q.k.unwrap_or(10).clamp(1, 100) as usize;
+        out.hits = hrafn::query::mix(out.hits, shown, |h| h.docs);
         // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
         for h in &mut out.hits {
             h.source = asides.get(&h.path).map(|a| overlay::wire_source(a.source));
@@ -2200,7 +2210,25 @@ impl Hub {
             limit,
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
+        // a history that cannot be read is said in its own part: the rest of the status does not depend on it
+        let history = match p.history_status_if_any().await {
+            Ok(found) => found.map(|h| w::HistoryVectors {
+                on: h.on,
+                done: h.needed.saturating_sub(h.missing + h.refused),
+                needed: h.needed,
+                refused: h.refused,
+                error: None,
+            }),
+            Err(e) => Some(w::HistoryVectors {
+                on: p.history_vectors(),
+                done: 0,
+                needed: 0,
+                refused: 0,
+                error: Some(e.to_string()),
+            }),
+        };
         Ok(w::StatusAnswer {
+            history,
             id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),

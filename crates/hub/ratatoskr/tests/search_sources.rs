@@ -532,6 +532,13 @@ fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
     })
 }
 
+/// How often FAKE was asked for the vectors of texts, and how often for the chain's control text.
+fn texts_and_controls(fake: &Fake) -> (usize, usize) {
+    let asked = fake.embeds();
+    let controls = asked.iter().filter(|t| **t == ["control"]).count();
+    (asked.len() - controls, controls)
+}
+
 /// Pattern D (virtual clock: the `now` each fill is given). Each source waits its own 1, 5 and 30 minutes; the one that
 /// answers is never held back by the one that is down.
 #[test]
@@ -549,24 +556,37 @@ fn backoff_per_source_on_virtual_clock() {
             next += 1;
             c.fill(&cache, &batch, t0() + at).await
         };
+        // e1's error says no kind, so each try of its lone text costs one control text, which it does not answer
         fill(s(0)).await;
-        assert_eq!((e1.embeds().len(), e2.embeds().len()), (1, 1));
+        assert_eq!((texts_and_controls(&e1), e2.embeds().len()), ((1, 1), 1));
         fill(s(30)).await;
         assert_eq!(
-            (e1.embeds().len(), e2.embeds().len()),
-            (1, 2),
+            (texts_and_controls(&e1), e2.embeds().len()),
+            ((1, 1), 2),
             "e1 waits its minute, e2 goes on"
         );
         fill(s(61)).await;
-        assert_eq!(e1.embeds().len(), 2, "asked again after a minute");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (2, 2),
+            "asked again after a minute"
+        );
         fill(s(61 + 299)).await;
-        assert_eq!(e1.embeds().len(), 2, "its second wait is five minutes");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (2, 2),
+            "its second wait is five minutes"
+        );
         fill(s(61 + 301)).await;
-        assert_eq!(e1.embeds().len(), 3);
+        assert_eq!(texts_and_controls(&e1), (3, 3));
         // it answers again once its wait is over, and takes the first place back
         e1.set_up(true);
         fill(s(61 + 301 + 30 * 60 - 1)).await;
-        assert_eq!(e1.embeds().len(), 3, "its third wait is thirty minutes");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (3, 3),
+            "its third wait is thirty minutes"
+        );
         let out = fill(s(61 + 301 + 30 * 60 + 1)).await;
         assert_eq!(
             out,
@@ -574,6 +594,11 @@ fn backoff_per_source_on_virtual_clock() {
                 n: 1,
                 from: "e1".into()
             }
+        );
+        assert_eq!(
+            texts_and_controls(&e1),
+            (4, 3),
+            "an answer needs no control"
         );
     })
 }
@@ -595,13 +620,18 @@ fn all_down_reads_no_store_rows() {
             );
             let mut reads = 0;
             let s = Duration::from_secs;
+            let files = hrafn::work::Files {
+                store: &store,
+                order: &[],
+            };
+            let mut cursor = hrafn::work::Cursor::default();
             let out = c
-                .step(&store, &cache, &[], t0() + s(10), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(10), &mut reads)
                 .await
                 .unwrap();
             assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
             let out = c
-                .step(&store, &cache, &[], t0() + s(61), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(61), &mut reads)
                 .await
                 .unwrap();
             assert_eq!(

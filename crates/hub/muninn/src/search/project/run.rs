@@ -2,6 +2,7 @@
 //! and the clocks are in `tier2.rs`).
 
 use super::*;
+use hrafn::work::{self, After, End, Files, Needs};
 
 impl Inner {
     /// What tier 2's loop did: its pass, from which [`tier2_state`](Self::tier2_state) derives the state.
@@ -332,6 +333,13 @@ impl Inner {
             self.publish(Tier2::Waiting(Wait::NoSource(None)));
             self.wake.notified().await;
         }
+        // a history that an earlier question made has its messages filled from here on, with no new question
+        let history = crate::search::history::history_path(&self.state_dir, &self.id);
+        if eitri::fs::present_async(&history).await
+            && let Err(e) = self.history().await
+        {
+            tracing::warn!("search: the history did not open: {e}");
+        }
         let mut slots: Vec<Slot> = Vec::new();
         loop {
             #[cfg(feature = "test-hooks")]
@@ -411,7 +419,7 @@ impl Inner {
                             self.history_pass(&mut slots),
                         );
                         match history.await {
-                            Ok(b) if b.embedded > 0 => {
+                            Ok(b) if b.filled => {
                                 self.publish(Tier2::Running);
                                 // the commits' vectors are vectors written too
                                 self.status.send_modify(|s| s.embedded += b.embedded as u64);
@@ -483,18 +491,82 @@ impl Inner {
         self.wake.notified().await;
     }
 
-    /// One round of the history's backfill over SLOTS (nothing when the history was never opened).
+    /// One round of the history's fill over SLOTS, a window for each slot's chain (the built-in model's chain only when
+    /// the others filled nothing); nothing when the history is not open.
     pub(super) async fn history_pass(
         &self,
         slots: &mut [Slot],
     ) -> Result<crate::search::history::Backfill, ProjectError> {
-        let Some(h) = self.history_opened() else {
-            return Ok(Default::default());
+        let mut out = crate::search::history::Backfill::default();
+        let Some(h) = self.history_opened().filter(|_| self.history_vectors()) else {
+            return Ok(out);
         };
         for s in slots.iter() {
             self.history_hold(&h, &s.cache).await?;
         }
-        Ok(h.backfill(slots, clock::now(), HISTORY_BATCH).await?)
+        // a sync read new commits: they are the newest, before every cursor's place
+        if self
+            .history_new
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            slots.iter_mut().for_each(|s| s.history.restart());
+        }
+        let now = clock::now();
+        for builtin in [false, true] {
+            if builtin && out.embedded > 0 {
+                break;
+            }
+            for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
+                // a chain that can take nothing now says why only when there is something to take
+                if (!slot.chain.ready(now) || slot.saturated())
+                    && h.window(&slot.cache, &After::Start, 1)
+                        .await?
+                        .items
+                        .is_empty()
+                {
+                    continue;
+                }
+                if slot.saturated() {
+                    out.slow = true;
+                    continue;
+                }
+                let mut reads = 0;
+                let quiet = || {};
+                let step = slot.chain.step_with(
+                    h.as_ref(),
+                    &mut slot.history,
+                    &slot.cache,
+                    now,
+                    &mut reads,
+                    &quiet,
+                );
+                match step.await? {
+                    FillOutcome::Filled { n, .. } => {
+                        out.embedded += n;
+                        out.filled = true;
+                    }
+                    FillOutcome::AllDown => {
+                        if slot.chain.blocked_by_hold(now) {
+                            out.held = true;
+                        } else if out.waiting.is_none() {
+                            out.waiting =
+                                Some(slot.chain.why().unwrap_or("no source answers").to_owned());
+                        }
+                    }
+                    // the round ends here: the project follows the list first
+                    FillOutcome::ListMoved => {
+                        out.list_moved = true;
+                        return Ok(out);
+                    }
+                    FillOutcome::Nothing => {}
+                }
+            }
+        }
+        if out.embedded > 0 {
+            out.waiting = None;
+            out.held = false;
+        }
+        Ok(out)
     }
 
     /// Waits until a wake finds a key missing for a source that answers, or until DUE (a source that is down is
@@ -550,13 +622,17 @@ impl Inner {
                     continue;
                 }
             };
-            // a store error is the pass's to report
-            if !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty()) {
+            let files = Files {
+                store: &self.store,
+                order: &[],
+            };
+            if !complete(&files, &cache).await {
                 return Look::Work;
             }
             // the history's keys wake it too
             if let Some(h) = self.history_opened()
-                && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
+                && self.history_vectors()
+                && !complete(h.as_ref(), &cache).await
             {
                 return Look::Work;
             }
@@ -617,6 +693,18 @@ enum Look {
     Work,
     /// No key was seen missing, and not all of it was seen: why.
     Unknown(String),
+}
+
+/// Whether no key of OF is missing in CACHE. A look that a write crossed proves nothing, so it is made again; a store
+/// error is the pass's to report, so it is not complete.
+async fn complete(of: &dyn Needs, cache: &VectorCache) -> bool {
+    loop {
+        match work::end(of, cache).await {
+            Ok(End::Complete) => return true,
+            Ok(End::Written) => {}
+            Ok(End::Work) | Err(_) => return false,
+        }
+    }
 }
 
 /// Sleeps until AT on the hub's clock; never, with none.

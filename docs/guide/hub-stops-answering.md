@@ -36,6 +36,16 @@ If the command prints that no new file came, the hub does not run a thread of it
 this command, or one that is stopped by the system). Then stop it with `drgnx stop`, or as the last step, with
 `kill` on the pid in the hub lock.
 
+## Ask the hub for its memory
+
+```
+drgnx debug memory
+```
+
+The command shows what the hub, the search process and the runners' service hold: the memory that is each one's own
+(with its part in swap and its peak), what its allocator has given out, and the large owners by name, with their sizes.
+`--json` gives the same as JSON. The report holds names and sizes only.
+
 ## What the file holds
 
 - **Threads**: every thread of the hub, with its name, its state and the kernel call it waits in. A thread that waits

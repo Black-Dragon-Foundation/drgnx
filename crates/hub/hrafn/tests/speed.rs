@@ -204,11 +204,11 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
                     .query_map([], |r| r.get(0))?
                     .collect::<Result<_, _>>()?;
                 out.push(format!("segments: {} listed in {:?}", segs.len(), t.elapsed()));
-                let levels: Vec<(i64, i64)> = c
-                    .prepare("select level, count(*) from ngram_seg group by level order by level")?
+                let states: Vec<(String, i64)> = c
+                    .prepare("select state, count(*) from ngram_seg group by state order by state")?
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<Result<_, _>>()?;
-                out.push(format!("segments by level (level, count): {levels:?}"));
+                out.push(format!("segments by state (state, count): {states:?}"));
                 let mut get = c.prepare("select ids from ngram_post where seg = ?1 and gram = ?2")?;
                 let mut acc: Option<BTreeSet<i64>> = None;
                 let (mut t_sql, mut t_dec, mut t_set, mut t_and) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);

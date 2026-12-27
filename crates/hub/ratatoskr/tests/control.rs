@@ -418,6 +418,55 @@ fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
     .unwrap();
 }
 
+/// `debug memory --json` run in ROOT: its exit and what it printed.
+fn debug_memory(b: &saman::Blocking, root: &Root) -> (bool, Value) {
+    let out = Command::new(BIN)
+        .args(["debug", "memory", "--json"])
+        .env_clear()
+        .envs(root.vars())
+        .output(b)
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let all = serde_json::from_str(&said)
+        .unwrap_or_else(|e| panic!("{e}: {said}{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.success(), all)
+}
+
+/// The hub, the search and the runners' service each say their memory on their control sockets; a process that is down
+/// has its reason in its place.
+#[test]
+fn debug_memory_shows_the_three_processes() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        for name in ["index", "runners"] {
+            let ctl = ctl_of(&runstav::paths::service_socket(&socket, name));
+            skuld::wait_until("the service answers on its control socket", 30, || {
+                ask(b, &ctl, "ping", FAILED_AFTER).ok()
+            });
+        }
+        let (ok, all) = debug_memory(b, &root);
+        assert!(ok, "{all}");
+        for name in ["hub", "index", "runners"] {
+            assert!(all[name]["private"].as_u64() > Some(0), "{name}: {all}");
+            assert!(all[name]["owners"].is_array(), "{name}: {all}");
+        }
+        let sqlite = all["hub"]["owners"]
+            .as_array()
+            .and_then(|owners| owners.iter().find(|o| o["name"] == "sqlite"));
+        assert!(sqlite.and_then(|o| o["bytes"].as_u64()) > Some(0), "{all}");
+        hub.end(b);
+        let (ok, all) = debug_memory(b, &root);
+        assert!(!ok, "{all}");
+        for name in ["hub", "index", "runners"] {
+            assert!(all[name]["error"].is_string(), "{name}: {all}");
+        }
+    })
+    .unwrap();
+}
+
 /// The dump file at PATH, once it exists.
 fn dump_text(b: &saman::Blocking, path: &str) -> String {
     skuld::wait_until("the dump file is written", 30, || {

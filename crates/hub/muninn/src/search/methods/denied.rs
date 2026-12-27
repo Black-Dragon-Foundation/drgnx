@@ -18,9 +18,10 @@
 
 use super::of_project::OfProject;
 use super::opens::{close_all, end, not_opened};
-use super::{Hub, Open, error};
+use super::{Hub, Open, error, internal};
 use crate::host::{Host, Reopen};
 use crate::search::project::project_id;
+use crate::search::reads;
 use norn::deny::{Broken, DenyList, DenyState, Holds, Looked, NoList, RootVerdict, SharedDeny};
 use runstav::methods::search as w;
 use runstav::paths;
@@ -334,13 +335,14 @@ impl Hub {
 
     /// The id and the root of each open project, and the settings that it was opened with. Taken in a turn of its slot, so a
     /// project that is being opened is in it.
-    async fn each_open(&self) -> Vec<(String, PathBuf, OfProject)> {
+    async fn each_open(&self) -> Vec<(String, PathBuf, OfProject, bool)> {
         let mut open = Vec::new();
         for slot in self.projects.all() {
             let one = slot.turn(move |open| async move {
                 let named = open.as_ref().map(|o| {
                     let p = &o.project;
-                    (p.id().to_owned(), p.root().to_path_buf(), o.said.clone())
+                    let root = p.root().to_path_buf();
+                    (p.id().to_owned(), root, o.said.clone(), p.history_vectors())
                 });
                 (open, named)
             });
@@ -424,7 +426,7 @@ impl Hub {
                     continue;
                 }
                 let open = hub.each_open().await.into_iter();
-                let mut projects: Vec<_> = open.map(|(id, root, _)| (id, root)).collect();
+                let mut projects: Vec<_> = open.map(|(id, root, ..)| (id, root)).collect();
                 projects.append(&mut ended);
                 for (id, root) in projects {
                     if !hub.follows(&*host, &id, &root, "the deny-list").await {
@@ -483,14 +485,23 @@ impl Hub {
         }
     }
 
-    /// Opens again each open project whose settings say something else now, so what they keep out leaves its index with no
-    /// question asked. A project whose settings cannot be read stays as it is, and its next question is the error. The ones
-    /// that ended and wait for a list ([`Hub::follows`]).
+    /// Asks again for each open project whose settings say something else now, with no question asked: what they keep out
+    /// leaves its index (it opens again), and `search.history-vectors` reaches it as it is. A project whose settings
+    /// cannot be read stays as it is, and its next question is the error. The ones that ended and wait for a list
+    /// ([`Hub::follows`]).
     async fn settings_moved(&self, host: &dyn Host) -> Vec<(String, PathBuf)> {
         let mut ended = Vec::new();
-        for (id, root, said) in self.each_open().await {
-            match OfProject::at(host, &root).await {
-                Ok((_, now)) if now == said => {}
+        for (id, root, said, history) in self.each_open().await {
+            let now = async {
+                let (_, of) = OfProject::at(host, &root).await?;
+                let names = host.settings_of(&root).await.map_err(internal)?;
+                let on = reads::HISTORY_VECTORS
+                    .strict_for(&*host.reads(), &names)
+                    .map_err(internal)?;
+                Ok::<_, Error>((of, on))
+            };
+            match now.await {
+                Ok(now) if now == (said, history) => {}
                 Ok(_) => {
                     if !self.follows(host, &id, &root, "its settings").await {
                         ended.push((id, root));

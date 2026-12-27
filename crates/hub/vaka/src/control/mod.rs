@@ -135,7 +135,8 @@ impl Stop {
     }
 }
 
-/// What the owners write and `status` reads: atomics only, no lock, so it answers when the owners are stuck.
+/// What the owners write and `status` reads: atomics only, no lock, so it answers when the owners are stuck. The list of
+/// the memory's owners has a lock of its own, which only `memory` takes, on a thread of its own.
 pub struct Published {
     pub pid: u32,
     pub build: &'static str,
@@ -151,6 +152,8 @@ pub struct Published {
     pub fd_limit: AtomicU64,
     /// When `sessions` was written, in ms after `started` (0: never).
     pub published_ms: AtomicU64,
+    /// The large owners of the process's memory: who owns much puts itself on this list.
+    pub memory: draugr::heap::Owners,
 }
 
 impl Published {
@@ -165,6 +168,7 @@ impl Published {
             fds: AtomicUsize::new(0),
             fd_limit: AtomicU64::new(0),
             published_ms: AtomicU64::new(0),
+            memory: Default::default(),
         })
     }
 

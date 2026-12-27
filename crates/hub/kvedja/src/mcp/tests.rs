@@ -758,6 +758,74 @@ fn the_status_text_says_that_the_coverage_is_not_known() {
     assert!(!of(json!([])).contains("coverage"));
 }
 
+/// The status says how far the history's messages have their vectors, and that they get none when the setting is off.
+#[test]
+fn the_status_has_the_history_line() {
+    let of = |history: Value| {
+        let mut status = json!({
+            "id": "abc", "files": 1, "chunks": 3, "per_class": [], "coverage_errors": [],
+            "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "models": [], "sources": [],
+            "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+            "tier2": "idle", "state": {"kind": "idle"}, "embedded": 0, "trees": [],
+            "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+        });
+        if !history.is_null() {
+            status["history"] = history;
+        }
+        render_status(&serde_json::from_value(status).unwrap())
+    };
+    let some = of(json!({"on": true, "done": 5769, "needed": 13964, "refused": 0}));
+    assert!(
+        some.contains("history: 5769 of 13964 message vectors\n"),
+        "{some}"
+    );
+    let refused = of(json!({"on": true, "done": 5767, "needed": 13964, "refused": 2}));
+    assert!(
+        refused.contains("history: 5767 of 13964 message vectors, 2 refused\n"),
+        "{refused}"
+    );
+    let off = of(json!({"on": false, "done": 5769, "needed": 13964, "refused": 0}));
+    assert!(
+        off.contains("history: words only (search.history-vectors is off)\n"),
+        "{off}"
+    );
+    assert!(!of(Value::Null).contains("history"));
+}
+
+/// The docs hits of an answer stand under one `docs:` line, each marked and with 2 preview lines, so they add at most
+/// 10 lines to an answer that is full of code.
+#[test]
+fn the_docs_group_is_marked_and_short() {
+    let hit = |path: &str, docs: bool| {
+        json!({"path": path, "line_start": 1, "line_end": 4, "score": 1.0, "preview": "one\ntwo\nthree\nfour",
+               "routes": ["keyword"], "reanchored": false, "docs": docs})
+    };
+    let of = |hits: Vec<Value>| {
+        let a: w::QueryAnswer = serde_json::from_value(json!({
+            "hits": hits, "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+        }))
+        .unwrap();
+        render_at(&a, &Hashes::new())
+    };
+    let code = vec![hit("src/a.rs", false), hit("src/b.rs", false)];
+    let mut both = code.clone();
+    both.extend([
+        hit("docs/a.md", true),
+        hit("docs/b.md", true),
+        hit("docs/c.md", true),
+    ]);
+    let (code, both) = (of(code), of(both));
+    assert_eq!(both.matches("\ndocs:\n").count(), 1, "{both}");
+    assert_eq!(both.matches("[docs]").count(), 3, "{both}");
+    assert!(
+        both.contains("docs/a.md:1-4  [keyword]  [docs]\n    one\n    two\ndocs/b.md"),
+        "{both}"
+    );
+    assert_eq!(both.lines().count(), code.lines().count() + 10, "{both}");
+}
+
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
 /// project has that worktree is `view_root`'s question, asked of git).
 #[test]

@@ -35,6 +35,7 @@ fn samples() -> Vec<(&'static str, Value)> {
             json!([{"role": "embed", "chain": [{"provider": "mine", "model": "m1"}]}]),
         ),
         ("search.builtin", json!(false)),
+        ("search.history-vectors", json!(false)),
         ("search.rerank", json!(true)),
         ("search.model-mirror", json!("https://mirror.example")),
         ("search.gpus", json!("all")),
