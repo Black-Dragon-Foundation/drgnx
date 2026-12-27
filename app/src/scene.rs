@@ -352,7 +352,17 @@ pub fn render(
         for c in typed.chars() {
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
-        app.field_input(b, WINDOW, mynd::TextEv::Preedit(composed.to_owned()));
+        app.field_input(
+            b,
+            WINDOW,
+            mynd::TextEv::Preedit {
+                text: composed.to_owned(),
+                cursor: (
+                    i32::try_from(composed.len()).unwrap_or(-1),
+                    i32::try_from(composed.len()).unwrap_or(-1),
+                ),
+            },
+        );
     }
     if name.starts_with("explorer-dialog") {
         // a second "Open folder…" while the first dialog is open

@@ -41,8 +41,9 @@ pub enum PointerEv {
 /// Text input for the focused field (the IME's events, and plain typed text as a commit).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TextEv {
-    /// The text being composed, shown underlined in the field; not in its state.
-    Preedit(String),
+    /// The text being composed, shown underlined in the field; not in its state. CURSOR is the input method's caret in
+    /// it, as byte offsets (begin, end), both -1 when it hides the caret.
+    Preedit { text: String, cursor: (i32, i32) },
     /// Text to insert at the cursor: the composition's result, or a typed character.
     Commit(String),
     /// Delete BEFORE chars before the cursor and AFTER chars after it.
@@ -71,7 +72,8 @@ pub(crate) struct Input {
     /// The blocks of the hover link between a block and its source line (`Documents::link`).
     pub linked: Vec<BlockId>,
     pub menu: Option<Menu>,
-    pub preedit: HashMap<BlockId, String>,
+    /// Each field's composed text, with the byte offset of the input method's caret in it (none: it hides the caret).
+    pub preedit: HashMap<BlockId, (String, Option<usize>)>,
     pub selection: HashMap<String, Key>,
     /// The type a command is picking an argument of, and the object picked.
     pub picking: Option<String>,

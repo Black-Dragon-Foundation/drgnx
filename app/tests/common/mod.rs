@@ -132,6 +132,8 @@ pub fn compose_in(app: &mut App, b: &saman::Blocking, at: (u64, u32), commit: bo
     let ev = TextEv {
         id: named,
         len: u32::try_from(text.len()).expect("a short text"),
+        cursor_begin: i32::try_from(text.len()).expect("a short text"),
+        cursor_end: i32::try_from(text.len()).expect("a short text"),
         enable,
         ..TextEv::default()
     };

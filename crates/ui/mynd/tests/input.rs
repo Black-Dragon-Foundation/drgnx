@@ -435,7 +435,15 @@ fn field_preedit_never_writes_state_until_commit() {
         let (b, q) = field.get().expect("the field");
         assert!(docs.set_focus(1, b), "the field takes no focus");
         assert_eq!(
-            docs.text_input(b2, &mut e, 1, TextEv::Preedit("ka".into())),
+            docs.text_input(
+                b2,
+                &mut e,
+                1,
+                TextEv::Preedit {
+                    text: "ka".into(),
+                    cursor: (2, 2),
+                }
+            ),
             Handled::Yes
         );
         assert_eq!(e.peek(q), "", "the preedit reached the state");
@@ -995,7 +1003,11 @@ fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own
         assert_eq!(lines, [], "an underline with no composed text");
         let before = before.expect("the caret");
 
-        docs.text_input(b2, &mut e, 1, TextEv::Preedit("cd".into()));
+        let compose = |text: &str, cursor| TextEv::Preedit {
+            text: text.into(),
+            cursor,
+        };
+        docs.text_input(b2, &mut e, 1, compose("cd", (2, 2)));
         let composed = draw(&mut docs, &mut e, &mut w, 1);
         let (lines, caret) = underlines_and_caret(&composed, ink);
         let under = wide(&mut w, "abcd") - wide(&mut w, "ab");
@@ -1013,7 +1025,7 @@ fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own
         assert_eq!(underlines_and_caret(&done, ink).0, [], "after the commit");
 
         // a composed text longer than the field shows its end, with the caret after it
-        docs.text_input(b2, &mut e, 1, TextEv::Preedit("x".repeat(100)));
+        docs.text_input(b2, &mut e, 1, compose(&"x".repeat(100), (100, 100)));
         let long = draw(&mut docs, &mut e, &mut w, 1);
         let (lines, caret) = underlines_and_caret(&long, ink);
         let line = lines.first().expect("the underline");
@@ -1022,6 +1034,33 @@ fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own
             "the start of the text still shows: {line:?}"
         );
         assert_eq!(caret, Some(line.x + line.w), "the end does not show");
+
+        // the caret stands where the input method says it, and none shows when it hides it
+        docs.text_input(
+            b2,
+            &mut e,
+            1,
+            TextEv::DeleteSurrounding {
+                before: 2,
+                after: 0,
+            },
+        );
+        docs.text_input(b2, &mut e, 1, compose("cd", (1, 1)));
+        let within = draw(&mut docs, &mut e, &mut w, 1);
+        let part = wide(&mut w, "abc") - wide(&mut w, "ab");
+        assert_eq!(underlines_and_caret(&within, ink).1, Some(before + part));
+        docs.text_input(b2, &mut e, 1, compose("cd", (-1, -1)));
+        let hidden = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(
+            underlines_and_caret(&hidden, ink).1,
+            None,
+            "a hidden caret shows"
+        );
+        // bytes that are not between two characters put it at the end
+        docs.text_input(b2, &mut e, 1, compose("\u{306b}", (1, 1)));
+        let odd = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&odd, ink);
+        assert_eq!(caret, lines.first().map(|l| l.x + l.w), "not at the end");
     })
     .unwrap();
 }

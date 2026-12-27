@@ -351,7 +351,15 @@ fn preedit_is_display_only_and_commits_one_edit() {
                 .expect("the document")
         };
         let v0 = version(&docs);
-        docs.text_input(b2, &mut e, 1, TextEv::Preedit("ni".into()));
+        docs.text_input(
+            b2,
+            &mut e,
+            1,
+            TextEv::Preedit {
+                text: "ni".into(),
+                cursor: (2, 2),
+            },
+        );
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(version(&docs), v0, "the preedit edited the document");
         assert_eq!(text_of(&docs, doc), "hello\nworld\n");

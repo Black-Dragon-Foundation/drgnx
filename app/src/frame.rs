@@ -1025,6 +1025,7 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: false,
+                        cursor: (t.cursor_begin, t.cursor_end),
                         enable: t.enable,
                     },
                 ));
@@ -1036,6 +1037,7 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: true,
+                        cursor: (t.cursor_begin, t.cursor_end),
                         enable: t.enable,
                     },
                 ));

@@ -40,7 +40,7 @@ pub(crate) struct Emit<'a> {
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.
-    pub preedit: &'a std::collections::HashMap<BlockId, String>,
+    pub preedit: &'a std::collections::HashMap<BlockId, (String, Option<usize>)>,
     /// What the frame read for each view block: its focus, its blink, its decorations.
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
@@ -628,7 +628,7 @@ impl Emit<'_> {
                 let pad = Lp(PAD / 2.0).to_px(s).0;
                 // the value, and after it the text that the input method still composes
                 let composed = self.preedit;
-                let preedit = composed.get(&b);
+                let preedit = composed.get(&b).map(|(text, _)| text);
                 let shown = preedit.map_or_else(
                     || std::borrow::Cow::Borrowed(text),
                     |p| std::borrow::Cow::Owned(format!("{text}{p}")),

@@ -37,6 +37,8 @@ pub(crate) enum Input {
     Composed {
         id: u32,
         commit: bool,
+        /// A preedit's caret, as the input method says it (byte offsets in the text).
+        cursor: (i32, i32),
         /// The number of the field that the shell posted it under ([`Desktop::text_input`]).
         enable: u32,
     },
@@ -90,12 +92,18 @@ impl App {
     /// The texts of the input method that wait are read from DESK. A text the shell no longer has is empty.
     pub(crate) fn read_composed(&mut self, desk: &mut dyn Desktop) {
         for (_, input) in &mut self.keys_in {
-            if let Input::Composed { id, commit, enable } = *input {
+            if let Input::Composed {
+                id,
+                commit,
+                enable,
+                cursor,
+            } = *input
+            {
                 let text = desk.text(id).unwrap_or_default();
                 let text = if commit {
                     TextEv::Commit(text)
                 } else {
-                    TextEv::Preedit(text)
+                    TextEv::Preedit { text, cursor }
                 };
                 *input = Input::Text { text, enable };
             }
