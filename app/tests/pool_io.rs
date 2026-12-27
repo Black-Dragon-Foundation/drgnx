@@ -192,7 +192,7 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
         app.add_window(1, (1024, 768), 120);
 
         let here = reads_here(b, &three, || {
-            app.open_command("project.open", json!({ "path": three }))
+            app.open_command(1, "project.open", json!({ "path": three }))
                 .unwrap();
             settle(&mut app, b);
         });
@@ -224,7 +224,7 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
         assert_eq!(app.project().expect("a project").root(), two);
 
         let here = reads_here(b, &file, || {
-            app.open_command("project.forget-recent", json!({ "path": three }))
+            app.open_command(1, "project.forget-recent", json!({ "path": three }))
                 .unwrap();
             settle(&mut app, b);
         });
@@ -308,7 +308,7 @@ fn a_recent_folder_whose_look_never_returns_holds_no_other_file_job() {
         );
         assert!(eitri::fs::present(b, &new));
 
-        app.open_command("project.open", json!({ "path": other }))
+        app.open_command(1, "project.open", json!({ "path": other }))
             .unwrap();
         until(b, &ex, &mut app, "the project never opened", |app, _| {
             app.project().is_some()

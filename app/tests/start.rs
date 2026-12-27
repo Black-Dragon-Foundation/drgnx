@@ -111,7 +111,7 @@ fn a_pressed_row_opens_its_folder_whatever_the_list_does_before_the_turn(b) {
     let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
     let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
     // forget `two`, then click `one`; the forget's answer is taken between
-    app.open_command("project.forget-recent", serde_json::json!({ "path": two }))
+    app.open_command(W, "project.forget-recent", serde_json::json!({ "path": two }))
         .unwrap();
     app.flush_io();
     let (row, _) = app.start_rows().remove(1);
@@ -125,7 +125,7 @@ fn a_pressed_row_opens_its_folder_whatever_the_list_does_before_the_turn(b) {
     let dir = tempfile::tempdir().unwrap();
     let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
     let mut app2 = app_with(b, &rt, dir.path(), &[&two, &one], &[]);
-    app2.open_command("project.open", serde_json::json!({ "path": two }))
+    app2.open_command(W, "project.open", serde_json::json!({ "path": two }))
         .unwrap();
     app2.flush_io();
     let (row, shown) = app2.start_rows().remove(0);
@@ -147,7 +147,7 @@ fn a_forget_and_an_open_of_one_root_leave_the_page_as_the_file_is(b) {
         let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
         let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
         let forget = |app: &mut App| {
-            app.open_command("project.forget-recent", serde_json::json!({ "path": one }))
+            app.open_command(W, "project.forget-recent", serde_json::json!({ "path": one }))
                 .unwrap();
         };
         if forget_first {

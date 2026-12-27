@@ -426,9 +426,11 @@ impl crate::frame::App {
         }
         // by folder, as the row named it: the file may have changed since the page read it
         for root in self.welcome.take_forgets() {
-            out = match self
-                .open_command("project.forget-recent", serde_json::json!({ "path": root }))
-            {
+            out = match self.open_command(
+                0,
+                "project.forget-recent",
+                serde_json::json!({ "path": root }),
+            ) {
                 Ok(c) => c,
                 Err(e) => self.command_failed("project.forget-recent", &e),
             };

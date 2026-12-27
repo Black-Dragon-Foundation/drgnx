@@ -340,7 +340,7 @@ impl App {
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
             "project.open" | "project.open-recent" | "project.forget-recent" => {
-                self.open_command(id, args)
+                self.open_command(os, id, args)
             }
             // a file opens in a tab: the project, the open folders and the filter stay as they are
             "file.open" => {

@@ -546,7 +546,12 @@ impl App {
 
     /// Run the opening command ID (`project.open`, `project.open-recent`, `project.forget-recent`, `file.open`) with
     /// ARGS, as the user. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
-    pub fn open_command(&mut self, id: &str, args: serde_json::Value) -> villa::Result<Changed> {
+    pub fn open_command(
+        &mut self,
+        _window: u64,
+        id: &str,
+        args: serde_json::Value,
+    ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         Ok(match Open::parse(&v)? {
             Open::Path(p) => self.ask_open(id, Wanted::Path(p)),

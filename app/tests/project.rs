@@ -159,30 +159,30 @@ fn opening_never_waits_for_the_hub() {
         eitri::fs::write(b, &f, "# a\n").unwrap();
         assert_eq!(app.title(), "drgnx");
         // the commands run with no hub
-        app.open_command("file.open", json!({"path": f.to_string_lossy()}))
+        app.open_command(1, "file.open", json!({"path": f.to_string_lossy()}))
             .unwrap();
         assert!(crate::common::settle(&mut app, b).redraws());
         assert_eq!(app.title(), "repo");
         assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
         let other = folder(b, &d.path().join("other"));
-        app.open_command("project.open", json!({"path": other.to_string_lossy()}))
+        app.open_command(1, "project.open", json!({"path": other.to_string_lossy()}))
             .unwrap();
         // the list is written on the work pool: it is there once the jobs sent so far ran
         crate::common::settle(&mut app, b);
         assert_eq!(app.title(), "other");
         assert_eq!(app.recent(b).unwrap(), vec![other, repo.clone()]);
         // the recent project at 1 is the repo again
-        app.open_command("project.open-recent", json!({"index": 1}))
+        app.open_command(1, "project.open-recent", json!({"index": 1}))
             .unwrap();
         crate::common::settle(&mut app, b);
         assert_eq!(app.project().unwrap().root(), repo);
         // a place past the list's end is a notice; a command with no argument is refused at once
         let before = app.notices().len();
-        app.open_command("project.open-recent", json!({"index": 9}))
+        app.open_command(1, "project.open-recent", json!({"index": 9}))
             .unwrap();
         crate::common::settle(&mut app, b);
         assert_eq!(app.notices().len(), before + 1);
-        assert!(app.open_command("project.open", json!({})).is_err());
+        assert!(app.open_command(1, "project.open", json!({})).is_err());
         (app, ex)
     })
     .unwrap();

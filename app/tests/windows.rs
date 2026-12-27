@@ -1,0 +1,200 @@
+//! Requests of more than one window: a request names the window that asked, and its answer is that window's.
+//! test-pattern: the `App` on a hub that is not there, two or more windows on it; a slow or hung open is a file call held
+//! by `eitri::fs::disk`, released by a guard, so that a failing test ends too.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use drgnx::frame::App;
+use drgnx::project::Recent;
+use drgnx::settings::Files;
+use serde_json::json;
+
+use crate::common::settle;
+
+const A: u64 = 1;
+const B: u64 = 2;
+
+fn folder(b: &saman::Blocking, p: &Path) -> PathBuf {
+    eitri::fs::create_dir_all(b, p).unwrap();
+    eitri::fs::canonicalize(b, p).unwrap()
+}
+
+/// An app with the windows A and B, its files in D, its hub link on EX.
+fn two_windows(b: &saman::Blocking, ex: &saman::Executor, d: &Path) -> App {
+    let pool = ex.handle();
+    let hub = erindi::Hub::open_at(d.join("none.sock"), erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &Files::in_dir(d), hub, pool).expect("the app");
+    app.add_window(A, (1024, 768), 120);
+    app.add_window(B, (1024, 768), 120);
+    app
+}
+
+/// Lets the held calls of a gate go when it drops.
+struct Release(Arc<eitri::fs::disk::Slow>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Returns once a call waits on the held path; a call that never comes fails the test in seconds.
+fn reached(gate: &Arc<eitri::fs::disk::Slow>) {
+    let came = Arc::new(AtomicBool::new(false));
+    let (at, seen) = (gate.clone(), came.clone());
+    // the thread ends with its call, or with the gate's release
+    drop(
+        saman::spawn_thread("test:watch", move |_| {
+            at.reached();
+            seen.store(true, Ordering::SeqCst);
+        })
+        .expect("the watcher"),
+    );
+    let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+    while !came.load(Ordering::SeqCst) {
+        assert!(
+            stund::Instant::now() < bound,
+            "no call reached the held path"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn open(app: &mut App, window: u64, path: &Path) {
+    app.open_command(window, "project.open", json!({ "path": path }))
+        .unwrap();
+}
+
+fn root(app: &App) -> Option<PathBuf> {
+    app.project().map(|p| p.root().to_path_buf())
+}
+
+/// Proves: the open that window B asks does not end the one that window A still waits for.
+#[test]
+fn the_open_of_one_window_does_not_cancel_the_open_of_another() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (one, two) = (
+            folder(b, &d.path().join("one")),
+            folder(b, &d.path().join("two")),
+        );
+        let gate = Arc::new(eitri::fs::disk::slow(&one));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        open(&mut app, A, &one);
+        reached(&gate);
+        open(&mut app, B, &two);
+        drop(release);
+        settle(&mut app, b);
+        settle(&mut app, b);
+        let mut opened = Recent::at(Files::in_dir(d.path()).recent).list(b).unwrap();
+        opened.sort();
+        assert_eq!(opened, [one, two]);
+    })
+    .unwrap();
+}
+
+/// Proves: a dialog of window A does not refuse one of window B, and when A closes with its dialog open, B's answer still
+/// arrives and A's changes nothing.
+#[test]
+fn each_window_has_its_own_dialog() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (one, two) = (
+            folder(b, &d.path().join("one")),
+            folder(b, &d.path().join("two")),
+        );
+        let mut app = two_windows(b, &ex, d.path());
+        app.press(A, "file.open-folder", None);
+        let first = app.take_chooser().expect("A's dialog");
+        app.press(B, "file.open-folder", None);
+        let second = app.take_chooser().expect("B's dialog is not refused");
+        assert_eq!((first.window, second.window), (A, B));
+        assert_eq!(app.notices().len(), 0);
+        app.window_closed(A);
+        assert!(first.stop.is_cancelled() && !second.stop.is_cancelled());
+        first.answer(skel::dialog::Answer::Chosen(one));
+        second.answer(skel::dialog::Answer::Chosen(two.clone()));
+        app.poll_hub(b).unwrap();
+        settle(&mut app, b);
+        assert_eq!(root(&app), Some(two));
+        assert_eq!(app.notices().len(), 0);
+    })
+    .unwrap();
+}
+
+/// Proves: of two opens of one window the newest counts, and the older one says nothing, though it failed and its answer
+/// was there before the newer one was asked.
+#[test]
+fn an_older_open_of_a_window_says_nothing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let one = folder(b, &d.path().join("one"));
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, A, &d.path().join("not-there"));
+        app.flush_io();
+        open(&mut app, A, &one);
+        settle(&mut app, b);
+        assert_eq!(root(&app), Some(one));
+        assert_eq!(app.notices().len(), 0, "the older open told its failure");
+    })
+    .unwrap();
+}
+
+/// Proves: the answer of an open whose window has closed changes nothing and tells nothing.
+#[test]
+fn an_answer_for_a_closed_window_is_dropped() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let one = folder(b, &d.path().join("one"));
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, B, &one);
+        app.flush_io();
+        app.window_closed(B);
+        settle(&mut app, b);
+        assert_eq!(root(&app), None);
+        assert_eq!(app.notices().len(), 0);
+    })
+    .unwrap();
+}
+
+/// Proves: a path whose open still hangs is not asked a second time, from any window; when every thread that opens is
+/// taken, the next ask says that it waits.
+#[test]
+fn opens_that_hang_are_said_and_not_asked_twice() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let dir = folder(b, &d.path().join("dir"));
+        let files: Vec<PathBuf> = (0..5).map(|i| dir.join(format!("f{i}"))).collect();
+        for f in &files {
+            eitri::fs::write(b, f, "x").unwrap();
+        }
+        // the open of a file looks for `.git` in its folder: every open of these files hangs there
+        let gate = Arc::new(eitri::fs::disk::slow(&dir.join(".git")));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        for f in &files[..4] {
+            open(&mut app, A, f);
+        }
+        reached(&gate);
+        open(&mut app, B, &files[3]);
+        assert_eq!(
+            app.notices().len(),
+            0,
+            "a hung path was asked a second time"
+        );
+        open(&mut app, A, &files[4]);
+        assert_eq!(app.notices().len(), 1, "nothing says that the open waits");
+        drop(release);
+        settle(&mut app, b);
+        assert_eq!(root(&app), Some(dir));
+    })
+    .unwrap();
+}
