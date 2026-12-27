@@ -47,6 +47,19 @@ fn remember_knows_a_root_through_a_symlink(b) {
     assert_eq!(recent.list(b).unwrap(), vec![real, other]);
 }
 
+// Proves: the write after an open reads nothing of the root, which is canonical already: a root on a mount that hangs
+// does not hold the jobs behind it.
+fn a_canonical_root_is_remembered_with_no_call_on_it(b) {
+    let d = tempfile::tempdir().unwrap();
+    let root = folder(b, &d.path().join("root"));
+    let recent = Recent::at(d.path().join("recent.toml"));
+    let looked = crate::common::calls_here(b, &root, || {
+        recent.remember_canonical(b, &root).unwrap();
+    });
+    assert!(!looked, "the write looked at the root");
+    assert_eq!(recent.list(b).unwrap(), vec![root]);
+}
+
 fn a_broken_list_uses_the_last_good_copy(b) {
     let d = tempfile::tempdir().unwrap();
     let (pa, pb) = (folder(b, &d.path().join("a")), folder(b, &d.path().join("b")));

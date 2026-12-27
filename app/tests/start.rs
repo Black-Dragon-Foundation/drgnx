@@ -103,6 +103,76 @@ fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     (app, rt)
 }
 
+// Proves: a pressed row is the folder it showed when it was pressed, also when a forget or an open is taken between the
+// press and the turn and the list has another order by then.
+fn a_pressed_row_opens_its_folder_whatever_the_list_does_before_the_turn(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    // forget `two`, then click `one`; the forget's answer is taken between
+    app.open_command("project.forget-recent", serde_json::json!({ "path": two }))
+        .unwrap();
+    app.flush_io();
+    let (row, _) = app.start_rows().remove(1);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.poll_hub(b).unwrap();
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(one.clone()));
+
+    // the same with an open: `two` is asked, the user clicks `one` before its answer is taken
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app2 = app_with(b, &rt, dir.path(), &[&two, &one], &[]);
+    app2.open_command("project.open", serde_json::json!({ "path": two }))
+        .unwrap();
+    app2.flush_io();
+    let (row, shown) = app2.start_rows().remove(0);
+    assert_eq!(shown.name, "one");
+    app2.press(W, "welcome.open-recent", Some(row.erase()));
+    app2.poll_hub(b).unwrap();
+    app2.run_start().unwrap();
+    crate::common::settle(&mut app2, b);
+    assert_eq!(app2.project().map(|p| p.root().to_path_buf()), Some(one));
+    (app, app2, rt)
+}
+
+// Proves: the page's list and the file's say the same after a forget and an open of one root, in both orders.
+fn a_forget_and_an_open_of_one_root_leave_the_page_as_the_file_is(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let mut made = Vec::new();
+    for forget_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+        let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+        let forget = |app: &mut App| {
+            app.open_command("project.forget-recent", serde_json::json!({ "path": one }))
+                .unwrap();
+        };
+        if forget_first {
+            forget(&mut app);
+            app.open_now(b, &one).unwrap();
+        } else {
+            app.open_now(b, &one).unwrap();
+            forget(&mut app);
+        }
+        crate::common::settle(&mut app, b);
+        crate::common::settle(&mut app, b);
+        let kept = Recent::at(Files::in_dir(dir.path()).recent.clone())
+            .list(b)
+            .unwrap();
+        let names: Vec<String> = kept
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
+        assert_eq!(rows, names, "forget first: {forget_first}");
+        made.push((app, dir));
+    }
+    (made, rt)
+}
+
 fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

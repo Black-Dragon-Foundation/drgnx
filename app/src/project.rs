@@ -146,6 +146,11 @@ impl Recent {
         write(b, file, &rows)
     }
 
+    /// [`Recent::remember`] for a ROOT that is canonical already.
+    pub fn remember_canonical(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+        self.remember(b, root)
+    }
+
     /// ROOT is no longer in the list (a root that is not in it changes nothing). ROOT is a root as the list holds it, so a
     /// folder that is gone can be forgotten too.
     pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {

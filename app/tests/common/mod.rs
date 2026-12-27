@@ -6,6 +6,7 @@ use drgnx::frame::{App, Changed, WindowAct};
 use drgnx::turn::Desktop;
 use lykill::KeyEvent;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use skel::event::{
     ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
@@ -276,6 +277,35 @@ pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Cha
     }
     turn(app, b, id);
     got
+}
+
+/// Runs STEP with the file calls on PATH held, and says whether this thread made one. STEP must not wait for another
+/// thread: a call of another thread stays held until STEP has returned. One held path at a time in a process.
+pub fn calls_here(b: &saman::Blocking, path: &std::path::Path, step: impl FnOnce()) -> bool {
+    let gate = std::sync::Arc::new(eitri::fs::disk::slow(path));
+    let here = std::thread::current().id();
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (at, ended) = (gate.clone(), done.clone());
+    let watcher = saman::spawn_thread("test:watch", move |_| {
+        let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+        while !ended.load(Ordering::SeqCst) {
+            // a call of this thread blocks it: it is seen here and let go. The bound ends a test whose held call
+            // another thread's later call hides.
+            if at.waits_on(here) || stund::Instant::now() > bound {
+                at.release();
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    })
+    .expect("the watcher");
+    step();
+    done.store(true, Ordering::SeqCst);
+    let seen = saman::join(b, watcher).expect("the watcher ended");
+    let called = seen || gate.waits_on(here);
+    gate.release();
+    called
 }
 
 /// What was asked of the files (an open, a forget) is done, and its answer is taken as the run loop takes it. The answer
