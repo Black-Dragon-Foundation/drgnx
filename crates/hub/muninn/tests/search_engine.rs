@@ -2519,7 +2519,8 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
     use std::sync::Arc;
     saman::entry(|b| {
         on_hub_runtime(async {
-            for bypassed in [false, true] {
+            // what ends the hold: the bypass, a list that is followed, a look that answers again
+            for (bypassed, answers) in [(false, false), (true, false), (false, true)] {
                 let rig = Rig::new(b, &[]);
                 let engine = Arc::new(rig.engine());
                 let identity = engine.identity();
@@ -2584,6 +2585,7 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
                     .unwrap();
                 git(&["add", "-A"]);
                 git(&["commit", "-q", "-m", "one long file"]);
+                let first = deny.held().now();
                 if !bypassed {
                     deny.set(SharedDeny::empty().held().now());
                 }
@@ -2599,7 +2601,13 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
                     p.start_driver();
                 } else {
                     p.start_driver();
-                    p.follow_list(deny.held().now());
+                    if answers {
+                        // the same list is in force again, and the project followed no other
+                        deny.set(first);
+                        p.list_answers();
+                    } else {
+                        p.follow_list(deny.held().now());
+                    }
                 }
                 let cut = async {
                     loop {

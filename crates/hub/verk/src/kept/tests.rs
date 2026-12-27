@@ -122,3 +122,95 @@ fn a_task_of_a_denied_file_is_in_no_answer_of_the_task_tools() {
         }
     })
 }
+
+/// The answers that are no read of a task: a held write, a change that names the task by another word, the inbox with
+/// a notice about it, and the forgetting of a memory of the file.
+#[test]
+fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (d, coord, who) = world().await;
+        let secret = eitri::fs::canonicalize_async(d.path().join("work"))
+            .await
+            .unwrap()
+            .join("secret.md");
+        coord
+            .db()
+            .write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                let data = json!({"records": {"file": secret}});
+                for (id, kind) in [("decision:1", "decision"), ("memory:m1", "memory")] {
+                    entity::create(
+                        tx,
+                        EntityNew {
+                            id: id.into(),
+                            kind: kind.into(),
+                            home: Home::found(None, "a fixture"),
+                            title: Some(CANARY.into()),
+                            status: None,
+                            body: None,
+                            priority: None,
+                            assignee: None,
+                            data: data.clone(),
+                            origin: Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                }
+                let v = norn::write::meta::bump_version(tx)?;
+                tx.sql().execute(
+                    "insert into decision (n, kind, subject, status, at, ver) \
+                     values (1, 'build', ?1, 'current', 1.0, ?2)",
+                    (CANARY, v as i64),
+                )?;
+                let task = entity::by_id(tx.sql(), "task:J#1")?.unwrap();
+                norn::write::notices::notice(
+                    tx,
+                    norn::write::notices::InboxRow {
+                        recipient: "s1".into(),
+                        entity: task.n,
+                        task: task.id,
+                        title: Some(CANARY.into()),
+                        ..Default::default()
+                    },
+                    1.0,
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let tools = crate::tools();
+        for (tool, args, says) in [
+            (
+                "send_message",
+                json!({"to": "s2", "text": "x", "seen_version": 0}),
+                "kept out by your deny list",
+            ),
+            ("read_inbox", json!({}), "kept out by your deny list"),
+            (
+                "task_write",
+                json!({"op": "link", "kind": "relates", "src": "task:J#2", "dst": "task:J#1"}),
+                "this task is not open to an agent",
+            ),
+            (
+                "memory_forget",
+                json!({"id": "memory:m1", "reason": "x"}),
+                "this memory is not open to an agent",
+            ),
+        ] {
+            let found = tools.iter().find(|t| t.name() == tool).unwrap();
+            let text = match found
+                .call(&(coord.clone(), who.clone()), args.clone())
+                .await
+            {
+                ToolResult::Ok { text, structured }
+                | ToolResult::Rich {
+                    text, structured, ..
+                } => {
+                    format!("{text} {}", structured.unwrap_or(Value::Null))
+                }
+                ToolResult::Err(fail) => fail.to_string(),
+            };
+            assert!(!text.contains(CANARY), "{tool} {args}: {text}");
+            assert!(text.contains(says), "{tool} {args}: {text}");
+        }
+    })
+}

@@ -184,3 +184,50 @@ fn a_held_count_stores_no_chunk_of_the_file() {
         assert!(refreshed.is_err(), "{refreshed:?}");
     })
 }
+
+/// One file that cannot be cut now does not stop the others: it stays dirty, and the pass says so.
+#[test]
+fn a_held_file_is_left_dirty_and_the_others_are_cut() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
+        s.set_token_count(Some(Arc::new(Holds)));
+        let mut files = listed();
+        files.push(Listed {
+            path: "small.el".into(),
+            blob: "b2".into(),
+            ..files[0].clone()
+        });
+        let long = source();
+        let refreshed = refresh(
+            &s,
+            &files,
+            &hrafn::read_with(move |_, path| {
+                Ok(if path == "small.el" {
+                    b"(a)".to_vec()
+                } else {
+                    long.clone().into_bytes()
+                })
+            }),
+            &[],
+        )
+        .await;
+        assert!(refreshed.is_err(), "{refreshed:?}");
+        let stored = texts(&s).await;
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert!(stored[0].contains("(a)"), "{stored:?}");
+        let dirty: Vec<String> = s
+            .handle()
+            .read(|c| {
+                let mut st = c.prepare("select path from dirty")?;
+                Ok(st
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(dirty, ["big.el"]);
+    })
+}
