@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 use skel::event::{
     ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
+    TextEv,
 };
 
 /// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
@@ -51,6 +52,11 @@ struct Asked {
     acts: Vec<(u64, WindowAct)>,
     asked: Vec<Request>,
     copy_fails: bool,
+    /// The input method's texts the app has not taken, by their ids; the last id given out.
+    composed: Vec<(u32, String)>,
+    named: u32,
+    /// Where an input method may compose, as the app said it.
+    text_inputs: Vec<(u64, bool)>,
 }
 
 thread_local! {
@@ -71,6 +77,45 @@ impl Desktop for Recording {
     fn choose(&mut self, request: Request) {
         ASKED.with_borrow_mut(|r| r.asked.push(request));
     }
+
+    fn text(&mut self, id: u32) -> Option<String> {
+        ASKED.with_borrow_mut(|r| {
+            let at = r.composed.iter().position(|c| c.0 == id)?;
+            Some(r.composed.remove(at).1)
+        })
+    }
+
+    fn text_input(&mut self, window: u64, on: bool) {
+        ASKED.with_borrow_mut(|r| r.text_inputs.push((window, on)));
+    }
+}
+
+/// An input method's TEXT in window ID, a preedit or (COMMIT) a commit, in through `App::step` as the shell's record;
+/// then the turn.
+pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: &str) {
+    let named = ASKED.with_borrow_mut(|r| {
+        r.named += 1;
+        r.composed.push((r.named, text.to_owned()));
+        r.named
+    });
+    let ev = TextEv {
+        id: named,
+        len: u32::try_from(text.len()).expect("a short text"),
+        ..TextEv::default()
+    };
+    let event = if commit {
+        ShellEvent::CommitText(ev)
+    } else {
+        ShellEvent::Preedit(ev)
+    };
+    app.step(Record::new(event, id, 0))
+        .expect("the input method's text");
+    turn(app, b, id);
+}
+
+/// Where an input method may compose, as the app said it since the last call.
+pub fn text_inputs() -> Vec<(u64, bool)> {
+    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.text_inputs))
 }
 
 /// What the desktop was asked to do with windows and the clipboard since the last call.

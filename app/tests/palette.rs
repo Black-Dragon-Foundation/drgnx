@@ -299,6 +299,35 @@ fn the_start_pages_all_commands_row_opens_the_palette(b) {
     (app, rt)
 }
 
+// Proves: an input method's committed text comes into the palette's field through `App::step` and the turn, its preedit
+// does not, and the app lets an input method compose exactly while the field has the focus.
+fn an_input_methods_text_comes_into_the_palettes_field(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, ctrl_shift('p'));
+    app.palette_set_commands(vec![
+        ("test.alpha".into(), "Alpha".into(), String::new()),
+        ("test.beta".into(), "Beta".into(), String::new()),
+    ]);
+    crate::common::draw(&mut app, b, W);
+    crate::common::turn(&mut app, b, W);
+    let both = app.palette_text(W);
+    assert!(both.contains("Alpha") && both.contains("Beta"), "{both}");
+
+    crate::common::compose(&mut app, b, W, false, "bet");
+    assert_eq!(app.palette_text(W), both, "the preedit is not the field's value");
+    crate::common::compose(&mut app, b, W, true, "bet");
+    let text = app.palette_text(W);
+    assert!(text.contains("Beta") && !text.contains("Alpha"), "{text}");
+    assert_eq!(crate::common::text_inputs(), [(W, true)]);
+
+    key(&mut app, b, W, named(Named::Escape));
+    crate::common::turn(&mut app, b, W);
+    assert_eq!(crate::common::text_inputs(), [(W, false)]);
+    (app, rt)
+}
+
 fn digits_typed_in_the_palette_are_text_not_recent_project_keys(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

@@ -215,6 +215,17 @@ impl Desktop for ShellDesk<'_> {
     fn choose(&mut self, request: Request) {
         *self.dialog = Some(request);
     }
+
+    fn text(&mut self, id: u32) -> Option<String> {
+        let text = self.shell.backend().take_text(id).ok()?;
+        String::from_utf8(text).ok()
+    }
+
+    fn text_input(&mut self, window: u64, on: bool) {
+        if let Err(e) = self.shell.backend().text_input_enable(window, on) {
+            tracing::debug!("the window {window} has no input method: {e:?}");
+        }
+    }
 }
 
 /// The hub link's options: `drgnx ensure` is the `drgnx` beside this binary, when there is one and NO_ENSURE is not

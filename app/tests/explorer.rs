@@ -690,6 +690,26 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
     (stub, app, rt)
 }
 
+// Proves: an input method's committed text comes into the Explorer's filter through `App::step` and the turn, and its
+// preedit does not.
+fn an_input_methods_text_comes_into_the_explorers_filter(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    let all = lines(&mut app);
+    common::compose(&mut app, b, 1, false, "fr");
+    assert_eq!(lines(&mut app), all, "the preedit is not the filter's value");
+    common::compose(&mut app, b, 1, true, "fr");
+    let kept = lines(&mut app);
+    assert!(
+        kept.iter().any(|l| l.contains("frame.rs")) && !kept.iter().any(|l| l.contains("gateway.rs")),
+        "{kept:?}"
+    );
+    (stub, app, rt)
+}
+
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

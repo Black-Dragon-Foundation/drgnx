@@ -11,6 +11,10 @@ pub trait Desktop {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()>;
     /// Ask the desktop's file chooser for REQUEST.
     fn choose(&mut self, request: Request);
+    /// The text that the shell names ID (a preedit or a commit of an input method), taken once; none when it has none.
+    fn text(&mut self, id: u32) -> Option<String>;
+    /// Let an input method compose in window WINDOW (ON), or not.
+    fn text_input(&mut self, window: u64, on: bool);
 }
 
 impl App {
