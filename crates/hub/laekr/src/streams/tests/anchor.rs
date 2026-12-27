@@ -551,6 +551,57 @@ case!(the_editor_gets_its_events_back_once, b, {
     assert_eq!(p.event(one.id).await, back);
 });
 
+/// Run 7 types, the file changes outside before the hub takes the journal, and run 7 saves over it.
+async fn saved_over_an_unknown_text(b: &saman::Blocking) -> (Proj, Run) {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.type_text(b, &mut r, "2");
+    p.write(b, "other\n");
+    p.intake().await;
+    assert!(p.read().await.is_err(), "marked first");
+    p.save(b, &mut r);
+    p.intake().await;
+    (p, r)
+}
+
+case!(
+    a_save_of_the_run_whose_text_is_not_known_ends_the_mark,
+    b,
+    {
+        let (p, _) = saved_over_an_unknown_text(b).await;
+        assert_eq!(p.read().await, Ok(Some("v0\n12".to_owned())));
+    }
+);
+
+case!(typing_after_that_save_stands_on_its_text, b, {
+    let (mut p, mut r) = saved_over_an_unknown_text(b).await;
+    p.type_text(b, &mut r, "3");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n123".to_owned())));
+});
+
+case!(
+    a_save_that_did_not_reach_the_file_is_no_version_on_disk,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let mut r = p.open(b, 7);
+        let one = p.type_text(b, &mut r, "1");
+        let j = p.journal(b);
+        j.saving(p.doc(), r.parent, hash(&r.text), vec![(r.w, r.seq)])
+            .unwrap()
+            .sync(b)
+            .unwrap();
+        p.intake().await;
+        let rows = p.on_disk().await;
+        assert!(
+            rows.iter().all(|row| row.version != after(&one)),
+            "{rows:?}"
+        );
+    }
+);
+
 // ---- the model ----
 
 #[derive(Clone, Debug)]

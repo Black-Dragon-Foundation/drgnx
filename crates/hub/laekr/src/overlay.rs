@@ -39,7 +39,7 @@ use self::check::{Changed, Commands, Verdict, check, texts_of};
 use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
 use crate::streams::Service;
 use crate::streams::door::tool_writer;
-use crate::streams::edit::{Agent, agent_writer, whole_text_events};
+use crate::streams::edit::{Agent, By, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
 
 /// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
@@ -417,14 +417,13 @@ fn edit_in<T>(
             None => {
                 // the first touch: the fork has the disk's text, and keeps it as the file's base
                 let on_disk = disk.get(path).and_then(|t| t.as_deref());
-                let evs = whole_text_events(b, st, s, disk_writer, None, rel, on_disk, None)?;
+                let evs = whole_text_events(b, st, s, By(disk_writer, None), rel, on_disk, None)?;
                 put(b, st, s, evs, &cause)?;
                 let evs = whole_text_events(
                     b,
                     st,
                     s,
-                    disk_writer,
-                    None,
+                    By(disk_writer, None),
                     &base_path(path),
                     on_disk,
                     None,
@@ -433,7 +432,7 @@ fn edit_in<T>(
                 on_disk.map_or_else(|| ABSENT.to_owned(), text_hash)
             }
         };
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(after), None)?;
+        let evs = whole_text_events(b, st, s, By(agent, None), rel, Some(after), None)?;
         put(b, st, s, evs, &cause)?;
         touched.push((path.clone(), hash));
     }
@@ -1275,8 +1274,7 @@ impl Service {
                     b,
                     st,
                     stream,
-                    disk_writer,
-                    None,
+                    By(disk_writer, None),
                     &base_path(path),
                     text,
                     None,
@@ -1419,14 +1417,13 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
             continue;
         };
         let rel = Path::new(&c.path);
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(&merged), None)?;
+        let evs = whole_text_events(b, st, s, By(agent, None), rel, Some(&merged), None)?;
         put(b, st, s, evs, &cause)?;
         let evs = whole_text_events(
             b,
             st,
             s,
-            disk_writer,
-            None,
+            By(disk_writer, None),
             &base_path(&c.path),
             disk.as_deref(),
             None,

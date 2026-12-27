@@ -1639,6 +1639,30 @@ async fn read_of(
         .unwrap()
 }
 
+/// A new file's `Create` is in no text: a `Base` after it sets no typing aside.
+#[test]
+fn a_create_before_the_first_base_is_no_typing() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut e = Editor::new(b, &root, w, 2, "b.txt", None);
+            let file = d.path().join("b.txt");
+            eitri::fs::write(b, &file, "x\n").unwrap();
+            let hash = skra::content_hash(b"x\n");
+            e.journal.base(b, e.doc, hash, Some(&file)).unwrap();
+            e.type_text(b, "one ");
+            svc.intake_once().await.unwrap();
+            let got = read_of(&svc, trunk, "b.txt").await;
+            assert!(matches!(&got, Ok(Some(_))), "{got:?}");
+        })
+    })
+    .unwrap();
+}
+
 /// The journal says that the text the editor types on is not the text of its file before (a `Base` of another text): the
 /// stream's text of that document would be a wrong one, so no reader gets it.
 #[test]

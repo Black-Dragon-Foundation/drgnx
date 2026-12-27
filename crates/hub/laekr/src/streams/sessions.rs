@@ -18,7 +18,7 @@ use spor::{Cause, TakeFrom};
 
 use super::Service;
 use super::door::tool_writer;
-use super::edit::{Agent, agent_writer, whole_text_events};
+use super::edit::{Agent, By, agent_writer, whole_text_events};
 use crate::git_actions::run::{As, LOCAL, git};
 
 /// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
@@ -257,7 +257,8 @@ impl TreeHistory for InTree {
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
                         let disk = tool_writer(st, DISK_BASE, &root)?;
-                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base), None)?;
+                        let evs =
+                            whole_text_events(b, st, s, By(disk, None), &p, Some(&base), None)?;
                         if !evs.is_empty() {
                             st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         }
@@ -397,7 +398,7 @@ impl TreeHistory for InTree {
                 });
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
                     let disk = tool_writer(st, DISK_BASE, &root)?;
-                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base), None)?;
+                    let evs = whole_text_events(b, st, s, By(disk, None), &rel, Some(&base), None)?;
                     st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }
             }
@@ -406,7 +407,7 @@ impl TreeHistory for InTree {
             if !landing.land(b) {
                 return Ok(());
             }
-            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text), None)?;
+            let evs = whole_text_events(b, st, s, By(w, task), &rel, Some(&text), None)?;
             if !evs.is_empty() {
                 st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
             }

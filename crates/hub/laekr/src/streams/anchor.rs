@@ -18,7 +18,7 @@ use skra::{DocId, Event, EventId, Mark, MarkWhat, Op, StreamId, Version, content
 use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store, TakeFrom};
 
 use super::door::tool_writer;
-use super::edit::{Onto, whole_text_events};
+use super::edit::{By, Onto, whole_text_events};
 use super::sessions::DISK_BASE;
 
 /// A file above this size is not read for an anchor.
@@ -107,7 +107,7 @@ fn disk_take(
     // the writer names the project's folder, so the text is known as that of a file there
     let w = tool_writer(st, DISK_BASE, project)?;
     let onto = Some(Onto { at, doc });
-    let evs = whole_text_events(b, st, s, w, None, rel, Some(text), onto)?;
+    let evs = whole_text_events(b, st, s, By(w, None), rel, Some(text), onto)?;
     if !evs.is_empty() {
         st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
     }

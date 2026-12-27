@@ -86,7 +86,7 @@ mod tests {
     use spor::{Cause, TakeFrom};
 
     use super::*;
-    use crate::streams::edit::whole_text_events;
+    use crate::streams::edit::{By, whole_text_events};
     use crate::streams::revert::user_writer;
 
     // pattern: D
@@ -111,8 +111,7 @@ mod tests {
                             b,
                             st,
                             s,
-                            user,
-                            None,
+                            By(user, None),
                             Path::new("a.txt"),
                             Some("one\n"),
                             None,

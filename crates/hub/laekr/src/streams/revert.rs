@@ -16,7 +16,7 @@ use skra::{EventId, StreamId, WriterId};
 use spor::{Cause, RevertEvent, RevertState, Store, TakeFrom, WriterKind, WriterSpec};
 
 use super::Service;
-use super::edit::whole_text_events;
+use super::edit::{By, whole_text_events};
 
 /// The user's writer in the hub: what the hub writes for the user (a revert, a hunk's revert).
 pub(crate) fn user_writer(st: &mut Store) -> villa::Result<WriterId> {
@@ -241,7 +241,7 @@ pub(crate) async fn put(
         };
         let first = st.list_len(b, trunk)?;
         for (rel, text) in &finals {
-            let evs = whole_text_events(b, st, trunk, user, None, rel, text.as_deref(), None)?;
+            let evs = whole_text_events(b, st, trunk, By(user, None), rel, text.as_deref(), None)?;
             if !evs.is_empty() {
                 st.take(b, trunk, &evs, &cause, TakeFrom::Tool)?;
             }
@@ -289,7 +289,7 @@ pub async fn record(
         }
         for s in &touched {
             for (rel, text) in &finals {
-                let evs = whole_text_events(b, st, *s, user, None, rel, text.as_deref(), None)?;
+                let evs = whole_text_events(b, st, *s, By(user, None), rel, text.as_deref(), None)?;
                 if !evs.is_empty() {
                     st.take(b, *s, &evs, &cause, TakeFrom::Tool)?;
                 }

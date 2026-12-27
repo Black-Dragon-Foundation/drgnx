@@ -18,7 +18,7 @@ use runstav::methods::history as w;
 use skra::StreamId;
 use spor::{Cause, Store, TakeFrom};
 
-use super::edit::whole_text_events;
+use super::edit::{By, whole_text_events};
 use super::revert::user_writer;
 use super::sessions::DISK_BASE;
 use super::views::{spans_of, view_stream};
@@ -216,7 +216,7 @@ pub(crate) fn seed_fork(
         if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
         }
-        let evs = whole_text_events(b, st, dst, disk, None, &path, Some(&text), None)?;
+        let evs = whole_text_events(b, st, dst, By(disk, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
             seeded += 1;
@@ -328,7 +328,7 @@ pub(crate) fn take(
             chars.splice(a..b, text.chars());
         }
         let text: String = chars.into_iter().collect();
-        let evs = whole_text_events(b2, st, st_to, user, None, &path, Some(&text), None)?;
+        let evs = whole_text_events(b2, st, st_to, By(user, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
         }

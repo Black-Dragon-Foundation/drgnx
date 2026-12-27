@@ -92,6 +92,10 @@ impl Maker {
     }
 }
 
+/// Who the events of a change are by: a writer, and the task it works on.
+#[derive(Clone, Copy)]
+pub(crate) struct By(pub WriterId, pub Option<TaskId>);
+
 /// Where the intake's disk take writes: the version that the old text is read at (none: the newest), and the id of a
 /// document that the stream does not have.
 #[derive(Clone, Copy)]
@@ -106,12 +110,12 @@ pub(crate) fn whole_text_events(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
-    w: WriterId,
-    task: Option<TaskId>,
+    by: By,
     path: &Path,
     text: Option<&str>,
     onto: Option<Onto<'_>>,
 ) -> villa::Result<Vec<Event>> {
+    let By(w, task) = by;
     let mut mk = Maker {
         w,
         seq: st.next_seq(w)?,
@@ -365,7 +369,7 @@ fn edit_inner(
     }
     let w = agent_writer(st, who)?;
     let evs = match (&p.text, p.edits.is_empty()) {
-        (Some(text), _) => whole_text_events(b, st, s, w, Some(task), &path, Some(text), None)?,
+        (Some(text), _) => whole_text_events(b, st, s, By(w, Some(task)), &path, Some(text), None)?,
         (None, true) => {
             return Err(villa::Error::invalid(
                 "an edit names `edits` or the whole new `text`",

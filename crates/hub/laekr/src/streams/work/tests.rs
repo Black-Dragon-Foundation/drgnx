@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::streams::Service;
-use crate::streams::edit::whole_text_events;
+use crate::streams::edit::{By, whole_text_events};
 use crate::streams::revert::user_writer;
 use einherjar::history::{EditHistory, Landing};
 use spor::{Cause, TakeFrom};
@@ -215,8 +215,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
                     b,
                     st,
                     s,
-                    user,
-                    None,
+                    By(user, None),
                     Path::new("a.txt"),
                     Some("one\ntwo\nagent\nmine\n"),
                     None,
@@ -254,8 +253,7 @@ fn shared_means_text_that_is_not_the_sessions() {
                     b,
                     st,
                     s,
-                    user,
-                    None,
+                    By(user, None),
                     Path::new("a.txt"),
                     Some("one\ntwo\nmine\n"),
                     None,
@@ -298,8 +296,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
                     b,
                     st,
                     s,
-                    user,
-                    None,
+                    By(user, None),
                     Path::new("a.txt"),
                     Some("one!\ntwo\nthree\n"),
                     None,
