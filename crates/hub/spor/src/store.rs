@@ -859,6 +859,15 @@ impl Store {
         Ok(out)
     }
 
+    /// The maximal events of the stream's logical list: its version.
+    pub fn stream_version(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Version> {
+        self.ensure_view(b, s)?;
+        let (p, l) = self.parts(s)?;
+        Ok(maximal(
+            p.events.iter().chain(l.events.iter()).map(|e| &**e),
+        ))
+    }
+
     /// The next free number of `w`, in all streams: an event's id is one in the whole store. A number is used up when a
     /// take that has it commits.
     pub fn next_seq(&self, w: WriterId) -> villa::Result<u64> {
