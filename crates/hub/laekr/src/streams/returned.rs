@@ -35,14 +35,8 @@ pub fn record_returned(
             continue;
         }
         let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
-        let seen = st.stream_version(b, s)?;
         let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
-        let by = bru::By {
-            writer: disk,
-            seen: &seen,
-            cause: &Cause::default(),
-        };
-        bru::ingest_files(b, st, s, files, by)?;
+        bru::take_disk_files(b, st, s, files, disk, &Cause::default())?;
     }
     let writer = match session {
         Some(sid) => agent_writer(
@@ -58,16 +52,12 @@ pub fn record_returned(
         .iter()
         .map(|(rel, bytes)| (PathBuf::from(rel), bytes.clone()))
         .collect();
-    let seen = st.stream_version(b, s)?;
     let cause = Cause {
         session: session.map(str::to_owned),
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    let by = bru::By {
-        writer,
-        seen: &seen,
-        cause: &cause,
-    };
-    Ok(bru::ingest_files(b, st, s, files, by)?.events)
+    // noted as on disk although the write comes after this: when it fails, the next read of the disk takes the old text
+    // back as a change
+    Ok(bru::take_disk_files(b, st, s, files, writer, &cause)?.events)
 }

@@ -745,6 +745,10 @@ fn revert_in(
         .map_or(0o644, |m| perm_bits(m.st_mode));
     eitri::write_regular(b, dir.as_fd(), rel, &after, mode)
         .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
+    if let Ok(text) = std::str::from_utf8(&after) {
+        let by = super::edit::By(user, None);
+        super::edit::take_disk(b, st, s, rel, Some(text), by, &Cause::default())?;
+    }
     Ok(Outcome::Applied(n(at)))
 }
 

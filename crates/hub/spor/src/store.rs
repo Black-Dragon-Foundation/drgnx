@@ -19,6 +19,7 @@ use skra::{
 use straumr::{Bus, StoreId};
 use urdr::{Mode, StoreSpec};
 
+use crate::anchor_rows::OnDisk;
 use crate::coarse::{COARSE_ABOVE_DEFAULT, MergeBudget};
 use crate::engine::DocEngine;
 use crate::log::{Log, Written, dir_bytes};
@@ -1050,6 +1051,7 @@ impl Store {
             (Some(w), Some(self.signer.seal(&refs)?))
         };
         let tw = TakeWrite {
+            disk: Vec::new(),
             seal,
             cause: cause.clone(),
             journal,
@@ -1207,6 +1209,22 @@ impl Store {
         from: TakeFrom,
     ) -> villa::Result<Taken> {
         let staged = self.stage(b, s, evs, cause, from)?;
+        self.commit(staged)
+    }
+
+    /// [`Store::take`] of a change of the disk: the rows that say what is on disk now are of the same commit, so a hub
+    /// that ends between them takes neither.
+    pub fn take_on_disk(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+        cause: &Cause,
+        from: TakeFrom,
+        disk: Vec<(DocId, OnDisk)>,
+    ) -> villa::Result<Taken> {
+        let mut staged = self.stage(b, s, evs, cause, from)?;
+        staged.tw.disk = disk;
         self.commit(staged)
     }
 

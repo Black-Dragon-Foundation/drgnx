@@ -179,6 +179,34 @@ impl Store {
     }
 
     /// `version` of `doc` had the text with `hash` on disk: the newest such row, once.
+    /// The version of `doc` that a change of its file to `new` (none: the file is gone) starts from, so that what the
+    /// writer did not have stays beside its change: the newest one when it has that text already; else the version that
+    /// was on disk last (the stream's own row, or the row of the stream it was forked from when the fork has that
+    /// version); else the newest.
+    pub fn disk_base(
+        &mut self,
+        b: &saman::Blocking,
+        stream: StreamId,
+        doc: DocId,
+        new: Option<&[char]>,
+    ) -> villa::Result<Version> {
+        let newest = self.stream_version(b, stream)?;
+        let now = self.doc_at_any(b, stream, doc, &newest)?;
+        if new == Some(&now.text[..]) {
+            return Ok(Version::of(now.parents));
+        }
+        if let Some(row) = self.on_disk(stream, doc)?.pop() {
+            return Ok(row.version);
+        }
+        if let Some(parent) = self.stream(stream)?.parent
+            && let Some(row) = self.on_disk(parent, doc)?.pop()
+            && self.doc_at_any(b, stream, doc, &row.version).is_ok()
+        {
+            return Ok(row.version);
+        }
+        Ok(newest)
+    }
+
     pub fn put_on_disk(&mut self, stream: StreamId, doc: DocId, row: &OnDisk) -> villa::Result<()> {
         if self.on_disk(stream, doc)?.last() == Some(row) {
             return Ok(());

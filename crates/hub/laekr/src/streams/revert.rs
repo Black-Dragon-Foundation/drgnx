@@ -14,10 +14,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use skra::{EventId, StreamId, WriterId};
-use spor::{Cause, RevertEvent, RevertState, Store, TakeFrom, WriterKind, WriterSpec};
+use spor::{Cause, RevertEvent, RevertState, Store, WriterKind, WriterSpec};
 
 use super::Service;
-use super::edit::{By, whole_text_events};
+use super::edit::{By, take_at};
 
 /// The user's writer in the hub: what the hub writes for the user (a revert, a hunk's revert).
 pub(crate) fn user_writer(st: &mut Store) -> villa::Result<WriterId> {
@@ -253,10 +253,9 @@ pub(crate) async fn put(
         };
         let first = st.list_len(b, trunk)?;
         for (rel, text) in &finals {
-            let evs = whole_text_events(b, st, trunk, By(user, None), rel, text.as_deref(), None)?;
-            if !evs.is_empty() {
-                st.take(b, trunk, &evs, &cause, TakeFrom::Tool)?;
-            }
+            // the writer of these files took them from the stream: it had seen the newest text
+            let text = text.as_deref();
+            take_at(b, st, trunk, rel, text, By(user, None), None, &cause)?;
         }
         i64::try_from(first).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
     })
@@ -301,10 +300,8 @@ pub async fn record(
         }
         for s in &touched {
             for (rel, text) in &finals {
-                let evs = whole_text_events(b, st, *s, By(user, None), rel, text.as_deref(), None)?;
-                if !evs.is_empty() {
-                    st.take(b, *s, &evs, &cause, TakeFrom::Tool)?;
-                }
+                let text = text.as_deref();
+                take_at(b, st, *s, rel, text, By(user, None), None, &cause)?;
             }
         }
         let mut op = None;

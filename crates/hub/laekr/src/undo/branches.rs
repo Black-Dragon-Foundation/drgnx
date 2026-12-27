@@ -347,29 +347,34 @@ pub async fn take(f: &dyn Host, c: &Caller, p: w::TakeParams) -> Result<w::Taken
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let (written, skipped) = blocking(move |b| {
+    let (written, skipped, taken) = blocking(move |b| {
         let dir =
             eitri::fs::open(b, &root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
-        for (rel, text) in taken.files {
-            let mode = mode_of(b, dir.as_fd(), &rel).unwrap_or(0o644);
-            match eitri::write_regular(b, dir.as_fd(), Path::new(&rel), text.as_bytes(), mode) {
-                Ok(()) => written.push(rel),
+        for (rel, text) in &taken.files {
+            let mode = mode_of(b, dir.as_fd(), rel).unwrap_or(0o644);
+            match eitri::write_regular(b, dir.as_fd(), Path::new(rel), text.as_bytes(), mode) {
+                Ok(()) => written.push(rel.clone()),
                 Err(e) => skipped.push(w::RevertSkipped {
-                    path: rel,
+                    path: rel.clone(),
                     reason: e.to_string(),
                 }),
             }
         }
-        Ok((written, skipped))
+        Ok((written, skipped, taken))
     })
     .await?;
+    let (op, done) = (taken.op, written.clone());
+    svc.call(move |_b, st| crate::streams::branches::taken_written(st, &taken, &done))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(store)?;
     f.broadcast(
         "history/applied",
-        json!({"op": taken.op, "paths": written, "worktree": p.worktree}),
+        json!({"op": op, "paths": written, "worktree": p.worktree}),
     );
     Ok(w::Taken {
-        op: taken.op,
+        op,
         written_total: written.len() as u64,
         written,
         skipped_total: skipped.len() as u64,

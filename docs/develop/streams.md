@@ -327,6 +327,12 @@ take is named by the list index of its first event.
   (`.drgnx-pair-*`) is no file of the project: claims and the watch of a worktree leave it out.
 - **A write made outside the hub** (the agent's own tools, a shell command, a hook's command) has no such step. The claim
   of the step it was made in takes it.
+- **The disk's version.** The store notes, for each document, the version whose text was on disk last (`on_disk`, written
+  in the same commit as the events: `Store::take_on_disk`). A change of a file (a session's write, a claim, a git merge or
+  discard, a runner's patch, a worktree) is the difference from that version (`Store::disk_base`), and not from the newest
+  text. So typing that is in no file stays beside the change. When the newest text is the file's text already, there is no
+  event. A writer of the disk writes the file and then takes it with its own writer. Before a session's write lands, the
+  file as it is is taken as `outside:disk`, so an outside change is not the agent's.
 - **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
   `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
 - **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the
