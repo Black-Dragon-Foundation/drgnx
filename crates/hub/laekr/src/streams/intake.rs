@@ -345,6 +345,12 @@ fn intake_doc(
                 &mut bad,
             )?;
             // events kept out: the text is not known, also when it was until now
+            if bad[before..]
+                .iter()
+                .any(|k| matches!(k.why, BadWhy::Clash { .. }))
+            {
+                st.mark_unknown(root, doc, "an event of the typing has the id of another")?;
+            }
             if let Some(row) = &mut base
                 && row.why.is_none()
                 && bad[before..]
@@ -389,6 +395,7 @@ fn intake_doc(
                             >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
                     {
                         let (segment, offset) = place.get(&ev.id).copied().unwrap_or_default();
+                        st.mark_unknown(root, doc, "an event of the typing has no parent")?;
                         bad.push(BadRecord {
                             segment,
                             offset,
@@ -476,6 +483,7 @@ fn intake_doc(
                 };
                 let of = anchor::Doc {
                     project: dir,
+                    journals: root,
                     id: at,
                     files,
                 };
@@ -516,7 +524,10 @@ fn intake_doc(
                 }
                 // typing that the store holds is not in this text: no reader gets the sum of the two, until the user
                 // chooses
-                if left_out && !known.iter().any(|k| k.why == BadWhy::Diverged) {
+                // one record for each mark: a save ends the mark, and typing that is left out after it is marked again
+                if left_out
+                    && !(st.marked(root, doc)? && known.iter().any(|k| k.why == BadWhy::Diverged))
+                {
                     let record = BadRecord {
                         segment: mark.segment,
                         offset: mark.offset,
@@ -569,11 +580,16 @@ fn intake_doc(
                     };
                     let of = anchor::Doc {
                         project: dir,
+                        journals: root,
                         id: row.stream_doc,
                         files,
                     };
                     match anchor::saved(b2, st, &of, row, &save)? {
                         Saved::Placed => st.put_journal_base(root, doc, row)?,
+                        Saved::Differs => {
+                            st.mark_unknown(root, doc, "a save is not the hub's text")?;
+                            st.put_journal_base(root, doc, row)?;
+                        }
                         Saved::Confirmed => {
                             // before the row, as the mark is set: a pass that finds the row does not end it again
                             st.known_again(root, doc)?;
