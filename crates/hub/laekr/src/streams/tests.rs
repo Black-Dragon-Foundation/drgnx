@@ -1248,3 +1248,64 @@ fn two_forks_of_one_writer_both_reach_the_trunk() {
         assert_eq!(b.as_deref(), Some("fn b() {}\n".as_bytes()));
     })
 }
+
+/// Each editor run writes as its own writer. The user's undo takes back the last change in the stream's order, of
+/// whichever run made it, and the hub writes the inverse as a writer of its own that writes no new text.
+#[test]
+fn the_users_undo_covers_every_editor_writer_and_is_written_by_the_hub() {
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let first = editor_writer(&svc).await;
+            let second = svc
+                .call(|_b, st| {
+                    st.writer(WriterSpec {
+                        kind: WriterKind::Person,
+                        name: "a second run".into(),
+                        machine: "editor".into(),
+                    })
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            let mut a = Editor::new(b2, &root, first, 1, "a.txt", None);
+            a.type_text(b2, "one\n");
+            svc.intake_once().await.unwrap();
+            let mut z = Editor::new(b2, &root, second, 2, "b.txt", None);
+            z.type_text(b2, "two\n");
+            svc.intake_once().await.unwrap();
+            for (req, a_text, b_text) in [("u1", "one\n", ""), ("u2", "", "")] {
+                let p = serde_json::json!({"stream": trunk.0, "req": req});
+                let undone = svc
+                    .undo("user", serde_json::from_value(p).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(undone.events, 1, "{req}");
+                let (a_now, b_now) = svc
+                    .call(move |b, st| -> villa::Result<_> {
+                        Ok((
+                            st.text(b, trunk, Path::new("a.txt"))?,
+                            st.text(b, trunk, Path::new("b.txt"))?,
+                        ))
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(a_now.as_deref(), Some(a_text.as_bytes()), "{req}");
+                assert_eq!(b_now.as_deref(), Some(b_text.as_bytes()), "{req}");
+            }
+            let last = events_of(&svc, trunk).await.pop().unwrap();
+            let spec = svc
+                .call(move |_b, st| st.writer_of(last.id.writer))
+                .await
+                .unwrap()
+                .unwrap()
+                .expect("a registered writer");
+            assert_eq!(spec.kind, WriterKind::Hub, "{spec:?}");
+        })
+    })
+    .unwrap();
+}
