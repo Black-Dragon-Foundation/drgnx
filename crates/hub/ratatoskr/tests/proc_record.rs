@@ -39,6 +39,16 @@ fn group_exists(pgid: i32) -> bool {
     unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
+/// Whether process PID is dead and only waits for its parent to collect it (a group that has only such a leader is gone
+/// for the reaper: `draugr`'s `group_left`).
+fn dead_and_not_collected(b: &saman::Blocking, pid: i32) -> bool {
+    eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        // after the last `)`: the state
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
+}
+
 /// The group is killed when the test ends, whatever happened.
 struct Group(i32);
 
@@ -472,7 +482,10 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
             assert_eq!(rows(&db).await, vec![pid], "the dead hub's row is there");
             let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
             assert_eq!(killed, 1, "one group reaped, logged once");
-            assert!(!group_exists(pid), "the group is gone");
+            // the dead hub's child has init as its parent now, which may collect it after the reaper's answer. The second
+            // look at the group is for a child that is collected between the first look and the read of its state
+            let gone = !group_exists(pid) || dead_and_not_collected(b, pid) || !group_exists(pid);
+            assert!(gone, "the group is gone");
             assert!(rows(&db).await.is_empty(), "the rows are cleared");
         })
     })
