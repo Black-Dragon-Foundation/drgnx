@@ -208,7 +208,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || buffer_views::serve(&front, &out, &l)
                 || services_run::serve(&front, &out, &l).await
                 || of_the_search::serve(&front, &out, &l).await
-                || hold_fsync::serve(&front, &out, &l)
+                || hold_fsync::serve(&front, &out, &l).await
                 || test_sql::serve(&front, &out, &l).await
                 || barrier_refused(&out, &l)
             {
@@ -572,37 +572,49 @@ mod test_sql {
     }
 }
 
-/// `__test_hold_fsync {on?, ask?}` (test-hooks): the fault drill's hold of the flush. With `on`, every sync thread of the
-/// hub's stores (the stores on the hub's `Disks`) waits before its next checkpoint while `on` is true; with `ask: true`
-/// each is asked for a checkpoint now, so each waits in the hold. With neither, nothing changes. Answered `{asked, held}`:
-/// the sync threads asked, and the ones that wait in the hold now.
+/// `__test_hold_fsync {on?, ask?, service?}` (test-hooks): the fault drill's hold of the flush. With `on`, every sync thread
+/// of the hub's stores (the stores on the hub's `Disks`) waits before its next checkpoint while `on` is true; with
+/// `ask: true` each is asked for a checkpoint now, so each waits in the hold. With neither, nothing changes. With `service`
+/// (`runners`), all this is about the stores of that service's process and not the hub's. Answered `{asked, held}`: the
+/// sync threads asked, and the ones that wait in the hold now; `{error}` when the service does not answer.
 #[cfg(feature = "test-hooks")]
-mod hold_fsync {
+pub(crate) mod hold_fsync {
     use super::Outbox;
     use crate::front::Front;
+    use runstav::service::Service;
     use runstav::wire::Request;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    /// The hub's call to a service about the stores of its process, with the same params.
+    pub(crate) const IN_SERVICE: &str = "test/hold-fsync";
+
+    /// What PARAMS ask for of DISKS, done, and the answer.
+    pub(crate) fn on(disks: &urdr::disk::Disks, params: &Value) -> Value {
+        let asked = match params["on"].as_bool() {
+            Some(on) => disks.hold_sync(on, params["ask"].as_bool().unwrap_or(false)),
+            None => 0,
+        };
+        json!({"asked": asked, "held": disks.held_syncs()})
+    }
 
     /// Serve LINE when it is a `__test_hold_fsync` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_hold_fsync" {
             return false;
         }
-        let disks = front.search.disks();
-        let asked = match req.params["on"].as_bool() {
-            Some(on) => disks.hold_sync(on, req.params["ask"].as_bool().unwrap_or(false)),
-            None => 0,
+        let answer = match serde_json::from_value::<Service>(req.params["service"].clone()) {
+            Ok(service) => {
+                let params = req.params.clone();
+                let held = front.services.call(service, IN_SERVICE, params, None).await;
+                held.map_or_else(|e| json!({"error": e.message}), |held| held.result)
+            }
+            Err(_) => on(&front.search.disks(), &req.params),
         };
         if let Some(id) = req.id {
-            super::hook_answer(
-                out,
-                &req.method,
-                id,
-                json!({"asked": asked, "held": disks.held_syncs()}),
-            );
+            super::hook_answer(out, &req.method, id, answer);
         }
         true
     }

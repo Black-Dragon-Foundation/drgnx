@@ -122,6 +122,45 @@ impl Hub {
         hub::hung_evidence(b, root.dir.path(), &self.stderr, &self.stalls, self.pid());
     }
 
+    /// How long the machine's work waits now, and what each thread of this hub and of its services does.
+    #[cfg(feature = "test-hooks")]
+    pub fn machine_evidence(&self, b: &saman::Blocking) -> Vec<String> {
+        hub::machine_evidence(b, self.pid())
+    }
+
+    /// What RUN gives. When it is not there after WITHIN, the evidence of this hub, of ROOT, is taken at that moment: after
+    /// the answer, nothing shows any more what it waited for.
+    #[cfg(feature = "test-hooks")]
+    pub fn watched<T>(
+        &self,
+        b: &saman::Blocking,
+        root: &Root,
+        within: std::time::Duration,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (done, waits) = channel::<()>();
+        let (told, tells) = channel::<()>();
+        let (dir, stderr, stalls, pid) = (
+            root.dir.path().to_path_buf(),
+            self.stderr.clone(),
+            self.stalls.clone(),
+            self.pid(),
+        );
+        saman::spawn_thread("hub-late", move |b| {
+            let _told = told;
+            if let Err(RecvTimeoutError::Timeout) = saman::recv_timeout(b, &waits, within) {
+                hub::hung_evidence(b, &dir, &stderr, &stalls, pid);
+            }
+        })
+        .unwrap();
+        let given = run();
+        drop(done);
+        // the thread sends nothing: its end closes the channel
+        annall::done(saman::recv(b, &tells), "the evidence is told");
+        given
+    }
+
     /// The hub's exit status, when it has ended: waited for, not looked for.
     pub fn wait_exit(&mut self, b: &saman::Blocking) -> ExitStatus {
         if self.status.is_none() {

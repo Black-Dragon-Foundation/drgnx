@@ -825,6 +825,11 @@ impl Handler for Jobs {
                     let text = params.as_str().unwrap_or_default();
                     Value::Bool(inner.runner.line_from_local_runner(text).await)
                 }
+                #[cfg(feature = "test-hooks")]
+                crate::conn::hold_fsync::IN_SERVICE => match inner.runner.disks() {
+                    Some(disks) => crate::conn::hold_fsync::on(&disks, &params),
+                    None => return Err(internal("the queue is not open: it has no store")),
+                },
                 SETTINGS => {
                     inner.settings(&params).map_err(internal)?;
                     if inner.can_open() {

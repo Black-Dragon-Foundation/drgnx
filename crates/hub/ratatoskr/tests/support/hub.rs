@@ -193,7 +193,8 @@ pub(super) fn files_evidence(b: &saman::Blocking, state: &Path) -> String {
 }
 
 /// What a hub that hangs or answers late leaves: the stall file, its state folder ([`files_evidence`]), the tail of its
-/// stderr, and what each of its threads is doing (name and the kernel's wait).
+/// stderr, how long the machine's work waits now for the CPU, the disk and memory, and what each thread of the hub and of
+/// its services is doing.
 pub(super) fn hung_evidence(
     b: &saman::Blocking,
     root: &Path,
@@ -205,23 +206,62 @@ pub(super) fn hung_evidence(
     annall::err_line(&quote(b, stalls, None));
     annall::err_line(&files_evidence(b, &root.join("s")));
     annall::err_line(&quote(b, stderr, Some(TAIL)));
-    let tasks = PathBuf::from(format!("/proc/{pid}/task"));
-    if let Ok(entries) = eitri::fs::read_dir(b, &tasks) {
-        for e in entries.flatten() {
-            let read = |f: &str| {
-                eitri::fs::read_to_string(b, e.path().join(f))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned()
-            };
-            annall::err_line(&format!(
-                "thread {} {} wchan={}",
-                e.file_name().to_string_lossy(),
-                read("comm"),
-                read("wchan")
+    for line in machine_evidence(b, pid) {
+        annall::err_line(&line);
+    }
+}
+
+/// The pressure of the machine, then each thread of the hub PID and of its services: its name, its state and the kernel's
+/// wait. All of one moment, so a thread that waits for the disk stands beside the pressure of the disk.
+pub(super) fn machine_evidence(b: &saman::Blocking, pid: u32) -> Vec<String> {
+    let read = |path: PathBuf| {
+        let text = eitri::fs::read_to_string(b, path).unwrap_or_default();
+        text.trim().to_owned()
+    };
+    let mut lines: Vec<String> = ["cpu", "io", "memory"]
+        .iter()
+        .map(|of| {
+            let said = read(Path::new("/proc/pressure").join(of));
+            format!("pressure {of}: {}", said.replace('\n', " | "))
+        })
+        .collect();
+    let mut processes = vec![("hub".to_owned(), pid)];
+    let mut threads = Vec::new();
+    let mut at = 0;
+    while let Some((what, pid)) = processes.get(at).cloned() {
+        at += 1;
+        let tasks = PathBuf::from(format!("/proc/{pid}/task"));
+        for task in eitri::fs::read_dir(b, &tasks)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let task = task.path();
+            let status = read(task.join("status"));
+            let state = status.lines().find_map(|l| l.strip_prefix("State:"));
+            threads.push(format!(
+                "{what} (pid {pid}) thread {} {} state={} wchan={}",
+                task.file_name().unwrap_or_default().to_string_lossy(),
+                read(task.join("comm")),
+                state.unwrap_or("gone").trim(),
+                read(task.join("wchan"))
             ));
+            // the hub's children that are its services; the program of a job is none of them
+            if pid == processes[0].1 {
+                for child in read(task.join("children")).split_whitespace() {
+                    let command = read(PathBuf::from(format!("/proc/{child}/cmdline")));
+                    let mut args = command.split('\0').skip(1);
+                    if let (Some("service"), Some(name), Ok(child)) =
+                        (args.next(), args.next(), child.parse())
+                    {
+                        processes.push((format!("service {name}"), child));
+                    }
+                }
+            }
         }
     }
+    lines.append(&mut threads);
+    lines
 }
 
 impl Hub {

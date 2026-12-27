@@ -1126,14 +1126,17 @@ sets the hold of the hub's `urdr::disk::Disks` (the one value every store of the
 sync thread of those stores waits before its next checkpoint, as a held flush makes it wait. With `"ask": true` each
 open sync thread is asked for a checkpoint now, so each one waits in the hold at once. With neither key nothing changes.
 The answer is `{asked, held}`: the sync threads asked, and the ones that wait in the hold now. The hold belongs to the
-`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`).
+`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`). With
+`"service": "runners"` the hub sends the same params to the jobs service, and all is about the stores of that process:
+only it has `jobs.db` open.
 
-`tests/drill_fsync.rs` puts every sync thread in the hold, sees each one held, then asks: the control socket's `ping`
-and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status` and a settings write answer; the
-bridge's `hub op=status` answers; the control `status` says no stall and no degraded store. Its limits: the graph
-writer of `work.db` and the job store of `jobs.db` have no urdr sync thread yet (store batch 6 moves them onto the urdr
-store thread), so the drill holds their flush only from then on; the flushes of `eitri::sync` are outside every request
-and control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
+`tests/drill_fsync.rs` puts every sync thread of both processes in the hold, sees each one held, then asks: the control
+socket's `ping` and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status`, a settings write and
+the start of a job (a write of `jobs.db`) answer; the bridge's `hub op=status` answers; the control `status` says no stall
+and no degraded store. An answer that is not there at its bound leaves the evidence of that moment in the row's output:
+`/proc/pressure` of the CPU, the disk and memory, and the name, the state and the kernel's wait of each thread of the hub
+and of its services (`Hub::watched`). The limit of the drill: the flushes of `eitri::sync` are outside every request and
+control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
 
 ## The control socket
 
@@ -1477,9 +1480,10 @@ gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, 
 
 The hub has a second socket, `hub-HASH.ctl.sock` (mode 0600, in the private folder), served by one thread of its own
 (`hub-control`, `crates/hub/vaka/src/control/`). It uses `poll` and no runtime, so it answers while every worker of
-the main runtime is blocked. It takes at most 8 clients, one request line of at most 4 KiB each, and a client has 2 s to
-send its line. It checks the peer's uid. There is no `hello`. The table is the contract (`runstav::control`); the main
-socket never serves these methods, and the registry lists the main socket's methods only.
+the main runtime is blocked. It takes at most 8 clients, and one request line of at most 4 KiB from each. A client has 2 s
+to send its line; one that is late keeps its place until another client needs it, because a loaded machine can hold a
+command between its connect and its line. It checks the peer's uid. There is no `hello`. The table is the contract
+(`runstav::control`); the main socket never serves these methods, and the registry lists the main socket's methods only.
 
 The rows (six control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
 
