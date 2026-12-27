@@ -631,3 +631,11 @@ proptest! {
         });
     }
 }
+
+#[test]
+fn an_answer_does_not_leave_while_the_list_cannot_be_asked() {
+    run(async |_| {
+        let deny = SharedDeny::not_told();
+        assert!(deny.moved_since(deny.number()).await);
+    });
+}
