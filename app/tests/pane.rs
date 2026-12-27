@@ -283,7 +283,8 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
 
     // a second window opens it from its Explorer: it shows and is marked there, and window 1 stays
     app.pin_file_tab(1, &other).unwrap();
-    rows_are(b, &rt, &mut app, &["other text"]);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.window_rows(1), ["other text"]);
     app.add_window(2, (1440, 900), 120);
     common::configure(&mut app, 2, (1440, 900));
     common::draw(&mut app, b, 2);

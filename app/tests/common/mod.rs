@@ -280,7 +280,8 @@ pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f6
 
 /// Draws until no window of IDS has a frame to draw: [`App::commit`] draws one window a call, whichever changed.
 pub fn draw_all(app: &mut App, b: &saman::Blocking, ids: &[u64]) {
-    while app.commit(b).is_some() {
+    loop {
+        // a frame done for each first: an earlier call may have left a window's frame in flight
         for &id in ids {
             app.step(Record::new(
                 ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -288,6 +289,9 @@ pub fn draw_all(app: &mut App, b: &saman::Blocking, ids: &[u64]) {
                 0,
             ))
             .expect("the frame done");
+        }
+        if app.commit(b).is_none() {
+            return;
         }
     }
 }
