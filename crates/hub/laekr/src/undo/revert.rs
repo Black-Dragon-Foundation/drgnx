@@ -461,6 +461,9 @@ fn classify(
         skipped: Vec::new(),
     };
     let mut cards = Vec::new();
+    // a stream's paths are from the top of the checkout, a checkpoint's from the session's folder
+    let top = bru::Top::of(b2, &cwd);
+    let prefix = top.prefix_of(&cwd);
     let kept = history
         .as_ref()
         .map(|h| crate::streams::revert::kept(b2, &h.svc, &plan.sid, h.after_step))
@@ -484,7 +487,7 @@ fn classify(
         };
         if regular(c.from_mode)
             && regular(c.to_mode)
-            && let Some(k) = kept.get(&c.path)
+            && let Some(k) = kept.get(&prefix.join(&c.path))
             && based(k)
             && text(Some(&now), &p).as_deref() == Some(k.now.as_str())
         {
@@ -827,7 +830,10 @@ async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
     let finals =
         crate::clock::blocking(move |b| -> villa::Result<Vec<(PathBuf, Option<String>)>> {
             snapshot::keep(b, &p.root, &p.cwd, &key, &p.now)?;
-            Ok(finals_of(written_by(b, &s2)))
+            let top = bru::Top::of(b, &p.cwd);
+            let prefix = top.prefix_of(&p.cwd);
+            let finals = finals_of(written_by(b, &s2)).into_iter();
+            Ok(finals.map(|(rel, text)| (prefix.join(rel), text)).collect())
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;

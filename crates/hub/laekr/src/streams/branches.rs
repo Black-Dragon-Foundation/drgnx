@@ -10,6 +10,7 @@
 //!   overwritten.
 //! - All reads and writes run on the store's thread, through [`super::Service::call`].
 
+use bru::Top;
 use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
@@ -243,6 +244,8 @@ pub(crate) fn seed_fork(
 pub(crate) struct Taken {
     /// The list index of the first take made in the trunk of the target branch.
     pub op: i64,
+    /// The checkout that `files` are of.
+    pub top: Top,
     pub files: Vec<(String, String)>,
     /// The stream of the target branch, and for each path of `files` the version that has its text there.
     pub to: StreamId,
@@ -250,13 +253,13 @@ pub(crate) struct Taken {
 }
 
 /// The file `rel` under `root` as text; none where it is gone.
-fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Option<String>> {
-    let dir = eitri::fs::open(b2, root)?;
+fn on_disk(b2: &saman::Blocking, top: &Top, rel: &Path) -> villa::Result<Option<String>> {
+    let dir = eitri::fs::open(b2, top.dir())?;
     match eitri::read_regular(b2, dir.as_fd(), rel, 64 << 20) {
         Ok(b) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| villa::Error::refused(format!("{} is no text file here", rel.display()))),
-        Err(_) if !eitri::fs::present(b2, root.join(rel)) => Ok(None),
+        Err(_) if !eitri::fs::present(b2, top.join(rel)) => Ok(None),
         Err(e) => Err(villa::Error::refused(format!("{}: {e}", rel.display()))),
     }
 }
@@ -319,9 +322,10 @@ pub(crate) fn take(
             .push((p.ours.0, p.ours.1, p.theirs_text));
     }
     // the user's work is never overwritten: each file on disk is what its stream holds
+    let top = Top::of(b2, root);
     for path in by.keys() {
         let held = ours.get(path).cloned();
-        let disk = on_disk(b2, root, path)?;
+        let disk = on_disk(b2, &top, path)?;
         if disk.unwrap_or_default() != held.unwrap_or_default() {
             return Err(villa::Error::refused(format!(
                 "stale: {} on disk differs from its history: save it, then compare again",
@@ -365,6 +369,7 @@ pub(crate) fn take(
     Ok(Taken {
         op: i64::try_from(first)
             .map_err(|_| villa::Error::internal("a stream list is longer than i64"))?,
+        top,
         files,
         to: st_to,
         versions,

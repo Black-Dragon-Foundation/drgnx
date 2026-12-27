@@ -107,6 +107,18 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the journal of `doc` in `root` has a mark that no save ended.
+    pub fn marked(&mut self, root: &Path, doc: DocId) -> villa::Result<bool> {
+        self.owned
+            .conn()
+            .query_row(
+                "select exists(select 1 from unknown where root = ?1 and doc = ?2)",
+                (root.to_string_lossy().as_ref(), doc.0 as i64),
+                |r| r.get(0),
+            )
+            .map_err(db)
+    }
+
     /// A save of the journal of `doc` in `root` gave the hub the file's text: the mark ends.
     pub fn known_again(&mut self, root: &Path, doc: DocId) -> villa::Result<()> {
         self.owned

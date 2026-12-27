@@ -49,16 +49,10 @@ async fn on<T: Send + 'static>(
 async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, RepoBranch), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
-    let branch = match svc.opened_branch(&root) {
-        Some(branch) => Some(branch),
-        None => {
-            let at = root.clone();
-            crate::clock::blocking(move |b| super::sessions::head_branch(b, &at))
-                .await
-                .map_err(wire)?
-        }
-    }
-    .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
+    let branch = svc
+        .branch_at(&root)
+        .await
+        .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
     let at = root.clone();
     let branch = crate::clock::blocking(move |b| super::sessions::repo_branch(b, &at, &branch))
         .await
@@ -681,7 +675,7 @@ struct HunkAt<'a> {
 fn revert_in(
     b: &saman::Blocking,
     st: &mut Store,
-    root: &Path,
+    top: &bru::Top,
     journals: &Path,
     branch: &RepoBranch,
     h: HunkAt<'_>,
@@ -714,7 +708,7 @@ fn revert_in(
             reverted: h.deleted,
         }));
     }
-    let dir = eitri::fs::open(b, root)?;
+    let dir = eitri::fs::open(b, top.dir())?;
     let now = st.text(b, s, rel)?.unwrap_or_default();
     let disk = eitri::read_regular(b, dir.as_fd(), rel, 64 << 20).ok();
     // the disk is not the stream's text: an editor that has the file open holds unsaved text (it has a journal of the
@@ -781,10 +775,11 @@ pub async fn revert_hunk(
     };
     let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
     let out = on(&svc, move |b, st| {
+        let top = bru::Top::of(b, &r2);
         revert_in(
             b,
             st,
-            &r2,
+            &top,
             &journals,
             &branch,
             HunkAt {

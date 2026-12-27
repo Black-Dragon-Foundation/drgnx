@@ -8,7 +8,7 @@ use super::*;
 use crate::streams::Hooks;
 use crate::streams::Sessions;
 use crate::streams::door::tool_writer;
-use crate::streams::edit::{By, whole_text_events};
+use crate::streams::edit::{By, take_disk, whole_text_events};
 use einherjar::history::{EditHistory, Landing};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
@@ -493,6 +493,156 @@ case!(a_claim_leaves_out_a_file_whose_text_is_not_known, b, {
     assert_eq!(p.events().await.len(), before);
 });
 
+impl Proj {
+    /// The hub takes the file as it is now, as the disk's change.
+    async fn takes_the_file(&self, b: &saman::Blocking) {
+        let (s, root, text) = (self.trunk, self.dir.clone(), self.disk(b));
+        self.svc
+            .call(move |b, st| {
+                let w = tool_writer(st, crate::streams::sessions::DISK_BASE, &root).unwrap();
+                let path = Path::new("a.txt");
+                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default()).unwrap();
+            })
+            .await
+            .unwrap();
+    }
+}
+
+// a save is the user's word on what the file is: a change outside that the save wrote over is not in the newest text
+case!(a_save_over_an_outside_change_that_the_hub_took, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.intake().await;
+    p.write(b, "v0\nX\n");
+    p.takes_the_file(b).await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n".to_owned())));
+    // a later save does not bring it back
+    p.type_text(b, &mut r, "2\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n2\n".to_owned())));
+});
+
+// typing that a new `Base` set aside is not in the newest text once the next run saved
+case!(a_save_after_typing_that_was_set_aside, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "U\n");
+    p.intake().await;
+    p.write(b, "w\n");
+    let mut next = p.open(b, 8);
+    p.intake().await;
+    assert!(p.read().await.is_err(), "the typing is left out");
+    p.type_text(b, &mut next, "3\n");
+    p.save(b, &mut next);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("w\n3\n".to_owned())));
+
+    // and typing that is left out after that save is marked again
+    p.type_text(b, &mut next, "4\n");
+    p.intake().await;
+    p.write(b, "y\n");
+    p.open(b, 9);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+// a save whose text the hub cannot make of its events: the text is not known
+case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    r.text.push_str("and text of no event\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let ran = crate::proc::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status(b)
+        .unwrap();
+    assert!(ran.success(), "git {args:?}");
+}
+
+// a session in a subfolder names files from its folder; the stream and git name them from the top, which has a file of
+// the same name
+case!(
+    a_session_in_a_subfolder_writes_the_files_of_its_folder,
+    b,
+    {
+        let p = proj("top\n", b).await;
+        let sub = p.dir.join("sub");
+        eitri::fs::create_dir_all(b, &sub).unwrap();
+        eitri::fs::write(b, sub.join("a.txt"), "sub\n").unwrap();
+        eitri::fs::write(b, sub.join("c.txt"), "see\n").unwrap();
+        git_in(b, &p.dir, &["init", "-q", "-b", "main"]);
+        git_in(b, &p.dir, &["add", "."]);
+        git_in(b, &p.dir, &["commit", "-q", "-m", "base"]);
+        let (svc, at) = (p.svc.clone(), sub.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &at)
+                .expect("a session in a subfolder has a history");
+            eitri::fs::write(b, at.join("a.txt"), "sub, named\n").unwrap();
+            let named = ["a.txt".to_string()];
+            tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+                .unwrap();
+            // a shell step names none: git's paths are from the top
+            eitri::fs::write(b, at.join("c.txt"), "see, by the shell\n").unwrap();
+            tree.claim(b, &[], true, "a1", Cause::default(), 0.0)
+                .unwrap();
+            let file = at.join("a.txt");
+            let landing = Landing::new(move |b| {
+                eitri::fs::write(b, file, "sub, written\n")
+                    .map_err(|e| villa::Error::io(e.to_string()))
+            });
+            tree.on_agent_write(
+                b,
+                "a.txt",
+                b"sub, written\n",
+                "a1",
+                Cause::default(),
+                &landing,
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        let text = |path: &'static str| {
+            let (svc, s) = (p.svc.clone(), p.trunk);
+            async move {
+                let t = read_of(&svc, s, path).await.unwrap();
+                t.map(|t| String::from_utf8(t).unwrap())
+            }
+        };
+        assert_eq!(text("sub/a.txt").await, Some("sub, written\n".to_owned()));
+        assert_eq!(
+            text("sub/c.txt").await,
+            Some("see, by the shell\n".to_owned())
+        );
+        assert!(!p.has("a.txt").await, "the file at the top is not touched");
+        assert!(!p.has("sub/sub/c.txt").await);
+    }
+);
+
 case!(the_next_save_ends_the_mark, b, {
     let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
     let got = p.read().await;
@@ -815,6 +965,24 @@ case!(a_new_file_at_the_old_path_gets_no_open_typing, b, {
     assert_eq!(p.doc_of(two.id).await, p.doc_of(one.id).await);
     assert_ne!(p.doc_of(two.id).await, new);
     assert_eq!(p.read().await, Ok(Some("new\n".to_owned())));
+});
+
+// a file that was removed and is made again with the text that it had: typing in it stands in a file that is there
+case!(a_file_made_again_with_the_same_text_is_a_file, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    p.tool("a.txt", None).await;
+    assert!(!p.has("a.txt").await, "the stream removed it");
+    p.write(b, "v0\n1\n");
+    let mut again = p.open(b, 8);
+    let two = p.type_text(b, &mut again, "2\n");
+    p.intake().await;
+    assert_eq!(p.doc_of(two.id).await, p.doc());
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n2\n".to_owned())));
+    assert_eq!(p.rows().await, Vec::new());
 });
 
 case!(a_crash_after_the_choice_gives_the_same_document, b, {

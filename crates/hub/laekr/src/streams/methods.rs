@@ -471,10 +471,10 @@ impl Service {
                     };
                     let mut docs = Vec::new();
                     // a stream's paths are from the top of the checkout, not from the folder the editor opened
-                    let top = super::sessions::top_of(b, &root);
+                    let top = bru::Top::of(b, &root);
                     for path in &asked {
                         let full = root.join(path);
-                        let rel = full.strip_prefix(&top).unwrap_or(Path::new(path));
+                        let rel = full.strip_prefix(top.dir()).unwrap_or(Path::new(path));
                         let (doc, parents) = match (stream, known.get(rel)) {
                             (Some(s), Some(d)) if !st.not_known(*d)? => {
                                 let v = st.stream_version(b, s)?;
@@ -483,7 +483,7 @@ impl Service {
                             }
                             // the trunk's id of a file whose text is not known, with no parents: there is none to give
                             (_, Some(d)) => (d.0, None),
-                            _ => (skra::doc_id_of(&root.join(rel)).0, None),
+                            _ => (skra::doc_id_of(&full).0, None),
                         };
                         docs.push(JournalDoc {
                             path: path.clone(),

@@ -348,8 +348,9 @@ pub async fn take(f: &dyn Host, c: &Caller, p: w::TakeParams) -> Result<w::Taken
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
     let (written, skipped, taken) = blocking(move |b| {
+        let top = taken.top.dir();
         let dir =
-            eitri::fs::open(b, &root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
+            eitri::fs::open(b, top).map_err(|e| internal(format!("{}: {e}", top.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
         for (rel, text) in &taken.files {
             let mode = mode_of(b, dir.as_fd(), rel).unwrap_or(0o644);

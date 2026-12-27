@@ -348,6 +348,11 @@ impl Store {
         Ok(out)
     }
 
+    /// The events of stream `s` that an undo took back.
+    pub fn undone(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<HashSet<EventId>> {
+        Ok(self.undo_marks(b, s)?.0)
+    }
+
     /// Takes back the events `ids`, as new events by writer `w`, with `who` (session, turn, task) in the batch's cause; the
     /// batch is marked as an undo of `ids` (so a take of the inverse events is the redo). The inverse events it wrote.
     pub fn undo_group(

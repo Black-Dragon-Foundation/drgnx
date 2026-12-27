@@ -455,6 +455,8 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
             );
             h.svc.intake_once().await.unwrap();
             assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+            let marked = is_marked(&h.svc, &h.root, 2).await;
+            assert!(marked, "the text is not known");
         })
     })
     .unwrap();
@@ -1633,6 +1635,7 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
                 })
                 .collect();
             assert_eq!(whole, [clash.clone(), after.clone()]);
+            assert!(is_marked(&svc, &root, 1).await, "the text is not known");
             let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
             assert!(
                 told.iter()
@@ -1668,6 +1671,14 @@ fn a_journal_number_of_2_to_the_53_is_quarantined() {
 }
 
 /// What a reader gets of `path` in stream `s`: the text, or why there is none.
+async fn is_marked(svc: &Service, root: &Path, doc: u64) -> bool {
+    let root = root.to_path_buf();
+    svc.call(move |_b, st| st.marked(&root, DocId(doc)))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 async fn read_of(
     svc: &Service,
     s: StreamId,

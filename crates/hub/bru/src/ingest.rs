@@ -4,6 +4,7 @@
 //! document's events at `seen` as their parents. So they are concurrent with what was typed after `seen`, and the merge
 //! keeps both.
 
+use crate::Top;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -157,17 +158,17 @@ pub fn take_disk_files(
     apply(b, st, s, files, by, TakeFrom::Ingest, true)
 }
 
-/// [`take_disk_files`] of the files `paths` under `root`.  A path with no file there is a file that is gone.
+/// [`take_disk_files`] of the files `paths` of the checkout `top`.  A path with no file there is a file that is gone.
 pub fn take_disk_dir(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
-    root: &Path,
+    top: &Top,
     paths: &[PathBuf],
     writer: WriterId,
     cause: &Cause,
 ) -> villa::Result<Ingested> {
-    let files = read_files(b, root, paths)?;
+    let files = read_files(b, top.dir(), paths)?;
     take_disk_files(b, st, s, files, writer, cause)
 }
 

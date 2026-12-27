@@ -379,7 +379,7 @@ impl Service {
             return Some(branch);
         }
         let at = root.to_path_buf();
-        crate::clock::blocking(move |b| sessions::head_branch(b, &at))
+        crate::clock::blocking(move |b| sessions::head_branch(b, bru::Top::of(b, &at).dir()))
             .await
             .ok()
             .flatten()

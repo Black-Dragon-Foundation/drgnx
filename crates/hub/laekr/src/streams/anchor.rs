@@ -23,7 +23,7 @@ use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store};
 use super::RefusalsFn;
 use super::door::tool_writer;
 use super::edit::{By, Onto, take_at};
-use super::sessions::DISK_BASE;
+use super::sessions::{DISK_BASE, is_disk_base};
 
 /// A file above this size is not read for an anchor.
 pub(super) const ANCHOR_LIMIT: u64 = 64 << 20;
@@ -106,6 +106,8 @@ fn read_file(b: &saman::Blocking, path: &Path, limit: u64) -> Read {
 pub(super) struct Doc<'a> {
     /// The project's folder.
     pub project: &'a Path,
+    /// The folder of the project's journals: its writers are the editor's runs there.
+    pub journals: &'a Path,
     /// The stream's document that the journal's events are of from the `Base` that is looked at.
     pub id: DocId,
     pub files: &'a Files,
@@ -230,6 +232,45 @@ impl Journal<'_> {
     }
 }
 
+/// Takes back what a save wrote over: the text of stream `s` that the save at `version` does not stand on, typed in an
+/// editor of this project or taken from the disk. So the newest text is the saved text, with what an agent or a tool put
+/// in the stream. Text that stands on the save came after it and stays. Without `written` (the file does not have the
+/// save's text, so the disk's text can be newer) nothing is taken back, and the answer says whether there is such text.
+fn save_wins(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    doc: &Doc<'_>,
+    version: &Version,
+    written: bool,
+) -> villa::Result<bool> {
+    let after = st.events(b, s, Some(doc.id), version)?;
+    let mine = skra::Journal::next_seqs(b, doc.journals)?;
+    let undone = st.undone(b, s)?;
+    let mut on_top: BTreeSet<EventId> = version.0.iter().copied().collect();
+    let mut over = Vec::new();
+    for ev in after {
+        if ev.parents.0.iter().any(|p| on_top.contains(p)) {
+            on_top.insert(ev.id);
+        } else if is_text(&ev.op)
+            && !undone.contains(&ev.id)
+            && (mine.contains_key(&ev.id.writer)
+                || st.writer_of(ev.id.writer).is_some_and(|w| is_disk_base(&w)))
+        {
+            over.push(ev.id);
+        }
+    }
+    if over.is_empty() {
+        return Ok(true);
+    }
+    if written {
+        // a writer of its own: a later save does not take these events back again
+        let w = tool_writer(st, "save", doc.project)?;
+        st.undo_group(b, s, w, &over, &Cause::default())?;
+    }
+    Ok(written)
+}
+
 /// The row of the `Base` at `mark`: the version of the document of stream `s` that has its text.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve(
@@ -290,7 +331,8 @@ pub(super) fn resolve(
     match read {
         Read::Text(file) if content_hash(file.as_bytes()) == hash => {
             row.anchor = Some(match rows.last() {
-                Some(r) if r.hash == hash => r.version.clone(),
+                // a file that the stream removed is made again by a take, also with the text that it had
+                Some(r) if r.hash == hash && now.is_some() => r.version.clone(),
                 // a change outside, also when an older version had this text
                 _ => disk_take(b, st, s, doc.id, &rel, file, last, doc.project)?,
             });
@@ -343,6 +385,8 @@ pub(super) struct Save<'a> {
 pub(super) enum Saved {
     /// The save is placed.
     Placed,
+    /// The save is placed, and its text is not the text of the hub's version: the text is not known.
+    Differs,
     /// The save is placed and the stream has its text, which the disk has or had: the text is known.
     Confirmed,
     /// It has no `Saved` record and the file does not have its text yet.
@@ -388,6 +432,7 @@ pub(super) fn saved(
             .ok()
             .map(|at| at.text.iter().collect());
         if text.is_some_and(|t| content_hash(t.as_bytes()) == save.hash) {
+            let is_the_files = save_wins(b, st, s, doc, &version, file.is_some())?;
             st.put_on_disk(
                 s,
                 doc.id,
@@ -398,12 +443,16 @@ pub(super) fn saved(
             )?;
             row.hash = save.hash;
             row.unsaved = save.typed.is_some() && save.typed != save.upto;
-            return Ok(Saved::Confirmed);
+            return Ok(match is_the_files {
+                true => Saved::Confirmed,
+                false => Saved::Differs,
+            });
         } else {
             tracing::warn!(
                 doc = doc.id.0,
                 "streams: a save of an editor's journal is not the text of the hub's version"
             );
+            return Ok(Saved::Differs);
         }
         return Ok(Saved::Placed);
     }
@@ -413,6 +462,7 @@ pub(super) fn saved(
     };
     let last = st.on_disk(s, doc.id)?.last().map(|r| r.version.clone());
     let version = disk_take(b, st, s, doc.id, &rel, text, last.as_ref(), doc.project)?;
+    save_wins(b, st, s, doc, &version, true)?;
     *row = JournalBase {
         segment: save.mark.segment,
         offset: save.mark.offset,

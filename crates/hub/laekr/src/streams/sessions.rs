@@ -8,6 +8,7 @@
 //! A record of the port is a place in a stream's list: the number of events the list has after a take. `newest_caused`
 //! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
+use bru::Top;
 use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -48,15 +49,19 @@ impl Sessions {
 
 impl EditHistory for Sessions {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
+        let top = Top::of(b, root);
         let name = self
             .svc
             .opened_branch(root)
-            .or_else(|| head_branch(b, root))?;
+            .or_else(|| self.svc.opened_branch(top.dir()))
+            .or_else(|| head_branch(b, top.dir()))?;
         let branch = repo_branch(b, root, &name);
         Some(Arc::new(InTree {
             svc: self.svc.clone(),
             ended: self.ended.clone(),
-            root: root.to_path_buf(),
+            prefix: top.prefix_of(root).to_path_buf(),
+            top,
+            dir: root.to_path_buf(),
             branch,
             born: crate::clock::wall_secs(),
         }))
@@ -104,22 +109,13 @@ pub fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
     plain.then_some(name)
 }
 
-/// The top of the checkout that `dir` is in: the nearest folder at or above it with a `.git`. A folder with no git is its
-/// own top.
-pub(crate) fn top_of(b: &saman::Blocking, dir: &Path) -> PathBuf {
-    dir.ancestors()
-        .find(|a| eitri::fs::symlink_metadata(b, a.join(".git")).is_ok())
-        .unwrap_or(dir)
-        .to_path_buf()
-}
-
 /// Branch `name` of the repository that `dir` is in: what has one trunk. The repository is the true path of its common git
 /// folder, read from the files with no git process; of a folder with no git, its own true path.
 pub fn repo_branch(b: &saman::Blocking, dir: &Path, name: &str) -> RepoBranch {
-    let top = top_of(b, dir);
-    let repo = match stofn::gitdirs::git_dirs(b, &top) {
+    let top = Top::of(b, dir);
+    let repo = match stofn::gitdirs::git_dirs(b, top.dir()) {
         Some((_, common)) => common,
-        None => eitri::fs::canonicalize(b, &top).unwrap_or(top),
+        None => eitri::fs::canonicalize(b, top.dir()).unwrap_or_else(|_| top.dir().to_path_buf()),
     };
     RepoBranch {
         repo,
@@ -170,7 +166,11 @@ fn differing_from_head(b2: &saman::Blocking, root: &Path) -> villa::Result<Vec<P
 struct InTree {
     svc: Arc<Service>,
     ended: Ended,
-    root: PathBuf,
+    /// The checkout's top: where the stream's paths are from.
+    top: Top,
+    /// The session's folder, and its path from the top: the session's own paths are from here.
+    dir: PathBuf,
+    prefix: PathBuf,
     branch: RepoBranch,
     /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
     /// older than this was not made by the session.
@@ -180,7 +180,7 @@ struct InTree {
 impl InTree {
     /// Whether the file `rel` was last changed before the session started (an unreadable file: no).
     fn older_than_session(&self, b: &saman::Blocking, rel: &Path) -> bool {
-        eitri::fs::symlink_metadata(b, self.root.join(rel))
+        eitri::fs::symlink_metadata(b, self.top.join(rel))
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -191,7 +191,7 @@ impl InTree {
     fn head_text(&self, b: &saman::Blocking, rel: &Path) -> Option<String> {
         let out = git(
             b,
-            &self.root,
+            self.top.dir(),
             As::Reader,
             &["show", &format!("HEAD:{}", rel.display())],
             None,
@@ -228,9 +228,10 @@ impl TreeHistory for InTree {
         _end: f64,
     ) -> villa::Result<()> {
         self.live(sid)?;
-        let mut paths: Vec<PathBuf> = named.iter().map(PathBuf::from).collect();
+        // a session names a file from its folder; git names one from the top, as a stream does
+        let mut paths: Vec<PathBuf> = named.iter().map(|p| self.prefix.join(p)).collect();
         if plain_git {
-            paths.extend(differing_from_head(b2, &self.root)?);
+            paths.extend(differing_from_head(b2, self.top.dir())?);
         }
         // git lists the temporary file of a write that waits for its call of the store
         paths.retain(|p| {
@@ -255,12 +256,12 @@ impl TreeHistory for InTree {
                 (p.clone(), head, before)
             })
             .collect();
-        let (branch, root, who) = (
+        let (branch, top, who) = (
             self.branch.clone(),
-            self.root.clone(),
+            self.top.clone(),
             Agent {
                 sid: sid.to_owned(),
-                root: Some(self.root.clone()),
+                root: Some(self.top.dir().to_path_buf()),
             },
         );
         let task = task_of(&cause);
@@ -272,7 +273,7 @@ impl TreeHistory for InTree {
                 // a file with a mark gets no base either: the take below leaves it out and says so
                 if !st.paths(b, s)?.contains_key(&p) && !st.not_known_at(s, &p)? {
                     let base = if before {
-                        eitri::fs::open(b, &root).ok().and_then(|dir| {
+                        eitri::fs::open(b, top.dir()).ok().and_then(|dir| {
                             eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
                                 .ok()
                                 .and_then(|b| String::from_utf8(b).ok())
@@ -281,7 +282,7 @@ impl TreeHistory for InTree {
                         head
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
-                        let disk = tool_writer(st, DISK_BASE, &root)?;
+                        let disk = tool_writer(st, DISK_BASE, top.dir())?;
                         if before {
                             let text = Some(base.as_str());
                             take_disk(b, st, s, &p, text, By(disk, None), &Cause::default())?;
@@ -300,7 +301,7 @@ impl TreeHistory for InTree {
                 }
                 rest.push(p);
             }
-            bru::take_disk_dir(b, st, s, &root, &rest, w, &cause)?;
+            bru::take_disk_dir(b, st, s, &top, &rest, w, &cause)?;
             Ok(())
         })?
     }
@@ -385,7 +386,10 @@ impl TreeHistory for InTree {
     }
 
     fn note_cause(&self, cause: Cause) {
-        self.svc.note_cause(&self.root, cause);
+        // the journal is the opened folder's
+        let opened = self.svc.opened_branch(&self.dir).is_some();
+        let at = if opened { &self.dir } else { self.top.dir() };
+        self.svc.note_cause(at, cause);
     }
 
     fn on_agent_write(
@@ -402,13 +406,13 @@ impl TreeHistory for InTree {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Ok(());
         };
-        let (branch, rel, text) = (self.branch.clone(), PathBuf::from(rel), text.to_owned());
+        let (branch, rel, text) = (self.branch.clone(), self.prefix.join(rel), text.to_owned());
         let who = Agent {
             sid: sid.to_owned(),
-            root: Some(self.root.clone()),
+            root: Some(self.top.dir().to_path_buf()),
         };
         let task = task_of(&cause);
-        let (root, landing) = (self.root.clone(), landing.clone());
+        let (top, landing) = (self.top.clone(), landing.clone());
         // the rename and the record are one call of the store: a claim reads the disk in a call of its own, so it never
         // sees the one without the other. Only the rename waits here; the bytes are on the disk already
         let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
@@ -416,7 +420,7 @@ impl TreeHistory for InTree {
             // the file as it is comes first, as the disk's: an outside change before this write is not the agent's, and
             // the agent's change is then of the text that it had on disk.  A file that the stream and the disk do not
             // have, or an empty one, has no such text
-            let was = eitri::fs::open(b, &root).ok().and_then(|dir| {
+            let was = eitri::fs::open(b, top.dir()).ok().and_then(|dir| {
                 eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
                     .ok()
                     .and_then(|b| String::from_utf8(b).ok())
@@ -425,7 +429,7 @@ impl TreeHistory for InTree {
                 && was != text
                 && (!was.is_empty() || st.paths(b, s)?.contains_key(&rel))
             {
-                let disk = tool_writer(st, DISK_BASE, &root)?;
+                let disk = tool_writer(st, DISK_BASE, top.dir())?;
                 let cause = Cause::default();
                 match take_disk(b, st, s, &rel, Some(&was), By(disk, None), &cause) {
                     // a file held as bytes: the claim takes it

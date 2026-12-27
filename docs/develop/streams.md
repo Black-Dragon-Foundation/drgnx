@@ -166,7 +166,8 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 - **Trunk.** There is one trunk for each branch of each repository (`spor::RepoBranch`): the true path of the common git
   folder, read from the files with no git process, or of a folder with no git its own path, with the branch name. So two
   projects, or two clones, on `main` share nothing, and the worktrees of one repository do. A stream's paths are from the
-  top of the checkout, not from the folder the editor opened. A repository that is moved gets new trunks. A trunk made
+  top of the checkout (`bru::Top`), not from the folder the editor opened or a session runs in: a path from such a folder
+  is joined with the folder's prefix before it reaches a stream. A repository that is moved gets new trunks. A trunk made
   before the key existed has no repository: it stays in the store, no request finds it, and no write to a disk takes a text
   from it.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
