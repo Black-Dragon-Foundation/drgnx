@@ -11,6 +11,8 @@ pub enum Role {
     UiStrong,
     UiItalic,
     Code,
+    /// The code font in italic (a comment). It is made from [`Role::Code`] and has no settings of its own.
+    CodeItalic,
     SmallCode,
     Heading,
     Caption,
@@ -57,6 +59,7 @@ impl Role {
             Role::UiStrong => "ui-strong",
             Role::UiItalic => "ui-italic",
             Role::Code => "code",
+            Role::CodeItalic => "code-italic",
             Role::SmallCode => "small-code",
             Role::Heading => "heading",
             Role::Caption => "caption",
@@ -106,6 +109,8 @@ impl RoleFont {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
     roles: [RoleFont; 15],
+    /// [`Role::Code`] in italic, kept by [`FontSettings::set`].
+    code_italic: RoleFont,
     quality: TextQuality,
 }
 
@@ -116,6 +121,10 @@ impl Default for FontSettings {
         let ui = |size: f32, weight: u16, lh: f32| RoleFont::new("Adwaita Sans", size, weight, lh);
         let code = |size: f32, lh: f32| RoleFont::new("JetBrains Mono", size, 400, lh);
         FontSettings {
+            code_italic: RoleFont {
+                italic: true,
+                ..code(13.5, 21.0)
+            },
             roles: [
                 ui(13.0, 400, 18.0),
                 ui(13.0, 600, 18.0),
@@ -143,11 +152,22 @@ impl Default for FontSettings {
 
 impl FontSettings {
     pub fn get(&self, role: Role) -> &RoleFont {
-        &self.roles[role.index()]
+        match role {
+            Role::CodeItalic => &self.code_italic,
+            _ => &self.roles[role.index()],
+        }
     }
 
     pub fn set(&mut self, role: Role, font: RoleFont) {
-        self.roles[role.index()] = font;
+        if role == Role::Code {
+            self.code_italic = RoleFont {
+                italic: true,
+                ..font.clone()
+            };
+        }
+        if role != Role::CodeItalic {
+            self.roles[role.index()] = font;
+        }
     }
 
     /// The text quality (`text.*`): part of the fonts, so a change is a new generation and no old mask is found again.

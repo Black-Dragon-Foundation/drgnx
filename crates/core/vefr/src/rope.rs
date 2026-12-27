@@ -119,6 +119,46 @@ impl Rope {
         Ok(Rope::of(Tree::from_items(items), Some(orig), pending))
     }
 
+    /// Ends the indexed part of a first paint before its last line end, so that its last row is a whole line and no
+    /// empty row follows it. The bytes from there on are pending. A part with no line end stays as it is (one very long
+    /// line). Only before an edit: the entries are then ranges of the original.
+    pub(crate) fn end_at_a_line(&mut self) -> villa::Result<()> {
+        let (Some(_), Some(orig)) = (self.pending, self.orig.clone()) else {
+            return Ok(());
+        };
+        let mut items = self.tree.items();
+        let Some(i) = items.iter().rposition(|item| item.sum.lines > 0) else {
+            return Ok(());
+        };
+        let Some(Item {
+            sum,
+            entry: Entry::Mapped(at),
+        }) = items.get(i)
+        else {
+            return Ok(());
+        };
+        let at = *at as usize;
+        let (end, sum) = orig.read(at..at + sum.bytes, |b| {
+            let end = memchr::memrchr(b'\n', b).unwrap_or(b.len());
+            (at + end, Sum::of(&b[..end]))
+        })?;
+        // nothing before the line end: the part stays, as an empty text says less than the start of the long line
+        if end == 0 {
+            return Ok(());
+        }
+        items.truncate(i);
+        if sum.bytes > 0 {
+            items.push(Item {
+                sum,
+                entry: Entry::Mapped(at as u64),
+            });
+        }
+        self.tree = Tree::from_items(items);
+        self.pending = Some(end);
+        self.sum_up();
+        orig.check()
+    }
+
     /// Whether a part of the original is not indexed yet: the lengths and the number of lines are then not final.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
@@ -126,6 +166,11 @@ impl Rope {
 
     /// Indexes the rest of the original in parallel (rayon) and puts it after the indexed text and its edits.
     pub fn index_rest(&mut self) -> villa::Result<()> {
+        self.index_rest_until(&saman::Cancel::new())
+    }
+
+    /// [`Rope::index_rest`] that ends with an error soon after STOP is cancelled.
+    pub fn index_rest_until(&mut self, stop: &saman::Cancel) -> villa::Result<()> {
         use rayon::prelude::*;
         let Some(from) = self.pending.take() else {
             return Ok(());
@@ -143,13 +188,24 @@ impl Rope {
             ranges.push(s..e);
             s = e;
         }
-        let rest: Vec<Item> = ranges
+        let rest: Option<Vec<Item>> = ranges
             .into_par_iter()
-            .map(|r| Item {
-                sum: Sum::of(orig.slice_unchecked(r.clone())),
-                entry: Entry::Mapped(r.start as u64),
+            .map(|r| {
+                if stop.is_cancelled() {
+                    return None;
+                }
+                let item = Item {
+                    sum: Sum::of(orig.slice_unchecked(r.clone())),
+                    entry: Entry::Mapped(r.start as u64),
+                };
+                orig.release(r);
+                Some(item)
             })
             .collect();
+        let Some(rest) = rest else {
+            self.pending = Some(from);
+            return Err(villa::Error::unavailable("The indexing was stopped."));
+        };
         let mut items = self.tree.items();
         items.extend(rest);
         self.tree = Tree::from_items(items);
@@ -159,8 +215,13 @@ impl Rope {
 
     /// A whole mapped original, indexed (first paint + the rest).
     pub fn from_original(orig: Arc<Original>) -> villa::Result<Rope> {
+        Rope::from_original_until(orig, &saman::Cancel::new())
+    }
+
+    /// [`Rope::from_original`] that STOP ends.
+    pub fn from_original_until(orig: Arc<Original>, stop: &saman::Cancel) -> villa::Result<Rope> {
         let mut r = Rope::first_paint(orig, 0)?;
-        r.index_rest()?;
+        r.index_rest_until(stop)?;
         Ok(r)
     }
 

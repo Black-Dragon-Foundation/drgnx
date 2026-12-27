@@ -16,6 +16,28 @@ impl Buffer {
         Ok(Buffer::from_rope(Rope::from_original(orig)?))
     }
 
+    /// [`Buffer::open_mapped`] for a view that only reads: a file that grows is not a changed one, and STOP ends the
+    /// indexing.
+    pub fn open_mapped_view(
+        b: &saman::Blocking,
+        path: &Path,
+        stop: &saman::Cancel,
+    ) -> villa::Result<Buffer> {
+        let orig = Arc::new(Original::open_growing(b, path)?);
+        Ok(Buffer::from_rope(Rope::from_original_until(orig, stop)?))
+    }
+
+    /// Opens the file at the absolute path `path` as a mapped base of which only the start is indexed: enough for
+    /// `rows` lines. It ends with a whole line when it has a line end. Its number of lines is that of the indexed part.
+    /// For a view that only reads, as
+    /// [`Buffer::open_mapped_view`].
+    pub fn open_mapped_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Buffer> {
+        let orig = Arc::new(Original::open_growing(b, path)?);
+        let mut rope = Rope::first_paint(orig, rows)?;
+        rope.end_at_a_line()?;
+        Ok(Buffer::from_rope(rope))
+    }
+
     /// Whether the file under the base was changed on disk since it was mapped.
     pub fn base_changed(&self) -> bool {
         self.rope().check().is_err()

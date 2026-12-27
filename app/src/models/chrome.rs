@@ -50,6 +50,7 @@ tafl::model! {
     #[derive(Default, Debug)]
     pub struct Crumbs {
         pub path: String,
+        pub name: String,
         pub symbol: String,
     }
 }

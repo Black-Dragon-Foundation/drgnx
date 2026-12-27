@@ -95,6 +95,22 @@ impl Loaded {
     }
 }
 
+/// The lock file and the `grammars/` folder that the editor and the hub parse with, under the user's CONFIG_DIR and
+/// DATA_DIR: `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` when both are set (how a test run points at libraries built
+/// beforehand, `test/packs/hub-grammars.sh`), else the config's lock and the data's `grammars/`.
+pub fn grammar_paths(config_dir: &Path, data_dir: &Path) -> (PathBuf, PathBuf) {
+    match (
+        stig::var_os("DRGNX_PACK_LOCK"),
+        stig::var_os("DRGNX_PACK_GRAMMARS"),
+    ) {
+        (Some(lock), Some(grammars)) => (PathBuf::from(lock), PathBuf::from(grammars)),
+        _ => (
+            config_dir.join(crate::lock::FILE),
+            data_dir.join("grammars"),
+        ),
+    }
+}
+
 /// The grammars one parser set uses, each loaded (or the reason it is not) when the set was made. Owned by whoever
 /// holds it; its libraries close when the last [`Loaded`] of one is dropped.
 #[derive(Default)]

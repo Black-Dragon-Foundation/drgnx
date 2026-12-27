@@ -9,6 +9,7 @@ use crate::{tabs, wrap};
 use kvardi::Lp;
 use skjal::{View, Wrap};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 use vefr::Buffer;
 
@@ -72,6 +73,8 @@ pub struct DisplayMap {
     rows: Vec<u32>,
     prefix: Vec<u64>,
     measured: u64,
+    /// The chars of the text that the map copied: what a frame costs.
+    copied: AtomicU64,
 }
 
 /// One buffer line as the display shows it: its text with the inlay in, and where its rows start (both in chars of
@@ -126,10 +129,15 @@ fn cut(text: &str, a: usize, b: usize) -> &str {
     &text[byte(a)..byte(b)]
 }
 
+/// Whether the text of BUF ends with a newline: the empty place after it is not a line.
+pub fn ends_with_newline(buf: &Buffer) -> bool {
+    let len = buf.len_chars();
+    len > 0 && buf.slice(len - 1..len) == "\n"
+}
+
 /// The lines of BUF, and whether its text ends with a newline.
 fn text_lines(buf: &Buffer) -> (usize, bool) {
-    let len = buf.len_chars();
-    let ends_nl = len > 0 && buf.slice(len - 1..len) == "\n";
+    let ends_nl = ends_with_newline(buf);
     (buf.lines() - usize::from(ends_nl), ends_nl)
 }
 
@@ -146,6 +154,7 @@ impl DisplayMap {
             rows: Vec::new(),
             prefix: Vec::new(),
             measured: 0,
+            copied: AtomicU64::new(0),
         };
         m.full(buf, view)?;
         Ok(m)
@@ -268,6 +277,24 @@ impl DisplayMap {
         self.measured
     }
 
+    /// How many chars the map has copied out of the text since it was made.
+    pub fn copied(&self) -> u64 {
+        self.copied.load(Ordering::Relaxed)
+    }
+
+    /// The text of CHARS, counted.
+    fn copy(&self, buf: &Buffer, chars: Range<usize>) -> String {
+        self.copied.fetch_add(chars.len() as u64, Ordering::Relaxed);
+        buf.slice(chars)
+    }
+
+    /// The chars of line LINE when it is cut to the window: longer than [`LONG_LINE`], drawn without wrap. A place in
+    /// such a line is found with no copy of the whole line.
+    fn long_line(&self, buf: &Buffer, line: usize) -> Option<Range<usize>> {
+        let r = buf.line_chars(line)?;
+        (!self.wrap && r.len() > LONG_LINE && !self.is_head(line)).then_some(r)
+    }
+
     /// The rows of the display.
     pub fn display_lines(&self) -> u64 {
         if self.wrap {
@@ -320,7 +347,7 @@ impl DisplayMap {
 
     fn shown(&self, buf: &Buffer, line: usize, head: bool) -> Shown {
         let r = buf.line_chars(line).unwrap_or(0..0);
-        let raw = buf.slice(r.clone());
+        let raw = self.copy(buf, r.clone());
         let len = r.end - r.start;
         let rel_breaks = if self.wrap && !head {
             wrap::breaks(&raw, self.cols(), self.cfg.tab_width)
@@ -438,6 +465,18 @@ impl DisplayMap {
                 col: tabs::cols(&sh.text, self.cfg.tab_width),
             };
         }
+        if let Some(r) = self.long_line(buf, line) {
+            let rel = if past { r.len() } else { c - r.start }.min(r.len());
+            // past the first part of the line, a char counts as one column: it is out of the window anyway
+            let upto = rel.min(LONG_LINE);
+            let text = self.copy(buf, r.start..r.start + upto);
+            let col = tabs::cols(&text, self.cfg.tab_width);
+            let rest = u32::try_from(rel - upto + usize::from(past)).unwrap_or(u32::MAX);
+            return DisplayPoint {
+                row: self.row_of_line(line),
+                col: col.saturating_add(rest),
+            };
+        }
         let sh = self.shown(buf, line, self.is_head(line));
         let rel = if past { sh.len } else { c - sh.start };
         let d = sh.to_text(rel.min(sh.len));
@@ -457,22 +496,20 @@ impl DisplayMap {
     /// char or a tab is its start, one in the inlay is the char the inlay stands before.
     pub fn to_buffer(&self, buf: &Buffer, p: DisplayPoint) -> usize {
         let (line, sub) = self.line_of_row(p.row);
+        if let Some(r) = self.long_line(buf, line) {
+            let take = (p.col as usize).saturating_add(SLICE_MARGIN).min(r.len());
+            let text = self.copy(buf, r.start..r.start + take);
+            let (found, acc) = self.under(&text, 0, p.col);
+            let d = found.unwrap_or(take);
+            let at_end = found.is_none() && take == r.len();
+            if at_end && self.ends_nl && line == self.nlines - 1 && p.col > acc {
+                return buf.len_chars();
+            }
+            return r.start + d;
+        }
         let sh = self.shown(buf, line, self.is_head(line));
         let (a, b) = sh.seg(sub);
-        let (mut acc, mut d, mut found) = (0u32, a, None);
-        for g in cut(&sh.text, a, b).graphemes(true) {
-            let w = if g == "\t" {
-                tabs::tab_cells(acc, self.cfg.tab_width)
-            } else {
-                tabs::width(g)
-            };
-            if acc + w > p.col {
-                found = Some(d);
-                break;
-            }
-            acc += w;
-            d += g.chars().count();
-        }
+        let (found, acc) = self.under(cut(&sh.text, a, b), a, p.col);
         if found.is_none()
             && self.ends_nl
             && line == self.nlines - 1
@@ -482,6 +519,25 @@ impl DisplayMap {
             return buf.len_chars();
         }
         sh.start + sh.to_line(found.unwrap_or(b))
+    }
+
+    /// The char of TEXT, counted from FROM, whose cells hold column COL, when one does; and the columns of TEXT up to
+    /// it.
+    fn under(&self, text: &str, from: usize, col: u32) -> (Option<usize>, u32) {
+        let (mut acc, mut d) = (0u32, from);
+        for g in text.graphemes(true) {
+            let w = if g == "\t" {
+                tabs::tab_cells(acc, self.cfg.tab_width)
+            } else {
+                tabs::width(g)
+            };
+            if acc + w > col {
+                return (Some(d), acc);
+            }
+            acc += w;
+            d += g.chars().count();
+        }
+        (None, acc)
     }
 
     /// Shows TEXT before the char AT, in its line: the preedit of an input method. It maps no buffer char, and it does

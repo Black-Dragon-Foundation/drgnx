@@ -197,6 +197,24 @@ impl Views {
         self.left_gen
     }
 
+    /// The width (logical px) of what stands at the right of window W's editor: the right dock and its gap.
+    pub fn right_of_editor(&self, w: u64) -> f32 {
+        let Some(v) = self.by_window.get(&w) else {
+            return 0.0;
+        };
+        let spec = &v.spec;
+        if !spec.right || spec.welcome {
+            return 0.0;
+        }
+        // the folded region is a strip of 44 px (`window.luau`)
+        let width = if spec.right_folded {
+            44
+        } else {
+            spec.right_width
+        };
+        width as f32 + 6.0
+    }
+
     /// The view object of window W, for the `window` document's argument.
     pub fn obj(&self, w: u64) -> Option<Obj<WindowView>> {
         self.by_window.get(&w).map(|v| v.obj)

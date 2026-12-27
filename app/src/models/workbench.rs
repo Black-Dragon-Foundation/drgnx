@@ -30,6 +30,8 @@ tafl::model! {
         pub title: String,
         pub icon: String,
         pub marks: Keep<Vec<String>>,
+        /// The tab's file was deleted while it showed (read from `marks`, for the tab strip).
+        pub gone: bool,
         pub dirty: bool,
         pub changed: bool,
         pub placeholder: bool,
@@ -122,6 +124,7 @@ fn tab_model(t: &smidja::Tab) -> Tab {
         title: t.title.clone(),
         icon: t.icon.clone(),
         marks: Keep(t.marks.clone()),
+        gone: t.marks.iter().any(|m| m == crate::pane::GONE),
         dirty: t.dirty,
         changed: t.changed,
         placeholder: t.placeholder,

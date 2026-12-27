@@ -403,12 +403,13 @@ fn open_file_read_only_maps_the_file_and_refuses_edits() {
 }
 
 #[test]
-fn the_language_is_detected_and_saved_as_a_document_setting() {
+fn the_language_is_saved_as_a_document_setting() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let mut d =
             Document::open_file(b, &file(b, &sb, "a.rs", "fn main() {}\n"), false).expect("open");
-        assert_eq!(d.language.0, "rust");
+        // a document knows no language of its own: whoever opens the file says it
+        assert_eq!(d.language.0, "text");
         let settings = skipan::Settings::new();
         settings
             .define(

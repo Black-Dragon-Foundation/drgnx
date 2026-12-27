@@ -299,38 +299,49 @@ impl Index {
 /// The task: the first read, which names the index (its id is the hub's own, so a worktree's root finds its index too),
 /// then a read at each delivery of `hrafn-state/<id>`.
 fn watch(link: &Link, root: String) -> saman::Task<()> {
-    let first =
-        link.hub()
-            .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE);
     let link = link.clone();
     let pool = link.pool().clone();
     pool.spawn("app:index-watch", async move {
-        let id = match first.await {
-            Ok(a) => {
-                let id = a.id.clone();
-                link.tell(Msg::Index(Box::new(view(&root, a, None))));
-                id
-            }
-            Err(e) => {
-                tracing::warn!("the index's state was not read: {e}");
-                return;
-            }
+        let Some(first) = status(&link, &root).await else {
+            return;
         };
+        let id = first.id.clone();
+        link.tell(Msg::Index(Box::new(view(&root, first, None))));
         let store = format!("hrafn-state/{id}");
         let mut changes = link.hub().follow(&[store.as_str()]);
         while let Some(d) = changes.recv().await {
             let at = latest(d, || changes.try_recv().ok());
             // one read for the delivery, queued after it: its answer is at least as new as the change
-            match link
-                .hub()
-                .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
-                .await
-            {
-                Ok(a) => link.tell(Msg::Index(Box::new(view(&root, a, Some(at))))),
-                Err(e) => tracing::warn!("the index's state was not read: {e}"),
+            if let Some(a) = status(&link, &root).await {
+                link.tell(Msg::Index(Box::new(view(&root, a, Some(at)))));
             }
         }
     })
+}
+
+/// `search/status` of ROOT. A read whose connection was lost before the answer is made again on the next one. None
+/// when the hub did not answer it on a connection that stands, or the link ended.
+async fn status(link: &Link, root: &str) -> Option<StatusAnswer> {
+    let mut states = link.hub().watch_state();
+    loop {
+        let on = link.connection_of_a_call();
+        let answer = link
+            .hub()
+            .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
+            .await;
+        match answer {
+            Ok(a) => return Some(a),
+            Err(e) if e.kind() == villa::Kind::Unavailable && link.connection() != Some(on) => {
+                while link.connection().is_none_or(|now| now == on) {
+                    states.changed().await.ok()?;
+                }
+            }
+            Err(e) => {
+                tracing::warn!("the index's state was not read: {e}");
+                return None;
+            }
+        }
+    }
 }
 
 /// The place in the store that DELIVERY is: a change's cursor, or the head a resync names.

@@ -280,6 +280,12 @@ impl Documents {
             self.inp.focus.insert(window, t);
             changed = true;
         }
+        // a press in a view puts the cursor under the pointer, or jumps with its scroll bar
+        if let Some(t) = h.blocks.iter().copied().find(|b| self.focusable(*b))
+            && self.view_click(e, t, at)
+        {
+            changed = true;
+        }
         changed
     }
 

@@ -14,6 +14,7 @@ mod a11y;
 mod deco;
 mod excerpts;
 mod ime;
+mod nav;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -23,11 +24,14 @@ use kvardi::Lp;
 use skjal::{Document, Excerpts, Sel};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
+use skuggsja::highlight::Highlighter;
+pub use skuggsja::highlight::Wake;
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
+pub use nav::ScrollBy;
 pub(crate) use rows::ViewIn;
 
 use crate::block::{BlockId, Kind, Size, Tree};
@@ -56,6 +60,30 @@ pub(crate) struct Pane {
     /// What the map was made for (a new width or cell makes it again).
     pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
+    /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
+    pub seen: Option<Seen>,
+    /// The part of a line that a touchpad's scroll has not moved yet.
+    pub wheel_rest: f32,
+    /// What the last good draw stood on: what a text that is read again is found by.
+    pub kept: Option<nav::Kept>,
+    /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
+    /// is read. A scroll, a click or another jump ends it.
+    pub target: Option<(usize, usize)>,
+}
+
+/// What a view's last frame drew, logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Seen {
+    /// The rows that are whole in the view, and all the rows of the text.
+    pub rows: u64,
+    pub total: u64,
+    pub line_h: f32,
+    pub cell: f32,
+    /// The left edge of the text's first column, and the view's top.
+    pub x: f32,
+    pub y: f32,
+    /// The left edge of the scroll bar, when the view has one.
+    pub bar_x: Option<f32>,
 }
 
 /// One excerpt set: its model and the store's number of it.
@@ -87,6 +115,22 @@ pub(crate) struct Texts {
     pub saves: Vec<crate::save::Pending>,
     /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
     pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// What colours the views' text ([`crate::Documents::set_highlighting`]); none: plain text.
+    pub colour: Option<Highlighting>,
+    /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
+    pub highlights: HashMap<DocId, Highlighter>,
+    /// The models of closed views, for the next ones: the engine keeps a model for its life.
+    pub spare: Vec<Obj<ViewModel>>,
+}
+
+/// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
+/// text, and what a finished parse calls so that a frame is drawn.
+#[derive(Clone)]
+pub struct Highlighting {
+    pub grammars: std::sync::Arc<skald::registry::Grammars>,
+    pub pool: saman::Handle,
+    pub limit: u64,
+    pub wake: Wake,
 }
 
 impl Texts {
@@ -102,6 +146,9 @@ impl Texts {
             drawn: HashMap::new(),
             saves: Vec::new(),
             save_wake: None,
+            colour: None,
+            highlights: HashMap::new(),
+            spare: Vec::new(),
         }
     }
 }
@@ -126,6 +173,8 @@ pub(crate) type DecoSet = (Deco, Formula<Vec<deco::Range>>);
 pub(crate) struct ViewKind {
     pub src: Source,
     pub read_only: bool,
+    /// A gutter with each line's number stands left of the text.
+    pub numbers: bool,
     pub decos: Vec<DecoSet>,
     /// Whether the view has its window's focus (the frame writes it).
     pub focus: State<bool>,
@@ -162,8 +211,19 @@ impl ViewBlock<'_> {
 
     /// The view takes no edit from the user (its document may still change).
     pub fn read_only(mut self) -> Self {
+        // a caret that takes no text does not blink: it reads no clock, so it arms no timer
+        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
         if let Some(v) = self.kind() {
             v.read_only = true;
+            v.blink = steady;
+        }
+        self
+    }
+
+    /// A gutter with each line's number stands left of the text.
+    pub fn line_numbers(mut self) -> Self {
+        if let Some(v) = self.kind() {
+            v.numbers = true;
         }
         self
     }
@@ -215,16 +275,59 @@ impl Documents {
         Ok(f(self.text.store.state().docs.get(id)?))
     }
 
+    /// The text of the views is coloured with H from the next frame on.
+    pub fn set_highlighting(&mut self, h: Highlighting) {
+        self.text.highlights.clear();
+        self.text.colour = Some(h);
+    }
+
+    /// View V is gone.
+    pub fn close_view(&mut self, v: Obj<ViewModel>) {
+        if let Some(p) = self.text.panes.remove(&v.key()) {
+            self.text.store.remove_view(p.n);
+            self.text.spare.push(p.obj);
+        }
+    }
+
+    /// Document DOC is gone, with its views and its highlighting. The document is given back, so that the owner lets it
+    /// go where the end of its file's mapping may wait.
+    pub fn close_text(&mut self, doc: DocId) -> Option<Document> {
+        let old = self.text.store.remove_doc(doc);
+        self.text.highlights.remove(&doc);
+        let st = self.text.store.state();
+        let spare = &mut self.text.spare;
+        self.text.panes.retain(|_, p| {
+            let there = st.view(p.n).is_ok();
+            if !there {
+                spare.push(p.obj);
+            }
+            there
+        });
+        old
+    }
+
     /// A new view of document DOC: its model object, which `Ui::view` shows.
     pub fn open_view(&mut self, e: &mut Engine, doc: DocId) -> villa::Result<Obj<ViewModel>> {
         let n = self.text.store.open_view(doc)?;
-        let obj = e.write(Origin::Model, |w| {
-            w.insert(ViewModel {
-                doc: doc.0,
-                version: 0,
-                cursors: 0,
-            })
-        });
+        let obj = match self.text.spare.pop() {
+            Some(obj) => {
+                e.write(Origin::Model, |w| {
+                    obj.update(w, |m| {
+                        m.doc = doc.0;
+                        m.version += 1;
+                        m.cursors += 1;
+                    });
+                });
+                obj
+            }
+            None => e.write(Origin::Model, |w| {
+                w.insert(ViewModel {
+                    doc: doc.0,
+                    version: 0,
+                    cursors: 0,
+                })
+            }),
+        };
         self.text.panes.insert(
             obj.key(),
             Pane {
@@ -233,6 +336,10 @@ impl Documents {
                 map: None,
                 cfg: None,
                 preedit: None,
+                seen: None,
+                wheel_rest: 0.0,
+                kept: None,
+                target: None,
             },
         );
         Ok(obj)
@@ -499,6 +606,7 @@ impl<'a> Ui<'a> {
             Kind::View(ViewKind {
                 src,
                 read_only: false,
+                numbers: false,
                 decos: Vec::new(),
                 focus,
                 blink,

@@ -47,6 +47,11 @@ kind = "colour"
 doc = "the 1 px ring of the selected row in an unfocused view; clear where the tint alone says it"
 
 [[token]]
+name = "sel-holds"
+kind = "colour"
+doc = "the soft mark of a closed folder that holds the active file: weaker than a selected row"
+
+[[token]]
 name = "faded"
 kind = "colour"
 doc = "the text and icons of a dimmed row (a folder that is gone, an ignored file): weaker than a normal row, at least 4.5:1 on every surface and selection; high contrast does not dim and does not use it"

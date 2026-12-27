@@ -48,6 +48,9 @@ Explorer's list, and so the list without a hub, shows their names.
 focus: when the page shows, that is the first recent project whose folder is there, else the first action. Tab moves it.
 A digit you type in the palette's field is text.
 
+**A line.** `ctrl+g` (`view.goto-line`) opens quick open with `:` typed. Type the number: one row says "Go to line 42",
+and `Enter` goes there. A number past the end goes to the last line.
+
 ## Input methods
 
 Text from an input method (for Chinese, Japanese, Korean and others) comes into the field that has the focus: the

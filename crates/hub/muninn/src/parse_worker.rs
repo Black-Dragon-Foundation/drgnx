@@ -511,22 +511,6 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
     })
 }
 
-/// The lock file and the `grammars/` folder the hub parses with: `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` when both
-/// are set (how a test run points at libraries built beforehand, `test/packs/hub-grammars.sh`), else the config's lock
-/// and the data's `grammars/`.
-fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
-    match (
-        stig::var_os("DRGNX_PACK_LOCK"),
-        stig::var_os("DRGNX_PACK_GRAMMARS"),
-    ) {
-        (Some(lock), Some(grammars)) => (PathBuf::from(lock), PathBuf::from(grammars)),
-        _ => (
-            runstav::paths::config_dir(env).join(skald::lock::FILE),
-            runstav::paths::data_dir(env).join("grammars"),
-        ),
-    }
-}
-
 /// The parser set the lock, `active.toml` and the grammar libraries name now: the built-in packs' grammars loaded, the
 /// fetched packs' workers under LAUNCH (started on first use). Nothing is held process-wide: the hub's owner keeps the
 /// result in its `Parsers` (the doctor and the eval build their own).
@@ -535,7 +519,10 @@ pub fn load_with(
     env: &runstav::paths::Env,
     launch: Arc<dyn Launch>,
 ) -> villa::Result<hrafn::chunk::ParserSet> {
-    let (lock, grammars) = grammar_paths(env);
+    let (lock, grammars) = skald::registry::grammar_paths(
+        &runstav::paths::config_dir(env),
+        &runstav::paths::data_dir(env),
+    );
     let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)?;
     Ok(hrafn::chunk::ParserSet::build(
         loaded,

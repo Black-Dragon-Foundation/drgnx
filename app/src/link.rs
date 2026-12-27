@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub enum Msg {
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
+    /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
+    Pane,
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
@@ -83,6 +85,18 @@ impl Link {
     /// The pool the link's tasks run on.
     pub fn pool(&self) -> &saman::Handle {
         &self.pool
+    }
+
+    /// The connection that answers now, by its number; none while the link is not ready.
+    pub fn connection(&self) -> Option<u64> {
+        let hub = self.hub();
+        hub.state().is_ready().then(|| hub.connection())
+    }
+
+    /// The number of the connection that a call queued now goes on: this one when the link is ready, else the next.
+    pub fn connection_of_a_call(&self) -> u64 {
+        let hub = self.hub();
+        hub.connection() + u64::from(!hub.state().is_ready())
     }
 
     /// Tells the UI thread.

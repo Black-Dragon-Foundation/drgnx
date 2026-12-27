@@ -158,8 +158,24 @@ impl Notices {
 
     /// Post N. A notice whose key is on the list already replaces that one in place: the same id, the new text, the
     /// count up by one. The list keeps [`RING`] notices, and [`PER_SOURCE`] of each source.
+    ///
+    /// A [`Notice::clear`] adds nothing: it takes the notice of its key off the list, and the id is that notice's. With
+    /// no such notice the list does not change, and the id is one that no notice has.
     pub fn post(&self, n: Notice) -> NoticeId {
         let mut l = saman::lock(&self.list);
+        if n.clear {
+            let held = n.key.as_ref().and_then(|key| {
+                l.items
+                    .iter()
+                    .position(|h| h.notice.key.as_ref() == Some(key))
+            });
+            if let Some(i) = held {
+                l.version += 1;
+                return l.items.remove(i).id;
+            }
+            l.next += 1;
+            return NoticeId(l.next);
+        }
         l.version += 1;
         if let Some(key) = &n.key
             && let Some(h) = l
@@ -194,7 +210,7 @@ impl Notices {
         Ok(())
     }
 
-    /// The list's version: it goes up with every [`Notices::post`] and every [`Notices::dismiss`] that changed the list.
+    /// The list's version: it goes up with every [`Notices::post`] and [`Notices::dismiss`] that changed the list.
     /// A reader that keeps a view of the list keeps the version too: an older version is a miss, never a stale list.
     pub fn version(&self) -> u64 {
         saman::lock(&self.list).version

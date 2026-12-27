@@ -192,6 +192,23 @@ impl DocStore {
         Ok(n)
     }
 
+    /// View N is gone.
+    pub(crate) fn remove_view(&self, n: u64) {
+        saman::lock(&self.shared.state).views.remove(&n);
+    }
+
+    /// Document DOC is gone, with every view of it. Not an edit: no version.
+    pub(crate) fn remove_doc(&self, doc: DocId) -> Option<Document> {
+        let mut s = saman::lock(&self.shared.state);
+        s.views.retain(|_, v| v.doc != doc);
+        s.docs.remove(doc)
+    }
+
+    /// The text of the document D is D now; the text before is given back.
+    pub(crate) fn replace(&self, d: Document) -> Option<Document> {
+        saman::lock(&self.shared.state).docs.insert(d)
+    }
+
     /// A new excerpt set: its number.
     pub(crate) fn open_set(&self, x: Excerpts) -> u64 {
         let mut s = saman::lock(&self.shared.state);
