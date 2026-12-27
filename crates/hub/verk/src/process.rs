@@ -388,7 +388,7 @@ impl CoordTool for WorkNext {
                              where t.id = ?1 and l.kind = 'ran_for' and l.tx_to = ?2 and r.kind = 'run' \
                              and r.retired_tx is null order by r.n desc limit 1",
                             (&id, urdr::graph::schema::SENTINEL),
-                            |r| r.get(0),
+                            |r| r.get::<_, String>(0),
                         )
                         .ok()
                         .filter(|run| !kept.keeps(run));
