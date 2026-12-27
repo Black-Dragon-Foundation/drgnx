@@ -19,6 +19,7 @@ use crate::host::AgentSession;
 use crate::host::Host;
 use crate::matrix_gate::{ActionCtx, Delegation, Gate, Manager};
 use crate::runner::{self, TaskTree};
+use norn::kept::KeptOut;
 use norn::matrix::{Action, Cell, Effective, Who, narrow};
 use runstav::methods::agents::{ById, RoleParams, SessionStatus, Slice, SliceParams};
 use runstav::methods::matrix::{Facts, Role, Unit};
@@ -249,6 +250,7 @@ pub fn digest(
     since_tx: i64,
     skip: &str,
     ends: &[String],
+    kept: &KeptOut,
 ) -> Result<(String, i64), urdr::SqliteError> {
     let upto: i64 = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| r.get(0))?;
     let mut lines: Vec<String> = Vec::new();
@@ -273,6 +275,9 @@ pub fn digest(
     )?;
     for r in rows {
         let (kind, id, title, status, body) = r?;
+        if kept.keeps(&id) {
+            continue;
+        }
         let what = match kind.as_str() {
             "report" => "report",
             "exec" => "job",
@@ -356,6 +361,17 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
         .map(|(_, l)| l.clone())
         .collect();
     let skip = skip.to_owned();
+    // the digest goes into a manager agent's context: judged by the deny list, and empty when it cannot be asked
+    let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
+        return String::new();
+    };
+    let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
+        Ok(kept) => kept,
+        Err(e) => {
+            tracing::warn!("a manager's digest was not made: {e}");
+            return String::new();
+        }
+    };
     let read = f
         .writer()
         .db
@@ -367,7 +383,8 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
             } else {
                 back.map_or(top, |b| (top - b).max(0))
             };
-            Ok(digest(c, since, &skip, &ends)?)
+            let (text, upto) = digest(c, since, &skip, &ends, &kept)?;
+            Ok((kept.noted(text), upto))
         })
         .await;
     match read {

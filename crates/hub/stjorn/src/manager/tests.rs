@@ -143,12 +143,15 @@ fn a_digest_is_at_most_4_kib_and_says_what_it_left_out() {
         .map(|n| (format!("report:{n}"), "report", "x".repeat(300), "done"))
         .collect();
     let tx = write_entities(&mut c, "other", &rows);
-    let (text, upto) = digest(&c, 0, "mgr", &[]).unwrap();
+    let (text, upto) = digest(&c, 0, "mgr", &[], &Default::default()).unwrap();
     assert!(text.len() <= DIGEST_MAX, "{} bytes", text.len());
     assert!(text.contains("and "), "{text}");
     assert_eq!(upto, tx);
     // nothing after the last look: nothing to say
-    assert_eq!(digest(&c, tx, "mgr", &[]).unwrap().0, "");
+    assert_eq!(
+        digest(&c, tx, "mgr", &[], &Default::default()).unwrap().0,
+        ""
+    );
 }
 
 /// A cleared wait point (`norn::tracker::notices::wait_cleared`'s `wait-cleared` note) wakes a hub-run manager: its
@@ -189,7 +192,7 @@ fn a_cleared_wait_is_in_the_managers_digest() {
         .unwrap();
     }
     tx.commit_for_test().unwrap();
-    let (text, _) = digest(&c, 0, "mgr", &[]).unwrap();
+    let (text, _) = digest(&c, 0, "mgr", &[], &Default::default()).unwrap();
     assert!(
         text.contains("wait cleared: task:b-2 landed in rel/0.1.0 at c0ffee; task:a-3 is ready"),
         "{text}"
@@ -215,7 +218,7 @@ fn a_digest_leaves_out_what_the_manager_wrote_itself() {
         [theirs],
     )
     .unwrap();
-    let (text, _) = digest(&c, 0, "mgr", &["job j1 Done".into()]).unwrap();
+    let (text, _) = digest(&c, 0, "mgr", &["job j1 Done".into()], &Default::default()).unwrap();
     assert!(!text.contains("mine"), "{text}");
     assert!(
         text.contains("report report:b") && text.contains("card 7") && text.contains("job j1"),

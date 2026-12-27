@@ -352,6 +352,7 @@ impl CoordTool for WorkNext {
         Box::pin(async move {
             who.me()?;
             let asked = a.task.or_else(|| who.task().map(str::to_owned));
+            let kept = super::kept::of_answer(coord).await?;
             let answer = coord
                 .db()
                 .read(move |c| {
@@ -371,6 +372,10 @@ impl CoordTool for WorkNext {
                                 ))
                             })?,
                     };
+                    // every field below is the task's text
+                    if kept.keeps(&id) {
+                        return Ok(json!({ "task": Value::Null }));
+                    }
                     let cur = stage::read(c, &id)?;
                     let kind = stage::kind_of(c, &id)?;
                     let met: Vec<GateName> = stage::gates_met(c, &id)?

@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::deny::{DenyList, SharedDeny};
 use crate::store::{CoordDb, CoordError};
@@ -78,7 +78,7 @@ pub async fn kept_by(db: &CoordDb, list: Arc<DenyList>) -> Result<KeptOut, Coord
             let mut stmt = c.prepare(
                 "select id, source, data from entity \
                  where source is not null or id glob '*:/*' or json_extract(data, '$.path') is not null \
-                    or json_extract(data, '$.records.file') is not null",
+                    or json_extract(data, '$.records.file') is not null or json_extract(data, '$.paths') is not null",
             )?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -90,6 +90,9 @@ pub async fn kept_by(db: &CoordDb, list: Arc<DenyList>) -> Result<KeptOut, Coord
                 .filter(|(id, source, data)| {
                     let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
                     crate::privacy::carries_denied(b, &list, source.as_deref(), id, &data)
+                        || named_paths(&data).any(|p| {
+                            crate::privacy::carries_denied(b, &list, None, id, &json!({"path": p}))
+                        })
                 })
                 .map(|(id, _, _)| id)
                 .collect()
@@ -100,6 +103,15 @@ pub async fn kept_by(db: &CoordDb, list: Arc<DenyList>) -> Result<KeptOut, Coord
         ids,
         met: Mutex::default(),
     })
+}
+
+/// The absolute paths of `data.paths` (a decision's: one text, its paths apart by commas or spaces).
+fn named_paths(data: &Value) -> impl Iterator<Item = &str> {
+    data.get("paths")
+        .and_then(Value::as_str)
+        .into_iter()
+        .flat_map(|all| all.split([',', ' ', '\n']))
+        .filter(|p| p.starts_with('/'))
 }
 
 /// [`kept_by`] the list in force now.

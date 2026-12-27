@@ -36,12 +36,19 @@ impl CoordTool for LaneRead {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             if let Some(id) = args.lane {
-                let brief = coord.hub().lane_brief(id.clone()).await?;
+                let mut brief = coord.hub().lane_brief(id.clone()).await?;
+                let kept = super::kept::of_answer(coord).await?;
                 let lane = coord
                     .db()
                     .read(move |c| Ok(lanes::get(c, &id)?))
                     .await
                     .map_err(crate::fail::of_coord)?;
+                // the brief quotes the lane's plan and task: none when the list keeps either out
+                if lane.as_ref().is_some_and(|l| {
+                    kept.keeps(&l.plan) || l.current.as_deref().is_some_and(|t| kept.keeps(t))
+                }) {
+                    brief = String::new();
+                }
                 let lane = lane.map(|l| l.to_json());
                 return Ok(json!({"lane": lane, "brief": brief}).to_string());
             }

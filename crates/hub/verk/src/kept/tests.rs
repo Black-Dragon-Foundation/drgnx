@@ -1,0 +1,126 @@
+//! A canary: a task tied to a file that the deny list keeps out is in no answer of a tool that reads tasks, and each
+//! of those answers says that a record is missing. The files are fixtures under a temp HOME; nothing reads `~`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mimir::{BoxFuture, ToolResult};
+use norn::deny::{DENY_FILE, DenyList, SharedDeny};
+use norn::store::CoordDb;
+use serde_json::{Value, json};
+use urdr::graph::entity::{self, EntityNew, Home, Origin};
+use urdr::graph::{Class, ReadPool, TxMeta};
+
+use crate::{Coord, GraphStore, Hub, Identity, SessionRow};
+
+const CANARY: &str = "CANARY-kept-7f3q";
+
+struct NoHub;
+
+impl Hub for NoHub {
+    fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+        Box::pin(async { None::<Vec<SessionRow>> })
+    }
+    fn notify(&self) {}
+}
+
+async fn world() -> (tempfile::TempDir, Arc<Coord>, Identity) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    let work = dir.path().join("work");
+    for d in [&home, &config, &work] {
+        eitri::fs::create_dir_all_async(d).await.unwrap();
+    }
+    let secret = eitri::fs::canonicalize_async(&work)
+        .await
+        .unwrap()
+        .join("secret.md");
+    let file = dir.path().join("work.db");
+    let db = norn::scope::testkit::coord_at(file.clone()).await;
+    let tied = secret.clone();
+    db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+        entity::create(
+            tx,
+            EntityNew {
+                id: "task:J#1".into(),
+                kind: "task".into(),
+                home: Home::found(None, "a fixture"),
+                title: Some(CANARY.into()),
+                status: Some("open".into()),
+                body: Some(CANARY.into()),
+                priority: None,
+                assignee: None,
+                data: json!({"records": {"file": tied}}),
+                origin: Origin::Recorded,
+                source: None,
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let list = saman::blocking::FS
+        .run("test-kept-list", {
+            let (home, config, secret): (PathBuf, PathBuf, PathBuf) =
+                (home.clone(), config.clone(), secret.clone());
+            move |b| {
+                let text = json!({"version": 1, "entries": [{"kind": "file", "path": secret}]});
+                eitri::replace_file(b, &config.join(DENY_FILE), text.to_string().as_bytes())
+                    .unwrap();
+                DenyList::load(b, &home, &config)
+            }
+        })
+        .await
+        .unwrap();
+    let graph = GraphStore {
+        writer: db.graph_writer().unwrap().clone(),
+        pool: ReadPool::open(&file, 2),
+        deny: SharedDeny::new(list),
+    };
+    let coord = Arc::new(Coord::new(db, Arc::new(NoHub)).with_graph(graph));
+    let who = Identity::Session {
+        agent: "s1".into(),
+        sid: "s1".into(),
+        profile: Some("p".into()),
+        job: None,
+        task: None,
+        home,
+    };
+    (dir, coord, who)
+}
+
+#[test]
+fn a_task_of_a_denied_file_is_in_no_answer_of_the_task_tools() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_d, coord, who) = world().await;
+        let mut tools = crate::tracker::tools();
+        tools.extend(crate::graph::tools());
+        for (tool, args) in [
+            ("task_read", json!({"op": "find", "query": "CANARY"})),
+            ("task_read", json!({"op": "get", "id": "task:J#1"})),
+            ("graph_read", json!({"op": "history", "id": "task:J#1"})),
+            ("graph_read", json!({"op": "neighbors", "id": "task:J#1"})),
+        ] {
+            let found = tools.iter().find(|t| t.name() == tool).unwrap();
+            let text = match found
+                .call(&(coord.clone(), who.clone()), args.clone())
+                .await
+            {
+                ToolResult::Ok { text, structured }
+                | ToolResult::Rich {
+                    text, structured, ..
+                } => {
+                    format!("{text} {}", structured.unwrap_or(Value::Null))
+                }
+                ToolResult::Err(fail) => fail.to_string(),
+                _ => panic!("{tool} {args}: no answer"),
+            };
+            assert!(!text.contains(CANARY), "{tool} {args}: {text}");
+            assert!(
+                text.contains("kept out by your deny list"),
+                "{tool} {args}: {text}"
+            );
+        }
+    })
+}

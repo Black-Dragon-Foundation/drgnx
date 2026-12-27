@@ -29,6 +29,7 @@ mod help;
 pub mod huddle;
 pub mod job;
 pub mod jobs;
+mod kept;
 pub mod lanes;
 pub mod manager;
 pub mod memory;

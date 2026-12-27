@@ -317,6 +317,19 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         &scope_key,
     )?;
     let scope = scope_of(f, c).await?;
+    if c.class == Class::Agent {
+        let deny = f
+            .tools()
+            .graph()
+            .map(|g| g.deny.clone())
+            .ok_or_else(|| invalid("the graph store is not open".to_owned()))?;
+        let kept = norn::kept::kept_out(&f.writer().db, &deny)
+            .await
+            .map_err(fail)?;
+        if kept.keeps(&id) {
+            return Err(invalid(kept.note().unwrap_or_default()));
+        }
+    }
     let mut view = f
         .writer()
         .db

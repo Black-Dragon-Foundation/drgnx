@@ -42,7 +42,7 @@ pub struct Actor {
 
 impl Actor {
     /// FILE is one this actor may write a record of.
-    async fn reaches(&self, file: &Path) -> Result<(), Error> {
+    pub(super) async fn reaches(&self, file: &Path) -> Result<(), Error> {
         self.scope.allows_path(file).map_err(fail)?;
         let (deny, at) = (self.deny.clone(), file.to_path_buf());
         let why = crate::clock::blocking(move |b| deny.refusal(b, &at))

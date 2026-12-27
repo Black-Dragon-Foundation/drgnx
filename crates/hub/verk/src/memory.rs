@@ -251,6 +251,7 @@ impl CoordTool for MemoryRead {
                 return Ok(json!({"state": state}).to_string());
             }
             let all_scopes = a.scope.is_none();
+            let kept = super::kept::of_answer(coord).await?;
             coord
                 .db()
                 .read(move |c| {
@@ -273,11 +274,16 @@ impl CoordTool for MemoryRead {
                                 "no memory {what}: `memory` op `read` with no id or name lists them"
                             ))
                         })?;
-                        return Ok(json!({"memory": m.to_json()}));
+                        let shown = (!kept.keeps(&m.id)).then(|| m.to_json());
+                        return Ok(json!({"memory": shown}));
                     }
                     let state = a.candidates.unwrap_or(false).then_some("candidate");
                     let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
-                    let rows: Vec<Value> = list.iter().map(line_of).collect();
+                    let rows: Vec<Value> = list
+                        .iter()
+                        .filter(|m| !kept.keeps(&m.id))
+                        .map(line_of)
+                        .collect();
                     Ok(json!({"memories": rows}))
                 })
                 .await
