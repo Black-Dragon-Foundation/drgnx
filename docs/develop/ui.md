@@ -320,7 +320,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   focus; else (3) nowhere. It is never "the first with a press" or "the only one", so an Enter that was meant for one
   thing never does another. A block that left a list (`each`) gives the focus to nothing too. A chosen focus that was
   lost this way stays nowhere until a click or Tab: a later `autofocus` block does not take it, and an overlay that opens
-  and closes leaves it so. A closed document is not
+  and closes leaves it so. The focus that an overlay holds back follows a part that is built again under it, as the focus
+  does. A closed document is not
   built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
   at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
@@ -453,7 +454,9 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
   none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
   which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
-  to `9` open the rows ([key dispatch](#key-dispatch)). The first recent project, else the first action, has the
+  to `9` open the rows ([key dispatch](#key-dispatch)): only a row that the frame on the screen has at that place, as
+  Enter acts only on what was seen. The keys of a row whose wait ended go back to its folder, not to its place
+  (`Views` holds the folder). The first recent project, else the first action, has the
   `autofocus` of mynd: the page's first frame gives it the focus and its ring.
 - **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
   of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows

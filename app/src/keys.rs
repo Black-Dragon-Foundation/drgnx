@@ -324,7 +324,10 @@ impl App {
             && self.palette.at.is_none()
             && self.shows_start(os)
         {
-            if let Some((row, _)) = self.start_rows().into_iter().nth(i) {
+            // only a row that a shown frame has at this place
+            let seen = self.windows.get(&os).and_then(|w| w.recent_seen.get(i));
+            let seen = seen == self.welcome.roots().get(i);
+            if seen && let Some((row, _)) = self.start_rows().into_iter().nth(i) {
                 self.welcome_press(os, "welcome.open-recent", Some(row.erase()));
             }
             return Changed::Nothing;

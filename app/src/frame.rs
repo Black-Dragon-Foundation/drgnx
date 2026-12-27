@@ -87,6 +87,10 @@ pub struct Win {
     pub configured: bool,
     /// The compositor says it is maximised.
     pub maximised: bool,
+    /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
+    /// the screen: a number opens only what a shown frame has at that place.
+    pub(crate) recent_drawn: Vec<std::path::PathBuf>,
+    pub(crate) recent_seen: Vec<std::path::PathBuf>,
 }
 
 impl Win {
@@ -907,6 +911,8 @@ impl App {
                 suspended: false,
                 dirty: false,
                 in_flight: false,
+                recent_drawn: Vec::new(),
+                recent_seen: Vec::new(),
                 commits: 0,
                 configured: false,
                 maximised: false,
@@ -1079,6 +1085,7 @@ impl App {
                 }
                 let shown = w.commits;
                 let dirty = w.dirty;
+                w.recent_seen.clone_from(&w.recent_drawn);
                 self.docs.documents().shown(ev.window);
                 self.say_waits(ev.window, shown) || dirty
             }
@@ -1204,6 +1211,7 @@ impl App {
         if let Some(w) = self.windows.get_mut(&id) {
             w.in_flight = true;
             w.commits += 1;
+            w.recent_drawn = self.welcome.roots().to_vec();
         }
         self.commits += 1;
         if self.commits == 1 {

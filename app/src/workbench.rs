@@ -13,7 +13,7 @@ use smidja::{
     Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
     Region, TabFields, TabId, WinId, WinSize, WorkbenchRead,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::chooser::Purpose;
 use crate::chrome::Mode;
@@ -420,7 +420,8 @@ impl App {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
                 if spec.welcome {
-                    (spec.opening_row, spec.opening) = self.start_opening(os);
+                    spec.recent = self.welcome.roots().to_vec();
+                    (spec.opening_root, spec.opening) = self.start_opening(os);
                 }
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
                 if !self.docs.documents().has(&spec.left_view) {
@@ -433,17 +434,15 @@ impl App {
         self.mark_open_row();
     }
 
-    /// What window OS's start page says is on its way: the recent row that asked (its place from 1; 0: none), else the
-    /// name of the folder, at "Open folder…".
-    fn start_opening(&self, os: u64) -> (u64, String) {
-        let roots = self.welcome.roots();
-        let row = match self.opens.on_its_way(os) {
-            None | Some(Wanted::Recent(_)) => return (0, String::new()),
-            Some(Wanted::Path(p)) => roots.iter().position(|r| r == p),
-        };
-        match row {
-            Some(i) => (i as u64 + 1, String::new()),
-            None => (0, self.opening_name(os).unwrap_or_default()),
+    /// What window OS's start page says is on its way: the folder of the recent row that asked, else the name of the
+    /// folder, at "Open folder…".
+    fn start_opening(&self, os: u64) -> (Option<PathBuf>, String) {
+        match self.opens.on_its_way(os) {
+            None | Some(Wanted::Recent(_)) => (None, String::new()),
+            Some(Wanted::Path(p)) if self.welcome.roots().contains(p) => {
+                (Some(p.clone()), String::new())
+            }
+            Some(Wanted::Path(_)) => (None, self.opening_name(os).unwrap_or_default()),
         }
     }
 

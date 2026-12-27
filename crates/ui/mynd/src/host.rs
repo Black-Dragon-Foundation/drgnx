@@ -382,14 +382,19 @@ impl Documents {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
-        for (window, b, same, given) in had_focus {
-            self.refocus(window, b, &same, given);
+        for (window, b, same, given, held) in had_focus {
+            if held {
+                self.refocus_back(window, b, &same, given);
+            } else {
+                self.refocus(window, b, &same, given);
+            }
         }
         built
     }
 
-    /// The windows whose focus is under branch block B, when B is about to build another arm.
-    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool)> {
+    /// The windows whose focus is under branch block B, when B is about to build another arm: the focus itself, and the
+    /// one that an overlay holds back (the last value: true). Each with what its block was, and whether it was given.
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool, bool)> {
         let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return Vec::new();
         };
@@ -397,11 +402,14 @@ impl Documents {
             return Vec::new();
         }
         let under = self.tree.subtree(b);
-        self.inp
-            .focus
-            .iter()
-            .filter(|(_, f)| under.contains(&f.block))
-            .filter_map(|(&window, f)| Some((window, b, self.sameness(f.block)?, f.given)))
+        let now = self.inp.focus.iter().map(|(w, f)| (*w, *f, false));
+        let back = self.inp.overlay.iter();
+        let back = back.filter_map(|(w, o)| Some((*w, o.back?, true)));
+        now.chain(back)
+            .filter(|(_, f, _)| under.contains(&f.block))
+            .filter_map(|(window, f, held)| {
+                Some((window, b, self.sameness(f.block)?, f.given, held))
+            })
             .collect()
     }
 

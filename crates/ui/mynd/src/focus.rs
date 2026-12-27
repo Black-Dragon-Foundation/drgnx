@@ -164,6 +164,26 @@ impl Documents {
         if self.focused(window).is_some() {
             return;
         }
+        if let Some(f) = self.again(b, same, given) {
+            self.inp.focus.insert(window, f);
+        }
+    }
+
+    /// [`Documents::refocus`] for the focus that the overlay over window WINDOW holds back: it comes back to what the
+    /// new arm has for it when the overlay closes.
+    pub(crate) fn refocus_back(&mut self, window: u64, b: BlockId, same: &Same, given: bool) {
+        let next = self.again(b, same, given);
+        let tree = &self.tree;
+        if let Some(o) = self.inp.overlay.get_mut(&window)
+            && o.back.is_some_and(|f| tree.get(f.block).is_none())
+            && next.is_some()
+        {
+            o.back = next;
+        }
+    }
+
+    /// The focus that the new arm of branch B has for one that was on a block that was SAME ([`Documents::refocus`]).
+    fn again(&self, b: BlockId, same: &Same, given: bool) -> Option<Focus> {
         let under = self.tree.subtree(b);
         let mut alike = under
             .iter()
@@ -173,14 +193,11 @@ impl Documents {
             (Some(block), None) => Some(block),
             _ => None,
         };
-        let next = match one.filter(|x| !given || self.asks_for(*x)) {
+        match one.filter(|x| !given || self.asks_for(*x)) {
             Some(block) => Some(Focus { block, given }),
             None => self
                 .asking(under.iter().copied())
                 .map(|block| Focus { block, given: true }),
-        };
-        if let Some(f) = next {
-            self.inp.focus.insert(window, f);
         }
     }
 
