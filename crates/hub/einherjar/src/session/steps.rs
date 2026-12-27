@@ -634,8 +634,18 @@ pub async fn claim_steps(
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
             let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
             let r = crate::clock::blocking(move |b| {
-                hub.claim(b, &named, plain_git, &sid, cause, end, start.as_ref())
-                    .err()
+                hub.claim(
+                    b,
+                    crate::history::StepClaim {
+                        named: &named,
+                        plain_git,
+                        sid: &sid,
+                        cause,
+                        end,
+                        start: start.as_ref(),
+                    },
+                )
+                .err()
             })
             .await;
             if let Ok(Some(e)) = r {

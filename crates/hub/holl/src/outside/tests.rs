@@ -2452,8 +2452,18 @@ async fn claimed(
         }
         let names: Vec<String> = files.into_iter().map(|(path, _)| path).collect();
         let tree = tree.of_tree(b, &root).unwrap();
-        tree.claim(b, &names, false, &sid, spor::Cause::default(), 0.0, None)
-            .unwrap();
+        tree.claim(
+            b,
+            einherjar::history::StepClaim {
+                named: &names,
+                plain_git: false,
+                sid: &sid,
+                cause: spor::Cause::default(),
+                end: 0.0,
+                start: None,
+            },
+        )
+        .unwrap();
     })
     .await
     .unwrap();

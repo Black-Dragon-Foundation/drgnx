@@ -74,22 +74,27 @@ pub trait EditHistory: Send + Sync {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>>;
 }
 
+/// A closed tool step, as [`TreeHistory::claim`] takes it.
+pub struct StepClaim<'a> {
+    /// The files that the call named, from the session's folder.
+    pub named: &'a [String],
+    /// Whether git's own list of changes may be read in this tree.
+    pub plain_git: bool,
+    pub sid: &'a str,
+    pub cause: spor::Cause,
+    /// When the step ended.
+    pub end: f64,
+    /// The tree from before the call.
+    pub start: Option<&'a Start>,
+}
+
 /// One worktree's edit history (`history::Hub` with its `Tree`).
 pub trait TreeHistory: Send + Sync {
     /// An agent session works in the tree: its FLIGHT holds the watcher's events there until the guard drops.
     fn attach_agent(&self, flight: Arc<Flight>) -> Box<dyn Send + Sync>;
-    /// A tool step's edits claimed: the files it NAMED, the watcher's events held while its call ran, and, with
-    /// PLAIN_GIT, every path that differs from the head; one record of session SID caused by CAUSE at END.
-    fn claim(
-        &self,
-        b: &saman::Blocking,
-        named: &[String],
-        plain_git: bool,
-        sid: &str,
-        cause: spor::Cause,
-        end: f64,
-        start: Option<&Start>,
-    ) -> villa::Result<()>;
+    /// A tool step's edits claimed: the files it named, the watcher's events held while its call ran, and, with
+    /// `plain_git`, every path that differs from the head; one record of its session.
+    fn claim(&self, b: &saman::Blocking, step: StepClaim<'_>) -> villa::Result<()>;
     /// The place in the history that a tree taken now is of: the stream of CAUSE's task has this many events.
     fn mark(&self, b: &saman::Blocking, cause: &spor::Cause) -> villa::Result<i64>;
     /// The newest record session SID caused at or before END; with STEP, only one that step caused.
