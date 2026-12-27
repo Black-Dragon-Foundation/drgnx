@@ -40,9 +40,7 @@ pub struct Held(pub String);
 /// The leave of one request to carry its text out. Only [`Gate::may`] makes one. It holds nothing and nothing at the
 /// wire reads it: the sender asks and writes next, and `#[must_use]` names a look whose answer is thrown away.
 #[must_use]
-pub struct Permit {
-    _by_a_gate: (),
-}
+pub struct Permit(());
 
 /// What a text's sender asks before each request. Cheap to clone: it goes with the text through every queue.
 #[derive(Clone)]
@@ -55,7 +53,7 @@ enum Kind {
         /// `search.history-vectors`, for the history's texts.
         setting: Option<Arc<AtomicBool>>,
     },
-    NotOfFiles(NotOfFiles),
+    NotOfFiles,
 }
 
 impl Gate {
@@ -78,8 +76,8 @@ impl Gate {
         }
     }
 
-    pub fn not_of_files(why: NotOfFiles) -> Gate {
-        Gate(Kind::NotOfFiles(why))
+    pub fn not_of_files(_why: NotOfFiles) -> Gate {
+        Gate(Kind::NotOfFiles)
     }
 
     /// A permit for one request, by a look made now. Ask it after every wait, directly before the write.
@@ -90,7 +88,7 @@ impl Gate {
             }
             sends.may().await?;
         }
-        Ok(Permit { _by_a_gate: () })
+        Ok(Permit(()))
     }
 }
 
