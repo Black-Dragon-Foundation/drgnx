@@ -451,10 +451,16 @@ fn failure_falls_through_same_batch() {
             }
         );
         let texts: Vec<String> = ["text0", "text1", "text2"].map(String::from).to_vec();
+        let asked = e1.embeds();
         assert_eq!(
-            e1.embeds(),
+            asked[..3],
             [texts.clone(), texts[..1].to_vec(), texts[1..].to_vec()],
-            "asked once, then its two halves, and it failed"
+            "asked once, then its two halves"
+        );
+        assert_eq!(
+            texts_and_controls(&e1),
+            (3, 1),
+            "then the control text, which failed too"
         );
         assert_eq!(
             e2.embeds(),
@@ -540,7 +546,10 @@ fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
 /// How often FAKE was asked for the vectors of texts, and how often for the chain's control text.
 fn texts_and_controls(fake: &Fake) -> (usize, usize) {
     let asked = fake.embeds();
-    let controls = asked.iter().filter(|t| **t == ["control"]).count();
+    let controls = asked
+        .iter()
+        .filter(|t| t.len() == 1 && t[0].starts_with("control "))
+        .count();
     (asked.len() - controls, controls)
 }
 
@@ -926,8 +935,8 @@ fn builtin_fills_while_main_is_down() {
                 .await
                 .unwrap();
             assert!(out.filled, "{out:?}");
-            // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
-            assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
+            // a down source is asked four times: the batch, its two halves and the control text (F6)
+            assert_eq!((main.embeds().len(), builtin.embeds().len()), (4, 1));
             run_pass(
                 &mut slots,
                 p.store(),
@@ -937,7 +946,7 @@ fn builtin_fills_while_main_is_down() {
             )
             .await
             .unwrap();
-            assert_eq!(main.embeds().len(), 3, "waits its backoff");
+            assert_eq!(main.embeds().len(), 4, "waits its backoff");
             assert_eq!(builtin.embeds().len(), 2);
         })
     })
