@@ -146,6 +146,51 @@ fn an_edit_after_a_remote_event_names_both_heads() {
     .unwrap();
 }
 
+/// The hub sends the editor its own events back, and may send one twice: the document takes each event once. It keeps
+/// the numbers it has, not the highest one, so an event with a lower number that it does not have is still taken.
+#[test]
+fn an_event_the_document_has_is_not_applied_again() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "x"), false).expect("open");
+        d.edit(b, ME, ins(1, "a")).expect("typing");
+        let mine = Event {
+            id: d.version().0[0],
+            parents: Version::default(),
+            task: None,
+            time_ms: 0,
+            op: Op::Insert {
+                doc: d.id,
+                pos: 1,
+                text: "a".into(),
+            },
+        };
+        d.apply_remote(b, std::slice::from_ref(&mine))
+            .expect("the echo");
+        assert_eq!(text(&d), "xa");
+        let insert = |seq, pos: usize| {
+            let mut ev = remote(d.id, YOU, seq, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: "y".into(),
+            });
+            ev.op = Op::Insert {
+                doc: d.id,
+                pos,
+                text: seq.to_string(),
+            };
+            ev
+        };
+        let (later, earlier) = (insert(1, 0), insert(0, 0));
+        d.apply_remote(b, &[later.clone(), later.clone()])
+            .expect("twice in one batch");
+        assert_eq!(text(&d), "1xa");
+        d.apply_remote(b, &[earlier, later]).expect("one new");
+        assert_eq!(text(&d), "01xa");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_remote_edit_moves_every_writers_cursors_by_anchor() {
     saman::entry(|b| {
