@@ -362,6 +362,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "fg" => T::Fg,
         "muted" => T::Muted,
         "subtle" => T::Subtle,
+        "zero-count" => T::ZeroCount,
         "disabled" => T::Disabled,
         "border" => T::Border,
         "border-subtle" => T::BorderSubtle,

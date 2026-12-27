@@ -483,6 +483,18 @@ fn contrast(ink: u32, ground: u32) -> f32 {
 }
 
 #[test]
+fn a_zero_count_of_the_status_bar_reads_on_the_bar() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        let (_, _, t) = drawn_in(theme, |ui| {
+            ui.label("0");
+        });
+        let c = |x: Token| t.colour(x).to_argb();
+        let got = contrast(c(Token::ZeroCount), c(Token::Gap));
+        assert!(got >= least, "{theme}: {got}");
+    }
+}
+
+#[test]
 fn a_dimmed_text_reads_on_every_ground_and_looks_weaker_than_a_normal_one() {
     for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
         let states = [

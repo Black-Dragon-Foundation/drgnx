@@ -82,6 +82,11 @@ kind = "colour"
 doc = "tertiary text and icons"
 
 [[token]]
+name = "zero-count"
+kind = "colour"
+doc = "a count of zero in the status bar, with its icon: grey, and at least 4.5:1 on the bar (`gap`)"
+
+[[token]]
 name = "disabled"
 kind = "colour"
 doc = "disabled text"
