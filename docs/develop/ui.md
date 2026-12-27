@@ -463,6 +463,11 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
   open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
   is a message. A window that closes ends its request.
+- **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
+  task of its own on the `open` blocking class (`Background::latest`): the newest one counts, and its answer is
+  `Msg::Opened`. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time. The looks
+  at the recent folders have a queue of their own, `App::looks`, so a mount that hangs holds nothing else. Only the start
+  of the editor, before its first window, reads on the UI thread (`App::open_now`).
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never
   what the card shows.
 - The hub link has one owner for the documents, the cell `models::hub::Link`, and `Msg::Hub` is its one writer. Every

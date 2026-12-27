@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::common::settle;
 use drgnx::frame::App;
 use drgnx::link::Msg;
 use drgnx::project::Recent;
@@ -85,7 +86,7 @@ fn opening_a_project_does_not_wait_for_the_disk() {
         let repo = folder(b, &d.path().join("repo"));
         let release = hold(&work);
         // the worker is held: the open returns, and the recent list has not been written yet
-        assert!(app.open_path(b, &repo).unwrap().redraws());
+        assert!(app.open_now(b, &repo).unwrap().redraws());
         assert_eq!(app.title(), "repo");
         assert!(
             app.recent(b).unwrap().is_empty(),
@@ -155,14 +156,6 @@ fn a_run_start_does_not_wait_for_its_file_read() {
 }).unwrap();
 }
 
-/// The open and the forget that were asked are done, and their answers are taken as the run loop takes them.
-fn settle(b: &saman::Blocking, app: &mut App) {
-    app.flush_io();
-    app.poll_hub(b).expect("the answers");
-    // an answer may start a job of its own (the recent list's write)
-    app.flush_io();
-}
-
 /// Runs STEP with the file calls on PATH held, and says whether this thread, which draws, made such a call (the first one
 /// or the last one). A watcher lets a held call go, so a STEP that reads here ends too, and fails the assertion.
 fn reads_here(b: &saman::Blocking, path: &Path, step: impl FnOnce()) -> bool {
@@ -199,9 +192,9 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
         app.add_window(1, (1024, 768), 120);
 
         let here = reads_here(b, &three, || {
-            app.open_command(b, "project.open", json!({ "path": three }))
+            app.open_command("project.open", json!({ "path": three }))
                 .unwrap();
-            settle(b, &mut app);
+            settle(&mut app, b);
         });
         assert!(!here, "project.open read the folder on the frame thread");
         assert_eq!(app.project().expect("a project").root(), three);
@@ -214,8 +207,8 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
             .0;
         let here = reads_here(b, &one, || {
             app.press(1, "welcome.open-recent", Some(row.erase()));
-            app.run_start(b).unwrap();
-            settle(b, &mut app);
+            app.run_start().unwrap();
+            settle(&mut app, b);
         });
         assert!(!here, "a recent row read the folder on the frame thread");
         assert_eq!(app.project().expect("a project").root(), one);
@@ -225,15 +218,15 @@ fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
         request.answer(skel::dialog::Answer::Chosen(two.clone()));
         let here = reads_here(b, &two, || {
             app.poll_hub(b).unwrap();
-            settle(b, &mut app);
+            settle(&mut app, b);
         });
         assert!(!here, "a chosen folder was read on the frame thread");
         assert_eq!(app.project().expect("a project").root(), two);
 
         let here = reads_here(b, &file, || {
-            app.open_command(b, "project.forget-recent", json!({ "path": three }))
+            app.open_command("project.forget-recent", json!({ "path": three }))
                 .unwrap();
-            settle(b, &mut app);
+            settle(&mut app, b);
         });
         assert!(!here, "a forget read the recent list on the frame thread");
         assert_eq!(app.recent(b).unwrap(), vec![two, one]);
@@ -315,7 +308,7 @@ fn a_recent_folder_whose_look_never_returns_holds_no_other_file_job() {
         );
         assert!(eitri::fs::present(b, &new));
 
-        app.open_command(b, "project.open", json!({ "path": other }))
+        app.open_command("project.open", json!({ "path": other }))
             .unwrap();
         until(b, &ex, &mut app, "the project never opened", |app, _| {
             app.project().is_some()

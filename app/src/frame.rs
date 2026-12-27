@@ -10,7 +10,7 @@ use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
 use crate::link::{Link, Msg};
 use crate::models;
-use crate::project::{Open, Project, Recent};
+use crate::project::{Open, Project, Recent, Wanted};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
@@ -34,6 +34,10 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tafl::Engine;
 use tidindi::Notices;
+
+/// The threads that find the project of an open request. A request on a mount that hangs keeps its thread until the
+/// kernel lets go; it keeps none of the files' class, which the other jobs use.
+static OPENS: saman::blocking::Class = saman::blocking::Class::new("open", 4, 64);
 
 /// The root layer of every window.
 pub const ROOT: LayerId = LayerId(0);
@@ -117,12 +121,14 @@ pub struct App {
     pub(crate) notices: Arc<Notices>,
     /// What the hub link's tasks post, read by [`App::poll_hub`].
     inbox: Inbox<Msg>,
-    /// The open project (none until one is opened); `open_path` is its one writer.
+    /// The open project (none until one is opened); `opened` is its one writer.
     pub(crate) project: Option<Project>,
-    /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
+    /// The recent projects: it is their one writer. Its writes run on the work pool.
     recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
     pub(crate) io: Background,
+    /// The looks at the recent folders, a queue of their own: one may never end ([`App::check_recent`]).
+    pub(crate) looks: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
     pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
@@ -133,7 +139,7 @@ pub struct App {
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
     ask: Option<spurn::Ask>,
-    /// The task that reads the open project's index; `open_path` replaces it.
+    /// The task that reads the open project's index; `opened` replaces it.
     _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
     pub(crate) engine: Engine,
@@ -299,6 +305,7 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
+        let looks = Background::new(pool.clone(), notices.clone());
         let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
@@ -385,6 +392,7 @@ impl App {
             project: None,
             recent: Arc::new(recent),
             io,
+            looks,
             post,
             model: None,
             active_drag: None,
@@ -447,7 +455,7 @@ impl App {
         self.project.as_ref()
     }
 
-    /// The recent projects (read only: `open_path` is their one writer).
+    /// The recent projects, read from their file now (a test or a tool).
     pub fn recent(&self, b: &saman::Blocking) -> villa::Result<Vec<std::path::PathBuf>> {
         self.recent.list(b)
     }
@@ -459,10 +467,40 @@ impl App {
             .map_or_else(|| UNTITLED.into(), Project::name)
     }
 
-    /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
-    /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, b2: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
-        let project = Project::open(b2, path)?;
+    /// Ask to open PATH, a folder or a file (a file opens its project). It reads no file: the file system is read off
+    /// this thread, and the project opens when the answer comes ([`Msg::Opened`], taken by [`App::poll_hub`]). A newer
+    /// request ends an older one. A path that cannot be opened is a notice. It never waits for the hub.
+    pub fn open_path(&mut self, path: &Path) -> Changed {
+        self.ask_open("project.open", Wanted::Path(path.to_path_buf()))
+    }
+
+    /// [`App::open_path`] for a caller that may wait, with the project open when it returns: the editor's start, before
+    /// its first window (the window's title is the project's, and a path that cannot be opened ends the start), and a
+    /// test. Never in the run loop's turn.
+    pub fn open_now(&mut self, b: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
+        let project = Project::open(b, path)?;
+        Ok(self.opened(project))
+    }
+
+    /// Ask to open WANTED; a failure is told under the command COMMAND.
+    pub(crate) fn ask_open(&mut self, command: &str, wanted: Wanted) -> Changed {
+        let (recent, post) = (self.recent.clone(), self.post.clone());
+        let command = command.to_owned();
+        self.io.latest("app:open", async move {
+            let project = OPENS
+                .run("app:open", move |b| wanted.open(b, &recent))
+                .await
+                .and_then(|project| project);
+            post.send(Msg::Opened {
+                command,
+                project: Arc::new(project),
+            });
+        });
+        Changed::Nothing
+    }
+
+    /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
+    fn opened(&mut self, project: Project) -> Changed {
         // the list's file is read and written on the work pool: a failure is one notice
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
         self.io
@@ -481,33 +519,29 @@ impl App {
         self.project = Some(project);
         self.open_explorer();
         self.sync_chrome();
-        Ok(self.all_dirty())
+        self.all_dirty()
     }
 
-    /// Run the opening command ID (`project.open`, `project.open-recent`, `file.open`) with ARGS, as the user.
-    pub fn open_command(
-        &mut self,
-        b: &saman::Blocking,
-        id: &str,
-        args: serde_json::Value,
-    ) -> villa::Result<Changed> {
+    /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]).
+    fn forget_recent(&mut self, root: std::path::PathBuf) -> Changed {
+        let (recent, post) = (self.recent.clone(), self.post.clone());
+        self.io.run("app:forget-recent", move |b| {
+            let done = Arc::new(recent.forget(b, &root));
+            post.send(Msg::Forgot { root, done });
+            Ok(())
+        });
+        Changed::Nothing
+    }
+
+    /// Run the opening command ID (`project.open`, `project.open-recent`, `project.forget-recent`, `file.open`) with
+    /// ARGS, as the user. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
+    pub fn open_command(&mut self, id: &str, args: serde_json::Value) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
-        match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(b, &p),
-            Open::Recent(i) => {
-                let list = self.recent.list(b)?;
-                let root = list.get(i).ok_or_else(|| {
-                    villa::Error::not_found(format!("There is no recent project at {i}."))
-                })?;
-                self.open_path(b, root)
-            }
-            Open::Forget(root) => {
-                self.recent.forget(b, &root)?;
-                self.welcome.forget(&root);
-                self.sync_chrome();
-                Ok(self.all_dirty())
-            }
-        }
+        Ok(match Open::parse(&v)? {
+            Open::Path(p) => self.ask_open(id, Wanted::Path(p)),
+            Open::Recent(i) => self.ask_open(id, Wanted::Recent(i)),
+            Open::Forget(root) => self.forget_recent(root),
+        })
     }
 
     /// Start reading the render plan's cost model kept in STATE (or calibrating it, at the first start) on its own thread:
@@ -540,7 +574,8 @@ impl App {
         });
     }
 
-    /// Wait until the UI thread's file jobs sent so far are done (a test or a tool; never the UI thread).
+    /// Wait until the UI thread's file jobs sent so far are done, and the newest open request has its answer (a test or
+    /// a tool; never the UI thread). The looks at the recent folders are not waited for.
     pub fn flush_io(&self) {
         self.io.flush();
     }
@@ -653,6 +688,23 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Opened { command, project } => {
+                    let got = match project.as_ref() {
+                        Ok(project) => self.opened(project.clone()),
+                        Err(e) => self.command_failed(command, e),
+                    };
+                    shown |= got != Changed::Nothing;
+                }
+                Msg::Forgot { root, done } => match done.as_ref() {
+                    Ok(()) => {
+                        self.welcome.forget(root);
+                        shown = true;
+                    }
+                    Err(e) => {
+                        shown |=
+                            self.command_failed("project.forget-recent", e) != Changed::Nothing;
+                    }
+                },
                 Msg::Gone(told) => {
                     self.welcome.set_gone(told);
                     shown = true;
@@ -697,7 +749,7 @@ impl App {
                     self.quick.listed();
                     self.quick_sync();
                 }
-                Msg::Chosen(answer) => shown |= self.chosen(b, answer) != Changed::Nothing,
+                Msg::Chosen(answer) => shown |= self.chosen(answer) != Changed::Nothing,
                 Msg::Created { window, path } => {
                     let got = self.open_tab(*window, path, smidja::How::Pin);
                     shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))

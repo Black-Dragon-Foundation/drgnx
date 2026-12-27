@@ -55,7 +55,7 @@ fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("orchard");
     eitri::fs::create_dir(b, &project).unwrap();
-    app.open_path(b, &project).unwrap();
+    app.open_now(b, &project).unwrap();
     app.commit(b);
     app.step(frame_done()).unwrap();
     dir
@@ -115,7 +115,7 @@ fn title_row_is_the_designs() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
         // the project's name, the search box with its key, and the window's three buttons
@@ -167,7 +167,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             app.step(frame_done()).unwrap();
@@ -340,7 +340,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b);
         let text = app.window_text(W);
         for part in [

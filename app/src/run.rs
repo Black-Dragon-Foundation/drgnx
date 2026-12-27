@@ -68,8 +68,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {
-        // opening is local: it waits for nothing of the hub
-        app.open_path(b, path)?;
+        // opening is local: it waits for nothing of the hub. There is no window yet, so it may wait for the disk
+        app.open_now(b, path)?;
     }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,

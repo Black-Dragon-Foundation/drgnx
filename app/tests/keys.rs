@@ -74,9 +74,11 @@ fn the_digits_open_the_start_pages_recent_rows(b) {
     // the page lists `two` (key 1) and `one` (key 2)
     assert_eq!(app.start_rows().len(), 2);
     crate::common::key(&mut app, b, W, KeyEvent::ch('2'));
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().unwrap().root(), one);
     // with a project open the page is gone, and a digit opens nothing
     crate::common::key(&mut app, b, W, KeyEvent::ch('1'));
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().unwrap().root(), one);
     (app, rt)
 }

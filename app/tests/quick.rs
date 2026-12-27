@@ -41,7 +41,7 @@ fn open(b: &saman::Blocking, rt: &saman::Executor, dir: &std::path::Path) -> (Wi
     let mut app = app_at(b, rt, dir, stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     rt.drive(told_listed(b, &mut app));
     common::press(&mut app, b, 1, "palette.quick-open", None);
@@ -352,7 +352,7 @@ fn a_project_that_changes_under_a_waiting_enter_opens_nothing(b) {
     let other = dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();
     let other = eitri::fs::canonicalize(b, other).unwrap();
-    app.open_path(b, &other).unwrap();
+    app.open_now(b, &other).unwrap();
     common::turn(&mut app, b, 1);
     answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
     assert!(!opened(&mut app, "old.rs"), "{}", app.window_text(1));

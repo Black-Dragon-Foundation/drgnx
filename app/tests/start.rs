@@ -1,7 +1,7 @@
 //! The start page on the app (`drgnx::start`): the recent projects from the file (a folder that is gone stays listed), the
 //! page shown only with no project, and opening a recent project with no hub. test-pattern: the `App` is made on a hub that is not there (a socket nobody listens at), with
 //! the recent list and the user's settings file in a temporary folder; a click is `App::press`, and the run loop's step after
-//! it is `App::run_start`.
+//! it is `App::run_start`; an open or a forget is asked there, and `common::settle` takes its answer.
 
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
@@ -92,7 +92,8 @@ fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     // a click on the second row opens that folder: it waits for nothing of the hub
     let (obj, _) = app.start_rows().remove(1);
     assert_eq!(app.press(W, "welcome.open-recent", Some(obj.erase())), Changed::Nothing);
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     assert_eq!(app.project().unwrap().root(), one);
     // the page is gone with a project open
     assert!(!app.start_state().shown);
@@ -120,12 +121,14 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     let (gone, _) = app.start_rows().remove(0);
     let before = app.notices().len();
     app.press(W, "welcome.open-recent", Some(gone.erase()));
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     assert!(app.project().is_none() && app.start_state().shown);
     assert_eq!(app.notices().len(), before + 1, "one notice says that it did not open");
     // its X takes it out of the list: the page and the file both
     app.press(W, "welcome.forget", Some(gone.erase()));
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
     assert_eq!(rows, ["one"]);
     let kept = Recent::at(Files::in_dir(dir.path()).recent.clone()).list(b).unwrap();
@@ -148,6 +151,7 @@ fn enter_opens_the_first_recent_project_that_is_there(b) {
     crate::common::draw(&mut app, b, W);
     let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
     crate::common::key(&mut app, b, W, enter);
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().expect("a project is open").root(), one);
     (app, rt)
 }

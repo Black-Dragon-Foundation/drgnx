@@ -15,6 +15,7 @@ use kvardi::Lp;
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
 
 use crate::link::Msg;
+use crate::project::Wanted;
 
 #[cfg(test)]
 mod tests;
@@ -379,14 +380,15 @@ impl Welcome {
 }
 
 impl crate::frame::App {
-    /// Look at the recent folders on the work pool: which are gone comes back as [`Msg::Gone`].
+    /// Look at the recent folders on the work pool: which are gone comes back as [`Msg::Gone`]. A look at a folder of a
+    /// mount that hangs may never return, so the looks have a queue of their own.
     pub(crate) fn check_recent(&mut self) {
         let roots = self.welcome.roots().to_vec();
         if roots.is_empty() {
             return;
         }
         let post = self.post.clone();
-        self.io.run("app:recent-folders", move |b| {
+        self.looks.run("app:recent-folders", move |b| {
             let gone = gone(b, &roots);
             post.send(Msg::Gone(roots.into_iter().zip(gone).collect()));
             Ok(())
@@ -403,16 +405,14 @@ impl crate::frame::App {
     }
 
     /// What the start page asked since the last call is done, as the run loop does after a step: the rows asked to open
-    /// are opened (opening is local and waits for nothing of the hub). A folder that cannot be opened is a notice.
-    pub fn run_start(&mut self, b: &saman::Blocking) -> villa::Result<crate::frame::Changed> {
+    /// are asked to open (opening is local and waits for nothing of the hub), and the rows asked to be forgotten leave
+    /// the list. It reads no file. A folder that cannot be opened is a notice.
+    pub fn run_start(&mut self) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
         for i in self.welcome.take_opens(&mut self.engine) {
             let root = self.welcome.roots().get(i).cloned();
             if let Some(root) = root {
-                out = match self.open_path(b, &root) {
-                    Ok(c) => c,
-                    Err(e) => self.command_failed("project.open-recent", &e),
-                };
+                out = self.ask_open("project.open-recent", Wanted::Path(root));
             }
         }
         for i in self.welcome.take_forgets(&mut self.engine) {
@@ -420,11 +420,9 @@ impl crate::frame::App {
             let Some(root) = self.welcome.roots().get(i).cloned() else {
                 continue;
             };
-            out = match self.open_command(
-                b,
-                "project.forget-recent",
-                serde_json::json!({ "path": root }),
-            ) {
+            out = match self
+                .open_command("project.forget-recent", serde_json::json!({ "path": root }))
+            {
                 Ok(c) => c,
                 Err(e) => self.command_failed("project.forget-recent", &e),
             };

@@ -10,6 +10,7 @@ use smidja::How;
 use crate::frame::{App, Changed};
 use crate::inbox::Post;
 use crate::link::Msg;
+use crate::project::Wanted;
 
 /// What the chosen path is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +106,7 @@ impl App {
     }
 
     /// The open request ended with ANSWER. An answer with no request (its window went) is dropped.
-    pub(crate) fn chosen(&mut self, b: &saman::Blocking, answer: &Answer) -> Changed {
+    pub(crate) fn chosen(&mut self, answer: &Answer) -> Changed {
         let Some(open) = self.chooser.open.take() else {
             return Changed::Nothing;
         };
@@ -114,7 +115,9 @@ impl App {
             Answer::Cancelled => return Changed::Nothing,
             Answer::Unavailable(why) => Err(villa::Error::unavailable(why.clone())),
             Answer::Chosen(path) => match purpose {
-                Purpose::OpenFolder => self.open_path(b, path),
+                Purpose::OpenFolder => {
+                    Ok(self.ask_open("file.open-folder", Wanted::Path(path.clone())))
+                }
                 Purpose::OpenFile => self.open_tab(os, path, How::Preview),
                 Purpose::NewFile => {
                     self.make_file(os, path.clone());

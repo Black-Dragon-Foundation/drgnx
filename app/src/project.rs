@@ -79,6 +79,30 @@ impl Project {
     }
 }
 
+/// What was asked to open.
+pub(crate) enum Wanted {
+    /// A folder or a file.
+    Path(PathBuf),
+    /// The recent project at this place in the list, as the file holds it when the request runs.
+    Recent(usize),
+}
+
+impl Wanted {
+    /// The project that was asked for. It reads the file system.
+    pub(crate) fn open(&self, b: &saman::Blocking, recent: &Recent) -> villa::Result<Project> {
+        match self {
+            Wanted::Path(path) => Project::open(b, path),
+            Wanted::Recent(i) => {
+                let list = recent.list(b)?;
+                let root = list.get(*i).ok_or_else(|| {
+                    villa::Error::not_found(format!("There is no recent project at {i}."))
+                })?;
+                Project::open(b, root)
+            }
+        }
+    }
+}
+
 /// The recent projects: the one writer of the list's file.
 pub struct Recent {
     file: Option<PathBuf>,

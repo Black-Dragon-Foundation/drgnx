@@ -503,6 +503,7 @@ fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     assert!(crate::common::chooser().is_none());
     request.answer(skel::dialog::Answer::Chosen(target.clone()));
     app.poll_hub(b).unwrap();
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().unwrap().root(), target);
     (app, rt)
 }

@@ -29,7 +29,7 @@ fn opened(
     let mut app = app_at(b, rt, dir, stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     answered(b, rt, &mut stub, &mut app, &root, Some(root_is));
     (stub, app, root)
@@ -331,7 +331,7 @@ fn a_folder_the_hub_could_not_list_offers_to_copy_its_path(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    assert!(app.open_path(b, &root).unwrap().redraws());
+    assert!(app.open_now(b, &root).unwrap().redraws());
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
     common::draw(&mut app, b, 1);
@@ -359,7 +359,7 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
     assert!(app.commit(b).is_some(), "the first frame");
     // the frame is not shown yet: a change draws nothing, and the window says it waits
     assert!(app.frame_in_flight(1));
-    assert!(app.open_path(b, dir.path()).unwrap().redraws());
+    assert!(app.open_now(b, dir.path()).unwrap().redraws());
     assert!(app.commit(b).is_none(), "no frame while one waits");
     assert!(app.frame_in_flight(1));
     // `common::draw` steps the FrameDone, and the next frame is drawn
@@ -406,7 +406,7 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     let text_before = app.window_text(1);
     assert_eq!(before, 1, "the cards before the project opens; the text: {text_before}");
     // the run loop draws after a step that changed something
-    assert!(app.open_path(b, &root).unwrap().redraws());
+    assert!(app.open_now(b, &root).unwrap().redraws());
     common::draw(&mut app, b, 1);
     rt.block_on(stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -444,7 +444,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    assert!(app.open_path(b, &sub).unwrap().redraws());
+    assert!(app.open_now(b, &sub).unwrap().redraws());
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
     assert_eq!(app.project().unwrap().root(), sub);
@@ -478,7 +478,7 @@ fn a_click_on_a_file_shows_it_in_the_preview_tab_and_the_centre_says_there_is_no
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
 
@@ -504,7 +504,7 @@ fn a_pick_ends_with_esc_and_with_a_click_on_no_lit_row_and_the_windows_buttons_w
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
 
@@ -530,7 +530,7 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     stub.answer("explorer/list", listing(&["a.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert!(app.open_path(b, &root).unwrap().redraws());
+    assert!(app.open_now(b, &root).unwrap().redraws());
     // the root's listing is asked for with a watch, and the repository the marks are read in
     // and the bus store `explorer` is followed
     let (asked, _follow) = rt.block_on(list_and_follow(&mut stub));
@@ -560,7 +560,7 @@ fn a_listing_that_fails_leaves_the_rows_of_the_last_one(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     stub.answer("explorer/list", listing(&["a.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert!(app.open_path(b, &root).unwrap().redraws());
+    assert!(app.open_now(b, &root).unwrap().redraws());
     rt.block_on(list_and_follow(&mut stub));
     rt.block_on(told(b, &mut app, is_listed));
     stub.answer("explorer/list", json!({"nonsense": true}));
@@ -579,7 +579,7 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     // no hub listens at the socket: the link fails to dial, and the head says why
     let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     rt.block_on(async {
         stund::timeout(std::time::Duration::from_secs(10), async {
             while app.explorer_head().unwrap().away.is_empty() {
@@ -609,7 +609,7 @@ fn typing_filters_the_rows_the_hub_listed(b) {
         {"name": "frame.rs", "folder": false}]);
     stub.answer("explorer/list", json!({"entries": entries, "total": 3}));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::configure(&mut app, 1, (1440, 900));
     common::draw(&mut app, b, 1);
     rt.block_on(told(b, &mut app, is_listed));
@@ -651,7 +651,7 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
         json!({"entries": [{"name": "a.rs", "folder": false}, {"name": "b.rs", "folder": false}], "total": 4}),
     );
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     rt.block_on(told(b, &mut app, is_listed));
     common::configure(&mut app, 1, (1440, 900));
     common::draw(&mut app, b, 1);
@@ -699,7 +699,7 @@ fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     // the stub answers a method it has no answer for with a body that is no listing: the call fails, and the rows say so
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     rt.block_on(told(b, &mut app, is_listed));
     let rows = lines(&mut app);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -877,7 +877,7 @@ fn another_project_ends_the_watches_of_the_old_one(b) {
     let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs"]));
     let other = dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();
-    app.open_path(b, &other).unwrap();
+    app.open_now(b, &other).unwrap();
     let old = root.to_string_lossy().into_owned();
     rt.block_on(take(&mut stub, "the end of the old root's watch", |r| {
         r["method"] == "explorer/list"

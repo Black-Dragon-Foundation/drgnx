@@ -11,6 +11,10 @@ open either one.
 - The project's root is the real path. A link to a folder and the folder are the same project.
 - The window's title is the project's name: the name of its folder.
 
+The window does not wait for the disk when you open a folder or forget a recent project: the project shows when the
+editor has found it. When you ask to open another folder before that, the newer request counts. A folder on a mount that
+does not answer holds neither the window nor "New file". A folder that cannot be opened is a notice.
+
 ## Commands
 
 | Command | What it does |

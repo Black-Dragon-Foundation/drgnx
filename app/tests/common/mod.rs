@@ -191,3 +191,13 @@ pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Cha
     turn(app, b, id);
     got
 }
+
+/// What was asked of the files (an open, a forget) is done, and its answer is taken as the run loop takes it. The answer
+/// is the poll's.
+pub fn settle(app: &mut App, b: &saman::Blocking) -> Changed {
+    app.flush_io();
+    let got = app.poll_hub(b).expect("the answers");
+    // an answer may start a job of its own (the recent list's write)
+    app.flush_io();
+    got
+}
