@@ -731,8 +731,8 @@ impl App {
                     self.take_read();
                     shown = true;
                 }
-                Msg::Gone(told) => {
-                    self.welcome.set_gone(told);
+                Msg::Gone(root, gone) => {
+                    self.folder_looked(root, *gone);
                     shown = true;
                 }
                 Msg::Model(m) => self.model = Some(**m),

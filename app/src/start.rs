@@ -8,6 +8,7 @@
 //! a folder with no hub too. The command only says which row; the app opens the project ([`Welcome::take_opens`]).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -128,11 +129,6 @@ pub fn after(roots: &[PathBuf], root: &Path, max: usize) -> Vec<PathBuf> {
     out
 }
 
-/// Which of ROOTS are no folder any more (read on the work pool's blocking token).
-pub fn gone(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<bool> {
-    roots.iter().map(|r| !eitri::fs::is_dir(b, r)).collect()
-}
-
 /// The rows ROOTS and GONE make.
 fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
     let first = (0..roots.len()).find(|i| !gone.get(*i).copied().unwrap_or(false));
@@ -178,6 +174,9 @@ pub struct Welcome {
     forgets: Rc<RefCell<Vec<PathBuf>>>,
     /// The folders asked to open, each with the window it was asked in.
     claimed: Vec<(u64, PathBuf)>,
+    /// The folders whose look is under way ([`crate::frame::App::check_recent`]); true: a check was asked since, so it
+    /// looks once more after its answer.
+    looking: BTreeMap<PathBuf, bool>,
 }
 
 impl Welcome {
@@ -218,6 +217,7 @@ impl Welcome {
             opens: Rc::default(),
             forgets: Rc::default(),
             claimed: Vec::new(),
+            looking: BTreeMap::new(),
         }
     }
 
@@ -286,7 +286,7 @@ impl Welcome {
         }
     }
 
-    /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more ([`gone`]).
+    /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more.
     pub fn set_recent(&mut self, roots: Vec<PathBuf>, gone: Vec<bool>) {
         self.roots = roots;
         self.gone = gone;
@@ -316,6 +316,26 @@ impl Welcome {
                 *gone = *g;
             }
         }
+    }
+
+    /// A check of ROOT is asked. True when its look starts now; false when one is under way, which looks once more
+    /// after its answer.
+    fn begin_look(&mut self, root: &Path) -> bool {
+        match self.looking.get_mut(root) {
+            Some(again) => {
+                *again = true;
+                false
+            }
+            None => {
+                self.looking.insert(root.to_path_buf(), false);
+                true
+            }
+        }
+    }
+
+    /// The look at ROOT ended. True when a check was asked while it was under way.
+    fn end_look(&mut self, root: &Path) -> bool {
+        self.looking.remove(root) == Some(true)
     }
 
     /// The roots the rows show.
@@ -420,22 +440,39 @@ impl Welcome {
 }
 
 impl crate::frame::App {
-    /// Look at the recent folders on a thread of the look's own: which are gone comes back as [`Msg::Gone`]. A look at a
-    /// folder of a mount that hangs may never return, so nothing waits for that thread, not even the app's end.
+    /// Look at each recent folder: whether it is gone comes back as [`Msg::Gone`]. A look at a folder of a mount that
+    /// hangs may never return, so each folder has at most one look under way, on a thread of its own, which nothing waits
+    /// for, not even the app's end. The answers for one folder come in order, and one that hangs keeps back no other.
     pub(crate) fn check_recent(&mut self) {
-        let roots = self.welcome.roots().to_vec();
-        if roots.is_empty() {
-            return;
-        }
-        let post = self.post.clone();
-        let started = saman::spawn_thread("app:recent-folders", move |b| {
-            let gone = gone(b, &roots);
-            post.send(Msg::Gone(roots.into_iter().zip(gone).collect()));
-        });
-        if let Err(e) = started {
-            tracing::warn!("the recent folders were not looked at: {e}");
+        for root in self.welcome.roots().to_vec() {
+            self.look_at(root);
         }
     }
+
+    /// Start the look at the folder ROOT, or note the check for the one that is under way.
+    fn look_at(&mut self, root: PathBuf) {
+        if !self.welcome.begin_look(&root) {
+            return;
+        }
+        let (post, at) = (self.post.clone(), root.clone());
+        let started = saman::spawn_thread("app:recent-folder", move |b| {
+            let gone = !eitri::fs::is_dir(b, &at);
+            post.send(Msg::Gone(at, gone));
+        });
+        if let Err(e) = started {
+            self.welcome.end_look(&root);
+            tracing::warn!("a recent folder was not looked at: {e}");
+        }
+    }
+
+    /// The look at ROOT answered ([`Msg::Gone`]). A check that was asked meanwhile looks again, while the list has it.
+    pub(crate) fn folder_looked(&mut self, root: &Path, gone: bool) {
+        self.welcome.set_gone(&[(root.to_path_buf(), gone)]);
+        if self.welcome.end_look(root) && self.welcome.roots().iter().any(|r| r == root) {
+            self.look_at(root.to_path_buf());
+        }
+    }
+
     /// The start page's model, to read.
     pub fn start_state(&mut self) -> Start {
         self.welcome.state(&mut self.engine)

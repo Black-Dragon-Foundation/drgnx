@@ -48,8 +48,8 @@ pub enum Msg {
     },
     /// The recent list was written after an open: the roots it holds now.
     Recent(Vec<std::path::PathBuf>),
-    /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
-    Gone(Vec<(std::path::PathBuf, bool)>),
+    /// A recent folder was looked at (`App::check_recent`), and whether it is gone.
+    Gone(std::path::PathBuf, bool),
     /// The desktop's file chooser ended window WINDOW's request NUMBER (`app::chooser`).
     Chosen {
         window: u64,

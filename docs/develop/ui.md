@@ -449,7 +449,7 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   not wait for a look to end: the last window closes and the app ends.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
-  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
+  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `App::check_recent` marks the
   folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
   none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
   which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
@@ -566,7 +566,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
   older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
   what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
-  Each look at the recent folders has a thread of its own, which nothing waits for. A new file is made by `App::io`, so on a
+  Each recent folder has at most one look under way, on a thread of its own, which nothing waits for, and an answer of
+  its own (`Msg::Gone`): a folder that hangs hides nothing about the others and costs one thread. A check that is asked
+  meanwhile looks once more after that answer, so the answers for one folder come in order (`Welcome` holds the looks). A new file is made by `App::io`, so on a
   mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
   thread (`App::open_now`).
 - **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the
