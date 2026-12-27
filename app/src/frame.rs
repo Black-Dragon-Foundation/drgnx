@@ -550,7 +550,15 @@ impl App {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         Ok(match Open::parse(&v)? {
             Open::Path(p) => self.ask_open(window, id, Wanted::Path(p)),
-            Open::Recent(i) => self.ask_open(window, id, Wanted::Recent(i)),
+            // the folder at that place now: the list moves when a folder opens, and the wait is for the folder
+            Open::Recent(i) => {
+                let wanted = match self.welcome.roots().get(i) {
+                    Some(root) => Wanted::Path(root.clone()),
+                    // a place that the page does not have: the file says what is there, or that nothing is
+                    None => Wanted::Recent(i),
+                };
+                self.ask_open(window, id, wanted)
+            }
             Open::Forget(root) => self.forget_recent(root),
         })
     }

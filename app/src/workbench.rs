@@ -342,8 +342,7 @@ impl App {
     fn start_opening(&self, os: u64) -> (u64, String) {
         let roots = self.welcome.roots();
         let row = match self.opens.on_its_way(os) {
-            None => return (0, String::new()),
-            Some(Wanted::Recent(i)) => (*i < roots.len()).then_some(*i),
+            None | Some(Wanted::Recent(_)) => return (0, String::new()),
             Some(Wanted::Path(p)) => roots.iter().position(|r| r == p),
         };
         match row {
@@ -356,7 +355,8 @@ impl App {
     fn opening_name(&self, os: u64) -> Option<String> {
         let path = match self.opens.on_its_way(os)? {
             Wanted::Path(p) => p,
-            Wanted::Recent(i) => self.welcome.roots().get(*i)?,
+            // the page had no such place: nothing to name
+            Wanted::Recent(_) => return None,
         };
         let name = path.file_name().unwrap_or(path.as_os_str());
         Some(name.to_string_lossy().into_owned())
