@@ -137,8 +137,14 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
         coord
             .db()
             .write(TxMeta::new("user", Class::User, "test"), move |tx| {
-                let data = json!({"records": {"file": secret}});
-                for (id, kind) in [("decision:1", "decision"), ("memory:m1", "memory")] {
+                // `decision` is a view of the entity: its row is the entity's data
+                let v = norn::write::meta::bump_version(tx)?;
+                let memory = json!({"records": {"file": secret}});
+                let decision = json!({"records": {"file": secret}, "n": 1, "kind": "build", "at": 1.0, "ver": v});
+                for (id, kind, status, data) in [
+                    ("decision:1", "decision", Some("current"), decision),
+                    ("memory:m1", "memory", None, memory),
+                ] {
                     entity::create(
                         tx,
                         EntityNew {
@@ -146,22 +152,16 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
                             kind: kind.into(),
                             home: Home::found(None, "a fixture"),
                             title: Some(CANARY.into()),
-                            status: None,
+                            status: status.map(Into::into),
                             body: None,
                             priority: None,
                             assignee: None,
-                            data: data.clone(),
+                            data,
                             origin: Origin::Recorded,
                             source: None,
                         },
                     )?;
                 }
-                let v = norn::write::meta::bump_version(tx)?;
-                tx.sql().execute(
-                    "insert into decision (n, kind, subject, status, at, ver) \
-                     values (1, 'build', ?1, 'current', 1.0, ?2)",
-                    (CANARY, v as i64),
-                )?;
                 let task = entity::by_id(tx.sql(), "task:J#1")?.unwrap();
                 norn::write::notices::notice(
                     tx,
@@ -333,18 +333,22 @@ fn a_read_of_the_decisions_is_seen_past_a_held_one() {
             coord
                 .db()
                 .write(TxMeta::new("user", Class::User, "test"), move |tx| {
-                    let data = match tied {
-                        Some(file) => json!({"records": {"file": file}}),
-                        None => json!({}),
-                    };
+                    let v = norn::write::meta::bump_version(tx)?;
+                    // `decision` is a view of the entity: its row is the entity's data
+                    let mut data =
+                        json!({"n": n, "kind": "build", "at": 1.0, "ver": v, "job": job});
+                    if let Some(file) = tied {
+                        data["records"] = json!({"file": file});
+                    }
+                    let subject = if n == 2 { "the parser" } else { CANARY };
                     entity::create(
                         tx,
                         EntityNew {
                             id: format!("decision:{n}"),
                             kind: "decision".into(),
                             home: Home::found(None, "a fixture"),
-                            title: Some("t".into()),
-                            status: None,
+                            title: Some(subject.into()),
+                            status: Some("current".into()),
                             body: None,
                             priority: None,
                             assignee: None,
@@ -352,13 +356,6 @@ fn a_read_of_the_decisions_is_seen_past_a_held_one() {
                             origin: Origin::Recorded,
                             source: None,
                         },
-                    )?;
-                    let v = norn::write::meta::bump_version(tx)?;
-                    let subject = if n == 2 { "the parser" } else { CANARY };
-                    tx.sql().execute(
-                        "insert into decision (n, kind, subject, status, at, ver, job) \
-                         values (?1, 'build', ?2, 'current', 1.0, ?3, ?4)",
-                        (n, subject, v as i64, job),
                     )?;
                     Ok(v)
                 })
