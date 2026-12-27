@@ -130,6 +130,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if !self.started().is_empty() && !self.platform.pressure_trigger() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
+        // timer: no-event-source: the disk's minutes are read at each whole minute of the clock, only while a job runs. The
+        // kernel's counters (`io.pressure`, `io.stat`) notify nobody, and a pressure trigger fires when a stall rises over
+        // its threshold: no event says that a minute was calm
+        if let Some(left) = self.disk_minute_wait() {
+            wait = wait.min(left);
+        }
         // timer: no-event-source: no folder watch could be made (no inotify), so no event says that a log grew or a unit
         // ended; the units and the logs are looked at on the beat (the file-watch owner plan moves this)
         if self.watch.is_none() && !self.live.is_empty() {

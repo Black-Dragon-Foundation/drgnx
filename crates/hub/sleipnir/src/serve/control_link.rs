@@ -400,31 +400,6 @@ impl Link {
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// The look READ goes into the minutes of the attempts that run, for their results. Nothing here decides by them.
-    fn disk_minutes_looked(&mut self, read: Option<&PressureRead>) {
-        let live = &self.live;
-        let minutes = &mut self.link.disk_minutes;
-        minutes.keep(|id| live.values().any(|l| l.meta.r.run_id() == id));
-        let Some(read) = read else {
-            return;
-        };
-        let now = super::disk_minutes::Now {
-            wall_s: now_ms() / 1000,
-            ms: ctl_ms(),
-            by_hand: live
-                .values()
-                .any(|l| !l.ended() && l.control.by_user.is_some()),
-            machine_bytes: read.machine_io_bytes,
-        };
-        for l in live.values().filter(|l| !l.ended()) {
-            let id = l.meta.r.run_id();
-            if let Some(job) = read.jobs.get(&id) {
-                let frozen = l.control.frozen_since_ms.is_some() || l.control.by_user.is_some();
-                minutes.look(&id, &now, job, frozen);
-            }
-        }
-    }
-
     /// The facts of the machine now: the last look's figures, with a row for each attempt that holds memory here (an
     /// admitted one that has not launched counts with no use: its estimate is `owed`), and NEXT, the job the hub offers.
     pub(super) fn facts(&self, last: &Last, next: Option<NextJob>) -> Facts {
@@ -906,7 +881,6 @@ impl<W: Write + 'static> Serve<W> {
             .collect();
         self.link.pushes.keep(|id| here.contains(id));
         self.link.pushes.looked(&jobs);
-        self.disk_minutes_looked(read.as_ref());
         self.link.last = Some(Last {
             avail_mib,
             ceiling_mib,

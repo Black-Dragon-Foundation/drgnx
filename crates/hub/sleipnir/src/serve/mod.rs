@@ -42,10 +42,10 @@ mod give_back;
 mod hand;
 #[cfg(any(test, feature = "fake-platform"))]
 pub use hand::{Hand, HandEvent, PendingCall};
+mod disk_minutes;
 mod launch;
 mod listing;
 // they wait on the words of the OS's watch (`watch::heard`): inotify
-mod disk_minutes;
 #[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
 mod net_link;
@@ -1820,6 +1820,9 @@ impl<W: Write + 'static> Serve<W> {
     /// go with their locks, and the look removes those that no result has ([`Serve::look_at_ended`]).
     pub(super) fn forget(&mut self, key: &calls::AttemptKey) {
         self.live.remove(key);
+        let live = &self.live;
+        let lives = |id: &str| live.values().any(|l| l.meta.r.run_id() == id);
+        self.link.disk_minutes.keep(lives);
         self.look_due = true;
     }
 
@@ -2161,6 +2164,9 @@ impl<W: Write + 'static> Serve<W> {
         // interval in batch 8
         // (a job that waits for room: the controller's re-read deadline, `settle_tick`)
         if self.settle_tick() == Next::Stop {
+            return Next::Stop;
+        }
+        if self.disk_minute_tick() == Next::Stop {
             return Next::Stop;
         }
         let timer_due = self.ready_wake() != wait::ReadyWake::Event

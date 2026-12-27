@@ -11,7 +11,7 @@ use super::work::{Ctx, Returned};
 use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, Serve, note, now_ms, platform, read_some, testfeed,
 };
-use crate::jobs::result::RESULT;
+use crate::jobs::result::{DiskEnd, RESULT};
 use crate::linux::jobexec::KEY_USE;
 use forseti::Verdict;
 use forseti::classify::infra;
@@ -80,6 +80,13 @@ struct PumpOut {
 struct Committed {
     result: serde_json::Value,
     committed: Option<Frame>,
+}
+
+/// What an attempt did on the disk ([`super::disk_minutes`]), and when it launched, by this machine's clock (none: it never
+/// did, or an earlier `serve` ended it). None for the minutes: nothing measured them.
+struct OnDisk {
+    launched: Option<u64>,
+    minutes: Option<Vec<forseti::disk_learn::Minute>>,
 }
 
 /// What waits for the link's writer at an end.
@@ -366,17 +373,13 @@ impl Ctx {
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
     /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count), kept
     /// in `result.json` here too, the file a proof reads on the runner: its write syncs, so it never runs on the loop.
-    /// MINUTES: what the job did on the disk ([`super::disk_minutes`]), for the hub only: it is written to no file here.
+    /// DISK: what the job did on the disk, for the hub only: it is written to no file here.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        (mut result, parallel, minutes): (
-            serde_json::Value,
-            Option<serde_json::Value>,
-            Vec<forseti::disk_learn::Minute>,
-        ),
+        (mut result, parallel, disk): (serde_json::Value, Option<serde_json::Value>, OnDisk),
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         add_view_failures(b2, dir, &mut result);
@@ -422,7 +425,14 @@ impl Ctx {
                 o.insert("lend".into(), l);
             }
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
-            o.insert("disk_minutes".into(), serde_json::json!(minutes));
+            // the minutes have it
+            o.remove("disk_end");
+            if let Some(m) = disk.minutes {
+                o.insert("disk_minutes".into(), serde_json::json!(m));
+            }
+            if let Some(at) = disk.launched {
+                o.insert("launched_at".into(), serde_json::json!(at));
+            }
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
         }
@@ -855,7 +865,15 @@ impl<W: Write + 'static> Serve<W> {
             .derived
             .jobserver
             .then(|| l.parallel.report(l.meta.jobs));
-        let minutes = self.link.disk_minutes.of(&meta.r.run_id());
+        // 0: it ended before it launched
+        let launched = meta.started().filter(|at| *at > 0);
+        let end = serde_json::from_value::<DiskEnd>(c.result["disk_end"].clone()).ok();
+        let held = l.control.frozen_total_ms(super::now_ms());
+        let minutes = launched.and_then(|at| {
+            let of = &self.link.disk_minutes;
+            of.ended(&meta.r.run_id(), at, held, end.as_ref())
+        });
+        let disk = OnDisk { launched, minutes };
         if let Some(f) = &c.committed
             && self.send(f) == Next::Stop
         {
@@ -868,7 +886,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, (result, parallel, minutes)),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel, disk)),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),

@@ -54,6 +54,19 @@ pub struct StepEnd {
     pub tail: Vec<String>,
 }
 
+/// The disk counters of the job's slice when its command had ended, read before the slice goes: the last minute of the
+/// disk's recording (`serve::disk_minutes`) ends with them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskEnd {
+    /// The time of the read, ms since the epoch.
+    pub at_ms: u64,
+    /// `total` of `io.pressure` `full`, µs.
+    pub wait_us: u64,
+    /// Bytes, of `io.stat`.
+    pub read: u64,
+    pub written: u64,
+}
+
 /// An attempt's result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResultJson {
@@ -84,6 +97,10 @@ pub struct ResultJson {
     /// The part of [`Self::io_mib`] that it wrote, MiB (rounded up).
     #[serde(default)]
     pub written_mib: u64,
+    /// Its disk counters at its end; none: this machine has none (a Mac), or its slice did not read. The runner takes it out
+    /// of what the hub gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_end: Option<DiskEnd>,
     /// A watched job's (a Mac's: no kernel cap) peak past its grant, MiB; none where the kernel enforces the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_overshoot_mib: Option<u64>,
@@ -167,6 +184,7 @@ mod tests {
                 peak_with_cache_mib: 900,
                 io_mib: 12,
                 written_mib: 9,
+                disk_end: None,
                 mem_overshoot_mib: None,
                 peaks: vec![],
                 cache: None,
@@ -235,6 +253,7 @@ mod tests {
             peak_with_cache_mib: 1,
             io_mib: 0,
             written_mib: 0,
+            disk_end: None,
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,

@@ -11,7 +11,7 @@
 
 use crate::jobs::parse::{self, Parser};
 use crate::jobs::phases;
-use crate::jobs::result::{ResultJson, RowResult};
+use crate::jobs::result::{DiskEnd, ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
@@ -19,6 +19,7 @@ use jord::linux::jobwait;
 use jord::linux::podman::{self, DEADLINE_ENV};
 use jord::linux::probe::CgroupStat;
 use jord::linux::progress::{self, GuardLimits, Tracker};
+use jord::linux::psi;
 use jord::linux::{run, slices, unit};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
@@ -670,6 +671,7 @@ pub fn setup_failed(b: &saman::Blocking, dir: &Path, why: &str) -> std::process:
         peak_with_cache_mib: 0,
         io_mib: 0,
         written_mib: 0,
+        disk_end: None,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,
@@ -971,6 +973,12 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
+    let disk_end = slice.as_ref().ok().map(|d| DiskEnd {
+        at_ms: wall_ms(),
+        wait_us: psi::total(b, &psi::cgroup(d, psi::Kind::Io), true),
+        read: after.io.read,
+        written: after.io.written,
+    });
     let work_after = work_dir
         .as_deref()
         .and_then(|d| CgroupStat::read(b, d).ok())
@@ -1003,6 +1011,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let stop_slice = seen.oom || seen.oom_kill || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.recorded = recorded;
+    result.disk_end = disk_end;
     result.peaks = end_peaks(b, peaks);
     // the per-process peaks are a lower bound that a short spike between two looks cannot escape
     let biggest = result.peaks.iter().map(|p| p.peak_mib).max().unwrap_or(0);
@@ -1261,6 +1270,7 @@ fn judge_run(
             .written
             .saturating_sub(before.io.written)
             .div_ceil(1024 * 1024),
+        disk_end: None,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,

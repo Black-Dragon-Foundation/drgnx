@@ -621,6 +621,7 @@ impl<W: Write + 'static> Serve<W> {
             move |s, done| match done {
                 Ok(()) => {
                     s.mark(&r.job, "paused", &by);
+                    s.link.disk_minutes.paused_by_hand();
                     s.send(&Frame::Froze {
                         r,
                         need_mib: 0,

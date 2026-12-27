@@ -1851,16 +1851,29 @@ inside a window closes none. A window or a read that closes none is the event; a
 
 ### The disk's minutes (`serve::disk_minutes`)
 
-A recording, not a control: nothing on the runner reads it. At each look of the controller `serve` also takes, for each
-attempt that runs, the time that all its processes waited for the disk (`io.pressure`, `full`, of its slice), what it read
-and wrote (`io.stat`), and what the whole machine moved (the root cgroup's `io.stat`, all real disks together). The looks
-of one clock minute make one `forseti::disk_learn::Minute`. A minute is marked when the job was frozen in it (`frozen`) and
-when the user held any job of the machine paused (`by_hand`).
+A recording, not a control: nothing on the runner reads it (test: `a_job_starts_beside_one_that_only_waits`). At each whole
+minute of the clock `serve` takes, for each attempt that runs, the time that all its processes waited for the disk
+(`io.pressure`, `full`, of its slice), what it read and wrote (`io.stat`), and what the whole machine moved (the root
+cgroup's `io.stat`, all real disks together). The change between two reads is one `forseti::disk_learn::Minute`. A minute is
+marked when the job was held in it (`frozen`) and when the user held any job of the machine paused (`by_hand`), also when
+the hold ended before the read.
+
+- **A read of its own, on a timer.** The controller's looks come when a pressure rises, a job comes or a job ends, so a calm
+  time has none, and minutes from them would show a slower disk than there is. No event can replace the timer: the kernel's
+  counters notify nobody, and a pressure trigger fires only when a stall rises. The deadline exists only while a job runs
+  on a machine whose pressure triggers are armed (`Serve::disk_minute_wait`; tests: `each_minute_of_a_job_is_measured_with_no_event`,
+  `the_minute_wakes_the_loop_only_while_a_job_runs`). The read has a class of its own (`serve-disk-minute`), so it never takes
+  the place of a read that decides.
+- **The two ends.** An attempt's counters begin at 0 with its slice, so the first minute begins with the job. Its job-exec
+  reads them once more when the command has ended, before the slice goes (`disk_end` of `result.json`), and `serve` closes
+  the last minute with them. The hub does not get `disk_end`; it gets `launched_at`, the time of the launch.
+- **Gaps.** A read that came late makes a longer minute. When it is over 90 s, minutes were not measured: the hub's rule
+  learns nothing from it.
 
 The minutes are in memory only, at most 360 for an attempt, and go into `result.disk_minutes` of the `finished` frame. No
 file of the runner has them, so the recording writes nothing to the disk that it measures. A `serve` that starts again
-starts empty: the minutes before are lost, and the hub sees that they do not cover the run. Tests:
-`a_minute_has_what_changed_in_it`, `the_look_has_each_jobs_count_or_says_that_there_is_none`.
+starts empty: the minutes before are lost and come as one long gap, and the hub sees that they do not cover the run. Tests:
+`a_minute_has_what_changed_in_it`, `a_pause_between_two_reads_marks_the_minute`, `the_look_has_each_jobs_count_or_says_that_there_is_none`.
 
 ### Presence (`serve::presence`, `linux::logind`)
 
@@ -1893,6 +1906,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-record` | 1 | 64 | the writes of the attempts' control records (the controller's acts, a cooldown, a shed's record before its kill): one thread, so they land in the order they were made, never on the loop |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
+| `serve-disk-minute` | 1 | 1 | the read of the disk's minutes, once a minute while a job runs |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals, and the removal of what ended (`gone`) |
 | `serve-durable` | 1 | 1 | the sync that covers the parts of ended builds against a power loss, and their flat folders: minutes on a busy disk, so no start waits behind it |
 | `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |

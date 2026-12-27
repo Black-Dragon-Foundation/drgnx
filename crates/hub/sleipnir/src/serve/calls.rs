@@ -36,6 +36,10 @@ fn sent_now() -> stund::Pace {
 pub(super) static PROBE: Class = Class::new("serve-probe", 1, 4);
 /// The machine reads of `ready` (`/proc`, cgroups, the slots), the telemetry targets, the watchdog's files.
 pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
+/// The read of the disk's minutes, once a minute while a job runs. A class of its own, so that a recording never takes the
+/// place of a read that decides.
+// fixed: invariant — the loop asks for one read at a time and drops a minute whose read before still runs
+pub(super) static DISK_MINUTE: Class = Class::new("serve-disk-minute", 1, 1);
 /// An offer's admission and a grow, in order.
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
 /// An attempt's checkout, preparation, launch and end.

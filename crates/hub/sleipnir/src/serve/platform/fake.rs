@@ -316,6 +316,7 @@ impl Fake {
             peak_with_cache_mib: 0,
             io_mib: 0,
             written_mib: 0,
+            disk_end: None,
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,

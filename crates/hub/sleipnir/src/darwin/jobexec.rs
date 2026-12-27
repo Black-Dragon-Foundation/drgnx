@@ -475,6 +475,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             .unwrap_or(0)
             .saturating_mul(512)
             .div_ceil(1024 * 1024),
+        disk_end: None,
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
         cache: None,
