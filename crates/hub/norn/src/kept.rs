@@ -12,8 +12,9 @@
 //! project root is kept out, and so is a `~` path.
 //!
 //! **A tie through another record goes one step**: a comment takes the judgement of the record it is on
-//! (`comments_on`), a note of what it is `about`, a memory or a finding of what it `anchors` and a finding of what it
-//! `cites`. One case needs two: a reply (`replies_to`) takes that of its thread's first comment, which takes that of
+//! (`comments_on`), a note of what it is `about`, a memory or a finding of what it `anchors`, a finding of what it
+//! `cites`, and what quotes its task (a review package, an implementer's report, a recap, a dead end, a report) of
+//! that task. A huddle takes the files of its clash card. One case needs two: a reply (`replies_to`) takes that of its thread's first comment, which takes that of
 //! the record. Nothing else is followed.
 //!
 //! One [`KeptOut`] serves one answer: it counts the records it kept out, so that the answer can say how many are
@@ -32,7 +33,8 @@ use crate::deny::{DenyList, SharedDeny, Source, paths_of};
 use crate::store::{CoordDb, CoordError, Tx};
 
 /// The links a judgement follows from a record to the one whose ties it takes too.
-const FOLLOWED: &str = "'comments_on', 'replies_to', 'about', 'anchors', 'cites'";
+const FOLLOWED: &str = "'comments_on', 'replies_to', 'about', 'anchors', 'cites', \
+                        'package_of', 'impl_report_of', 'recap_of', 'dead_end_of', 'report_of'";
 
 /// The records an answer must not carry.
 #[derive(Default)]
@@ -231,6 +233,9 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
     let mut out = Vec::with_capacity(asked.len());
     for r in asked {
         let mut tied = ties(&r);
+        if r.id.starts_with("huddle:") {
+            tied.extend(clash_ties(c, &r.data)?);
+        }
         let targets = next
             .query_map((r.n, SENTINEL), row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -246,6 +251,66 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
         out.push((r.id, tied));
     }
     Ok(out)
+}
+
+/// The files of the clash card that the huddle with DATA is about; none for a huddle that the user started on two
+/// sessions. A huddle is the hub's own record, so its files lie under the checkout of the card's task, else of a
+/// participant's session.
+fn clash_ties(c: &Tx, data: &Value) -> Result<Vec<Tied>, CoordError> {
+    let Some(key) = data.get("clash").and_then(Value::as_str) else {
+        return Ok(Vec::new());
+    };
+    let mut cards = c.prepare(
+        "select task, data from card where json_extract(data, '$.key') = ?1 order by id desc limit 1",
+    )?;
+    let card = cards
+        .query_map([key], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        })?
+        .next()
+        .transpose()?;
+    let Some((task, card)) = card else {
+        return Ok(Vec::new());
+    };
+    let card: Value = card
+        .and_then(|d| serde_json::from_str(&d).ok())
+        .unwrap_or(Value::Null);
+    let participants = data
+        .get("participants")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|sid| format!("session:{sid}"));
+    let mut home = c.prepare(
+        "select json_extract(p.data, '$.path') from entity e join entity p on p.n = e.project where e.id = ?1",
+    )?;
+    let mut root = None;
+    for id in task
+        .map(|t| crate::write::tasks::entity_id(t.trim_start_matches("task:")))
+        .into_iter()
+        .chain(participants)
+    {
+        root = home
+            .query_map([id], |r| r.get::<_, Option<String>>(0))?
+            .next()
+            .transpose()?
+            .flatten();
+        if root.is_some() {
+            break;
+        }
+    }
+    Ok(card
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|f| under(Path::new(f), root.as_deref()))
+        .collect())
 }
 
 /// The record's own ties.

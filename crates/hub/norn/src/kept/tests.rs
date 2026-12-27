@@ -23,7 +23,8 @@ impl Fx {
     async fn add(&self, kind: &str, id: &str, data: Value, project: Option<i64>) -> i64 {
         let (kind, id) = (kind.to_owned(), id.to_owned());
         self.db
-            .write(TxMeta::new("user", Class::User, "t"), move |tx| {
+            // the hub writes comments, huddles and the other kinds that are its own
+            .write(TxMeta::new("hub", Class::System, "t"), move |tx| {
                 let home = match project {
                     Some(n) => Home::project(n),
                     None if kind == "project" => Home::ITSELF,
@@ -57,7 +58,7 @@ impl Fx {
 
     async fn link(&self, src: i64, kind: &'static str, dst: i64) {
         self.db
-            .write(TxMeta::new("user", Class::User, "t"), move |tx| {
+            .write(TxMeta::new("hub", Class::System, "t"), move |tx| {
                 link::add(tx, src, kind, dst, None, Origin::Recorded, None)?;
                 Ok(())
             })
@@ -308,6 +309,89 @@ fn a_relative_path_with_no_project_root_is_kept_out() {
             fx.put("note:rel", json!({"sources": [{"path": "open.md"}]}))
                 .await;
             assert_eq!(fx.kept(b, &["note:rel"]).await, ["note:rel"]);
+        })
+    })
+    .unwrap();
+}
+
+/// LINK from a record of KIND, with no tie of its own, to a task in the denied file and to one in another: only the
+/// first is kept out.
+fn takes_its_tasks_judgement(kind: &'static str, link: &'static str) {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let open = secret.with_file_name("open.md");
+            let mut ids = Vec::new();
+            for (name, file) in [("in", secret.clone()), ("out", open)] {
+                let task = fx
+                    .add("task", &format!("task:{name}"), json!({"path": file}), None)
+                    .await;
+                let id = format!("{kind}:{name}");
+                let record = fx.add(kind, &id, json!({}), None).await;
+                fx.link(record, link, task).await;
+                ids.push(id);
+            }
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            assert_eq!(fx.kept(b, &ids).await, [ids[0]]);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_review_package_takes_the_judgement_of_its_task() {
+    takes_its_tasks_judgement("review_package", "package_of");
+}
+
+#[test]
+fn an_implementers_report_takes_the_judgement_of_its_task() {
+    takes_its_tasks_judgement("impl_report", "impl_report_of");
+}
+
+#[test]
+fn a_recap_takes_the_judgement_of_its_task() {
+    takes_its_tasks_judgement("recap", "recap_of");
+}
+
+#[test]
+fn a_dead_end_takes_the_judgement_of_its_task() {
+    takes_its_tasks_judgement("dead_end", "dead_end_of");
+}
+
+#[test]
+fn a_report_takes_the_judgement_of_its_task() {
+    takes_its_tasks_judgement("report", "report_of");
+}
+
+#[test]
+fn a_huddle_takes_the_files_of_its_clash_card() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let p = project(&fx, &secret).await;
+            fx.add("task", "task:J#1", json!({}), Some(p)).await;
+            fx.db
+                .write(TxMeta::new("user", Class::User, "t"), |tx| {
+                    for (key, file) in [("k-in", "secret.md"), ("k-out", "open.md")] {
+                        tx.sql().execute(
+                            "insert into card (task, kind, data) values ('J#1', 'clash', ?1)",
+                            [json!({"key": key, "files": [file]}).to_string()],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            fx.add("huddle", "huddle:in", json!({"clash": "k-in"}), None)
+                .await;
+            fx.add("huddle", "huddle:out", json!({"clash": "k-out"}), None)
+                .await;
+            assert_eq!(
+                fx.kept(b, &["huddle:in", "huddle:out"]).await,
+                ["huddle:in"]
+            );
         })
     })
     .unwrap();

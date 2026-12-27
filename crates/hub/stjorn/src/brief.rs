@@ -407,7 +407,7 @@ pub fn gather(
         None => None,
     };
     // the section: the plan file through saga, else what the job kept of it, else the task entity's own text
-    let kept = job.as_ref().and_then(|j| j.data.as_ref()).and_then(|d| {
+    let job_body = job.as_ref().and_then(|j| j.data.as_ref()).and_then(|d| {
         d.get("tasks")?
             .as_array()?
             .iter()
@@ -422,7 +422,8 @@ pub fn gather(
     let section = files
         .section
         .or_else(|| {
-            kept.filter(|b| !b.trim().is_empty())
+            job_body
+                .filter(|b| !b.trim().is_empty())
                 .map(|b| format!("### Task {}: {heading}\n\n{b}", n.unwrap_or_default()))
         })
         .or_else(|| ent.body.clone().filter(|b| !b.trim().is_empty()))
