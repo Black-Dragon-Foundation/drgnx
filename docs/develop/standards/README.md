@@ -142,10 +142,10 @@ the edits that do not overlap and checks the tree again.
   for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
   check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with
   `--dry-run`).
-- **The shipped build (`--ship`).** The release build compiles `-p sleipnir -p ferja --bins` and `-p ratatoskr --bin
-  ratatoskr`, each call alone, so with a feature set of its own: not the workspace's, which the gate's clippy builds
+- **The shipped build (`--ship`).** The release build compiles `-p sleipnir -p ferja --bins`, `-p ratatoskr --bin drgnx`
+  and `-p drgnx --bin drgnx-editor`, each call alone, so with a feature set of its own: not the workspace's, which the gate's clippy builds
   with `--all-features`. Code under `cfg(not(feature = "test-hooks"))` is compiled there and in no other check, so the
-  default run never sees its sites. `fix RULE --ship` runs the same rounds over those two calls (no `-p`; the host
+  default run never sees its sites. `fix RULE --ship` runs the same rounds over those three calls (no `-p`; the host
   triple stands for the musl one) and then reports a shipped binary it could not compile. The sites that no check
   compiles are not listed (the default run lists them). Run it after the default run, on a clean tree:
   `fix='blocking,unblock --ship'`. The check script's `ship` stage proves that the tree compiles and lints clean there.

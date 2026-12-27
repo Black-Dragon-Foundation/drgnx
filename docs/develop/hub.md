@@ -881,7 +881,8 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
   schema number, and a sha256 per file. `drgnx version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
-  builds a whole install folder and calls it. `Manifest::verify` fails on one changed byte.
+  builds a whole install folder (the hub, the editor with its icons, the runner bundles) and calls it.
+  `Manifest::verify` fails on one changed byte.
 - **The bundle is the hub's own.** `runners::methods::bundles()` follows the `current` link to the version's `bundle/`.
   When that manifest names another commit or runner protocol than the running hub (`own_bundle_reason`),
   `Cfg.bundle_foreign` is set: the registry logs an error once, copies nothing, and the stale row says to run
