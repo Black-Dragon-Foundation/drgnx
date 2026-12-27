@@ -214,6 +214,13 @@ pub async fn held_card(front: &dyn Host, sid: &str) {
     say_held(front, title, serde_json::json!({"session": sid})).await;
 }
 
+/// The user's card for a text that was not sent to session SID because its files have no place to be judged at.
+pub async fn unplaced_card(front: &dyn Host, sid: &str) {
+    let title =
+        format!("a message of drgnx to {sid} was not sent: git does not say where its files are");
+    say_held(front, title, serde_json::json!({"session": sid})).await;
+}
+
 /// The user's card TITLE with DATA: why a text waits or was not sent. TITLE names ids only.
 pub async fn say_held(front: &dyn Host, title: String, data: serde_json::Value) {
     let card = norn::write::cards::NewCard {

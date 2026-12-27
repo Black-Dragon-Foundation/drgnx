@@ -1684,6 +1684,12 @@ async fn start_clash_reviewer(
     };
     let data = data_of(&l.job);
     let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
+    // a question that was held waits on the card for the reviewer that can be given it
+    let kept_asks = c.data.as_ref().and_then(|d| d.get("asks")?.as_str());
+    let asks = asks
+        .map(str::to_owned)
+        .or_else(|| kept_asks.map(str::to_owned));
+    let asks = asks.as_deref();
     // judged first: the card's title, files and sides are the reviewer's prompt
     let files = card_files(&c);
     let task_held = match c.task.as_deref() {
@@ -1691,7 +1697,7 @@ async fn start_clash_reviewer(
         None => false,
     };
     if task_held || crate::brief::held_files(front, l.job.repo.clone(), files).await {
-        return held_clash(front, &c, DENIED_CLASH).await;
+        return held_clash(front, &c, DENIED_CLASH, asks).await;
     }
     let git = front.runs().git();
     // the job's tree sits beside the task trees: any started task shows where
@@ -1732,7 +1738,8 @@ async fn start_clash_reviewer(
     // the prompt is judged before a session starts: a reviewer that is given nothing would wait for ever. The card's
     // files lie under the job's checkout and under the reviewer's tree
     let Some(mut roots) = crate::cleared::roots(front, &cwd).await else {
-        return held_clash(front, &c, "git does not say where its files are").await;
+        let why = "git does not say where its files are";
+        return held_clash(front, &c, why, asks).await;
     };
     roots.extend(l.job.repo.clone());
     let facts = crate::cleared::Facts {
@@ -1745,7 +1752,7 @@ async fn start_clash_reviewer(
         roots,
     };
     let Some(out) = crate::cleared::judged(front, facts, clash_prompt(&c, asks)).await else {
-        return held_clash(front, &c, DENIED_CLASH).await;
+        return held_clash(front, &c, DENIED_CLASH, asks).await;
     };
     let starts = d.get("starts").and_then(Value::as_i64).unwrap_or(0) + 1;
     let started = front
@@ -1784,6 +1791,7 @@ async fn start_clash_reviewer(
         m.insert("reviewer".into(), json!(sid2));
         m.remove("reviewer_gone");
         m.remove("held");
+        m.remove("asks");
     })
     .await?;
     front.agents().prompt(&sid, out, Origin::Hub)?;
@@ -1793,9 +1801,20 @@ async fn start_clash_reviewer(
 
 const DENIED_CLASH: &str = "the deny list keeps this clash from agents, or it cannot be asked";
 
-/// No reviewer for clash card C, for the reason WHY. The reason goes on the clash's own card, once; its task goes on,
-/// and the next pass asks again.
-async fn held_clash(front: &dyn Host, c: &Card, why: &str) -> Result<(), Error> {
+/// No reviewer for clash card C, for the reason WHY. The reason goes on the clash's own card, once, and so does what
+/// the user ASKS; its task goes on, and the next pass asks again.
+async fn held_clash(
+    front: &dyn Host,
+    c: &Card,
+    why: &str,
+    asks: Option<&str>,
+) -> Result<(), Error> {
+    if let Some(asks) = asks.map(str::to_owned) {
+        patch_card(front, c.id, move |m| {
+            m.insert("asks".into(), json!(asks));
+        })
+        .await?;
+    }
     if c.data.as_ref().is_some_and(|d| d.get("held").is_some()) {
         return Ok(());
     }
