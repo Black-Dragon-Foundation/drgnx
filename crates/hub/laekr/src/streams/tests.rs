@@ -119,6 +119,20 @@ impl Editor {
         }
     }
 
+    /// A save of the journal's text, whose bytes have the hash `hash`.
+    fn save(&mut self, b: &saman::Blocking, hash: [u8; 32]) {
+        let seqs = vec![(self.w, self.seq)];
+        self.journal
+            .saving(self.doc, self.last, hash, seqs.clone())
+            .unwrap()
+            .sync(b)
+            .unwrap();
+        self.journal
+            .mark_saved(b, self.doc, self.last, seqs)
+            .unwrap();
+        self.journal.sync(b).unwrap();
+    }
+
     /// Types `text` at the end.
     fn type_text(&mut self, b: &saman::Blocking, text: &str) {
         self.push(
@@ -1511,6 +1525,73 @@ fn a_journal_number_of_2_to_the_53_is_quarantined() {
             svc.intake_once().await.unwrap();
             assert_eq!(count_events(&svc, trunk).await, 0);
             assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1);
+        })
+    })
+    .unwrap();
+}
+
+/// What a reader gets of `path` in stream `s`: the text, or why there is none.
+async fn read_of(
+    svc: &Service,
+    s: StreamId,
+    path: &'static str,
+) -> Result<Option<Vec<u8>>, String> {
+    svc.call(move |b, st| st.text(b, s, Path::new(path)).map_err(|e| e.to_string()))
+        .await
+        .unwrap()
+}
+
+/// The journal says that the text the editor types on is not the text of its file before (a `Base` of another text): the
+/// stream's text of that document would be a wrong one, so no reader gets it.
+#[test]
+fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let hash = |t: &str| skra::content_hash(t.as_bytes());
+            let mut aside = Editor::new(b, &root, w, 1, "a.txt", None);
+            aside.type_text(b, "typed ");
+            let other = person(&svc, "second window").await;
+            let mut clean = Editor::new(b, &root, other, 2, "b.txt", None);
+            clean.journal.base(b, clean.doc, hash("")).unwrap();
+            clean.type_text(b, "one ");
+            clean.save(b, hash("one "));
+            // the same text again: the file did not change between the two runs
+            clean.journal.base(b, clean.doc, hash("one ")).unwrap();
+            clean.type_text(b, "two ");
+            clean.save(b, hash("one two "));
+            svc.intake_once().await.unwrap();
+            for p in ["a.txt", "b.txt"] {
+                assert!(read_of(&svc, trunk, p).await.unwrap().is_some(), "{p}");
+            }
+            // unsaved typing, then the file was found changed
+            aside.journal.base(b, aside.doc, hash("changed")).unwrap();
+            aside.journal.sync(b).unwrap();
+            // a saved document whose file changed, then more typing on it
+            clean.journal.base(b, clean.doc, hash("formatted")).unwrap();
+            clean.journal.sync(b).unwrap();
+            svc.intake_once().await.unwrap();
+            assert!(
+                read_of(&svc, trunk, "b.txt").await.is_ok(),
+                "nothing is typed on the new text yet"
+            );
+            clean.type_text(b, "three");
+            svc.intake_once().await.unwrap();
+            for p in ["a.txt", "b.txt"] {
+                let why = read_of(&svc, trunk, p).await.unwrap_err();
+                assert!(why.contains("not known") && why.contains(p), "{why}");
+                assert!(
+                    svc.edit_as(&ext(), edit_new(trunk, p, "over it\n"))
+                        .await
+                        .is_err(),
+                    "an agent's edit would be against a wrong text: {p}"
+                );
+            }
+            assert!(svc.unsaved_texts(d.path()).await.is_err());
         })
     })
     .unwrap();
