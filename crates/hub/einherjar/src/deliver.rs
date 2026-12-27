@@ -269,10 +269,19 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
 pub async fn run(front: Arc<dyn Host>) {
     let mut told = HashMap::new();
     let mut moved = front.hub_cell().watch_sessions();
+    // another deny list in force: what the last one held may go now
+    let mut list = front.tools().graph().map(|g| g.deny.changes());
     loop {
         pass(&front, &mut told).await;
+        let another_list = async {
+            match list.as_mut() {
+                Some(l) if l.changed().await.is_ok() => {}
+                _ => std::future::pending().await,
+            }
+        };
         tokio::select! {
             () = front.writer().signals.deliver.notified() => {}
+            () = another_list => {}
             changed = moved.changed() => {
                 if changed.is_err() {
                     return;
