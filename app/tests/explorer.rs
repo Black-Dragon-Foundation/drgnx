@@ -778,6 +778,37 @@ fn a_folder_that_came_back_is_listed_again(b) {
     (stub, app, rt)
 }
 
+// A name that is not UTF-8 comes from the hub with each such byte as NUL and two hex digits. This proves that the
+// editor shows such a name as text, sends the folder's own name back to list and to close it, takes a change of it
+// from the bus, and opens such a file in a tab that shows its name as text.
+fn a_name_that_is_not_utf8_is_shown_and_opens_and_closes_under_its_own_path(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["d\u{0}E9"], &["f\u{0}E9.txt"]));
+    let sub = root.join("d\u{0}E9");
+    click_row(b, &mut app, "d\u{FFFD}");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["in.rs"])));
+    assert!(app.window_text(1).contains("in.rs"), "{}", app.window_text(1));
+    rt.block_on(take(&mut stub, "the follow of the store `explorer`", |r| {
+        r["method"] == "bus/subscribe"
+            && r["params"]["cursors"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+    }));
+    stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [sub.to_string_lossy()]}}}));
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["after.rs"])));
+    assert!(app.window_text(1).contains("after.rs"), "{}", app.window_text(1));
+    click_row(b, &mut app, "d\u{FFFD}");
+    assert!(!app.window_text(1).contains("after.rs"), "the folder closed");
+    click_row(b, &mut app, "f\u{FFFD}.txt");
+    assert!(tab_shows(&mut app, "f\u{FFFD}.txt"), "{}", app.window_text(1));
+    assert!(!app.window_text(1).contains('\u{0}'), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
 fn the_wheel_scrolls_the_explorer(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
