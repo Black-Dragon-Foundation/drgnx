@@ -35,36 +35,36 @@ impl CoordTool for LaneRead {
         args: LaneReadArgs,
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
+            let kept = super::kept::of_answer(coord).await?;
+            // a lane of a plan that is kept out, or on a task that is, is not in the answer: its row and its brief
+            // quote both
+            let shown = |l: &lanes::Lane| {
+                !(kept.keeps(&l.plan) || l.current.as_deref().is_some_and(|t| kept.keeps(t)))
+            };
             if let Some(id) = args.lane {
-                let mut brief = coord.hub().lane_brief(id.clone()).await?;
-                let kept = super::kept::of_answer(coord).await?;
+                let text = coord.hub().lane_brief(id.clone()).await?;
                 let lane = coord
                     .db()
                     .read(move |c| Ok(lanes::get(c, &id)?))
                     .await
                     .map_err(crate::fail::of_coord)?;
-                // the brief quotes the lane's plan and task: none when the list keeps either out
-                if lane.as_ref().is_some_and(|l| {
-                    kept.keeps(&l.plan) || l.current.as_deref().is_some_and(|t| kept.keeps(t))
-                }) {
-                    brief = String::new();
-                }
-                let lane = lane.map(|l| l.to_json());
+                let out = lane.as_ref().is_some_and(|l| !shown(l));
+                let brief = if out { String::new() } else { text };
+                let lane = lane.filter(|_| !out).map(|l| l.to_json());
                 return Ok(json!({"lane": lane, "brief": brief}).to_string());
             }
             let plan = args.plan;
-            coord
+            let all = coord
                 .db()
-                .read(move |c| {
-                    let all: Vec<serde_json::Value> = lanes::list(c, plan.as_deref())?
-                        .iter()
-                        .map(lanes::Lane::to_json)
-                        .collect();
-                    Ok(json!({ "lanes": all }))
-                })
+                .read(move |c| Ok(lanes::list(c, plan.as_deref())?))
                 .await
-                .map(|v| v.to_string())
-                .map_err(crate::fail::of_coord)
+                .map_err(crate::fail::of_coord)?;
+            let all: Vec<serde_json::Value> = all
+                .iter()
+                .filter(|l| shown(l))
+                .map(lanes::Lane::to_json)
+                .collect();
+            Ok(json!({ "lanes": all }).to_string())
         })
     }
 }
