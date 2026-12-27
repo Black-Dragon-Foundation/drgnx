@@ -366,12 +366,17 @@ impl Ctx {
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
     /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count), kept
     /// in `result.json` here too, the file a proof reads on the runner: its write syncs, so it never runs on the loop.
+    /// MINUTES: what the job did on the disk ([`super::disk_minutes`]), for the hub only: it is written to no file here.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        (mut result, parallel): (serde_json::Value, Option<serde_json::Value>),
+        (mut result, parallel, minutes): (
+            serde_json::Value,
+            Option<serde_json::Value>,
+            Vec<forseti::disk_learn::Minute>,
+        ),
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         add_view_failures(b2, dir, &mut result);
@@ -417,6 +422,7 @@ impl Ctx {
                 o.insert("lend".into(), l);
             }
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            o.insert("disk_minutes".into(), serde_json::json!(minutes));
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
         }
@@ -849,6 +855,7 @@ impl<W: Write + 'static> Serve<W> {
             .derived
             .jobserver
             .then(|| l.parallel.report(l.meta.jobs));
+        let minutes = self.link.disk_minutes.of(&meta.r.run_id());
         if let Some(f) = &c.committed
             && self.send(f) == Next::Stop
         {
@@ -861,7 +868,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, (result, parallel)),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel, minutes)),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),

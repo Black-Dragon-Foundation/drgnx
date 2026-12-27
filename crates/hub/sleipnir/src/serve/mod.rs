@@ -45,6 +45,7 @@ pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
 mod listing;
 // they wait on the words of the OS's watch (`watch::heard`): inotify
+mod disk_minutes;
 #[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
 mod net_link;

@@ -762,6 +762,8 @@ impl Platform for Fake {
                     swap_mib: 0,
                     mem_some_us: 0,
                     io_bytes: None,
+                    io_written: 0,
+                    io_full_us: 0,
                 });
             read.jobs.insert(id.clone(), job);
         }

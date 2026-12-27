@@ -1849,6 +1849,19 @@ inside a window closes none. A window or a read that closes none is the event; a
 - **A machine without PSI** has no windows: the platform's own level stands for the memory some of the system.
 - **A dedicated machine is always `Away`** in the controller's frame; only another role has a person's mode.
 
+### The disk's minutes (`serve::disk_minutes`)
+
+A recording, not a control: nothing on the runner reads it. At each look of the controller `serve` also takes, for each
+attempt that runs, the time that all its processes waited for the disk (`io.pressure`, `full`, of its slice), what it read
+and wrote (`io.stat`), and what the whole machine moved (the root cgroup's `io.stat`, all real disks together). The looks
+of one clock minute make one `forseti::disk_learn::Minute`. A minute is marked when the job was frozen in it (`frozen`) and
+when the user held any job of the machine paused (`by_hand`).
+
+The minutes are in memory only, at most 360 for an attempt, and go into `result.disk_minutes` of the `finished` frame. No
+file of the runner has them, so the recording writes nothing to the disk that it measures. A `serve` that starts again
+starts empty: the minutes before are lost, and the hub sees that they do not cover the run. Tests:
+`a_minute_has_what_changed_in_it`, `the_look_has_each_jobs_count_or_says_that_there_is_none`.
+
 ### Presence (`serve::presence`, `linux::logind`)
 
 `serve::presence::Presence` is the one owner of the machine's mode (`forseti::ceiling::Mode`, away until told). Its one
