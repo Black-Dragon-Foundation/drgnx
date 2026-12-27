@@ -193,3 +193,100 @@ fn every_op_in_every_state_goes_on_or_refuses_with_words() {
         }
     });
 }
+
+/// PATH under ROOT made what no one can read as text: bytes that are not UTF-8, or a folder.
+async fn unreadable(root: &Path, path: &str, folder: bool) {
+    let p = root.join(path);
+    crate::clock::blocking(move |b| {
+        eitri::fs::remove_file(b, &p).unwrap();
+        if folder {
+            eitri::fs::create_dir_all(b, &p).unwrap();
+        } else {
+            eitri::replace_file(b, &p, &[0xff, 0xfe, b'\n']).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// One file that cannot be read stops no `check` and no `rebase` of the others: a checked one is named with the way on,
+/// and one that is not checked is only left out of the files that can commit now.
+#[test]
+fn a_file_that_cannot_be_read_does_not_stop_the_others() {
+    for folder in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        run(async {
+            let svc = service(d.path()).await;
+            let root = d.path().join("w");
+            let s = two_changed(&svc, &root).await;
+            unreadable(&root, "b.rs", folder).await;
+            try_check(&svc, &s, Some(&["a.rs"])).await.unwrap();
+            let e = try_check(&svc, &s, None).await.unwrap_err();
+            for word in [
+                "b.rs cannot be read",
+                "`tx discard` with `paths` [\"b.rs\"]",
+            ] {
+                assert!(e.contains(word), "{folder} {word}: {e}");
+            }
+            disk(&root, "a.rs", APART).await;
+            let e = try_check(&svc, &s, Some(&["a.rs"])).await.unwrap_err();
+            assert!(!e.contains("b.rs"), "{e}");
+            let r = svc.overlay_rebase(&s).await.unwrap();
+            assert_eq!(r.conflicts, ["b.rs"]);
+            let token = try_check(&svc, &s, Some(&["a.rs"])).await.unwrap();
+            assert_eq!(commit_of(&svc, &s, &token).await.unwrap().files, ["a.rs"]);
+        });
+    }
+}
+
+/// The words are true for a file that the user removed, for one that the user made where the overlay makes one, and
+/// for one that differed and does not now.
+#[test]
+fn the_refusal_says_what_happened_to_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        // removed
+        let svc = service(&d.path().join("1")).await;
+        let root = d.path().join("removed");
+        let s = two_changed(&svc, &root).await;
+        let p = root.join("a.rs");
+        crate::clock::blocking(move |b| eitri::fs::remove_file(b, p).unwrap())
+            .await
+            .unwrap();
+        let e = try_check(&svc, &s, None).await.unwrap_err();
+        assert!(e.contains("a.rs: removed on the disk"), "{e}");
+        assert!(!e.contains("same lines"), "{e}");
+
+        // made
+        let svc = service(&d.path().join("2")).await;
+        let root = d.path().join("made");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        let new = Change {
+            at: Target::NewFile {
+                path: "new.rs".to_owned(),
+            },
+            new: "mine\n".to_owned(),
+        };
+        svc.overlay_edit(&s, vec![new]).await.unwrap();
+        disk(&root, "new.rs", "theirs\n").await;
+        let e = try_check(&svc, &s, None).await.unwrap_err();
+        assert!(e.contains("new.rs: made on the disk"), "{e}");
+        assert!(!e.contains("same lines"), "{e}");
+
+        // back
+        let svc = service(&d.path().join("3")).await;
+        let root = d.path().join("back");
+        let s = two_changed(&svc, &root).await;
+        disk(&root, "a.rs", MEETS).await;
+        svc.overlay_rebase(&s).await.unwrap();
+        disk(&root, "a.rs", A).await;
+        let e = try_check(&svc, &s, None).await.unwrap_err();
+        for word in ["a.rs", "does not now", "`tx rebase`"] {
+            assert!(e.contains(word), "{word}: {e}");
+        }
+        assert!(!e.contains("merges"), "{e}");
+        svc.overlay_rebase(&s).await.unwrap();
+        try_check(&svc, &s, None).await.unwrap();
+    });
+}
