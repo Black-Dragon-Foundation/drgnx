@@ -405,12 +405,9 @@ pub(super) fn saved(
     save: &Save<'_>,
 ) -> villa::Result<Saved> {
     let s = row.stream;
-    // the file's text, when it is the text of this save; it is looked at only when the journal does not say enough
+    // the file's text, when it is the text of this save: what the save wrote over is taken back only then
     let mut file = None;
-    let known = row.why.is_none() && row.anchor.is_some();
-    if (!save.done || !known)
-        && let Some(rel) = &row.rel
-    {
+    if let Some(rel) = &row.rel {
         match doc.files.get(&doc.project.join(rel)) {
             None | Some(Read::NoList(_)) => return Ok(Saved::NotRead),
             Some(Read::Text(text)) if content_hash(text.as_bytes()) == save.hash => {
