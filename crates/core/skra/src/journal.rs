@@ -349,7 +349,9 @@ impl Journal {
                     Record::Saved { upto, seqs, .. } => {
                         merge_seqs(&mut out.seqs, &seqs);
                         cut(&mut out.events, upto);
-                        pending = None;
+                        if let Some((_, hash)) = pending.take() {
+                            out.saved_hash = Some(hash);
+                        }
                     }
                     Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
                 }
@@ -360,6 +362,7 @@ impl Journal {
         {
             cut(&mut out.events, upto);
             out.resolved = Some(upto);
+            out.saved_hash = Some(hash);
         }
         Ok(out)
     }
@@ -532,4 +535,7 @@ pub struct Unsaved {
     /// Set when the restart found a save that reached the file but has no `Saved` record: the event it reached. The
     /// caller writes the `Saved` record that was missing.
     pub resolved: Option<Option<EventId>>,
+    /// The content hash of the file at the newest save that reached it: the text that `events` were made on. `None` with
+    /// no such save in the journal.
+    pub saved_hash: Option<[u8; 32]>,
 }

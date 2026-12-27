@@ -27,7 +27,10 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
-  the last save point on it. `Document::untitled(id)` makes a document with no file.
+  the last save point on it. `Document::untitled(id)` makes a document with no file. A file that no longer has the text
+  of that save point was changed by another program: nothing is replayed on it, the document is `Conflicted`
+  (`OutsideChange`) with the file's text, and the journal keeps the events. A document that was never saved has no save
+  point, so this is not seen for it.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
   writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
   buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),
@@ -122,7 +125,7 @@ the state, so an edit and its state change are one step. `Document::save_job` is
 (a tab's dot, the status line) follows the bus. A failed save posts one notice.
 
 **Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
-when nothing is unsaved. A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
+when nothing is unsaved. It gives `Conflicted` for unsaved events whose file another program changed (above). A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
 `Conflicted` with unsaved events is `Dirty`, and one with none is `Clean`. A property test (`doc_state_rules_hold_over_random_events_and_restarts`)
 runs random edits, saves, failures, outside changes, restarts and closes. `Document::undo` with no stream is
 `Unavailable`, with a reason, not a silent nothing.

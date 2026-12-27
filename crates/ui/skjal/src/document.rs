@@ -410,6 +410,9 @@ impl Document {
     /// The document as it was before a restart: the file at BINDING (an empty text for an untitled document) with the
     /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
     /// open for what is typed next.
+    ///
+    /// A file that no longer has the text of that save was changed by another program: nothing is replayed on it, the
+    /// document is `Conflicted` with the file's text, and the journal keeps the events.
     pub fn restore(
         b: &saman::Blocking,
         root: &Path,
@@ -426,8 +429,17 @@ impl Document {
             Some(p) => Ok(skra::content_hash(&eitri::fs::read(b, p)?) == *hash),
             None => Ok(false),
         })?;
-        for ev in &unsaved.events {
-            d.apply_event(ev)?;
+        // the file's hash, when it is not the one the events were made on; a save found to have reached the file matched
+        let outside = match (binding, unsaved.saved_hash) {
+            (Some(p), Some(saved)) if !unsaved.events.is_empty() && unsaved.resolved.is_none() => {
+                Some(skra::content_hash(&eitri::fs::read(b, p)?)).filter(|now| *now != saved)
+            }
+            _ => None,
+        };
+        if outside.is_none() {
+            for ev in &unsaved.events {
+                d.apply_event(ev)?;
+            }
         }
         for (w, n) in &unsaved.seqs {
             d.space.raise(*w, *n);
@@ -440,7 +452,7 @@ impl Document {
         };
         d.transition(DocEvent::Restored {
             unsaved: unsaved.events.first().map(|e| e.id),
-            outside: None,
+            outside: outside.map(Some),
         })?;
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
         // events still need their save point
