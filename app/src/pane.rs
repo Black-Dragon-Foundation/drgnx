@@ -22,7 +22,7 @@ use mynd::view::ViewModel;
 use runstav::path_text;
 use skald::registry::Grammars;
 use skra::DocId;
-use smidja::{Ref, TabId};
+use smidja::{Ref, TabId, WorkbenchRead as _};
 use tafl::{Obj, Origin};
 use tidindi::{DedupTag, Level, Notice};
 
