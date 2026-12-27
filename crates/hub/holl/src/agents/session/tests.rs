@@ -185,6 +185,7 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
                 before: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -305,6 +306,7 @@ fn an_edit_step_rescans_the_files_it_named() {
             before: None,
             call_end: None,
             diffs: vec![(abs, Some("one\n".into()), "one\ntwo\n".into())],
+            earlier: Vec::new(),
             cell: None,
         })
         .unwrap();
