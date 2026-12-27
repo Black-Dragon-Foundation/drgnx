@@ -79,6 +79,10 @@ inside 60 seconds, the hub gives up on it until the hub restarts. You see one no
 in the hub's log. Search then answers with the reason, and the runner `local` takes no jobs. Run `drgnx restart` to
 give the child its restarts again. A search engine that stops after its idle time is not a crash and does not count.
 
+Some texts can stop the search engine each time. When one request stops it twice, search cuts the request to find the
+text, records it and does not send it again; these stops do not count above. The hub gives up on the engine after 6 such
+requests in a row with no answer between them.
+
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.

@@ -45,7 +45,7 @@
 //!   a test swaps the model under one URL; EMBED_DIMS is what every text but the hub's probe text gets, for a server that
 //!   lies about its dimensions).
 //!
-//! - `embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] LLAMA-SERVER-ARGS...` is llama.cpp's
+//! - `embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] [--crash-on WORD] LLAMA-SERVER-ARGS...` is llama.cpp's
 //!   `llama-server` as the hub's local engine starts it (a wrapper script execs it under that name): it takes `--port P`
 //!   (0: a free one) and `-c N` from llama-server's own arguments, ignores the rest, logs `{"start": ARGS}`, prints
 //!   llama-server's line `main: server is listening on http://127.0.0.1:PORT - starting the main loop` on stderr, and
@@ -1249,6 +1249,8 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
         (text.to_owned(), vector)
     }));
     let crash_once = Arc::new(value(&["--crash-once"]));
+    // `--crash-on WORD`: each embeddings request with a text that holds WORD ends the process
+    let crash_on = Arc::new(value(&["--crash-on"]));
     let log = Arc::new(open_log(b, args));
     if args.iter().any(|a| a == "--list-devices") {
         log_line(&log, &json!({"list": true}));
@@ -1279,7 +1281,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     ));
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
-        let reference = reference.clone();
+        let (reference, crash_on) = (reference.clone(), crash_on.clone());
         // each connection's thread has its own token: the caller's cannot leave its thread
         saman::spawn_thread("ratatoskr-mock", move |b| {
             let l = Llama {
@@ -1289,6 +1291,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
                 perturb,
                 reference: &reference,
                 crash_once: &crash_once,
+                crash_on: crash_on.as_deref(),
                 log: &log,
                 order: &order,
             };
@@ -1352,6 +1355,7 @@ struct Llama<'a> {
     perturb: bool,
     reference: &'a Option<(String, Vec<f64>)>,
     crash_once: &'a Option<String>,
+    crash_on: Option<&'a str>,
     log: &'a Option<Mutex<File>>,
     order: &'a Order,
 }
@@ -1365,6 +1369,7 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
         perturb,
         reference,
         crash_once,
+        crash_on,
         log,
         order,
     } = *l;
@@ -1433,6 +1438,9 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
                 && !eitri::fs::present(b3, std::path::Path::new(f))
             {
                 annall::done(eitri::fs::write(b2, f, b"crashed"), "the crash marker");
+                std::process::exit(1);
+            }
+            if crash_on.is_some_and(|word| inputs.iter().any(|t| t.contains(word))) {
                 std::process::exit(1);
             }
             let vector = |t: &str| {

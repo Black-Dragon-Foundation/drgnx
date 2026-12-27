@@ -2625,3 +2625,87 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
     })
     .unwrap();
 }
+
+/// A text that ends the engine is found by cutting its request, and recorded; the other texts get their vectors, the
+/// engine stays up and a question is answered. (Each of those deaths counted as a crash, and the engine was down until
+/// the hub restarted before the text was found.)
+#[test]
+fn a_text_that_crashes_the_engine_is_found_and_questions_keep_their_vectors() {
+    use muninn::search::DocEmbedder;
+    use muninn::search::sources::{DocSource, FillOutcome, Sends, Source, SourceChain};
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &["--crash-on", "poison"]);
+            let e = Arc::new(r.engine());
+            let identity = DocEmbedder::identity(&*e).unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let cache = muninn::search::caches::Caches::new(state.path())
+                .get(&identity)
+                .await
+                .unwrap();
+            let deny = SharedDeny::empty();
+            let judged = deny.held().now();
+            let mut chain = SourceChain::new(
+                identity.fp,
+                vec![Arc::new(DocSource::new(e.clone())) as Arc<dyn Source>],
+                Arc::new(Sends::new(deny, judged)),
+            );
+            let items: Vec<_> = (0..8)
+                .map(|n| {
+                    let text = if n == 5 {
+                        "a poison text".to_owned()
+                    } else {
+                        format!("text {n}")
+                    };
+                    (hrafn::KeyKind::Chunk, hrafn::chunk_key(&text), text)
+                })
+                .collect();
+            let out = chain.fill(&cache, &items, clock::now()).await;
+            assert!(
+                matches!(out, FillOutcome::Filled { n: 7, .. }),
+                "{out:?}: {:?}",
+                chain.status()
+            );
+            let skipped = chain.take_skipped();
+            assert_eq!(skipped.len(), 1, "{skipped:?}");
+            assert_eq!(skipped[0].1, hrafn::chunk_key("a poison text"));
+            let question = e.embed_query("a question", None).await;
+            assert!(question.is_ok(), "{question:?}");
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
+/// An engine that ends at everything still stops: after [`DEATHS_IN_A_ROW`] requests in a row that each ended it twice
+/// it is down, and starts no more.
+#[test]
+fn an_engine_that_ends_at_every_request_stays_down_at_its_limit() {
+    use muninn::search::engine::DEATHS_IN_A_ROW;
+    use saman::supervise::{ChildState, DownReason, How};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &["--crash-on", "a"]);
+            let e = r.engine();
+            for n in 0..DEATHS_IN_A_ROW {
+                let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
+                assert!(err.0.contains("died twice"), "request {n}: {err:?}");
+            }
+            assert_eq!(
+                e.child_state(),
+                ChildState::Down {
+                    reason: DownReason::Handled {
+                        ends: u32::from(DEATHS_IN_A_ROW),
+                        how: How::Died,
+                    }
+                }
+            );
+            let err = e.embed_docs(&texts(&["a"]), &gate()).await.unwrap_err();
+            assert!(err.0.contains("no progress"), "{err:?}");
+            assert_eq!(r.starts(b).len(), 2 * usize::from(DEATHS_IN_A_ROW));
+            e.close().await;
+        })
+    })
+    .unwrap();
+}

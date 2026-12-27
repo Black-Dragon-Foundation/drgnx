@@ -91,6 +91,11 @@ pub const ALL_LAYERS: u32 = 999;
 /// The CPU threads a fully offloaded engine gets (`pool_args`).
 const OFFLOAD_THREADS: &str = "2";
 
+/// The requests in a row, with no answer between, that each end the engine twice, after which it stays down until the hub
+/// restarts. A text that ends the engine is found by cutting its request: at most four such requests come before an
+/// answer (both halves of a cut, and the halves' own), so this leaves room, and an engine that ends at everything stops.
+pub const DEATHS_IN_A_ROW: u8 = 6;
+
 /// The arguments for the engine's CPU thread pool, NGL layers on the GPU, THREADS the user's limit (`search.cpu-limit`).
 /// llama.cpp starts one thread per core and each spin-waits between graph runs (`--poll`, 50 by default), so a server
 /// that holds all its layers on the GPU kept a core hot for its main thread's launches and the others' spin: 24 to 28 % of
@@ -1738,7 +1743,12 @@ impl Owner {
                 }
                 job.at += ids.len();
                 job.looked = false;
-                job.restarted = false;
+                // the death before this answer was not of the request's texts: a crash, counted
+                if std::mem::take(&mut job.restarted) {
+                    self.child_ended(false);
+                    self.child_started();
+                }
+                self.sup.progress();
                 self.last_use = crate::clock::now();
             }
             Step::Batch(_, Err(Fail::Answered(e)), _) => {
@@ -1752,15 +1762,19 @@ impl Owner {
                     drop(r);
                     self.transition(EngineState::Absent);
                 }
-                // it died in a request: a crash, counted
-                self.child_ended(false);
-                if job.restarted {
+                if std::mem::take(&mut job.restarted) {
+                    // twice on one request: its texts end the engine. The source finds which one by cutting the request,
+                    // and records it, so these deaths count apart from the crashes ([`DEATHS_IN_A_ROW`])
+                    self.sup.handled_end(saman::supervise::How::Died);
+                    self.publish_child();
                     return self.finish(
                         job,
                         Err(EmbedError("the engine died twice in one request".into())),
                     );
                 }
                 tracing::warn!("search: the engine died in a request; starting it again: {e}");
+                // counted when the request's next end says whether the texts did it
+                self.child_ended(true);
                 job.restarted = true;
             }
         }
@@ -1770,6 +1784,10 @@ impl Owner {
     /// JOB answered: its vectors (or cosine), or R's error.
     fn finish(&mut self, job: Job, r: Result<(), EmbedError>) {
         self.last_use = crate::clock::now();
+        // it died and the request ended before it was sent again: nothing says that its texts did it
+        if job.restarted {
+            self.child_ended(false);
+        }
         match (job.answer, r) {
             (a, Err(e)) => a.fail(e),
             (Answer::Vectors(t), Ok(())) => drop(t.send(Ok(job.out))),
@@ -1834,7 +1852,10 @@ impl LocalEngine {
                 last_use: crate::clock::now(),
                 sup: saman::supervise::Supervised::new(
                     "search-engine",
-                    saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
+                    saman::supervise::Policy {
+                        handled_in_a_row: DEATHS_IN_A_ROW,
+                        ..saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient)
+                    },
                 ),
                 usage: BTreeMap::new(),
                 report_at: None,
