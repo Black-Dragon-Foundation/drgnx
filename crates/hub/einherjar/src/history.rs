@@ -3,7 +3,8 @@
 //! until B1a Task 15b re-implements these calls).  Each call is blocking: a session makes it off the hub's workers.
 //! [`Landing`] is the last act of an agent's write, which the history runs inside its own step.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +22,48 @@ impl Flight {
     pub fn busy(&self) -> bool {
         self.call.load(Ordering::SeqCst)
             || self.claimed.load(Ordering::SeqCst) < self.sent.load(Ordering::SeqCst)
+    }
+}
+
+/// The worktree as it was at a point before a call's changes were claimed: what tells a session's change from one that
+/// was made outside it.
+#[derive(Clone, Debug)]
+pub struct Start {
+    /// The checkpoints' folder, and the tree of the session's folder there.
+    pub checkpoints: PathBuf,
+    pub tree: String,
+    /// The history's place then ([`TreeHistory::mark`]): a later change of a file is newer than the tree.
+    pub mark: i64,
+    /// Taken before the call ran; else after an earlier step, and a change from outside can be in between.
+    pub before_run: bool,
+}
+
+/// The trees of a session's calls: one before each call that may write, taken before the call runs, and the one after the
+/// last edit step for a call that told the hub too late.
+#[derive(Debug, Default)]
+pub struct Starts {
+    calls: Mutex<HashMap<String, Start>>,
+    after: Mutex<Option<Start>>,
+}
+
+impl Starts {
+    /// The tree before the call `call`.
+    pub fn before(&self, call: &str, start: Start) {
+        saman::lock(&self.calls).insert(call.to_owned(), start);
+    }
+
+    /// The tree after a step.
+    pub fn after(&self, start: Start) {
+        *saman::lock(&self.after) = Some(Start {
+            before_run: false,
+            ..start
+        });
+    }
+
+    /// The tree to measure the call `call` from: its own, else the one after the last step; none when there is neither.
+    pub fn take(&self, call: Option<&str>) -> Option<Start> {
+        let own = call.and_then(|c| saman::lock(&self.calls).remove(c));
+        own.or_else(|| saman::lock(&self.after).clone())
     }
 }
 
@@ -45,7 +88,10 @@ pub trait TreeHistory: Send + Sync {
         sid: &str,
         cause: spor::Cause,
         end: f64,
+        start: Option<&Start>,
     ) -> villa::Result<()>;
+    /// The place in the history that a tree taken now is of: the stream of CAUSE's task has this many events.
+    fn mark(&self, b: &saman::Blocking, cause: &spor::Cause) -> villa::Result<i64>;
     /// The newest record session SID caused at or before END; with STEP, only one that step caused.
     fn newest_caused(
         &self,

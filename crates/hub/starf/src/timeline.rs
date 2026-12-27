@@ -250,6 +250,27 @@ impl Snap {
             .ok()
     }
 
+    /// The folder of the checkpoints.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The tree of WORKTREE as it is now, held for SID until its refs are pruned, and the folder of the checkpoints it
+    /// is in: taken before a call that may write runs. None when snapshots are stopped or git does not answer.
+    pub async fn call_tree(&self, sid: &str, worktree: &Path) -> Option<(PathBuf, String)> {
+        if self.state.stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
+        let tree =
+            crate::clock::blocking(move |b| snapshot::write_tree_before(b, &root, &wt, &sid_))
+                .await
+                .ok()?
+                .map_err(|e| tracing::warn!(sid, "the tree before a call is not taken: {e}"))
+                .ok()?;
+        Some((self.root.clone(), tree))
+    }
+
     /// The tree of WORKTREE before SID's agent's next write is served, kept in CELLS (edit steps closed before the write
     /// whose checkpoints nobody took yet): one tree for all of them, taken only when one is still open.  A cell the
     /// writer holds is waited for, since the writer takes the tree then.
