@@ -112,6 +112,40 @@ fn two_panes_on_one_document_keep_independent_views() {
     .unwrap();
 }
 
+/// What is typed after an event of another writer names every event it stands on: with the other's alone, the hub would
+/// take the typing as concurrent with what the same editor typed before.
+#[test]
+fn an_edit_after_a_remote_event_names_both_heads() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello\n"), false).expect("open");
+        d.edit(b, ME, ins(0, "a")).expect("typing");
+        let mine = d.version().0[0];
+        let theirs = remote(d.id, YOU, 0, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "b".into(),
+        });
+        d.apply_remote(b, std::slice::from_ref(&theirs))
+            .expect("a concurrent event");
+        assert_eq!(d.version(), &Version::of(vec![mine, theirs.id]));
+        d.edit(b, ME, ins(0, "c")).expect("typing on both");
+        let last = d.version().clone();
+        assert_eq!(last.0.len(), 1, "one head again: {last:?}");
+        // an event that names the head takes its place
+        let mut next = remote(d.id, YOU, 1, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "d".into(),
+        });
+        next.parents = last;
+        d.apply_remote(b, std::slice::from_ref(&next))
+            .expect("an event after it");
+        assert_eq!(d.version(), &Version::of(vec![next.id]));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_remote_edit_moves_every_writers_cursors_by_anchor() {
     saman::entry(|b| {
