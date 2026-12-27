@@ -385,6 +385,16 @@ fn own_cgroup(b: &saman::Blocking) -> io::Result<PathBuf> {
     Ok(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
 }
 
+/// The disk counters of the job slice at DIR now that its command has ended; AFTER is the look at its other files.
+fn disk_end(b: &saman::Blocking, dir: &Path, after: &CgroupStat) -> DiskEnd {
+    DiskEnd {
+        at_ms: wall_ms(),
+        wait_us: psi::total(b, &psi::cgroup(dir, psi::Kind::Io), true),
+        read: after.io.read,
+        written: after.io.written,
+    }
+}
+
 /// The job slice's directory: the parent of job-exec's own service, which must be SLICE.
 fn job_slice_dir(b: &saman::Blocking, slice: &str) -> Result<PathBuf, String> {
     let own = own_cgroup(b).map_err(|e| format!("job-exec's cgroup: {e}"))?;
@@ -973,12 +983,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
-    let disk_end = slice.as_ref().ok().map(|d| DiskEnd {
-        at_ms: wall_ms(),
-        wait_us: psi::total(b, &psi::cgroup(d, psi::Kind::Io), true),
-        read: after.io.read,
-        written: after.io.written,
-    });
+    let disk_end = slice.as_ref().ok().map(|d| disk_end(b, d, &after));
     let work_after = work_dir
         .as_deref()
         .and_then(|d| CgroupStat::read(b, d).ok())
@@ -1311,6 +1316,38 @@ mod tests {
     mod oom;
     #[cfg(target_os = "linux")]
     mod rk;
+
+    /// [D] The end of a job has its slice's own counters, from a folder with the kernel's files: the time that ALL its
+    /// processes waited (`full`, not `some`), and what it read and wrote, each apart.
+    #[test]
+    fn the_end_of_a_job_has_its_slices_disk_counters() {
+        saman::entry(|b| {
+            let clock =
+                stund::Manual::with_wall(std::time::UNIX_EPOCH + Duration::from_millis(5_250));
+            let _clock = clock.on_this_thread();
+            let d = tempfile::tempdir().unwrap();
+            let file = |name: &str, text: &str| {
+                eitri::replace_file(b, &d.path().join(name), text.as_bytes()).unwrap();
+            };
+            file("memory.current", "0\n");
+            file(
+                "io.stat",
+                "4095:1 rbytes=3000 wbytes=500 rios=3 wios=1 dbytes=0 dios=0\n",
+            );
+            let zero = "avg10=0.00 avg60=0.00 avg300=0.00";
+            let pressure = format!("some {zero} total=9000\nfull {zero} total=4000\n");
+            file(psi::Kind::Io.cgroup_name(), &pressure);
+            let after = CgroupStat::read(b, d.path()).unwrap();
+            let end = DiskEnd {
+                at_ms: 5_250,
+                wait_us: 4000,
+                read: 3000,
+                written: 500,
+            };
+            assert_eq!(disk_end(b, d.path(), &after), end);
+        })
+        .unwrap();
+    }
 
     /// [D] pure (the freeze hang of 2026-12-21: job-exec's main thread spun at 83 % of a core while its job was frozen)
     /// A frozen job's guard is not read, so its passed reading is no bound: the wait still waits (the look at the memory,

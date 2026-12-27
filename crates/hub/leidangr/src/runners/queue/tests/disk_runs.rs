@@ -233,6 +233,33 @@ fn a_started_after_the_hello_takes_the_mark_away() {
     });
 }
 
+// [D] the report reads the file beside the store's writer: it answers while the writer is held, and no write of the queue waits
+// behind it
+#[test]
+fn the_report_answers_while_the_stores_writer_is_held() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            offered_beside(&q, &[], true);
+            starts(&q, "x1", 102);
+            q.flush().await;
+            let hold = q.pause_writer(b);
+            let mut report = Box::pin(q.disk_runs(0));
+            let read = skuld::wait_until("the report beside a held writer", 10, || {
+                super::writer::polled(&mut report)
+            });
+            assert_eq!(read.unwrap().of["r1"][0].job, "x1");
+            let mut write = Box::pin(q.flush());
+            q.settle_owner(false);
+            assert!(super::writer::polled(&mut write).is_none(), "it is held");
+            hold.release();
+            write.await;
+        })
+    })
+    .unwrap();
+}
+
 // [D] an error of the recording costs that fact only: the job store goes on, the job ends as it would, and the count of the
 // lost facts is there for the report
 #[test]

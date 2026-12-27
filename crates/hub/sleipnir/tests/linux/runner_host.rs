@@ -1319,6 +1319,40 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
     .unwrap();
 }
 
+/// [C] The disk counters at a job's end come from its real slice: they are there, read after the job's own last look at
+/// the same files, and no less than what the job saw then.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_the_end_of_a_job_has_its_slices_disk_counters() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        slices::ensure_tree(b, ROOT).unwrap();
+        let script = "dd if=/dev/zero of=big bs=1M count=32 conv=fsync 2>/dev/null; \
+                      s=/sys/fs/cgroup$(dirname $(cut -d: -f3- /proc/self/cgroup)); \
+                      cat $s/io.pressure; cat $s/io.stat 2>/dev/null; echo at $(date +%s%3N)";
+        let mut s = guarded("e1", &j, script);
+        s.cwd = Some(j.source.clone());
+        start_job(b, "sltest-e1-1", &s, &j);
+        let r = result_of(b, &j);
+        assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+        let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+        let after = |line: &str, word: &str| -> Option<u64> {
+            let line = log.lines().find(|l| l.starts_with(line))?;
+            let n = line.split(word).nth(1)?.split_whitespace().next()?;
+            n.parse().ok()
+        };
+        let end = r.disk_end.expect("the counters of the end");
+        let waited = after("full ", "total=").expect("the slice has io.pressure");
+        assert!(end.wait_us >= waited, "{end:?}: {log}");
+        assert!(end.at_ms >= after("at ", "at ").unwrap(), "{end:?}: {log}");
+        // a user slice with no io controller has no `io.stat`
+        if log.contains("wbytes=") {
+            assert!(end.written > 0, "{end:?}: {log}");
+        }
+    })
+    .unwrap();
+}
+
 /// [C] A hub's own container job (laptop-shaped: the hub's `systemd-run --user --scope --slice=drgnx-job-<id>.slice`
 /// and the shared argv with the hub's local placement, `--cgroup-parent=drgnx-job-<id>.slice`) lands in its job's
 /// slice, beside the scope, so the slice's files are the job's whole use.

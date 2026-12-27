@@ -6002,7 +6002,8 @@ the store (`Effect::Ended`), which comes also when the runner of a stopped job s
 - **An error costs one fact.** A write that fails is logged and counted (`Core::disk_fails`), and the report's first line says
   the count. It never ends the job store, except when SQLite rolled the whole transaction back (a full disk), which is the
   store's own error.
-- **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it.
+- **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it
+  (test: `the_report_answers_while_the_stores_writer_is_held`).
 - **Facts missing.** Such a run has a row with its times, and a minute beside it teaches nothing. The report counts the
   reasons as far as the row says them (`forseti::disk_learn::Missing`; test: `the_report_says_why_facts_are_missing`): no
   figures came (lost, or killed with its runner); its result has no minutes (the pressure triggers of the machine are not
