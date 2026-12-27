@@ -464,7 +464,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   open request: the run loop takes it, asks for the window's `xdg_foreign` handle and awaits the chooser on the work
   pool; the answer is a message. `window_export` never waits: while the compositor has not answered, the run loop keeps
   the request and asks again after the next events (the answer wakes it; the `sync` sent after the export says when no
-  handle will come). A window that closes ends its request.
+  handle will come). A window that closes ends its request. A second ask
+  while one is open is a notice under its command (the portal cannot raise the open dialog from the editor).
 - **Input methods.** `App::step` queues `Preedit` and `CommitText` with the keys; `App::turn` reads their text through
   `Desktop::text` (`ShellBackend::take_text`) and gives it to the focused field. The turn tells the shell where an input
   method may compose (`Desktop::text_input`): in a window while a text field of it has the focus. A field keeps the

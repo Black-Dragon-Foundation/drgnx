@@ -28,7 +28,8 @@ does not answer holds neither the window nor "New file". A folder that cannot be
 An agent cannot run them.
 
 **The file chooser.** "Open folder…" and "New file" use your desktop's own file chooser (on Linux, the
-`xdg-desktop-portal` FileChooser). One chooser is open at a time. When no portal answers, a notice says so: install
+`xdg-desktop-portal` FileChooser). One chooser is open at a time: a second "Open folder…" or "New file" says that a
+file dialog is open already. When no portal answers, a notice says so: install
 `xdg-desktop-portal` and a backend for your desktop, or open a folder with `drgnx PATH`. On macOS the chooser is not
 built yet.
 

@@ -1,6 +1,6 @@
 //! The one open request of the desktop's file chooser (`skel::dialog`): the app asks, the run loop starts the call
 //! off the UI thread, and the answer comes back as a [`Msg::Chosen`]. A second ask while one is open brings no second
-//! dialog. The request ends with its answer (a choice, a cancel, a portal that went away) or with its window.
+//! dialog: a notice says that one is open. The request ends with its answer (a choice, a cancel, a portal that went away) or with its window.
 
 use std::path::{Path, PathBuf};
 
@@ -61,10 +61,12 @@ impl Request {
 }
 
 impl App {
-    /// Ask for a path for PURPOSE over window OS. Nothing while a request is open.
+    /// Ask for a path for PURPOSE over window OS. While a request is open it asks nothing and says so: the desktop's
+    /// dialog cannot be raised from here.
     pub(crate) fn choose(&mut self, os: u64, purpose: Purpose, dir: Option<&Path>) -> Changed {
         if self.chooser.open.is_some() {
-            return Changed::Nothing;
+            let open = villa::Error::refused("A file dialog is open already.");
+            return self.command_failed(purpose.command(), &open);
         }
         let ask = match purpose {
             Purpose::OpenFolder => Ask::Folder,
