@@ -101,6 +101,81 @@ fn an_open_from_a_window_shows_in_its_own_pane_and_reads_nothing_on_the_frame_th
     (stub, app, rt)
 }
 
+// Proves: with the focus of window 2 outside the centre (the Explorer's dock), a view command of that window, its status
+// bar and its read-only notice are of its own file; window 1 keeps its place.
+fn a_view_command_acts_on_the_file_of_its_own_window(b) {
+    use smidja::{FocusTarget, Origin, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let lines = |word: &str| (0..200).map(|i| format!("{word} {i}\n")).collect::<String>();
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("one.txt", lines("one").as_bytes(), false));
+    read_done(b, &rt, &mut app, &file);
+    let two = file.with_file_name("two.txt");
+    eitri::fs::write(b, &two, lines("two")).unwrap();
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &two).unwrap();
+    until_app(b, &rt, &mut app, |app| app.pane_state(&two) == Some("ready"));
+    common::draw(&mut app, b, 1);
+    common::draw(&mut app, b, 2);
+    let away = |app: &mut App, window| {
+        app.intent(window, |d, w| {
+            d.focus(w, FocusTarget::Region(Region::Left), Origin::User)
+        })
+        .expect("the Explorer's dock takes the focus");
+    };
+    away(&mut app, 2);
+    app.run_id(b, 2, "view.goto-line", serde_json::json!({ "line": 100 }));
+    common::draw(&mut app, b, 1);
+    common::draw(&mut app, b, 2);
+    assert!(app.window_text(2).contains("Ln 100, Col 1"), "{}", app.window_text(2));
+    assert!(app.window_text(1).contains("Ln 1, Col 1"), "{}", app.window_text(1));
+    let first = app.window_rows(1);
+    assert_eq!(first[0], "one 0");
+    let before = app.window_rows(2);
+    app.run_id(b, 2, "view.page-down", serde_json::Value::Null);
+    common::draw(&mut app, b, 2);
+    common::draw(&mut app, b, 1);
+    assert_ne!(app.window_rows(2), before);
+    assert_eq!(app.window_rows(1), first, "window 2's scroll moved window 1");
+    // an edit key in each window's view says it once for each window's tab
+    for window in [2, 1] {
+        common::click(&mut app, b, window, (700.0, 300.0));
+        common::draw(&mut app, b, window);
+        away(&mut app, window);
+        common::type_keys(&mut app, b, window, "x");
+    }
+    let said = app.notices().window(0, 50).entries;
+    let read_only = said
+        .iter()
+        .filter(|e| e.notice.title == "This file is read only")
+        .count();
+    assert_eq!(read_only, 2, "{said:?}");
+    (stub, app, rt)
+}
+
+// Proves: a window that shows no file does nothing to another window's: a view command there is refused, and its status
+// bar names no line.
+fn a_window_with_no_file_does_nothing_to_another(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (0..200).map(|i| format!("one {i}\n")).collect();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("one.txt", text.as_bytes(), false));
+    read_done(b, &rt, &mut app, &file);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    common::draw(&mut app, b, 1);
+    app.run_id(b, 2, "view.bottom", serde_json::Value::Null);
+    common::draw(&mut app, b, 1);
+    common::draw(&mut app, b, 2);
+    assert_eq!(app.window_rows(1)[0], "one 0");
+    assert!(app.window_text(1).contains("Ln 1, Col 1"), "{}", app.window_text(1));
+    assert!(!app.window_text(2).contains("Ln 1"), "{}", app.window_text(2));
+    (stub, app, rt)
+}
+
 fn a_file_that_cannot_be_read_says_why(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

@@ -989,6 +989,28 @@ fn the_row_of_the_file_that_shows_is_the_marked_one(b) {
     (stub, app, rt)
 }
 
+// Proves: each window marks the row of its own file: an open in window 2 leaves window 1's mark.
+fn each_window_marks_the_row_of_its_own_file(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (one, two) = (root.join("one.rs"), root.join("two.rs"));
+    eitri::fs::write(b, &one, "one").unwrap();
+    eitri::fs::write(b, &two, "two").unwrap();
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": one }));
+    read_done(b, &rt, &mut app, &one);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "file.open", serde_json::json!({ "path": two }));
+    read_done(b, &rt, &mut app, &two);
+    common::draw(&mut app, b, 1);
+    common::draw(&mut app, b, 2);
+    assert_eq!(app.selected_explorer_row(2).as_deref(), Some("two.rs"));
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("one.rs"));
+    (stub, app, rt)
+}
+
 fn a_file_in_a_closed_folder_marks_the_folder_and_leaves_it_closed(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

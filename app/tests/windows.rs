@@ -196,6 +196,54 @@ fn an_answer_for_a_closed_window_is_dropped() {
     .unwrap();
 }
 
+/// How many notices say that an open has not started.
+fn waiting(app: &App) -> usize {
+    app.notices()
+        .window(0, 50)
+        .entries
+        .iter()
+        .filter(|e| e.notice.title.ends_with("has not started"))
+        .count()
+}
+
+/// Proves: a window that closed asks nothing any more: a recent row clicked in it in the same batch of events opens
+/// nothing.
+#[test]
+fn a_closed_window_makes_no_request() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let one = folder(b, &d.path().join("one"));
+        Recent::at(Files::in_dir(d.path()).recent)
+            .remember(b, &one)
+            .unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        let (row, _) = app.start_rows().remove(0);
+        app.press(A, "welcome.open-recent", Some(row.erase()));
+        app.window_closed(A);
+        app.run_start().unwrap();
+        settle(&mut app, b);
+        assert_eq!(root(&app), None);
+    })
+    .unwrap();
+}
+
+/// Proves: two windows that ask for a second dialog each say it: one window's notice is not the other's.
+#[test]
+fn each_window_says_its_own_second_dialog() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        for window in [A, B] {
+            app.press(window, "file.open-folder", None);
+            app.press(window, "file.open-folder", None);
+        }
+        assert_eq!(app.notices().len(), 2);
+    })
+    .unwrap();
+}
+
 /// Proves: a path whose open still hangs is not asked a second time, from any window; when every thread that opens is
 /// taken, the next ask says that it waits.
 #[test]
@@ -204,7 +252,7 @@ fn opens_that_hang_are_said_and_not_asked_twice() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let dir = folder(b, &d.path().join("dir"));
-        let files: Vec<PathBuf> = (0..5).map(|i| dir.join(format!("f{i}"))).collect();
+        let files: Vec<PathBuf> = (0..6).map(|i| dir.join(format!("f{i}"))).collect();
         for f in &files {
             eitri::fs::write(b, f, "x").unwrap();
         }
@@ -223,9 +271,13 @@ fn opens_that_hang_are_said_and_not_asked_twice() {
             "a hung path was asked a second time"
         );
         open(&mut app, A, &files[4]);
-        assert_eq!(app.notices().len(), 1, "nothing says that the open waits");
+        assert_eq!(waiting(&app), 1, "nothing says that the open waits");
+        // another window's wait is a notice of its own
+        open(&mut app, B, &files[5]);
+        assert_eq!(waiting(&app), 2, "two windows share one notice");
         drop(release);
         settle(&mut app, b);
+        assert_eq!(waiting(&app), 0, "the wait is said after it ended");
         assert_eq!(root(&app), Some(dir));
     })
     .unwrap();
