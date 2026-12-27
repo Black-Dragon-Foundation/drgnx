@@ -403,3 +403,54 @@ fn a_read_of_the_decisions_is_seen_past_a_held_one() {
         assert_eq!(seen_and_cards().await, (v, 1));
     })
 }
+
+/// The refusal of an overlap names neither the task nor the path when the list keeps the other task from agents.
+#[test]
+fn a_claim_over_a_denied_task_names_neither_it_nor_its_path() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (d, coord, who) = world().await;
+        let secret = eitri::fs::canonicalize_async(d.path().join("work"))
+            .await
+            .unwrap()
+            .join("secret.md");
+        coord
+            .db()
+            .write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                let mine = json!({"wave": 1, "owned": ["src/a.rs"]});
+                let theirs = json!({"wave": 1, "owned": ["src/a.rs"], "records": {"file": secret}});
+                for (id, status, data) in
+                    [("task:J#2", "open", mine), ("task:J#3", "claimed", theirs)]
+                {
+                    entity::create(
+                        tx,
+                        EntityNew {
+                            id: id.into(),
+                            kind: "task".into(),
+                            home: Home::found(None, "a fixture"),
+                            title: Some("t".into()),
+                            status: Some(status.into()),
+                            body: None,
+                            priority: None,
+                            assignee: None,
+                            data,
+                            origin: Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let tools = crate::tools();
+        let claim = tools.iter().find(|t| t.name() == "claim_task").unwrap();
+        let args = json!({"task": "task:J#2", "seen_version": 0});
+        let got = claim.call(&(coord.clone(), who.clone()), args).await;
+        let said = format!("{got:?}");
+        assert!(said.contains("deny list keeps"), "{said}");
+        assert!(
+            !said.contains("J#3") && !said.contains("src/a.rs"),
+            "{said}"
+        );
+    })
+}
