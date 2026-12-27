@@ -1011,6 +1011,32 @@ fn each_window_marks_the_row_of_its_own_file(b) {
     (stub, app, rt)
 }
 
+// Proves: in a split window the marked row stays with the file of the group worked in last when the focus goes to the
+// Explorer's dock.
+fn the_marked_row_of_a_split_window_stays_with_the_group_worked_in_last(b) {
+    use smidja::{FocusTarget, Origin, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (one, two) = (root.join("one.rs"), root.join("two.rs"));
+    eitri::fs::write(b, &one, "one").unwrap();
+    eitri::fs::write(b, &two, "two").unwrap();
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": one }));
+    read_done(b, &rt, &mut app, &one);
+    app.split_file_tab(1, &one).unwrap();
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": two }));
+    read_done(b, &rt, &mut app, &two);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("two.rs"));
+    app.intent(1, |d, w| {
+        d.focus(w, FocusTarget::Region(Region::Left), Origin::User)
+    })
+    .expect("the Explorer's dock takes the focus");
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("two.rs"));
+    (stub, app, rt)
+}
+
 fn a_file_in_a_closed_folder_marks_the_folder_and_leaves_it_closed(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

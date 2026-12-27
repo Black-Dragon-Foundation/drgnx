@@ -155,6 +155,39 @@ fn a_view_command_acts_on_the_file_of_its_own_window(b) {
     (stub, app, rt)
 }
 
+// Proves: in a split window with the focus in the Explorer's dock, the status bar, the breadcrumb and "Go to line" are of
+// the group the user worked in last, not of the first group.
+fn a_split_window_keeps_to_the_group_worked_in_last(b) {
+    use smidja::{FocusTarget, Origin, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let lines = |word: &str| (0..200).map(|i| format!("{word} {i}\n")).collect::<String>();
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("one.txt", lines("one").as_bytes(), false));
+    read_done(b, &rt, &mut app, &file);
+    let two = file.with_file_name("inner").join("two.txt");
+    eitri::fs::create_dir_all(b, two.parent().unwrap()).unwrap();
+    eitri::fs::write(b, &two, lines("two")).unwrap();
+    // the split's new group, on the right, is the one worked in: the second file opens in it
+    app.split_file_tab(1, &file).unwrap();
+    app.pin_file_tab(1, &two).unwrap();
+    until_app(b, &rt, &mut app, |app| app.pane_state(&two) == Some("ready"));
+    common::draw(&mut app, b, 1);
+    app.intent(1, |d, w| {
+        d.focus(w, FocusTarget::Region(Region::Left), Origin::User)
+    })
+    .expect("the Explorer's dock takes the focus");
+    app.run_id(b, 1, "view.goto-line", serde_json::json!({ "line": 100 }));
+    common::draw(&mut app, b, 1);
+    let said = app.window_text(1);
+    assert!(said.contains("Ln 100, Col 1"), "{said}");
+    assert!(said.contains("inner"), "the breadcrumb is not of the second group's file: {said}");
+    let rows = app.window_rows(1);
+    assert!(rows.contains(&"one 0".to_owned()), "the first group scrolled: {rows:?}");
+    assert!(rows.contains(&"two 99".to_owned()), "{rows:?}");
+    (stub, app, rt)
+}
+
 // Proves: a window that shows no file does nothing to another window's: a view command there is refused, and its status
 // bar names no line.
 fn a_window_with_no_file_does_nothing_to_another(b) {
