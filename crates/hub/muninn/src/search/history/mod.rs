@@ -232,11 +232,13 @@ pub enum Target<'a> {
     Symbol(&'a str),
 }
 
-/// What one [`History::backfill`] did.
+/// What one round of the history's fill did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Backfill {
     /// Vectors written (from a source or found in the cache).
     pub embedded: usize,
+    /// A window ended, also one that a source refused whole: the next round goes on with older messages.
+    pub filled: bool,
     /// Keys are left and no source took them: why.
     pub waiting: Option<String>,
     /// Only the battery or the load rule kept a local source from them.
@@ -251,7 +253,7 @@ pub struct HistoryStatus {
     /// Whether messages get vectors (`search.history-vectors`).
     pub on: bool,
     pub commits: u64,
-    /// Vectors the history wants: one for each distinct message.
+    /// Vectors the history wants: one for each distinct message with a text, for each model.
     pub needed: u64,
     /// Vectors still to make.
     pub missing: u64,
@@ -451,6 +453,14 @@ impl History {
         Ok(report)
     }
 
+    /// How many commits the history has.
+    pub async fn commit_count(&self) -> villa::Result<u64> {
+        let n = self
+            .read(|c| c.query_row("select count(*) from commits", [], |r| r.get::<_, i64>(0)))
+            .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     pub async fn counts(&self) -> villa::Result<Counts> {
         let (commits, hunks, keys) = self.read(store::counts).await?;
         Ok(Counts {
@@ -470,9 +480,14 @@ impl History {
     pub async fn messages(&self) -> villa::Result<u64> {
         let n = self
             .read(|c| {
-                c.query_row("select count(distinct msg_key) from commits", [], |r| {
-                    r.get::<_, i64>(0)
-                })
+                c.query_row(
+                    concat!(
+                        "select count(distinct msg_key) from commits where ",
+                        store::has_text!()
+                    ),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
             })
             .await?;
         Ok(u64::try_from(n).unwrap_or(0))
@@ -674,7 +689,10 @@ impl Needs for History {
         Box::pin(self.with_vectors(cache, |c| {
             hrafn::work::count_keys(
                 c,
-                "select distinct msg_key as key from commits",
+                concat!(
+                    "select distinct msg_key as key from commits where ",
+                    store::has_text!()
+                ),
                 "vc.chunk_vec",
                 store::KIND,
             )

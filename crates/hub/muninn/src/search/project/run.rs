@@ -414,7 +414,7 @@ impl Inner {
                             self.history_pass(&mut slots),
                         );
                         match history.await {
-                            Ok(b) if b.embedded > 0 => {
+                            Ok(b) if b.filled => {
                                 self.publish(Tier2::Running);
                                 // the commits' vectors are vectors written too
                                 self.status.send_modify(|s| s.embedded += b.embedded as u64);
@@ -525,7 +525,10 @@ impl Inner {
                     &quiet,
                 );
                 match step.await? {
-                    FillOutcome::Filled { n, .. } => out.embedded += n,
+                    FillOutcome::Filled { n, .. } => {
+                        out.embedded += n;
+                        out.filled = true;
+                    }
                     FillOutcome::AllDown => {
                         if slot.chain.blocked_by_hold(now) {
                             out.held = true;

@@ -354,6 +354,15 @@ pub(super) fn clear(c: &Connection) -> urdr::sql::Result<()> {
     Ok(())
 }
 
+/// A commit whose message has a text: one with none, or with blank characters only, gets no vector (the engine gets
+/// nothing from it).
+macro_rules! has_text {
+    () => {
+        "trim(subject || body, ' ' || char(9, 10, 13)) <> ''"
+    };
+}
+pub(super) use has_text;
+
 /// What [`window`] found: each key with its text, and the place (time, sha) after the last one.
 pub(super) type Messages = (Vec<([u8; 32], String)>, Option<(i64, String)>);
 
@@ -369,6 +378,7 @@ pub(super) fn window(
         "select c.time, c.sha, c.msg_key, c.subject, c.body from commits c
          where c.time <= ?1 and (c.time < ?1 or c.sha > ?2)
            and not exists (select 1 from vc.chunk_vec v where v.key = c.msg_key)
+           and trim(c.subject || c.body, ' ' || char(9, 10, 13)) <> ''
            and not exists (select 1 from key_state s
                  where s.fp = (select value from vc.meta where key = 'fingerprint') and s.kind = ?3
                    and s.key = c.msg_key and coalesce(s.next_try, 1) > 0)
