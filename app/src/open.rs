@@ -2,10 +2,14 @@
 //! window's newest number is the only one whose answer counts, and the answer of a closed window counts for nobody. A
 //! path that is being opened already is not asked a second time: the window waits for the answer that is on its way.
 //! While a window waits, its chrome says so, with "Cancel" (`open.cancel`): the window stops the wait, and the answer
-//! counts for nobody. A look that nobody waits for takes no new waiter, so a new ask of the path looks again.
+//! counts for nobody. A window that cancelled a look does not join it again, and a look that nobody waits for takes no
+//! new waiter, so a new ask of the path looks again. A path has two looks at most ([`MOST_LOOKS`]): the next ask joins
+//! the newer one, so one hung path never takes every thread. A look that nobody waits for and that no thread has taken
+//! is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use tidindi::{DedupTag, Level, Notice};
 
@@ -16,6 +20,14 @@ use crate::project::{Project, Wanted};
 /// The threads that find the project of an open request. A request on a mount that hangs keeps its thread until the
 /// kernel lets go; it keeps none of the files' class, which the other jobs use.
 static OPENS: saman::blocking::Class = saman::blocking::Class::new("open", 4, 64);
+
+/// The most looks of one path that are on their way at once.
+const MOST_LOOKS: usize = 2;
+
+/// A look's state: no thread has it, a thread runs it, or it was dropped before one took it.
+const QUEUED: u8 = 0;
+const RUNS: u8 = 1;
+const DROPPED: u8 = 2;
 
 /// One window's request: the window, the request's number, and the command a failure is told under.
 struct Waiter {
@@ -29,6 +41,10 @@ struct Flight {
     number: u64,
     wanted: Wanted,
     waiters: Vec<Waiter>,
+    /// The windows that cancelled this look: they do not join it again.
+    cancelled: BTreeSet<u64>,
+    /// [`QUEUED`], [`RUNS`] or [`DROPPED`].
+    state: Arc<AtomicU8>,
     /// None once [`App::flush_io`] has waited for it.
     task: Option<saman::Task<()>>,
 }
@@ -63,6 +79,33 @@ impl Opens {
     /// No answer counts for window WINDOW any more.
     pub(crate) fn window_closed(&mut self, window: u64) {
         self.newest.remove(&window);
+        self.take_out(window);
+        self.sweep();
+    }
+
+    /// Window WINDOW waits in no look any more. The numbers of the looks it waited in.
+    fn take_out(&mut self, window: u64) -> Vec<u64> {
+        let mut was = Vec::new();
+        for f in &mut self.flights {
+            let waiters = f.waiters.len();
+            f.waiters.retain(|w| w.window != window);
+            if f.waiters.len() < waiters {
+                was.push(f.number);
+            }
+        }
+        was
+    }
+
+    /// Drop the looks that nobody waits for and that no thread has taken: they give their places back. A look that runs
+    /// stays, and is counted.
+    fn sweep(&mut self) {
+        self.flights.retain(|f| {
+            !f.waiters.is_empty()
+                || f.task.is_none()
+                || f.state
+                    .compare_exchange(QUEUED, DROPPED, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+        });
     }
 
     /// What window WINDOW waits for: none when it asked nothing, has its answer, or cancelled.
@@ -87,20 +130,35 @@ impl App {
         self.opens.last += 1;
         let number = self.opens.last;
         self.opens.newest.insert(window, number);
+        let was = self.opens.take_out(window);
         let waiter = Waiter {
             window,
             number,
             command: command.to_owned(),
         };
-        if let Some(f) = self
+        let looks = self
+            .opens
+            .flights
+            .iter()
+            .filter(|f| f.wanted == wanted)
+            .count();
+        // the newest look of the path, when this window may wait for its answer
+        let join = self
             .opens
             .flights
             .iter_mut()
-            .find(|f| f.wanted == wanted && !f.waiters.is_empty())
-        {
+            .rfind(|f| f.wanted == wanted)
+            .filter(|f| {
+                looks >= MOST_LOOKS
+                    || (!f.cancelled.contains(&window)
+                        && (!f.waiters.is_empty() || was.contains(&f.number)))
+            });
+        if let Some(f) = join {
             f.waiters.push(waiter);
+            self.opens.sweep();
             return self.opens_changed();
         }
+        self.opens.sweep();
         let running = self
             .opens
             .flights
@@ -108,9 +166,17 @@ impl App {
             .filter(|f| f.task.as_ref().is_some_and(|t| !t.is_finished()))
             .count();
         let (recent, post, asked) = (self.recent.clone(), self.post.clone(), wanted.clone());
+        let state = Arc::new(AtomicU8::new(QUEUED));
+        let taken = state.clone();
         let task = self.io.spawn("app:open", async move {
             let project = OPENS
-                .run("app:open", move |b| asked.open(b, &recent))
+                .run("app:open", move |b| {
+                    // a look that was dropped before this thread took it reads nothing
+                    taken
+                        .compare_exchange(QUEUED, RUNS, Ordering::SeqCst, Ordering::SeqCst)
+                        .map_err(|_| villa::Error::internal("The open was cancelled."))?;
+                    asked.open(b, &recent)
+                })
                 .await
                 .and_then(|project| project);
             post.send(Msg::Opened {
@@ -122,6 +188,8 @@ impl App {
             number,
             wanted,
             waiters: vec![waiter],
+            cancelled: BTreeSet::new(),
+            state,
             task: Some(task),
         });
         if running >= OPENS.threads() {
@@ -143,6 +211,8 @@ impl App {
                 number,
                 command: "project.open".into(),
             }],
+            cancelled: BTreeSet::new(),
+            state: Arc::default(),
             task: None,
         });
     }
@@ -155,12 +225,19 @@ impl App {
 
     /// Window WINDOW waits for its open no more (`open.cancel`).
     pub(crate) fn cancel_open(&mut self, window: u64) -> Changed {
-        let Some(number) = self.opens.newest.remove(&window) else {
+        if self.opens.newest.remove(&window).is_none() {
             return Changed::Nothing;
-        };
-        for f in &mut self.opens.flights {
-            f.waiters.retain(|w| w.number != number);
         }
+        let was = self.opens.take_out(window);
+        for f in self
+            .opens
+            .flights
+            .iter_mut()
+            .filter(|f| was.contains(&f.number))
+        {
+            f.cancelled.insert(window);
+        }
+        self.opens.sweep();
         self.unsay_wait(window);
         self.opens_changed()
     }

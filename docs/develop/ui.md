@@ -397,8 +397,8 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 - **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests. `Opens::on_its_way` says
   what a window waits for; `sync_chrome` puts it in that window's status bar (`StatusBar.opening`), or on its start page
   (`WindowView.opening_row` and `.opening`). The waiting row has the press `open.cancel`, so Enter on it cancels, and the
-  focus stays on the row that asked. `open.cancel` takes the window out of the look, and a look that nobody waits
-  for takes no new waiter.
+  focus stays on the row that asked. `open.cancel` takes the window out of the look, and a window that cancelled a
+  look does not join it again.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
   uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
@@ -515,7 +515,10 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
   counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
-  path that is being opened already is not asked again: the window waits for the answer on its way. A look on a mount
+  path that is being opened already is not asked again: the window waits for the answer on its way. A new request of a
+  window takes it out of its older looks (`Opens::take_out`, the one place that does it). A window that cancelled a look
+  asks a new one, and a path has two looks at most: the next ask joins the newer one. A look that nobody waits for and
+  that no thread has taken is dropped. A look on a mount
   that hangs keeps its thread until the kernel lets go; when all four threads are taken, the next request says that it
   waits. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
   what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
