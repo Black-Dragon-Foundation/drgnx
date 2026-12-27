@@ -29,9 +29,10 @@ pub enum NotOfFiles {
     /// The texts `drgnx embed serve` receives. The sender asked its own list before it sent them; this machine has the
     /// text and no path, so no list of its own can judge it.
     Served,
-    /// Work records and memory notes, by the urdr `Embedder` trait, which carries no gate. NOT judged here: the hub's
-    /// indexer (`crate::embed`) judges each record by its source's path and looks once before it asks, and a batch that
-    /// then waits (the engine's queue) is not asked about again. An open finding, not a safe use.
+    /// **An open gap, not a reason** (task search-sends owns it). Work records and memory notes go by the urdr
+    /// `Embedder` trait, which carries no gate. The hub's indexer (`crate::embed`) judges each record by its source's path
+    /// and looks once before it asks; a batch that then waits (the search process, the engine's queue) is not asked about
+    /// again, so a list that changes during that wait does not stop it.
     Records,
     /// `drgnx search eval`, run by hand over a corpus that its caller names.
     Eval,

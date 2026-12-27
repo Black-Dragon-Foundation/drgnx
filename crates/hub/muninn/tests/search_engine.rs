@@ -2508,3 +2508,114 @@ fn a_request_that_waited_asks_before_it_sends() {
     })
     .unwrap();
 }
+
+/// A pass that a hold ends is no failed pass with a time to wait: it runs again when the hold ends, by that event. The
+/// two events: the project follows a list that moved, and, after the user's bypass, its next open.
+#[test]
+fn a_held_pass_runs_again_when_the_hold_ends() {
+    use muninn::search::engine_pool::{EnginePool, Lane};
+    use muninn::search::project::{Project, ProjectSpec};
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            for bypassed in [false, true] {
+                let rig = Rig::new(b, &[]);
+                let engine = Arc::new(rig.engine());
+                let identity = engine.identity();
+                let lane: Arc<dyn Lane> = engine.clone();
+                let pool = Arc::new(EnginePool::new(
+                    vec![("mock".into(), lane, 1.0)],
+                    identity,
+                    None,
+                ));
+                let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let root = home.path().join("src/p");
+                eitri::fs::create_dir_all_async(&root).await.unwrap();
+                let st = stofn::proc::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(["init", "-q", "-b", "main"])
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .status(b)
+                    .unwrap();
+                assert!(st.success());
+                let config = home.path().join(".config/drgnx");
+                eitri::fs::create_dir_all_async(&config).await.unwrap();
+                if bypassed {
+                    let file = config.join(norn::deny::DENY_FILE);
+                    eitri::fs::write_async(file, "{").await.unwrap();
+                }
+                let open = async |deny: SharedDeny| {
+                    let p = Project::open(ProjectSpec {
+                        door: Arc::new(norn::project::Door::in_dir(b, state.path())),
+                        root: root.clone(),
+                        caches: muninn::search::caches::Caches::new(state.path()),
+                        state: state.path().to_path_buf(),
+                        deny,
+                        parsers: muninn::parse_worker::test_parsers(b),
+                        config: hrafn::Config::default(),
+                        embedders: Vec::new(),
+                        power_root: PathBuf::from("/nonexistent"),
+                        base: None,
+                        test_permits: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+                        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+                    })
+                    .await
+                    .unwrap();
+                    p.set_token_count(Some(pool.clone()));
+                    Arc::new(p)
+                };
+                let deny = SharedDeny::load(b, home.path(), &config);
+                if let Err(broken) = deny.held().search() {
+                    assert!(deny.bypass(broken.mark()));
+                }
+                let mut p = open(deny.clone()).await;
+                // over the limit in bytes, so it is counted
+                let long: String = (0..200)
+                    .map(|i| format!("line {i} says alpha beta gamma delta\n"))
+                    .collect();
+                eitri::fs::write_async(root.join("long.txt"), long)
+                    .await
+                    .unwrap();
+                if !bypassed {
+                    deny.set(SharedDeny::empty().held().now());
+                }
+                let held = p.refresh_now().await;
+                assert!(held.is_err(), "bypassed {bypassed}: {held:?}");
+                assert_eq!(p.failed_pass().await.unwrap(), None, "bypassed {bypassed}");
+                if bypassed {
+                    p.close().await;
+                    drop(p);
+                    let file = config.join(norn::deny::DENY_FILE);
+                    eitri::fs::remove_file_async(file).await.unwrap();
+                    p = open(SharedDeny::load(b, home.path(), &config)).await;
+                    p.start_driver();
+                } else {
+                    p.start_driver();
+                    p.follow_list(deny.held().now());
+                }
+                let cut = async {
+                    loop {
+                        let n: i64 = p
+                            .store()
+                            .handle()
+                            .read(|c| {
+                                Ok(c.query_row("select count(*) from chunk", [], |r| r.get(0))?)
+                            })
+                            .await
+                            .unwrap();
+                        if n > 0 {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                };
+                stund::real::timeout(Duration::from_secs(20), cut)
+                    .await
+                    .unwrap_or_else(|_| panic!("bypassed {bypassed}: the pass never ran again"));
+                p.close().await;
+            }
+        })
+    })
+    .unwrap();
+}

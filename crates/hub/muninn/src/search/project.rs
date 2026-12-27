@@ -1161,6 +1161,8 @@ impl Project {
     pub fn follow_list(&self, list: Arc<DenyList>) {
         if self.inner.sends.follow(list) {
             self.inner.wake.notify_one();
+            // tier 1's too: a pass that this list's arrival held (`StoreError::Held`) runs now
+            self.inner.arrived.send_modify(|n| *n += 1);
         }
     }
 

@@ -530,7 +530,8 @@ pub async fn fresh_of(
 /// Tier 1's pass over LISTED (the file list, or why it could not be read), the one writer of the base's rows: see
 /// [`crate::index::refresh`] for what it writes. A file whose bytes read now are not those its listing hashed
 /// (`Listed::digest`) is left as it was and stays dirty. A pass that fails is `Failed`, typed, with its retry; the
-/// dirty rows stay.
+/// dirty rows stay. A pass that a hold ended ([`StoreError::Held`]) is no failed one: the state stays `Building`, which
+/// is due with no time, so the next event runs it (the list the project follows, or the project's next open).
 pub async fn apply(
     store: &CodeStore,
     listed: io::Result<impl Into<Found>>,
@@ -548,6 +549,9 @@ pub async fn apply(
     let Err((kind, e)) = out else {
         return out.map_err(|(_, e)| e);
     };
+    if matches!(e, StoreError::Held(_)) {
+        return Err(e);
+    }
     let failed = Change::PassFailed {
         pass: pass.clone(),
         kind,
