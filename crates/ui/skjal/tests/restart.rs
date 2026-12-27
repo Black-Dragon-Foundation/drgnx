@@ -599,6 +599,57 @@ fn is_save_record(r: &skra::Record) -> bool {
     matches!(r, skra::Record::Saving { .. } | skra::Record::Saved { .. })
 }
 
+/// Each `Base` record of the document's journal, in order: the hash and the file.
+fn base_records(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    doc: DocId,
+) -> Vec<([u8; 32], Option<PathBuf>)> {
+    (0..8)
+        .take_while(|n| {
+            let seg = root.join(format!("{:016x}/{n:04}.seg", doc.0));
+            eitri::fs::symlink_metadata(b, seg).is_ok()
+        })
+        .flat_map(|n| segment_records(b, root, doc, n))
+        .filter_map(|r| match r {
+            skra::Record::Base { hash, path, .. } => Some((hash, path)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The hub finds the text that typing stands on by the last `Base` before it, so a restart that replays nothing writes
+/// one: what is typed next does not stand on an event of the run before.
+#[test]
+fn a_restart_that_replays_nothing_writes_what_the_next_typing_stands_on() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "one");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root.clone());
+        d.edit(b, ME, ins(3, " two")).expect("typing");
+        d.save(b).expect("saved");
+        d.sync_journal(b).expect("sync");
+        let id = d.id;
+        drop(d);
+        let mut back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        back.edit(b, ME, ins(7, " three")).expect("typing after");
+        back.sync_journal(b).expect("sync");
+        assert_eq!(
+            base_records(b, &root, id),
+            [
+                (skra::content_hash(b"one"), Some(path.clone())),
+                (skra::content_hash(b"one two"), Some(path.clone())),
+            ]
+        );
+        let last = journal_events(b, &root, id).pop().expect("the event");
+        assert_eq!(last.parents, Version::default());
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits() {
     saman::entry(|b| {
