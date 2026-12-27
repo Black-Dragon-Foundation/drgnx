@@ -360,6 +360,8 @@ impl Documents {
     /// built here is synced in the same pass). How many blocks were built.
     pub fn sync(&mut self, e: &mut Engine) -> usize {
         let mut built = 0;
+        // the arms that are built again while the focus is in them: the focus goes to the new blocks, after the pass
+        let mut had_focus: Vec<(u64, BlockId)> = Vec::new();
         let mut stack: Vec<BlockId> = self
             .instances
             .iter()
@@ -368,12 +370,33 @@ impl Documents {
             .rev()
             .collect();
         while let Some(b) = stack.pop() {
+            had_focus.extend(self.focus_under(e, b));
             built += self.reconcile(e, b);
             if let Some(n) = self.tree.get(b) {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
+        for (window, b) in had_focus {
+            self.refocus(window, b);
+        }
         built
+    }
+
+    /// The windows whose focus is under branch block B, when B is about to build another arm.
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId)> {
+        let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return Vec::new();
+        };
+        if shown.is_none_or(|k| k == e.pull(*key)) {
+            return Vec::new();
+        }
+        let under = self.tree.subtree(b);
+        self.inp
+            .focus
+            .iter()
+            .filter(|(_, f)| under.contains(f))
+            .map(|(&window, _)| (window, b))
+            .collect()
     }
 
     /// Bring structure block B's children to its formula: a branch to its key's arm, a list to its rows.

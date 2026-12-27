@@ -13,9 +13,10 @@ local function cancel(ui)
   ui.text("Cancel", { style = "small", colour = "fg", press = "open.cancel" })
 end
 
--- A recent project that this window opens now: its row says so, with "Cancel" where the key was.
+-- A recent project that this window opens now: its row says so, with "Cancel" where the key was. Enter on it cancels,
+-- as the row offers; the focus stays on it (`mynd` moves the focus of a rebuilt arm to its new rows).
 local function waiting_row(ui, r)
-  ui.list_row({ width = "fill", label = r.name, autofocus = true }, function(ui)
+  ui.list_row({ press = "open.cancel", width = "fill", label = r.name, autofocus = true }, function(ui)
     ui.icon("folder", { colour = "subtle", width = 14 })
     ui.text(function() return r.name end, { style = "name" })
     ui.text("Opening\u{2026}", { style = "small", width = "fill" })
@@ -41,7 +42,7 @@ local function starts(ui, s, v, first)
     if opening == "" then
       action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
     else
-      ui.list_row({ width = "fill", label = "Open folder\u{2026}", autofocus = true }, function(ui)
+      ui.list_row({ press = "open.cancel", width = "fill", label = "Open folder\u{2026}", autofocus = true }, function(ui)
         ui.icon("folder-open", { colour = "subtle", width = 14 })
         ui.text("Open folder\u{2026}", { style = "label" })
         ui.text("Opening " .. opening .. "\u{2026}", { style = "small", width = "fill" })
@@ -63,9 +64,10 @@ ui.doc("welcome", function(ui, s, v)
         ui.when(function() return s.has_recent end, function(ui)
           ui.column({ gap = 2, width = "fill" }, function(ui)
             ui.section("Recent")
-            ui.switch(function() return v and v.opening_row or 0 end, function(ui, row)
-              ui.each(ui.field(s, "recent"), function(ui, r)
-                if ui.field(r, "index") + 1 == tonumber(row) then waiting_row(ui, r) else ui.show(r) end
+            -- each row has a switch of its own, so that the other rows stay built (and keep the focus)
+            ui.each(ui.field(s, "recent"), function(ui, r)
+              ui.switch(function() return (v and v.opening_row == r.index + 1) and "waiting" or "row" end, function(ui, state)
+                if state == "waiting" then waiting_row(ui, r) else ui.show(r) end
               end)
             end)
           end)

@@ -50,6 +50,31 @@ impl Documents {
         })
     }
 
+    /// Window WINDOW's focus was in the arm that branch B built before: it goes to the new arm, so that it stays in the
+    /// same place. An `autofocus` block takes it first, then a block with a `press`, then the first that can.
+    pub(crate) fn refocus(&mut self, window: u64, b: BlockId) {
+        if self.focused(window).is_some() {
+            return;
+        }
+        let can: Vec<BlockId> = self
+            .tree
+            .subtree(b)
+            .into_iter()
+            .filter(|x| self.focusable(*x))
+            .collect();
+        let with = |f: fn(&crate::block::Node) -> bool| {
+            can.iter()
+                .copied()
+                .find(|x| self.tree.get(*x).is_some_and(f))
+        };
+        let next = with(|n| n.mods.autofocus)
+            .or_else(|| with(|n| n.mods.press.is_some()))
+            .or_else(|| can.first().copied());
+        if let Some(x) = next {
+            self.inp.focus.insert(window, x);
+        }
+    }
+
     /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).
     pub fn clear_focus(&mut self, window: u64) {
         self.inp.focus.remove(&window);

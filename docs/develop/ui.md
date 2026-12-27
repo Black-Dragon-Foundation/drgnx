@@ -292,7 +292,9 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 - **Picking** (`pick(ty)`, `picked()`). A command that asks for an argument of a type lights every visible
   presentation of it; a primary click on one gives it.
 - **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
-  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping.
+  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping. A branch (`switch`,
+  `when`) that builds another arm while the focus is in it gives the focus to the new arm (its `autofocus` block, else
+  its first block with a `press`, else the first that can), so that the focus stays in the same place.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
@@ -394,7 +396,8 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
 - **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests. `Opens::on_its_way` says
   what a window waits for; `sync_chrome` puts it in that window's status bar (`StatusBar.opening`), or on its start page
-  (`WindowView.opening_row` and `.opening`). `open.cancel` takes the window out of the look, and a look that nobody waits
+  (`WindowView.opening_row` and `.opening`). The waiting row has the press `open.cancel`, so Enter on it cancels, and the
+  focus stays on the row that asked. `open.cancel` takes the window out of the look, and a look that nobody waits
   for takes no new waiter.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
