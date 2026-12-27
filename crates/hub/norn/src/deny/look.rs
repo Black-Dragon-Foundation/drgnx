@@ -246,11 +246,10 @@ impl SharedDeny {
         *self.changes().borrow()
     }
 
-    /// Whether another list is in force than the one with NUMBER, after a look of its own. An answer that was judged
-    /// under NUMBER does not leave then.
+    /// Whether another list is in force than the one with NUMBER, after a look of its own, or that look gave none. An
+    /// answer that was judged under NUMBER does not leave then.
     pub async fn moved_since(&self, number: u64) -> bool {
-        self.look().await;
-        self.number() != number
+        self.look().await.held.is_err() || self.number() != number
     }
 
     /// Whether JUDGED, the list of an earlier look, is still what the user's files say: what it let through may leave then, or
