@@ -9,7 +9,7 @@ use crate::streams::Hooks;
 use crate::streams::Sessions;
 use crate::streams::door::tool_writer;
 use crate::streams::edit::{By, take_disk, whole_text_events};
-use einherjar::history::{EditHistory, Landing, Start};
+use einherjar::history::{EditHistory, Landing, Start, StepClaim};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use skra::BadWhy;
@@ -684,8 +684,18 @@ async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: boo
         });
         eitri::fs::write(b, dir.join("a.txt"), "v3\n").unwrap();
         let named = ["a.txt".to_string()];
-        tree.claim(b, &named, false, "a1", cause, 0.0, start.as_ref())
-            .unwrap();
+        tree.claim(
+            b,
+            StepClaim {
+                named: &named,
+                plain_git: false,
+                sid: "a1",
+                cause,
+                end: 0.0,
+                start: start.as_ref(),
+            },
+        )
+        .unwrap();
     })
     .await
     .unwrap();
@@ -764,12 +774,32 @@ case!(
                 .expect("a session in a subfolder has a history");
             eitri::fs::write(b, at.join("a.txt"), "sub, named\n").unwrap();
             let named = ["a.txt".to_string()];
-            tree.claim(b, &named, false, "a1", Cause::default(), 0.0, None)
-                .unwrap();
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &named,
+                    plain_git: false,
+                    sid: "a1",
+                    cause: Cause::default(),
+                    end: 0.0,
+                    start: None,
+                },
+            )
+            .unwrap();
             // a shell step names none: git's paths are from the top
             eitri::fs::write(b, at.join("c.txt"), "see, by the shell\n").unwrap();
-            tree.claim(b, &[], true, "a1", Cause::default(), 0.0, None)
-                .unwrap();
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &[],
+                    plain_git: true,
+                    sid: "a1",
+                    cause: Cause::default(),
+                    end: 0.0,
+                    start: None,
+                },
+            )
+            .unwrap();
             let file = at.join("a.txt");
             let landing = Landing::new(move |b| {
                 eitri::fs::write(b, file, "sub, written\n")
@@ -1763,7 +1793,17 @@ impl Proj {
             if claim {
                 eitri::fs::write(b, file, &t).unwrap();
                 let named = ["a.txt".to_string()];
-                tree.claim(b, &named, false, "a1", Cause::default(), 0.0, None)
+                tree.claim(
+                    b,
+                    StepClaim {
+                        named: &named,
+                        plain_git: false,
+                        sid: "a1",
+                        cause: Cause::default(),
+                        end: 0.0,
+                        start: None,
+                    },
+                )
             } else {
                 let bytes = t.clone().into_bytes();
                 let landing = Landing::new(move |b| {
@@ -1800,7 +1840,17 @@ impl Proj {
             };
             eitri::fs::write(b, dir.join("a.txt"), &t).unwrap();
             let named = ["a.txt".to_string()];
-            tree.claim(b, &named, false, "a1", cause, 0.0, Some(&start))
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &named,
+                    plain_git: false,
+                    sid: "a1",
+                    cause,
+                    end: 0.0,
+                    start: Some(&start),
+                },
+            )
         })
         .await
         .unwrap()

@@ -14,7 +14,7 @@ use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use einherjar::history::{EditHistory, Flight, Landing, Start, TreeHistory};
+use einherjar::history::{EditHistory, Flight, Landing, Start, StepClaim, TreeHistory};
 use skra::TaskId;
 use spor::{Cause, RepoBranch, TakeFrom};
 
@@ -278,16 +278,15 @@ impl TreeHistory for InTree {
         Box::new(())
     }
 
-    fn claim(
-        &self,
-        b2: &saman::Blocking,
-        named: &[String],
-        plain_git: bool,
-        sid: &str,
-        cause: Cause,
-        _end: f64,
-        start: Option<&Start>,
-    ) -> villa::Result<()> {
+    fn claim(&self, b2: &saman::Blocking, step: StepClaim<'_>) -> villa::Result<()> {
+        let StepClaim {
+            named,
+            plain_git,
+            sid,
+            cause,
+            end: _,
+            start,
+        } = step;
         self.live(sid)?;
         // a session names a file from its folder; git names one from the top, as a stream does
         let mut paths: Vec<PathBuf> = named.iter().map(|p| self.prefix.join(p)).collect();
