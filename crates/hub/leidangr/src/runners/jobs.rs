@@ -376,6 +376,27 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskLearnedParams) -> Result<Di
 /// A quarter of an hour, in seconds.
 const QUARTER: u64 = 900;
 
+/// What the settings T change for a machine in the rule for a full disk; the report names the built-in one.
+fn own_disk_rule(t: &forseti::control::Targets) -> Vec<String> {
+    let usual = forseti::control::Targets::default();
+    let kinds = [
+        ("dedicated", &t.dedicated, &usual.dedicated),
+        ("away", &t.away, &usual.away),
+    ];
+    let own = kinds.into_iter().filter_map(|(kind, now, usual)| {
+        let rule = match now.disk_freeze {
+            now if now == usual.disk_freeze => return None,
+            Some(d) => format!("{} % or more for {} windows in a row", d.over, d.windows),
+            None => "off".into(),
+        };
+        Some(format!(
+            "  ATTENTION: `disk-freeze` of `{kind}` is set for this machine: {rule}. Its windows are judged by its own setting \
+             and not by the values that the lines on a full disk name."
+        ))
+    });
+    own.collect()
+}
+
 /// The report of RUNS, the last DAYS days before NOW; DAY_OF: the local day of each quarter of an hour of that time.
 fn disk_report(
     runs: &crate::runners::queue::DiskRuns,
@@ -396,7 +417,16 @@ fn disk_report(
     let mut lines: Vec<String> = runs
         .of
         .iter()
-        .flat_map(|(machine, runs)| forseti::disk_learn::report(machine, runs, &span, &rule))
+        .flat_map(|(machine, of)| {
+            let mut lines = forseti::disk_learn::report(machine, of, &span, &rule);
+            lines.extend(
+                runs.targets
+                    .get(machine)
+                    .into_iter()
+                    .flat_map(own_disk_rule),
+            );
+            lines
+        })
         .collect();
     // it is about the hub and not about one machine: no run is there to say it
     if runs.failed > 0 {
@@ -913,6 +943,37 @@ mod tests {
         }
     }
 
+    /// [D] The report says when a machine has its own rule for a full disk, and nothing where the rule is the built-in one.
+    #[test]
+    fn the_disk_report_names_a_machines_own_rule_for_a_full_disk() {
+        let mut own = forseti::control::Targets::default();
+        own.away.disk_freeze.as_mut().unwrap().over = 85.0;
+        own.dedicated.disk_freeze = None;
+        let runs = || vec![disk_run("a".into(), 0, 5)];
+        let runs = crate::runners::queue::DiskRuns {
+            of: [("r1".to_string(), runs()), ("r2".to_string(), runs())].into(),
+            failed: 0,
+            targets: [
+                ("r1".to_string(), Default::default()),
+                ("r2".to_string(), own),
+            ]
+            .into(),
+        };
+        let lines = disk_report(&runs, 600, 0, &[0]);
+        let second = lines.iter().position(|l| l.starts_with("r2")).unwrap();
+        let text = lines[second..].join("\n");
+        assert!(
+            text.contains("`away` is set for this machine: 85 % or more for 15 windows"),
+            "{text}"
+        );
+        assert!(
+            text.contains("`dedicated` is set for this machine: off"),
+            "{text}"
+        );
+        let first = lines[..second].join("\n");
+        assert!(!first.contains("ATTENTION"), "{first}");
+    }
+
     /// [D] The report finds the local day of each start in the days of the quarters: five starts split by a local midnight
     /// are no day with enough load, five after it are one. Failed writes are its first line.
     #[test]
@@ -930,7 +991,12 @@ mod tests {
             let short = (from..from + 5).map(|m| disk_run(format!("s{m}"), m, end));
             let runs: Vec<_> = long.chain(short).collect();
             let of = std::collections::BTreeMap::from([("r1".to_string(), runs)]);
-            let runs = crate::runners::queue::DiskRuns { of, failed };
+            let targets = Default::default();
+            let runs = crate::runners::queue::DiskRuns {
+                of,
+                failed,
+                targets,
+            };
             disk_report(&runs, now, 30, &day_of)
         };
         let split = report(midnight * 15 - 2, 0).join("\n");

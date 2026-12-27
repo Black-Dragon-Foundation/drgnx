@@ -4,7 +4,7 @@
 //! They are the machine's and not a job's: every job that ran in a minute carries the same ones, and the report takes each
 //! minute of the machine once.
 
-use super::{LOOK_S, Minute, Run};
+use super::{LOOK_S, Run};
 use crate::control::{DiskWindow, WINDOW_MS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -188,6 +188,7 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     //! test-pattern: [D] pure, windows made by hand.
+    use super::super::Minute;
     use super::*;
     use DiskWindow::{Calm, Full, Paused};
 
