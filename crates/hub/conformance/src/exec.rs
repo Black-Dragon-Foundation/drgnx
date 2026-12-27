@@ -196,8 +196,10 @@ impl Runner<'_> {
                 if s.pending.is_none() {
                     // the steps are over: the part of the bound that was kept from them is for the questions
                     hub::row_waits_until(r.bound_end);
-                    why.push_str(&r.failure_notes(b, &s.name, &timing));
+                    why.push_str(&r.failure_notes(b, &timing));
+                    // the row's own questions first: those of the evidence take what is left of the time
                     why.push_str(&r.failure_answers(b, &s.on_failure));
+                    why.push_str(&r.failure_evidence(b, &s.name));
                 }
                 return Err(why);
             }
@@ -260,9 +262,8 @@ const FAILURE_DUMP: Duration = Duration::from_secs(5);
 /// How long a failure waits for a hub to name its services, at most.
 const FAILURE_SERVICES: Duration = Duration::from_secs(2);
 
-/// H's answer to `services/list`, asked on a connection of its own.
-fn ask_services(b: &saman::Blocking, h: &Hub) -> Result<Value, String> {
-    let within = FAILURE_SERVICES;
+/// H's answer to `services/list`, asked on a connection of its own; the connect and the answer wait WITHIN each.
+fn ask_services(b: &saman::Blocking, h: &Hub, within: Duration) -> Result<Value, String> {
     let mut conn = Conn::open(b, &h.socket, within)?;
     let mut caps = Captures::default();
     Runner::do_hello(b, &mut conn, &h.cap(), &HelloSpec::user(), &mut caps, None)?;
@@ -272,6 +273,44 @@ fn ask_services(b: &saman::Blocking, h: &Hub) -> Result<Value, String> {
         true,
     )?;
     conn.expect(b, &json!({"id": id}), within, &mut caps)
+}
+
+/// The jobs service's own dump, waited for at most WITHIN: the hub's dump, which SAID (the answer of `debug stacks`)
+/// names, says where it will be, and the service can write it after the hub has its own. Empty when it is there or none
+/// is named; else the line of the failure that says it did not come.
+fn await_service_dump(b: &saman::Blocking, said: &str, within: Duration) -> String {
+    let hubs = said
+        .lines()
+        .find_map(|l| l.split_once("state is in "))
+        .map(|(_, path)| eitri::fs::read_to_string(b, path.trim()).unwrap_or_default())
+        .unwrap_or_default();
+    let Some(theirs) = hubs
+        .lines()
+        .find_map(|l| l.strip_prefix("its own dump: "))
+        .map(|p| Path::new(p.trim()))
+        .filter(|p| p.is_absolute())
+    else {
+        return String::new();
+    };
+    let begun = stund::real::instant();
+    loop {
+        // the watch is made before the look, so a file made in between is never missed
+        let folder = watch_near(b, theirs);
+        if eitri::fs::present(b, theirs) {
+            return String::new();
+        }
+        let left = within.saturating_sub(stund::real::instant().saturating_duration_since(begun));
+        match folder {
+            Ok(folder) if !left.is_zero() => {
+                folder.word(b, Some(left));
+            }
+            _ => break,
+        }
+    }
+    format!(
+        "\nthe service's dump {}, which the hub's dump names, did not come within the failure's wait",
+        theirs.display()
+    )
 }
 
 impl Runner<'_> {
@@ -288,8 +327,9 @@ impl Runner<'_> {
         )
     }
 
-    /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, b: &saman::Blocking, name: &str, timing: &[String]) -> String {
+    /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure. It asks
+    /// nothing of a hub.
+    fn failure_notes(&self, b: &saman::Blocking, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -308,6 +348,19 @@ impl Runner<'_> {
                 h.name,
                 h.jsonl_problems_n(b, FAILURE_LOG_LINES)
             ));
+        }
+        notes
+    }
+
+    /// What a failure takes after the row's own questions: each live hub's services and dump, the files and processes of
+    /// the row, and the evidence of its roots.
+    fn failure_evidence(&mut self, b: &saman::Blocking, name: &str) -> String {
+        let mut notes = String::new();
+        // a hub that ended has nothing to say, and its environment now finds the hub that took its place
+        let live: Vec<usize> = (0..self.hubs.len())
+            .filter(|&i| self.hubs[i].exited().is_none())
+            .collect();
+        for h in live.into_iter().map(|i| &self.hubs[i]) {
             notes.push_str(&self.service_waits(b, h));
             // before the evidence is copied: the dumps are files of it
             notes.push_str(&self.failure_dump(b, h));
@@ -1279,11 +1332,12 @@ impl Runner<'_> {
     }
 
     /// What the threads of each service process of H wait on ([`proc_waits`]); its processes are those that
-    /// `services/list` names on a connection of its own. A silent hub takes at most half of what is left of the row's
-    /// bound, so that its dump and its evidence are still taken.
+    /// `services/list` names on a connection of its own. The question, its connect too, takes at most half of what is
+    /// left of the row's bound, so that the dump and the evidence are still taken.
     fn service_waits(&self, b: &saman::Blocking, h: &Hub) -> String {
-        hub::row_waits_until(stund::real::instant() + self.failure_wait(FAILURE_SERVICES));
-        let listed = ask_services(b, h);
+        let within = self.failure_wait(FAILURE_SERVICES);
+        hub::row_waits_until(stund::real::instant() + within);
+        let listed = ask_services(b, h, within);
         hub::row_waits_until(self.bound_end);
         let listed = match listed {
             Ok(listed) => listed,
@@ -1327,8 +1381,8 @@ impl Runner<'_> {
     }
 
     /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dumps of the hub and
-    /// of its jobs service land in their log folders, which the row's evidence keeps. What it said, for the failure; never
-    /// longer than WITHIN.
+    /// of its jobs service land in their log folders, which the row's evidence keeps. What it said, for the failure, once
+    /// both dumps are there; never longer than WITHIN.
     fn ask_dump(
         &self,
         b: &saman::Blocking,
@@ -1336,6 +1390,7 @@ impl Runner<'_> {
         root: &Root,
         within: Duration,
     ) -> String {
+        let begun = stund::real::instant();
         let (out, err) = (
             root.path().join("debug-stacks.log"),
             root.path().join("debug-stacks.err"),
@@ -1343,6 +1398,9 @@ impl Runner<'_> {
         let log = |p: &Path| {
             eitri::open_append(b, p, Some(0o644)).map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
         };
+        let text = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
+        // every ask of this root appends to the two files: what this one says starts where they end now
+        let (had_out, had_err) = (text(&out).len(), text(&err).len());
         let (Ok(out_io), Ok(err_io)) = (log(&out), log(&err)) else {
             return "the hub's dump was not asked for (no file for its answer)".into();
         };
@@ -1360,12 +1418,11 @@ impl Runner<'_> {
             annall::done(child.kill(), "end the dump's ask");
         }
         annall::done(child.wait(), "reap the dump's ask");
-        let said = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
-        format!(
-            "the hub's dump: {} {}",
-            said(&out).trim(),
-            said(&err).trim()
-        )
+        let said = |p: &Path, had: usize| text(p).get(had..).unwrap_or_default().to_owned();
+        let (out, err) = (said(&out, had_out), said(&err, had_err));
+        let left = within.saturating_sub(stund::real::instant().saturating_duration_since(begun));
+        let missing = await_service_dump(b, &out, left);
+        format!("the hub's dump: {} {}{missing}", out.trim(), err.trim())
     }
 
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (WITHIN): each one's exit code and output.
