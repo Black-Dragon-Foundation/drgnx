@@ -375,8 +375,7 @@ impl CoordTool for WorkNext {
                     if kept.keeps(&id) {
                         return Ok(json!({ "task": Value::Null }));
                     }
-                    let cur = stage::read(c, &id)?;
-                    let kind = stage::kind_of(c, &id)?;
+                    let (cur, kind) = stage::current(c, &id)?;
                     let met: Vec<GateName> = stage::gates_met(c, &id)?
                         .into_iter()
                         .map(|(g, _)| g)

@@ -453,7 +453,7 @@ pub fn ruling(
     let mut after = None;
     if let Some(t) = &task
         && matches!(
-            stage::read(tx.sql(), &t.id)?,
+            stage::current(tx.sql(), &t.id)?.0,
             Stage::Waiting {
                 on: stage::StageWait::Ruling(_),
                 ..
