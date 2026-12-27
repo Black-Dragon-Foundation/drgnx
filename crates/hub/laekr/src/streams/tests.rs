@@ -1389,6 +1389,18 @@ async fn spec_of(svc: &Service, w: WriterId) -> Option<WriterSpec> {
     svc.call(move |_b, st| st.writer_of(w)).await.unwrap()
 }
 
+/// The text that the stream holds at `path`, also when no reader gets it.
+async fn held_in(svc: &Service, s: StreamId, path: &'static str) -> String {
+    svc.call(move |b, st| {
+        let doc = st.paths(b, s).unwrap()[Path::new(path)];
+        let v = st.stream_version(b, s).unwrap();
+        let at = st.doc_at_any(b, s, doc, &v).unwrap();
+        at.text.iter().collect()
+    })
+    .await
+    .unwrap()
+}
+
 async fn text_in(svc: &Service, s: StreamId, path: &'static str) -> Option<String> {
     svc.call(move |b, st| st.text(b, s, Path::new(path)))
         .await
@@ -1549,10 +1561,8 @@ fn typing_of_the_same_writer_on_a_clashed_event_is_set_aside_with_it() {
             let later = insert(3, after.id, 18, " later");
             journal_events(b, &root, 1, &[clash.clone(), after.clone(), later.clone()]);
             svc.intake_once().await.unwrap();
-            assert_eq!(
-                text_in(&svc, trunk, "a.txt").await.as_deref(),
-                Some("good ")
-            );
+            assert_eq!(held_in(&svc, trunk, "a.txt").await, "good ");
+            assert!(is_marked(&svc, &root, 1).await, "the text is not known");
             let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
                 .await
                 .into_iter()
@@ -1608,10 +1618,7 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
             );
             journal_events(b, &root, 1, &[clash.clone(), after.clone(), beside]);
             svc.intake_once().await.unwrap();
-            assert_eq!(
-                text_in(&svc, trunk, "a.txt").await.as_deref(),
-                Some("good beside")
-            );
+            assert_eq!(held_in(&svc, trunk, "a.txt").await, "good beside");
             let held: Vec<String> = quarantined_of(&svc, &root, 1)
                 .await
                 .into_iter()
@@ -1773,7 +1780,9 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
                 );
             }
             // the others answer, and the marked ones are named with why
-            let mut more = Editor::new(b, &root, w, 3, "c.txt", None);
+            // a run has its own writer: an id is one in the whole store
+            let third = person(&svc, "third window").await;
+            let mut more = Editor::new(b, &root, third, 3, "c.txt", None);
             more.type_text(b, "third");
             let got = svc.unsaved_texts(d.path()).await.unwrap();
             let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
