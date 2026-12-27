@@ -901,6 +901,47 @@ fn the_row_of_the_file_that_shows_is_the_marked_one(b) {
     (stub, app, rt)
 }
 
+fn a_file_in_a_closed_folder_marks_the_folder_and_leaves_it_closed(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["docs"], &["one.rs"]));
+    let docs = root.join("docs");
+    eitri::fs::create_dir_all(b, &docs).unwrap();
+    let inside = docs.join("a.rs");
+    let top = root.join("one.rs");
+    for file in [&inside, &top] {
+        eitri::fs::write(b, file, "x").unwrap();
+    }
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": top }));
+    read_done(b, &rt, &mut app, &top);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("one.rs"));
+    // the file that shows next is in a closed folder: the mark of the one before goes, the folder holds the soft mark
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": inside }));
+    read_done(b, &rt, &mut app, &inside);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1), None);
+    assert_eq!(app.marked_folder_rows(), ["docs"]);
+    // the folder opens: the mark goes to the file
+    click_row(b, &mut app, "docs");
+    answered(b, &rt, &mut stub, &mut app, &docs, Some(tree(&[], &["a.rs"])));
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("a.rs"));
+    assert!(app.marked_folder_rows().is_empty());
+    // another tab is active: the mark goes with it
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": top }));
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("one.rs"));
+    // a file outside the project marks nothing
+    let outside = dir.path().join("outside.rs");
+    eitri::fs::write(b, &outside, "x").unwrap();
+    app.run_id(b, 1, "file.open", serde_json::json!({ "path": outside }));
+    read_done(b, &rt, &mut app, &outside);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1), None);
+    assert!(app.marked_folder_rows().is_empty());
+    (stub, app, rt)
+}
+
 fn another_project_ends_the_watches_of_the_old_one(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

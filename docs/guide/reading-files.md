@@ -45,6 +45,12 @@ A very large file shows its first lines before the editor has read all of it ([l
 When a file is a link and the folder of its target is removed and made again, the pane does not see it: close the tab and
 open the file again.
 
+The Explorer marks the file of the active tab. When that file is in a closed folder, the folder has a soft mark and stays
+closed; open it and the mark goes to the file.
+
+When a file that shows is deleted, its name in the tab is crossed out, a warning says so, and the last text stays. The
+line goes away when the file is there again.
+
 ## Not built yet
 
 These come in later versions:

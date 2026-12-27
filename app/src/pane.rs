@@ -63,6 +63,9 @@ tafl::model! {
     }
 }
 
+/// The mark of a tab whose file was deleted while it showed its text.
+pub(crate) const GONE: &str = "deleted";
+
 const LOADING: u64 = 0;
 const READY: u64 = 1;
 const FAILED: u64 = 2;
@@ -373,14 +376,21 @@ fn install(
                             .height(mynd::Size::Fill(1.0));
                     }
                     (FAILED, _) => {
-                        ui.empty_state("file", "", move |r| model.get(r).sentence, |_| {});
+                        ui.centred_state("file", move |r| model.get(r).sentence)
+                            .width(mynd::Size::Fill(1.0))
+                            .height(mynd::Size::Fill(1.0));
                     }
                     _ => {}
                 },
             );
         })
-        // the look's `.code`: 4 px above and below the lines
-        .pad(mynd::Pad::xy(0.0, 4.0))
+        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
+        .pad(mynd::Pad {
+            left: 0.0,
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+        })
         .width(mynd::Size::Fill(1.0))
         .height(mynd::Size::Fill(1.0));
         Ok(())
@@ -442,6 +452,7 @@ impl App {
         let id = self.docs.documents().open_text(named(doc));
         self.say_deleted(&path);
         self.hold(path, Shows::Text(id), true);
+        self.sync_chrome();
     }
 
     /// [`App::hold_made`] for a file with no text, for the reason WHY.
@@ -462,7 +473,53 @@ impl App {
 
     fn say_deleted(&mut self, path: &Path) {
         let text = "The file was deleted. The last text stays.".to_owned();
-        self.file_notice(path, "deleted", Some(text));
+        self.post_about(path, "deleted", Level::Warning, Some(text));
+    }
+
+    /// The tabs of files say what their file is: its icon, and that it was deleted. The one writer of both.
+    pub(crate) fn mark_file_tabs(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let want: Vec<(TabId, &'static str, Vec<String>)> = snap
+            .parts()
+            .tabs
+            .iter()
+            .filter_map(|(id, t)| {
+                let Ref::File { path, .. } = &t.r else {
+                    return None;
+                };
+                let file = self.panes.files.get(Path::new(path));
+                let marks = if file.is_some_and(|f| f.gone) {
+                    vec![GONE.to_owned()]
+                } else {
+                    Vec::new()
+                };
+                let icon = crate::explorer::file_icon(&t.title);
+                (t.icon != icon || t.marks != marks).then_some((*id, icon, marks))
+            })
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        let done = smidja::transact(&snap, |d| {
+            for (id, icon, marks) in want {
+                let fields = smidja::TabFields {
+                    icon: Some(icon.to_owned()),
+                    marks: Some(marks),
+                    ..smidja::TabFields::default()
+                };
+                d.update_tab(id, fields)?;
+            }
+            Ok(())
+        });
+        match done {
+            Ok(((), changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
+            Err(r) => tracing::debug!("the tabs were not marked: {r}"),
+        }
+    }
+
+    /// Whether the file PATH is one that was deleted while it showed.
+    fn is_gone(&self, path: &Path) -> bool {
+        self.panes.files.get(path).is_some_and(|f| f.gone)
     }
 
     /// Open the file that the editor was started with (`drgnx PATH`) in a tab of window OS, when it was a file.
@@ -894,6 +951,7 @@ impl App {
             file.not_before = now.checked_add(pause_after(took));
         }
         let mut again = !head && std::mem::take(&mut file.again);
+        let deleted_before = file.gone;
         let (old, was_gone) = match file.shows {
             Shows::Text(id) => (Some(id), file.gone),
             _ => (None, false),
@@ -962,6 +1020,10 @@ impl App {
         for tab in self.tabs_of_file(&path) {
             self.show_tab(tab);
         }
+        if deleted_before != self.is_gone(&path) {
+            self.sync_chrome();
+            self.all_dirty();
+        }
         if again {
             self.start_read(path);
         }
@@ -1004,12 +1066,17 @@ impl App {
 
     /// Say TEXT about the file PATH under the word ABOUT, or take that notice away when TEXT is none.
     fn file_notice(&mut self, path: &Path, about: &str, text: Option<String>) {
+        self.post_about(path, about, Level::Info, text);
+    }
+
+    /// [`App::file_notice`] at LEVEL.
+    fn post_about(&mut self, path: &Path, about: &str, level: Level, text: Option<String>) {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         self.notices.post(Notice {
             source: "view".into(),
-            level: Level::Info,
+            level,
             title: name,
             clear: text.is_none(),
             text: text.unwrap_or_default(),

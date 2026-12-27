@@ -46,6 +46,11 @@ impl Documents {
         self.inp.selection.insert(format!("group {group}"), k);
     }
 
+    /// The lists of group GROUP have no selection.
+    pub fn clear_group(&mut self, group: &str) {
+        self.inp.selection.remove(&format!("group {group}"));
+    }
+
     /// The list of group GROUP in window WINDOW takes the focus; whether there is one.
     pub fn focus_list(&mut self, window: u64, group: &str) -> bool {
         self.list_in_window(window, group)

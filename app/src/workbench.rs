@@ -19,6 +19,7 @@ use crate::chrome::Mode;
 use crate::explorer::Intent;
 use crate::frame::{App, Changed, UNTITLED, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
+use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
 
@@ -99,6 +100,15 @@ bod::command! {
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "tab": "close" })),
+}
+
+bod::command! {
+    id: "notices.dismiss",
+    title: "Dismiss a notice",
+    doc: "Take the notice that was clicked away. A click on a notice's close button runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(json!({ "notices": "dismiss" })),
 }
 
 bod::command! {
@@ -247,6 +257,7 @@ impl App {
     pub(crate) fn sync_chrome(&mut self) {
         // a tab's place is registered before a window's view names it
         self.sync_panes();
+        self.mark_file_tabs();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
@@ -440,6 +451,19 @@ impl App {
 
     fn press_command(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         match id {
+            "notices.dismiss" => {
+                let row = arg.and_then(|a| a.downcast::<NoticeRow>());
+                let Some(id) = row.and_then(|o| self.rows.id_of(&mut self.engine, o)) else {
+                    return Changed::Nothing;
+                };
+                match self.notices.dismiss(tidindi::NoticeId(id)) {
+                    Ok(()) => self.all_dirty(),
+                    Err(e) => {
+                        tracing::debug!("a notice was not dismissed: {e}");
+                        Changed::Nothing
+                    }
+                }
+            }
             "tab.activate" | "tab.close" => {
                 let Some(t) = arg
                     .and_then(|a| a.downcast::<Tab>())
@@ -590,6 +614,27 @@ impl App {
         let docs = self.docs.documents();
         docs.root(root)
             .map_or_else(Vec::new, |b| docs.rows_under(b))
+    }
+
+    /// The boxes of the notices over window ID (a test reads them).
+    pub fn notice_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some(root) = self.docs.notices_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The titles of the tabs that are crossed out, as their file was deleted (a test reads them).
+    pub fn crossed_out_tabs(&mut self) -> Vec<String> {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        parts
+            .tabs
+            .values()
+            .filter(|t| t.marks.iter().any(|m| m == crate::pane::GONE))
+            .map(|t| t.title.clone())
+            .collect()
     }
 
     /// The boxes of the palette over window ID (a test reads them).

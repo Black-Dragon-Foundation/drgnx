@@ -1076,8 +1076,13 @@ impl App {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
         let toasts = self.rows.toast_rows(&mut self.engine).len();
-        self.docs
-            .place(id, (size.0 as f32 / eff, size.1 as f32 / eff), toasts);
+        let right = self.views.right_of_editor(id);
+        self.docs.place(
+            id,
+            (size.0 as f32 / eff, size.1 as f32 / eff),
+            toasts,
+            right,
+        );
         let roots = self.docs.roots(id);
         let App {
             engine,

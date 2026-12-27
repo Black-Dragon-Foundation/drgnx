@@ -92,12 +92,15 @@ lines until the next change that differs there.
 |---|---|
 | The file changes | the new text |
 | The file is cut short | the new text and one notice |
-| The file is deleted | the last text stays, and one notice; it is read again when the file comes back |
+| The file is deleted | the last text stays, one warning, and the tab's name crossed out; it is read again when the file comes back |
 | A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |
 | A later read of a file that shows fails | the last text stays, and one notice says why |
 
 The end of a watch or of a file's mapping can wait for a folder that does not answer, so a closed file is let go on a
 thread of its own. A tab that closes stops its read.
+
+`App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark. A notice is dismissed by its close
+button (`notices.dismiss`).
 
 ## Huge files
 

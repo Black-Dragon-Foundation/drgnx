@@ -46,9 +46,12 @@ pub const PARTS: [(&str, &str); 10] = [
 /// The width of the notices' stack (logical px) and the room each toast takes.
 const TOAST_W: f32 = 360.0;
 const TOAST_H: f32 = 84.0;
-/// Where the stack starts: under the title row, at the right, clear of the window's edge.
-const TOAST_TOP: f32 = 44.0;
-const TOAST_EDGE: f32 = 14.0;
+/// How far the stack stands from the lower and the right edge of the editor (the look's notice).
+const TOAST_EDGE: f32 = 16.0;
+/// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,
+/// `window.luau`).
+const STATUS_H: f32 = 24.0;
+const CARD_GAP: f32 = 6.0;
 
 /// Whether the user's overrides count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -565,7 +568,7 @@ impl ChromeDocs {
             Args::new().with_list(toasts),
             Placement {
                 window: w,
-                rect: stack(size, 0),
+                rect: stack(size, 0, 0.0),
             },
         )?;
         self.open.insert(
@@ -643,11 +646,16 @@ impl ChromeDocs {
         self.open.get(&w).and_then(|o| o.palette)
     }
 
-    /// Window W is SIZE now, with TOASTS toasts showing.
-    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize) {
+    /// The notices' document of window W.
+    pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).map(|o| o.notices)
+    }
+
+    /// Window W is SIZE now, with TOASTS toasts showing and RIGHT px of docks at the right of its editor.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
         let (win, not, pal) = (o.window, o.notices, o.palette);
-        let mut places = vec![(win, whole(size)), (not, stack(size, toasts))];
+        let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
         if let Some(p) = pal {
             places.push((p, palette_rect(size)));
         }
@@ -729,12 +737,14 @@ fn palette_rect(size: (f32, f32)) -> LpRect {
     )
 }
 
-/// The notices' stack at the window's top right, as tall as N toasts (no toast: no area, so it takes no click).
-fn stack(size: (f32, f32), n: usize) -> LpRect {
-    let h = TOAST_H * n as f32;
+/// The notices' stack at the lower right of the editor, as tall as N toasts (no toast: no area, so it takes no click).
+/// RIGHT is the width of what stands at the right of the editor's card.
+fn stack(size: (f32, f32), n: usize, right: f32) -> LpRect {
+    let bottom = size.1 - STATUS_H - TOAST_EDGE;
+    let h = (TOAST_H * n as f32).min(bottom.max(0.0));
     LpRect::new(
-        Lp((size.0 - TOAST_W - TOAST_EDGE).max(0.0)),
-        Lp(TOAST_TOP),
+        Lp((size.0 - right - CARD_GAP - TOAST_EDGE - TOAST_W).max(0.0)),
+        Lp(bottom - h),
         Lp(if n == 0 { 0.0 } else { TOAST_W }),
         Lp(h),
     )

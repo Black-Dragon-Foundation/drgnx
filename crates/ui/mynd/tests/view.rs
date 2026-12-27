@@ -926,6 +926,38 @@ fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
 }
 
 #[test]
+fn the_cursor_is_2_by_17_and_the_current_line_and_the_bar_take_the_whole_width() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
+            .expect("the cursor");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        assert!(docs.set_focus(1, b), "a view does not take the focus");
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let caret = docs.caret(b).expect("a focused view shows a caret");
+        assert_eq!((caret.y.0, caret.w.0, caret.h.0), (1.0, 2.0, 17.0));
+        let lh = line_h(b2, &w);
+        let quad = |want: &dyn Fn(&Rect) -> bool| {
+            prims
+                .iter()
+                .any(|p| matches!(p, Prim::Quad { rect, .. } if want(rect)))
+        };
+        assert!(
+            quad(&|r| r.x == 0 && r.y == 0 && r.w == 800 && r.h == lh),
+            "the current line's band stops short of the edge"
+        );
+        // the thumb lies over the text, 3 px in from the view's edge
+        assert!(quad(&|r| r.w == 6 && r.x == 800 - 9), "the thumb's place");
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_file_that_fits_its_view_has_no_scroll_bar() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();

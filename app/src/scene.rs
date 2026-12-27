@@ -26,7 +26,7 @@ use std::process::ExitCode;
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 51] = [
+pub const SCENES: [(&str, &str); 54] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -59,6 +59,9 @@ pub const SCENES: [(&str, &str); 51] = [
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
+    ("file-closed-dark", "dark"),
+    ("file-closed-light", "light"),
+    ("file-closed-hc", "high-contrast"),
     ("file-binary-dark", "dark"),
     ("file-binary-light", "light"),
     ("file-binary-hc", "high-contrast"),

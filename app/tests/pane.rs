@@ -191,6 +191,46 @@ fn a_click_in_the_text_puts_the_focus_in_the_view(b) {
     (stub, app, rt)
 }
 
+fn a_deleted_file_is_crossed_out_in_its_tab_until_it_is_back(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    assert!(app.crossed_out_tabs().is_empty());
+    eitri::fs::remove_file(b, &file).unwrap();
+    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    assert_eq!(app.crossed_out_tabs(), ["a.txt"]);
+    let entries = app.notices().window(0, 50).entries;
+    let about = entries.iter().find(|e| e.notice.title == "a.txt").expect("a notice");
+    assert_eq!(about.notice.level, tidindi::Level::Warning);
+    eitri::fs::write(b, &file, "two\n").unwrap();
+    rows_are(b, &rt, &mut app, &["two"]);
+    assert!(app.crossed_out_tabs().is_empty(), "the file is back");
+    (stub, app, rt)
+}
+
+fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    eitri::fs::remove_file(b, &file).unwrap();
+    said(b, &rt, &mut app, "The file was deleted. The last text stays.");
+    let editor = *app.cards(1).last().expect("the editor card");
+    let boxes = app.notice_boxes(1);
+    let card = boxes.iter().find(|x| x.kind == "card").expect("the notice's card").rect;
+    let right = card.x.0 + card.w.0;
+    let bottom = card.y.0 + card.h.0;
+    assert!((right - (editor.x.0 + editor.w.0 - 16.0)).abs() <= 1.0, "right edge {right}, editor {editor:?}");
+    // above the status bar (24 px)
+    assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
+    assert!((card.w.0 - 360.0).abs() <= 1.0, "width {}", card.w.0);
+    let close = boxes.iter().find(|x| x.text == "x").expect("the close button").rect;
+    common::click(&mut app, b, 1, (close.x.0 + close.w.0 / 2.0, close.y.0 + close.h.0 / 2.0));
+    assert!(app.notices().is_empty(), "the close button dismisses the notice");
+    (stub, app, rt)
+}
+
 fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -439,9 +479,17 @@ fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&s
     until_app(b, rt, app, |app| app.window_rows(1) == want);
 }
 
-/// Turn the app until its window says TEXT.
+/// Turn the app until its window or one of its notices says TEXT.
 fn said(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
-    until_app(b, rt, app, |app| app.window_text(1).contains(text));
+    until_app(b, rt, app, |app| {
+        app.window_text(1).contains(text)
+            || app
+                .notices()
+                .window(0, 50)
+                .entries
+                .iter()
+                .any(|e| e.notice.text.contains(text))
+    });
 }
 
 /// Turn the app at each of its wakes until DONE says so, ten seconds for each wake at most. It draws as the run loop

@@ -262,6 +262,15 @@ pub(crate) struct Mods {
     /// The block takes the window's focus at the first frame in which the window has none (a page's first action).
     pub autofocus: bool,
     pub round: Option<mot::Token>,
+    /// The corner radius (logical px) of a surface and ring whose lower edge is square: a tab, and the strip that holds
+    /// it under a card's round corners.
+    pub round_top: Option<f32>,
+    /// A hairline along the lower edge, under the block's children.
+    pub rule_below: Option<mot::Token>,
+    /// A surface that goes from `fill` at the left to this colour at the right.
+    pub gradient: Option<mot::Token>,
+    /// A line through a text: what it names is gone.
+    pub struck: bool,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).

@@ -250,13 +250,27 @@ fn explorer(app: &mut App, name: &str) {
                 item("README.md", false, ""),
             ],
         ),
-        (root.join("docs"), Vec::new()),
+        // the scenes of a file have tabs of files in `docs`, so it holds them
+        (
+            root.join("docs"),
+            if name.starts_with("file") {
+                vec![
+                    item("empty.txt", false, ""),
+                    item("notes.txt", false, ""),
+                    item("slow.log", false, ""),
+                ]
+            } else {
+                Vec::new()
+            },
+        ),
         (
             root.join("src"),
-            vec![
-                item("lib.rs", false, ""),
-                item("main.rs", false, "modified"),
-            ],
+            [("lib.rs", ""), ("main.rs", "modified")]
+                .into_iter()
+                // the file of the `deleted` scenes is gone from its folder
+                .filter(|(file, _)| !(name.starts_with("file-deleted") && *file == "lib.rs"))
+                .map(|(file, git)| item(file, false, git))
+                .collect(),
         ),
     ];
     if let Some(x) = app.explorer.as_mut() {
@@ -264,6 +278,10 @@ fn explorer(app: &mut App, name: &str) {
             x.listed(root.clone(), Ok((Vec::new(), 0)));
         } else if name != "explorer-listing" {
             for (dir, entries) in folders {
+                // the `closed` scenes: the folder of the active file is closed, and holds its soft mark
+                if name.starts_with("file-closed") && dir.ends_with("src") {
+                    continue;
+                }
                 x.open_folder(dir.clone());
                 if name == "explorer-refused" && dir.ends_with("docs") {
                     x.listed(dir, Err("permission denied".to_owned()));

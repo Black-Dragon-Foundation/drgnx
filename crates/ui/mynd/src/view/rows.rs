@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use glitnir::decor::{self, Label};
+use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
 use kvardi::{Lp, Px};
@@ -83,6 +84,10 @@ const BAR_INSET: f32 = 3.0;
 const THUMB_RADIUS: f32 = 3.0;
 const THUMB_LEAST: f32 = 24.0;
 const THUMB_ALPHA: u8 = 51;
+const THUMB_ALPHA_HC: u8 = 115;
+/// The caret, logical px (the look's `.caret`): how far under the top of its line, and how high.
+const CARET_TOP: f32 = 1.0;
+const CARET_HIGH: f32 = 17.0;
 
 /// The gutter of a view with line numbers, logical px (the look's `.ln`): the change bar, the number's column, and the
 /// room between the number and the text.
@@ -295,7 +300,8 @@ impl Emit<'_> {
         } else {
             0
         };
-        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter - bar), Px(r.h));
+        // the scroll bar lies over the text and takes no width
+        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter), Px(r.h));
         let cfg = DisplayCfg {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
@@ -345,7 +351,7 @@ impl Emit<'_> {
             cell: cell_px / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
-            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
+            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w - bar) as f32 / eff),
         });
         let p = &*p;
         let Some(map) = p.map.as_ref() else {
@@ -412,19 +418,23 @@ impl Emit<'_> {
         let mut drawn = Drawn::default();
         let mut quads: Vec<Prim> = Vec::new();
         if let Some(row) = current {
+            let band = Rect::new(Px(whole.x), Px(y_of(row)), Px(whole.w), Px(lh)).intersect(&clip);
             quads.push(Prim::Quad {
                 id: piece_id(name, row, CURRENT, 0),
-                // a pixel inside at the left, so that it does not cover the border of the card around the view
-                rect: Rect::new(
-                    Px(whole.x + inset),
-                    Px(y_of(row)),
-                    Px(whole.w - bar - inset),
-                    Px(lh),
-                )
-                .intersect(&clip),
+                rect: band,
                 radius: 0.0,
                 fill: self.theme.colour(Token::CurrentLine).to_argb(),
             });
+            // high contrast: the surface alone is not seen, so the line has a hairline round it
+            if self.theme.current_rings() {
+                quads.push(Prim::Ring {
+                    id: piece_id(name, row, CURRENT, 1),
+                    rect: band,
+                    radius: 0.0,
+                    width: u32::try_from(HAIRLINE.to_px(s).0.max(1)).unwrap_or(1),
+                    argb: self.theme.colour(Token::BorderSubtle).to_argb(),
+                });
+            }
         }
         for bk in &backs {
             let (a, z) = (map.to_display(buf, bk.from), map.to_display(buf, bk.to));
@@ -494,13 +504,20 @@ impl Emit<'_> {
             let bar = Rect::new(Px(r.x + cell(at.col)), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
                 if vin.focused && vin.blink {
+                    // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour
+                    let own = Rect::new(
+                        Px(bar.x),
+                        Px(bar.y + Lp(CARET_TOP).to_px(s).0),
+                        Px(bar.w),
+                        Px(Lp(CARET_HIGH).to_px(s).0.min(lh)),
+                    );
                     overlay.push(Prim::Quad {
                         id: row_id(name, at.row, 2),
-                        rect: bar.intersect(&clip),
+                        rect: own.intersect(&clip),
                         radius: 0.0,
-                        fill: self.theme.colour(Token::Accent).to_argb(),
+                        fill: self.theme.colour(Token::Fg).to_argb(),
                     });
-                    drawn.caret = Some(self_lp(bar, eff));
+                    drawn.caret = Some(self_lp(own, eff));
                 }
                 continue;
             }
@@ -562,7 +579,7 @@ impl Emit<'_> {
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
         }
         if bar > 0 && total > fit {
-            let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
+            let track = Rect::new(Px(r.x + r.w - bar), Px(r.y), Px(bar), Px(r.h));
             let least = Lp(THUMB_LEAST).to_px(s).0.min(track.h);
             let part = |rows: u64| (track.h as u64 * rows / total) as i32;
             let high = part(fit).clamp(least, track.h);
@@ -572,7 +589,12 @@ impl Emit<'_> {
             let y = track.y + (room as u64 * top / last.max(1)) as i32;
             let inset = Lp(BAR_INSET).to_px(s).0;
             let mut ink = self.theme.colour(Token::Fg);
-            ink.a = THUMB_ALPHA;
+            // high contrast: 45 % of the text's colour is 3:1 or more against the background
+            ink.a = if self.theme.current_rings() {
+                THUMB_ALPHA_HC
+            } else {
+                THUMB_ALPHA
+            };
             self.push_content(Prim::Quad {
                 id: piece_id(name, BAR_ROW, 0, 0),
                 rect: Rect::new(Px(track.x + inset), Px(y), Px(bar - 2 * inset), Px(high))

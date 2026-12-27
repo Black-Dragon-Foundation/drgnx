@@ -107,6 +107,14 @@ impl Rows {
         e.pull(self.shown_toasts)
     }
 
+    /// The id of the notice that the toast object O shows (none: it is no toast now).
+    pub fn id_of(&self, e: &mut Engine, o: Obj<NoticeRow>) -> Option<u64> {
+        e.pull(self.held_toasts)
+            .iter()
+            .find(|(_, x)| x.erase() == o.erase())
+            .map(|(id, _)| *id)
+    }
+
     /// The one writer: bring the lists to the list NOTICES now holds, when its version moved. True when they changed.
     pub fn sync(&self, e: &mut Engine, notices: &Notices) -> bool {
         if e.peek(self.version) == notices.version() {

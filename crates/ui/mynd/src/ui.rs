@@ -195,6 +195,22 @@ impl BlockRef<'_> {
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {
         self.mods(|m| m.round = Some(radius))
     }
+    /// The radius (logical px) of the upper corners of the block's surface and ring; the lower edge is square.
+    pub fn round_top(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.round_top = Some(lp))
+    }
+    /// A hairline along the lower edge, under the block's children.
+    pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.rule_below = Some(colour))
+    }
+    /// The surface goes from its `fill` at the left to COLOUR at the right.
+    pub fn gradient(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.gradient = Some(colour))
+    }
+    /// A line through a text.
+    pub fn struck(&mut self) -> &mut Self {
+        self.mods(|m| m.struck = true)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))

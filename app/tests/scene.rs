@@ -438,6 +438,61 @@ fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
     (v("x"), v("y"), v("w"), v("h"))
 }
 
+/// The tab strip is 34 px high and its tabs, 30 px high, stand on its lower edge (the look's `.tabs`).
+#[test]
+fn the_tabs_stand_on_the_lower_edge_of_their_strip() {
+    saman::entry(|b| {
+        let all = boxes(b, "file-dark");
+        // the Explorer and the breadcrumb say the name too: the tab's is the one in a block of 30 px
+        let of_30 = |mut i: usize| loop {
+            if all[i].h == 30.0 {
+                return Some(i);
+            }
+            i = all[i].parent?;
+        };
+        let tab = (0..all.len())
+            .filter(|&i| all[i].text == "main.rs")
+            .find_map(of_30)
+            .expect("a tab of 30 px");
+        let mut strip = tab;
+        while all[strip].h != 34.0 {
+            strip = all[strip].parent.expect("a strip of 34 px");
+        }
+        near(
+            "the tab's lower edge",
+            all[tab].y + all[tab].h,
+            all[strip].y + all[strip].h,
+        );
+    })
+    .unwrap();
+}
+
+/// The state of a file with no text stands in the middle of the editor card, with a 24 px icon.
+#[test]
+fn a_file_with_no_text_says_why_in_the_middle_of_the_editor() {
+    saman::entry(|b| {
+        let all = boxes(b, "file-binary-dark");
+        let sentence = text(&all, "This file is not text.");
+        // the editor's card is the second of the two
+        let card = card(b, "file-binary-dark", 1);
+        near(
+            "the sentence's middle",
+            all[sentence].x + all[sentence].w / 2.0,
+            card.0 + card.2 / 2.0,
+        );
+        let icon = all
+            .iter()
+            .find(|x| x.kind == "icon" && x.text == "file" && x.w == 24.0)
+            .expect("an icon of 24 px");
+        near(
+            "the icon's middle",
+            icon.x + icon.w / 2.0,
+            card.0 + card.2 / 2.0,
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_explorer_rows_and_head_have_the_mockups_sizes() {
     saman::entry(|b| {

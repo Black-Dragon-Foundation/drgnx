@@ -133,7 +133,10 @@ pub fn shape(
 ) -> TextRun {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    let (gs, _) = f.inner.borrow_mut().line(b, rf, text, lang, size);
+    let (gs, _) = f
+        .inner
+        .borrow_mut()
+        .line(b, rf, text, lang, size, ligatures(r));
     let scale120 = (scale.effective() * 120.0).round() as u32;
     let size_px = (size * 64.0).round() as u32;
     let glyphs = gs
@@ -175,7 +178,15 @@ pub fn advance(
 ) -> f32 {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    f.inner.borrow_mut().line(b, rf, text, lang, size).1
+    f.inner
+        .borrow_mut()
+        .line(b, rf, text, lang, size, ligatures(r))
+        .1
+}
+
+/// Whether text of role R joins letters into ligatures: code does not (the look's `.code`).
+fn ligatures(r: Role) -> bool {
+    !matches!(r, Role::Code | Role::CodeItalic)
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).
