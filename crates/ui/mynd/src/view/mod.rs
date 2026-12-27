@@ -116,6 +116,8 @@ pub(crate) struct Texts {
     pub colour: Option<Highlighting>,
     /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
     pub highlights: HashMap<DocId, Highlighter>,
+    /// The models of closed views, for the next ones: the engine keeps a model for its life.
+    pub spare: Vec<Obj<ViewModel>>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -143,6 +145,7 @@ impl Texts {
             save_wake: None,
             colour: None,
             highlights: HashMap::new(),
+            spare: Vec::new(),
         }
     }
 }
@@ -279,6 +282,7 @@ impl Documents {
     pub fn close_view(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.remove(&v.key()) {
             self.text.store.remove_view(p.n);
+            self.text.spare.push(p.obj);
         }
     }
 
@@ -288,20 +292,39 @@ impl Documents {
         let old = self.text.store.remove_doc(doc);
         self.text.highlights.remove(&doc);
         let st = self.text.store.state();
-        self.text.panes.retain(|_, p| st.view(p.n).is_ok());
+        let spare = &mut self.text.spare;
+        self.text.panes.retain(|_, p| {
+            let there = st.view(p.n).is_ok();
+            if !there {
+                spare.push(p.obj);
+            }
+            there
+        });
         old
     }
 
     /// A new view of document DOC: its model object, which `Ui::view` shows.
     pub fn open_view(&mut self, e: &mut Engine, doc: DocId) -> villa::Result<Obj<ViewModel>> {
         let n = self.text.store.open_view(doc)?;
-        let obj = e.write(Origin::Model, |w| {
-            w.insert(ViewModel {
-                doc: doc.0,
-                version: 0,
-                cursors: 0,
-            })
-        });
+        let obj = match self.text.spare.pop() {
+            Some(obj) => {
+                e.write(Origin::Model, |w| {
+                    obj.update(w, |m| {
+                        m.doc = doc.0;
+                        m.version += 1;
+                        m.cursors += 1;
+                    });
+                });
+                obj
+            }
+            None => e.write(Origin::Model, |w| {
+                w.insert(ViewModel {
+                    doc: doc.0,
+                    version: 0,
+                    cursors: 0,
+                })
+            }),
+        };
         self.text.panes.insert(
             obj.key(),
             Pane {

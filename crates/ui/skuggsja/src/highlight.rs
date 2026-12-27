@@ -50,6 +50,13 @@ impl fmt::Display for HighlightOff {
     }
 }
 
+impl HighlightOff {
+    /// Why a file of SIZE bytes shows no colour under LIMIT (the setting `view.highlight-above`), when it does not.
+    pub fn above_limit(size: u64, limit: u64) -> Option<HighlightOff> {
+        (size > limit).then_some(HighlightOff::AboveLimit { size, limit })
+    }
+}
+
 /// The reasons already told in this session: each is told once.
 #[derive(Default)]
 pub struct Told(BTreeSet<String>);
@@ -87,8 +94,13 @@ struct Compiled {
 struct Live {
     tree: Tree,
     rope: Rope,
-    version: u64,
+    /// The version of the text that was parsed; none for a tree that was moved onto a text read again, whose colours
+    /// show until the parse of that text ends.
+    version: Option<u64>,
 }
+
+/// A text of at most this many bytes keeps its colours while it is parsed again: moving the tree reads both texts.
+const CARRIED: usize = 4 << 20;
 
 /// What a parse on the pool hands back.
 struct Done {
@@ -211,11 +223,8 @@ impl Highlighter {
             return;
         }
         let size = buf.len_bytes() as u64;
-        if size > self.limit {
-            self.off = Some(HighlightOff::AboveLimit {
-                size,
-                limit: self.limit,
-            });
+        if let Some(off) = HighlightOff::above_limit(size, self.limit) {
+            self.off = Some(off);
             self.live = None;
             if self.pending.take().is_some() {
                 self.stats.dropped += 1;
@@ -256,7 +265,11 @@ impl Highlighter {
                 }
             }
         }
-        if self.live.as_ref().is_some_and(|l| l.version == self.seen) {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.version == Some(self.seen))
+        {
             return;
         }
         self.launch(buf);
@@ -271,8 +284,28 @@ impl Highlighter {
         self.live = Some(Live {
             tree: done.tree,
             rope: done.rope,
-            version: done.version,
+            version: Some(done.version),
         });
+    }
+
+    /// The text was read again: it is BUF now, and its versions start again. The tree of the text before is moved onto
+    /// it, so that what did not change keeps its colour while BUF is parsed.
+    pub fn replaced(&mut self, buf: &Buffer) {
+        self.pending = None;
+        self.broken = false;
+        self.live = self.live.take().and_then(|mut live| {
+            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED {
+                return None;
+            }
+            // a mapped text that was written in place cannot be read: its tree goes
+            let before = live.rope.to_vec().ok()?;
+            let after = buf.rope().to_vec().ok()?;
+            live.tree.edit(&input_edit(&before, &after));
+            live.rope = buf.rope().clone();
+            live.version = None;
+            Some(live)
+        });
+        self.sync(buf);
     }
 
     /// Starts the parse of BUF's version on the pool.
@@ -305,7 +338,7 @@ impl Highlighter {
     pub fn ready(&self, buf: &Buffer) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|l| l.version == buf.local_version())
+            .is_some_and(|l| l.version == Some(buf.local_version()))
     }
 
     pub fn off(&self) -> Option<&HighlightOff> {
@@ -396,7 +429,7 @@ impl Highlights for Highlighter {
         let (Some(live), Some(compiled)) = (&self.live, &self.compiled) else {
             return Vec::new();
         };
-        if live.version != self.seen {
+        if live.version.is_some_and(|v| v != self.seen) {
             return Vec::new();
         }
         let rope = &live.rope;

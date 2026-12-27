@@ -108,7 +108,11 @@ impl Documents {
             })
             .collect();
         let old = self.text.store.replace(d);
-        self.text.highlights.remove(&doc);
+        if let Some(h) = self.text.highlights.get_mut(&doc)
+            && let Ok(d) = self.text.store.state().docs.get(doc)
+        {
+            h.replaced(d.buffer());
+        }
         for (v, n, top, block, cursor) in kept {
             let found = {
                 let st = self.text.store.state();

@@ -795,6 +795,61 @@ fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_pars
     .unwrap();
 }
 
+#[test]
+fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        let grammars = skald::registry::Grammars::load_lock(
+            b2,
+            std::path::Path::new(&lock),
+            std::path::Path::new(&dir),
+        )
+        .expect("the pack job's grammars");
+        saman::block_on_current(async {
+            let (tx, rx) = std::sync::mpsc::channel();
+            docs.set_highlighting(mynd::Highlighting {
+                grammars: Arc::new(grammars),
+                pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                limit: 1 << 20,
+                wake: Arc::new(move || {
+                    saman::delivered(tx.send(()), "the wake");
+                }),
+            });
+            let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() {}\n"));
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+            let kw = w.theme.colour(mot::Token::Kw).to_argb();
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            a_turn().await;
+            rx.try_recv().expect("the parse never ended");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let again = document(b2, &sb, "a.rs", "fn main() {}\nfn two() {}\n");
+            docs.reload_text(&mut e, again);
+            // drawn before the parse of the new text can end
+            let kept = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(kept.iter().any(|r| r.0 == kw), "{kept:?}");
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_view_that_is_closed_gives_its_model_to_the_next_one() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "a\n"));
+        let first = docs.open_view(&mut e, doc).expect("a view");
+        docs.close_view(first);
+        let next = docs.open_view(&mut e, doc).expect("a view");
+        assert_eq!(next.key(), first.key());
+    })
+    .unwrap();
+}
+
 /// A view with line numbers over N lines in a W×H pane, drawn once.
 fn numbered(
     b: &saman::Blocking,
