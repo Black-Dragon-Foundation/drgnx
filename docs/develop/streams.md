@@ -163,6 +163,12 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
 numbers and the index of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
 effects (the outbox) and keeps the request key. The change goes on the bus after the commit.
 
+- **Trunk.** There is one trunk for each branch of each repository (`spor::RepoBranch`): the true path of the common git
+  folder, read from the files with no git process, or of a folder with no git its own path, with the branch name. So two
+  projects, or two clones, on `main` share nothing, and the worktrees of one repository do. A stream's paths are from the
+  top of the checkout, not from the folder the editor opened. A repository that is moved gets new trunks. A trunk made
+  before the key existed has no repository: it stays in the store, no request finds it, and no write to a disk takes a text
+  from it.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.
@@ -216,7 +222,7 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
   writer's registry row; a session's writer is named by its session id.
 - `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
-  is a trunk's git branch or `stream:<id>`.
+  is a trunk's git branch in the repository of the request's `worktree`, or `stream:<id>`.
 - `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
   the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
 - `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
@@ -239,7 +245,8 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
   branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
   first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
-  differs from the stream is refused as stale. Dropping a fork removes its tree and keeps its stream.
+  differs from the stream is refused as stale. A compare names a checkout and takes both branches from its repository.
+  Dropping a fork removes its tree and keeps its stream.
 - `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
   (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
   session's newest take at or before the step, else the base commit's file.

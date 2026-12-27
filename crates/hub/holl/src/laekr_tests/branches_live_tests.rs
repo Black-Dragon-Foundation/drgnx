@@ -103,12 +103,26 @@ async fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String
     .unwrap()
 }
 
+/// The key of branch `name` as the one repository of this test has a trunk of it.
+fn repo_branch_of(st: &spor::Store, name: &str) -> spor::RepoBranch {
+    let trunk = st
+        .streams()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.branch.as_deref() == Some(name))
+        .expect("a trunk of that branch");
+    spor::RepoBranch {
+        repo: trunk.repo.expect("its repository"),
+        name: name.to_owned(),
+    }
+}
+
 /// The text of `rel` in the trunk of `branch`.
 async fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
     let svc = laekr::streams::service_of(&fx.front).unwrap();
     let (branch, rel) = (branch.to_owned(), rel.to_owned());
     svc.call(move |b, st| -> villa::Result<Option<String>> {
-        let s = st.trunk(&branch)?;
+        let s = st.trunk(&repo_branch_of(st, &branch))?;
         Ok(st
             .text(b, s, Path::new(&rel))?
             .map(|t| String::from_utf8_lossy(&t).into_owned()))
@@ -319,6 +333,7 @@ async fn compared(t: &Two, a: &str, b: &str) -> w::Compared {
         &t.fx.front,
         &user(),
         w::CompareParams {
+            worktree: t.fx.work().display().to_string(),
             a: a.into(),
             b: b.into(),
             limit: Some(w::HUNKS_MAX_LIMIT),
@@ -452,7 +467,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
         let (op, from) = (usize::try_from(r.op).unwrap(), t.f.branch.clone());
         let found = svc
             .call(move |b, st| -> villa::Result<bool> {
-                let s = st.trunk("main")?;
+                let s = st.trunk(&repo_branch_of(st, "main"))?;
                 Ok(st.takes(b, s)?.iter().any(|k| {
                     k.index == op
                         && k.cause.step.as_deref() == Some(format!("take:{from}").as_str())

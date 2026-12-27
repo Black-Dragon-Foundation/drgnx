@@ -7,9 +7,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
 use norn::deny::{DENY_FILE, Step};
+use norn::lifecycle::finding;
 use norn::write::decisions::{Decide, decide};
+use norn::write::jobs::{NewJob, NewTask, job_create};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
+use norn::write::process as proc_;
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
+use norn::write::tasks::claim;
 use norn::write::work::{CommentNew, new_comment, new_reply};
 use runstav::registry::Class;
 use stjorn::host::Host as _;
@@ -20,6 +24,9 @@ use urdr::graph::entity::{self, Changes};
 use urdr::graph::entity::{EntityNew, Origin};
 use urdr::graph::link;
 use verk::table::{TOOL_TABLE, ToolRow, Writes};
+
+/// The job whose plan the list denies.
+const JOB: &str = "canaryjob";
 
 /// In every text field of every record of the fixture.
 const MARK: &str = "CANARY7q";
@@ -133,19 +140,16 @@ const SHOWS: &[&str] = &[
     "read_inbox ",
     "lane_read ",
     "task_read find",
+    "task_status ",
+    "work_status ",
+    "task_read ready",
+    "task_read mine",
     "reports of the task",
 ];
 
 /// The other called reads: each may answer with no mark when nothing is denied, with why.
 const NO_MARK: &[(&str, &str)] = &[
     ("hello ", "a greeting, no record"),
-    ("task_status ", "a job's tasks; the fixture has no job"),
-    ("work_status ", "jobs; the fixture has none"),
-    (
-        "task_read ready",
-        "only a task that is ready, which the fixture's is not said to be",
-    ),
-    ("task_read mine", "no task of the fixture is the caller's"),
     ("graph_read neighbors", "the walk of each id is asked below"),
     ("graph_read path", "names the ids on a path"),
     ("graph_read history", "the walk of each id is asked below"),
@@ -364,7 +368,7 @@ fn args_of(row: &ToolRow, ids: &Ids) -> Option<Value> {
     Some(match (row.name, row.verb) {
         ("hello", "") | ("read_decisions", "") | ("memory_read", "") => json!({}),
         ("read_inbox", "") => json!({}),
-        ("task_status", "") => json!({}),
+        ("task_status", "") => json!({"job": JOB}),
         ("work_status", "") => json!({"status": "all"}),
         ("task_read", "get") => {
             json!({"op": "get", "id": ids.task, "include": ["links", "notes", "history"]})
@@ -489,7 +493,8 @@ async fn seed(w: &World) -> Ids {
             .db
             .read(|c| {
                 Ok(c.query_row(
-                    "select id from entity where kind = 'task' and retired_tx is null",
+                    "select id from entity where kind = 'task' and retired_tx is null \
+                     and coalesce(json_extract(data, '$.job'), '') = ''",
                     [],
                     |r| r.get(0),
                 )?)
@@ -591,7 +596,15 @@ async fn seed(w: &World) -> Ids {
         conflict.clone(),
     ];
     every.extend(others);
-    let files = vec![secret, w.root.join(plan_file), w.root.join(spec_file), held];
+    let (job_plan, of_job) = seed_job(w).await;
+    every.extend(of_job);
+    let files = vec![
+        secret,
+        w.root.join(plan_file),
+        w.root.join(spec_file),
+        held,
+        job_plan,
+    ];
     Ids {
         plan,
         task,
@@ -604,6 +617,124 @@ async fn seed(w: &World) -> Ids {
         every,
         files,
     }
+}
+
+/// A job whose plan is a file, with a decision, a ruling and a review finding of its first task, all made by the
+/// product's own writers: none has a tie of its own, each names its task or its job. (The plan's file, their ids.)
+async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
+    let plan = w.root.join("docs/plans/org/job.md");
+    let text = format!("# {MARK} job\n\n### Task 1: {MARK} job task\n");
+    eitri::fs::write_async(&plan, &text).await.unwrap();
+    let id = w.mine.clone();
+    let project: i64 =
+        w.f.writer
+            .db
+            .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
+            .await
+            .unwrap();
+    let (file, repo) = (
+        plan.to_string_lossy().into_owned(),
+        w.root.to_string_lossy().into_owned(),
+    );
+    let mut meta = TxMeta::new("user", urdr::graph::Class::User, "canary");
+    meta.project = Some(project);
+    let made =
+        w.f.writer
+            .db
+            .write(meta, move |tx| {
+                let task = |n| NewTask {
+                    n,
+                    title: format!("{MARK} job task {n}"),
+                    role: None,
+                    deps: Vec::new(),
+                };
+                job_create(
+                    tx,
+                    NewJob {
+                        id: JOB.to_owned(),
+                        title: format!("{MARK} job"),
+                        plan: Some(file),
+                        repo: Some(repo),
+                        tasks: vec![task(1), task(2)],
+                        data: None,
+                    },
+                    1.0,
+                )?;
+                let caller = norn::lifecycle::caller_of(tx);
+                decide(
+                    tx,
+                    Decide {
+                        kind: "build".into(),
+                        subject: format!("{MARK} job decision"),
+                        reason: Some(format!("{MARK} reason")),
+                        task: Some(format!("{JOB}#1")),
+                        job: Some(JOB.to_owned()),
+                        author: "user".into(),
+                        ..Decide::default()
+                    },
+                    1.0,
+                )?;
+                let task = format!("task:{JOB}#1");
+                let (ruling, _) = proc_::ruling(
+                    tx,
+                    proc_::RulingIn {
+                        plan: None,
+                        task: Some(task.clone()),
+                        what: format!("{MARK} job ruling"),
+                        why: format!("{MARK} why"),
+                        cost_if_wrong: format!("{MARK} cost"),
+                    },
+                    &caller,
+                    1.0,
+                )?;
+                let (found, _) = proc_::finding_added(
+                    tx,
+                    finding::New {
+                        task,
+                        severity: finding::Severity::Important,
+                        at: "a.rs:1".into(),
+                        verdict: finding::Verdict::Confirmed,
+                        evidence: format!("{MARK} evidence"),
+                        text: format!("{MARK} job finding"),
+                    },
+                    &caller,
+                    1.0,
+                )?;
+                Ok(vec![ruling, found])
+            })
+            .await
+            .unwrap();
+    let decision: String =
+        w.f.writer
+            .db
+            .read(|c| {
+                Ok(c.query_row(
+                    "select id from entity where kind = 'decision' and title like '%job decision'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+    let mut ids = vec![format!("task:{JOB}#1"), decision];
+    ids.extend(made);
+    (plan, ids)
+}
+
+/// The job's second task is claimed by WHO: its ready task is the first, its own the second.
+async fn claim_second(w: &World, who: &Identity) {
+    let agent = who.id().expect("an identity").to_owned();
+    w.f.writer
+        .db
+        .write(
+            TxMeta::new("hub", urdr::graph::Class::System, "canary"),
+            move |tx| {
+                claim(tx, &format!("{JOB}#2"), &agent, None, 1.0)?;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
 }
 
 /// A task with no tie, and under it a ruling and an open review finding of the denied file.
@@ -1007,6 +1138,8 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
             stjorn::records::install_tool(&host);
             w.bind("claude", &w.root, "manager").await;
             let a = w.attach(b, &w.root).await;
+
+            claim_second(&w, &a.who).await;
 
             // with nothing denied the marks are there: the canary can see them
             notice(&w, &a.who, &ids).await;

@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod replay;
+mod windows;
 mod words;
 pub use replay::{Limit, Times, replay};
+pub use windows::Windows;
 pub use words::{Span, report};
 
 /// The length of a look, in seconds. The runner's minutes begin and end at whole minutes of the clock, so the minutes of
@@ -29,7 +31,7 @@ pub const MOST_MS: u64 = LOOK_S * 1500;
 
 /// One minute of one job on its runner, as measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "[u64; 8]", into = "[u64; 8]")]
+#[serde(from = "[u64; 9]", into = "[u64; 9]")]
 pub struct Minute {
     /// The end of the minute, in seconds since the epoch (a multiple of [`LOOK_S`]).
     pub at: u64,
@@ -45,6 +47,8 @@ pub struct Minute {
     pub frozen: bool,
     /// The user had paused a job on this machine in it.
     pub by_hand: bool,
+    /// The machine's windows that closed in it, the same for each job that ran.
+    pub windows: Windows,
 }
 
 impl Minute {
@@ -54,8 +58,8 @@ impl Minute {
     }
 }
 
-impl From<[u64; 8]> for Minute {
-    fn from(a: [u64; 8]) -> Minute {
+impl From<[u64; 9]> for Minute {
+    fn from(a: [u64; 9]) -> Minute {
         let [
             at,
             ms,
@@ -65,6 +69,7 @@ impl From<[u64; 8]> for Minute {
             machine_mib,
             frozen,
             by_hand,
+            windows,
         ] = a;
         Minute {
             at,
@@ -75,12 +80,13 @@ impl From<[u64; 8]> for Minute {
             machine_mib,
             frozen: frozen != 0,
             by_hand: by_hand != 0,
+            windows: Windows(windows),
         }
     }
 }
 
-impl From<Minute> for [u64; 8] {
-    fn from(m: Minute) -> [u64; 8] {
+impl From<Minute> for [u64; 9] {
+    fn from(m: Minute) -> [u64; 9] {
         [
             m.at,
             m.ms,
@@ -90,6 +96,7 @@ impl From<Minute> for [u64; 8] {
             m.machine_mib,
             u64::from(m.frozen),
             u64::from(m.by_hand),
+            m.windows.0,
         ]
     }
 }
@@ -289,12 +296,16 @@ pub struct Shadow {
 /// Why a run that ended has not its facts, as far as its row says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
-    /// No figures came at all.
-    NoResult,
-    /// Its result has no minutes: the pressure triggers of its machine are not armed, or its runner is an older one.
+    /// Its row has no figure: no result came, or a result with no minutes of a job that moved nothing. The row cannot tell
+    /// them apart.
+    NoFigures,
+    /// Its result has no minutes: the pressure triggers of its machine are not armed, or its runner has another
+    /// version.
     NotMeasured,
     /// Its minutes have a gap: a new link starts the measuring again.
     LinkBroke,
+    /// Its minutes have no gap and do not cover its time: a machine that slept does not count the sleep.
+    NotCovered,
 }
 
 impl Run {
@@ -306,10 +317,12 @@ impl Run {
         let minutes = self.minutes.as_deref().unwrap_or_default();
         Some(if minutes.iter().any(Minute::gap) {
             Missing::LinkBroke
+        } else if self.minutes.is_some() {
+            Missing::NotCovered
         } else if self.io_mib.is_some() {
             Missing::NotMeasured
         } else {
-            Missing::NoResult
+            Missing::NoFigures
         })
     }
 

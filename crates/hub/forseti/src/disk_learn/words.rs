@@ -1,7 +1,9 @@
 //! The report of the recorded runs of one machine, in plain words (`drgnx jobs disk`).
 
 use super::replay::Curve;
+use super::windows::Machine;
 use super::{Limit, Look, Missing, Rule, Run, Shadow, Skip, Would, limits, looks, replay, shadows};
+use crate::control::DiskFreeze;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The time that a report is about.
@@ -35,6 +37,7 @@ pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<
             "  paused by hand: {by_hand} runs. They count in no figure below."
         ));
     }
+    full_disk(&mut out, runs, span);
     if disk == 0 {
         out.push("  no disk job ran: there is nothing to say yet.".into());
         return out;
@@ -66,16 +69,79 @@ fn missing(out: &mut Vec<String>, runs: &[Run]) {
         ),
         (
             Missing::NotMeasured,
-            "their runner measured no minutes (the pressure triggers of this machine are not armed, or it is an older runner)",
+            "their runner measured no minutes (the pressure triggers of this machine are not armed, or the runner has another \
+             version)",
         ),
         (
-            Missing::NoResult,
-            "no figures came (killed or lost with their runner, or an end that the hub did not hear)",
+            Missing::NotCovered,
+            "their minutes do not cover their time (for example, the machine slept)",
+        ),
+        (
+            Missing::NoFigures,
+            "there is no figure of them (killed or lost with their runner, an end that the hub did not hear, or a runner that \
+             measured no minutes of a job that moved nothing)",
         ),
     ] {
         let n = why.iter().filter(|w| **w == reason).count();
         if n > 0 {
             out.push(format!("    {n} because {words}."));
+        }
+    }
+}
+
+/// How often the pause for a full disk would start to hold by today's rule and by one that lets three windows be calm.
+fn full_disk(out: &mut Vec<String>, runs: &[Run], span: &Span<'_>) {
+    let machine = Machine::of(runs);
+    let n = machine.count();
+    // a minute is named by its end: the one that ends at midnight is of the day before
+    let days: BTreeSet<i64> = machine
+        .minutes()
+        .map(|at| (span.day_of)(at.saturating_sub(1)))
+        .collect();
+    if days.is_empty() {
+        out.push("  a full disk: no window of the pressure was recorded.".into());
+        return;
+    }
+    let rule = DiskFreeze::default();
+    let last = rule.windows as usize;
+    out.push(format!(
+        "  a full disk ({:.0} % or more in a window of 2 s, with two or more jobs that run and no user at the machine): {} full \
+         windows on {} recorded days.",
+        rule.over,
+        n.full,
+        days.len()
+    ));
+    for (need, name) in [(last, "today's rule"), (12, "not in use")] {
+        let held = machine.held(need, last);
+        out.push(format!(
+            "    {need} of the last {last} windows ({name}): it would start to hold {} times, {:.1} a day, and hold in {} \
+             full windows.",
+            held.starts,
+            held.starts as f64 / days.len() as f64,
+            held.full
+        ));
+    }
+    out.push(
+        "    A start is not a pause: a rule can hold and find no job to pause. The second rule can show fewer starts and still act \
+         more, because it holds on where the first one starts again: read the full windows too. They are no exact comparison: \
+         a real pause by today's rule changes the windows after it."
+            .into(),
+    );
+    if n.paused > 0 {
+        out.push(format!(
+            "    left out: {} windows (a job was paused in them, or the runner had just begun to record).",
+            n.paused
+        ));
+    }
+    for (minutes, words) in [
+        (
+            n.too_many,
+            "more windows closed than the record has a place for",
+        ),
+        (n.unlike, "the jobs do not say the same windows"),
+    ] {
+        if minutes > 0 {
+            out.push(format!("    left out: {minutes} minutes ({words})."));
         }
     }
 }

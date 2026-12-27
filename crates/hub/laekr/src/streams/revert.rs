@@ -9,6 +9,7 @@
 //!   is the turn); the first is the revert's record (`op`).
 //! - Every part is idempotent, so a restart that finds the row `Running` runs the step again and writes the same.
 
+use spor::RepoBranch;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -34,17 +35,28 @@ pub(crate) struct Kept {
     pub overlap: bool,
 }
 
-/// The live events of the takes of session `sid` after its step `after`, for each stream that has some.
+/// The live events of the takes of session `sid` after its step `after`, for each stream that has some. A stream of an
+/// earlier version's trunk, whose repository is not known, is left out, so that no write to a disk comes from it; a revert
+/// that wrote there already (a take with the turn `began`) ends there.
 fn scope_of(
     b: &saman::Blocking,
     st: &mut Store,
     sid: &str,
     after: i64,
+    began: Option<&str>,
 ) -> villa::Result<Vec<(StreamId, Vec<EventId>)>> {
     let mut out = Vec::new();
     for stream in st.streams()? {
+        let takes = st.takes(b, stream.id)?;
+        if st.of_an_old_trunk(stream.id)?
+            && !takes
+                .iter()
+                .any(|t| began.is_some() && t.cause.turn.as_deref() == began)
+        {
+            continue;
+        }
         let mut evs = Vec::new();
-        for t in st.takes(b, stream.id)? {
+        for t in takes {
             let step = t.cause.step.as_deref().and_then(|s| s.parse::<i64>().ok());
             if t.cause.session.as_deref() == Some(sid) && step.is_some_and(|n| n > after) {
                 for h in st.take_hunks(b, stream.id, t.index)? {
@@ -75,7 +87,7 @@ pub(crate) fn kept(
     let found = svc.call_sync(b, move |b, st| -> villa::Result<HashMap<PathBuf, Kept>> {
         let user = user_writer(st)?;
         let mut out = HashMap::new();
-        for (s, evs) in scope_of(b, st, &owned, after)? {
+        for (s, evs) in scope_of(b, st, &owned, after, None)? {
             for f in st.undo_preview(b, s, user, &evs)? {
                 out.insert(
                     f.path,
@@ -101,12 +113,12 @@ pub(crate) fn kept(
 /// A revert planned for `sid`'s step `seq` in the trunk of `branch`: its card kept under a new id.
 pub(crate) async fn plan(
     svc: &Service,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
     seq: i64,
     card: &str,
 ) -> villa::Result<i64> {
-    let (branch, sid, card) = (branch.to_owned(), sid.to_owned(), card.to_owned());
+    let (branch, sid, card) = (branch.clone(), sid.to_owned(), card.to_owned());
     svc.call(move |_b, st| -> villa::Result<i64> {
         let s = st.trunk(&branch)?;
         Ok(st.revert_plan(&sid, s, seq, &card)?.id)
@@ -225,12 +237,12 @@ pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64,
 /// the streams already held every text.
 pub(crate) async fn put(
     svc: &Service,
-    branch: &str,
+    branch: &RepoBranch,
     sid: &str,
     key: &str,
     finals: Vec<(PathBuf, Option<String>)>,
 ) -> villa::Result<i64> {
-    let (branch, sid, key) = (branch.to_owned(), sid.to_owned(), key.to_owned());
+    let (branch, sid, key) = (branch.clone(), sid.to_owned(), key.to_owned());
     svc.call(move |b, st| -> villa::Result<i64> {
         let user = user_writer(st)?;
         let trunk = st.trunk(&branch)?;
@@ -256,13 +268,13 @@ pub(crate) async fn put(
 /// Run again, it writes nothing it wrote before. The list index of the revert's first take: its record.
 pub async fn record(
     svc: &Service,
-    branch: &str,
+    branch: &RepoBranch,
     id: i64,
     sid: &str,
     after: i64,
     finals: Vec<(PathBuf, Option<String>)>,
 ) -> villa::Result<i64> {
-    let (branch, sid) = (branch.to_owned(), sid.to_owned());
+    let (branch, sid) = (branch.clone(), sid.to_owned());
     svc.call(move |b, st| -> villa::Result<i64> {
         let user = user_writer(st)?;
         let key = format!("revert:{id}");
@@ -274,7 +286,7 @@ pub async fn record(
             ..Cause::default()
         };
         let mut touched = BTreeSet::new();
-        for (s, evs) in scope_of(b, st, &sid, after)? {
+        for (s, evs) in scope_of(b, st, &sid, after, Some(&key))? {
             let done = st
                 .takes(b, s)?
                 .iter()

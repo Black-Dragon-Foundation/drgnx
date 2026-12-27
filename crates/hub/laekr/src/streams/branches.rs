@@ -10,6 +10,7 @@
 //!   overwritten.
 //! - All reads and writes run on the store's thread, through [`super::Service::call`].
 
+use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -25,11 +26,14 @@ use super::views::{spans_of, view_stream};
 use crate::git_actions::views::head_hunks;
 
 /// The trunk of `branch`, when the store has one.
-fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
+fn trunk_of(st: &mut Store, branch: &RepoBranch) -> villa::Result<Option<StreamId>> {
     Ok(st
         .streams()?
         .into_iter()
-        .find(|s| s.branch.as_deref() == Some(branch))
+        .find(|s| {
+            s.branch.as_deref() == Some(branch.name.as_str())
+                && s.repo.as_ref() == Some(&branch.repo)
+        })
         .map(|s| s.id))
 }
 
@@ -104,16 +108,26 @@ fn places(ours: &str, theirs: &str) -> Vec<Place> {
         .collect()
 }
 
-/// The ways the trunks of `a` and `b` differ, file by file; none when either branch has no stream.
+/// The trunk of branch `name` of the repository that `root` is in.
+pub(super) fn named(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    root: &Path,
+    name: &str,
+) -> villa::Result<StreamId> {
+    trunk_of(st, &super::sessions::repo_branch(b2, root, name))?
+        .ok_or_else(|| villa::Error::invalid(format!("no such branch: {name}")))
+}
+
+/// The ways the trunks of branches `a` and `b` of the repository of `root` differ, file by file.
 pub(crate) fn compare(
     b2: &saman::Blocking,
     st: &mut Store,
+    root: &Path,
     a: &str,
     b: &str,
-) -> villa::Result<Option<w::Compared>> {
-    let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
-        return Ok(None);
-    };
+) -> villa::Result<w::Compared> {
+    let (sa, sb) = (named(b2, st, root, a)?, named(b2, st, root, b)?);
     let ((ta, ua), (tb, ub)) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
     let unknown: BTreeSet<&PathBuf> = ua.iter().chain(&ub).collect();
     // a file that one side cannot tell is compared with nothing: that would show it as deleted
@@ -159,7 +173,7 @@ pub(crate) fn compare(
             hunks,
         });
     }
-    Ok(Some(w::Compared {
+    Ok(w::Compared {
         unknown: unknown
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -167,7 +181,7 @@ pub(crate) fn compare(
         files,
         next: None,
         remaining: None,
-    }))
+    })
 }
 
 /// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s
@@ -175,10 +189,10 @@ pub(crate) fn compare(
 pub(crate) fn seed_fork(
     b: &saman::Blocking,
     st: &mut Store,
-    source_branch: &str,
+    source_branch: &RepoBranch,
     sid: &str,
     seq: i64,
-    new_branch: &str,
+    new_branch: &RepoBranch,
 ) -> villa::Result<usize> {
     let s = view_stream(b, st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
@@ -256,7 +270,11 @@ pub(crate) fn take(
     hunks: &[w::TakeHunk],
     key: &str,
 ) -> villa::Result<Taken> {
-    let (Some(sf), Some(st_to)) = (trunk_of(st, from)?, trunk_of(st, to)?) else {
+    let branch_of = |name: &str| super::sessions::repo_branch(b2, root, name);
+    let (Some(sf), Some(st_to)) = (
+        trunk_of(st, &branch_of(from))?,
+        trunk_of(st, &branch_of(to))?,
+    ) else {
         return Err(villa::Error::invalid(format!(
             "no history holds both {from} and {to}"
         )));

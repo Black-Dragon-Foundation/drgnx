@@ -469,3 +469,26 @@ fn a_read_that_asked_takes_a_larger_step() {
     saman::lock(&exploring.asked).insert("task:d".into());
     assert!(exploring.may_stop());
 }
+
+#[test]
+fn a_run_takes_the_ties_of_what_it_ran_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            let task = fx
+                .add("task", "task:J#9", json!({"path": &secret}), None)
+                .await;
+            let run = fx.add("run", "run:r", json!({}), None).await;
+            fx.link(run, "ran_for", task).await;
+            fx.add("ruling", "ruling:r", json!({"task": "J#9"}), None)
+                .await;
+            assert!(fx.kept(b, &["run:r", "ruling:r"]).await.is_empty());
+            fx.deny(b, &secret);
+            assert_eq!(
+                fx.kept(b, &["run:r", "ruling:r"]).await,
+                ["run:r", "ruling:r"]
+            );
+        })
+    })
+    .unwrap();
+}

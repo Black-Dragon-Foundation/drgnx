@@ -1,6 +1,6 @@
 //! Task 7: the store: the writers' registry, the log, the index, the seals, the causes.
 
-use super::common::{Author, bus, editor, open, seg_path, take, text_of, writer};
+use super::common::{Author, bus, editor, on, open, seg_path, take, text_of, writer};
 use skra::{DocId, JournalPos, TaskId, Version};
 use spor::{Cause, Crash, Keep, Step, TakeFrom, WriterKind, WriterSpec};
 
@@ -35,7 +35,7 @@ fn the_same_event_taken_twice_is_one_event() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("a.txt", "hello");
@@ -63,7 +63,7 @@ fn doc_index_reads_only_its_documents() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (d1, mut evs) = au.create("one.txt", "one");
@@ -102,7 +102,7 @@ fn seal_verifies_and_a_flipped_byte_fails() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("a.txt", "some text to seal");
@@ -129,7 +129,7 @@ fn seq_continues_after_compaction() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         st.set_segment_events(4);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("a.txt", "x");
@@ -176,7 +176,7 @@ fn a_take_writes_its_cause_and_journal_position_in_one_transaction() {
         };
         let (s, evs, doc) = {
             let mut st = open(b2, d.path(), &b);
-            let s = st.trunk("main").expect("a trunk");
+            let s = st.trunk(&on("main")).expect("a trunk");
             let w = editor(&mut st, "a");
             let mut au = Author::new(w);
             let (doc, evs) = au.create("a.txt", "abc");
@@ -248,7 +248,7 @@ fn another_event_under_a_known_number_is_an_error() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let (_, evs) = Author::new(w).create("a.txt", "hello");
         let first = take(b, &mut st, s, &evs);
@@ -279,7 +279,7 @@ fn a_journal_that_clashes_keeps_its_place_and_the_user_is_told() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = editor(&mut st, "a");
         let (doc, evs) = Author::new(w).create("a.txt", "hello");
         take(b, &mut st, s, &evs);
@@ -324,7 +324,7 @@ fn a_clash_keeps_the_whole_event_across_a_restart() {
         let (doc, clash);
         {
             let mut st = open(b, d.path(), &bus());
-            let s = st.trunk("main").expect("a trunk");
+            let s = st.trunk(&on("main")).expect("a trunk");
             let w = editor(&mut st, "a");
             let (made, evs) = Author::new(w).create("a.txt", "hello");
             take(b, &mut st, s, &evs);
@@ -373,7 +373,7 @@ fn a_number_in_a_gap_of_the_folded_ones_is_merged() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         st.set_segment_events(2);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         // drawn first, taken last
         let late = Author::new(w).create("fork.txt", "in the fork").1;
@@ -403,7 +403,7 @@ fn a_take_that_stops_before_its_commit_registers_no_writer() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = skra::WriterId([7; 16]);
         let (doc, evs) = Author::new(w).create("a.txt", "x");
         let from = || TakeFrom::Journal {
@@ -434,7 +434,7 @@ fn a_take_that_fails_does_not_use_up_a_number() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let (_, evs) = Author::new(w).create("a.txt", "x");
         st.inject_crash(Some(Crash::InWrite));
@@ -452,7 +452,7 @@ fn folded_runs_that_touch_are_one() {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         st.set_segment_events(2);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         for round in 0..2 {

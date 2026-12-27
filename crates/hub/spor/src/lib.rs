@@ -49,8 +49,8 @@ pub use stream_state::{
     Effect, RewriteWrite, StreamEvent, TakeWrite, id_str, parse_id, transition,
 };
 pub use types::{
-    Cause, CloseWhy, ConflictView, DropWhy, EDITOR_MACHINE, Kept, MergeReport, Stream, StreamState,
-    TakeFrom, Taken, UndoScope, WorktreeState, WriterKind, WriterSpec, WtEvent,
+    Cause, CloseWhy, ConflictView, DropWhy, EDITOR_MACHINE, Kept, MergeReport, RepoBranch, Stream,
+    StreamState, TakeFrom, Taken, UndoScope, WorktreeState, WriterKind, WriterSpec, WtEvent,
 };
 
 /// A SQLite or other error as the store's `villa::Error`.

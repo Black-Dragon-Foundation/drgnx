@@ -1,6 +1,7 @@
 //! What a runner returned, in the trunk: the files an applied patch writes are one take, before the files change. The writer is
 //! the session that started the job (`agent:<session>`), else the runner as an outside tool (`outside:runner:<name>`).
 
+use spor::RepoBranch;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,7 @@ pub const STEP: &str = "returned";
 pub fn record_returned(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     root: &Path,
     writes: &[(String, Option<Vec<u8>>)],
     session: Option<&str>,

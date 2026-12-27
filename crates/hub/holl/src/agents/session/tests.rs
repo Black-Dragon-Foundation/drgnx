@@ -311,7 +311,10 @@ fn an_edit_step_rescans_the_files_it_named() {
         seen.recv().await.unwrap();
         let base = |p: &str| (p == "a.txt").then(|| "one\n".to_string());
         let files = svc
-            .call(move |b, st| laekr::streams::work::branch_edits(b, st, "main", &base))
+            .call(move |b, st| {
+                let main = repo_branch_of(st, "main");
+                laekr::streams::work::branch_edits(b, st, &main, &base)
+            })
             .await
             .unwrap()
             .unwrap();
@@ -323,7 +326,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         assert!(got.contains(&("a.txt", false)), "{got:?}");
         let takes = svc
             .call(|b, st| {
-                let s = st.trunk("main")?;
+                let s = st.trunk(&repo_branch_of(st, "main"))?;
                 st.takes(b, s)
             })
             .await
@@ -339,4 +342,18 @@ fn an_edit_step_rescans_the_files_it_named() {
             "the hub's write once, the outside file once, the first disk text once: {takes:?}"
         );
     })
+}
+
+/// The key of branch `name` as the one repository of this test has a trunk of it.
+fn repo_branch_of(st: &spor::Store, name: &str) -> spor::RepoBranch {
+    let trunk = st
+        .streams()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.branch.as_deref() == Some(name))
+        .expect("a trunk of that branch");
+    spor::RepoBranch {
+        repo: trunk.repo.expect("its repository"),
+        name: name.to_owned(),
+    }
 }

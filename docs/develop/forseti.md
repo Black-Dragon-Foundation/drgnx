@@ -598,6 +598,19 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
 - **The replay** (`replay`): the recorded jobs once more with no limit, a fixed one and the learned one. The rule in it sees
   only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
   direction only.
+- **A full disk** (`Windows`, `Minute::windows`): how often the pause at a full disk (`Targets::disk_freeze`) would start to
+  hold, by today's 15 windows in a row and by 12 of the last 15. The second rule is in use nowhere. Each window that closes is
+  kept as the rule itself judged it (`Ctl::disk_window`, written where the count goes up): full, calm, or a job was paused in it.
+  A calm window that was longer stands for as many as fit in its time, at most four. A row of windows goes on over the end of a
+  minute. A pause, a minute that is missing, and a minute whose end nobody measured end it
+  (test: `a_row_of_windows_goes_on_only_where_nothing_is_missing`). The windows are the machine's: all jobs of a minute carry
+  the same ones, and the report takes them once (test: `the_windows_of_a_minute_count_once_for_all_its_jobs`). A minute has
+  places for 32 windows; the report says how many minutes had more, and does not count them. A machine with its own `disk-freeze`
+  judges by that, and the report says so from the settings of now (test: `the_disk_report_names_a_machines_own_rule_for_a_full_disk`). The report
+  names no share of the time, because calm windows are counted short. Beside the starts it says in how many full windows each
+  rule holds, because the second one can start less often and hold longer (test: `the_wider_rule_holds_longer_with_fewer_starts`).
+  A start is no pause: the rule can find no job to pause. A real pause changes the windows after it. No rule reads the field
+  (test: `what_a_window_was_is_told_and_never_read`).
 - **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
   five or more starts beside three or more disk jobs, when each of these starts and every disk job beside it has its facts,
   and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). The report says on how many

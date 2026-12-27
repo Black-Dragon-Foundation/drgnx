@@ -547,6 +547,13 @@ fn ext() -> Agent {
     }
 }
 
+/// The key of the test's one project on `main`.
+async fn main_of(svc: &Service) -> spor::RepoBranch {
+    svc.call(|_b, st| crate::streams::repo_branch_in(st, "main"))
+        .await
+        .unwrap()
+}
+
 async fn trunk_of(svc: &Service, project: &Path) -> StreamId {
     svc.open_project(project, "main").await.unwrap().0
 }
@@ -558,11 +565,20 @@ fn a_task_gets_one_stream_forked_from_trunk() {
         let d = tempfile::tempdir().unwrap();
         let svc = service(d.path()).await;
         let trunk = trunk_of(&svc, d.path()).await;
-        let a = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
-        let b = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let a = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
+        let b = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         assert_eq!(a, b, "one stream for one task");
         assert_ne!(a, trunk, "a task's stream is not the trunk");
-        let other = svc.stream_for(Some(TaskId(8)), "main").await.unwrap();
+        let other = svc
+            .stream_for(Some(TaskId(8)), &main_of(&svc).await)
+            .await
+            .unwrap();
         assert_ne!(other, a, "another task has its own");
         let parent = svc
             .call(move |_b, st| st.stream(a).map(|s| s.parent))
@@ -580,7 +596,7 @@ fn edits_without_a_task_go_to_trunk() {
             let d = tempfile::tempdir().unwrap();
             let svc = service(d.path()).await;
             let trunk = trunk_of(&svc, d.path()).await;
-            let s = svc.stream_for(None, "main").await.unwrap();
+            let s = svc.stream_for(None, &main_of(&svc).await).await.unwrap();
             assert_eq!(s, trunk);
             // the editor's journal events with no task are the trunk's
             let root = journal_root(&svc, d.path());
@@ -786,7 +802,10 @@ fn an_edit_tool_event_names_the_agent() {
         let notes = Arc::default();
         svc.set_hooks(task7_hooks(notes));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let done = svc
             .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
             .await
@@ -821,7 +840,10 @@ fn an_undo_of_an_agent_has_each_folder_it_wrote_in() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         for (root, path) in [("/p1", "src/a.rs"), ("/p2", "src/b.rs")] {
             let who = Agent {
                 root: Some(root.into()),
@@ -851,7 +873,10 @@ fn an_edit_tool_outside_declared_paths_is_refused() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let r = svc.edit_as(&ext(), edit_new(s, "docs/x.md", "x\n")).await;
         assert!(r.is_err(), "a path outside the plan's files is refused");
         let e = r.unwrap_err();
@@ -870,7 +895,10 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
         let notes = Arc::default();
         svc.set_hooks(task7_hooks(Arc::clone(&notes)));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let made = svc
             .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
             .await
@@ -919,7 +947,10 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         assert!(wt.starts_with(svc.dir()), "{}", wt.display());
         eitri::fs::create_dir_all_async(wt.join("src"))
@@ -964,7 +995,10 @@ fn the_temporary_file_of_a_write_is_left_in_an_agents_worktree() {
         let svc = service(d.path()).await;
         svc.set_hooks(task7_hooks(Arc::default()));
         trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         let temp = PathBuf::from(".drgnx-pair-4242-0");
         eitri::fs::write_async(wt.join(&temp), "fn b() {}\n")
@@ -1010,7 +1044,10 @@ async fn source(d: &Path) -> (Arc<Service>, Arc<StreamsSource>, StreamId) {
     let svc = Arc::new(service(d).await);
     svc.set_hooks(task7_hooks(Arc::default()));
     trunk_of(&svc, d).await;
-    let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+    let s = svc
+        .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+        .await
+        .unwrap();
     svc.edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
         .await
         .unwrap();

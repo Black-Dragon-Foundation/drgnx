@@ -2,6 +2,7 @@
 //! it changed, by the `git` outside writer, with the cause step `git-merge`. The take is the file on disk as git left it,
 //! against the trunk's text, so what the merge changed is what the take holds and the text of both sides stays.
 
+use spor::RepoBranch;
 use std::path::PathBuf;
 
 use spor::{Cause, Store};
@@ -27,7 +28,7 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
     .ok()
     .flatten();
     let Some(paths) = paths else { return };
-    let Some(branch) = svc.branch_at(target).await else {
+    let Some(branch) = svc.repo_branch_at(target).await else {
         return;
     };
     let (root, paths): (PathBuf, Vec<PathBuf>) = (
@@ -50,7 +51,7 @@ pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Op
 pub(crate) fn record_merge(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     root: &std::path::Path,
     paths: &[PathBuf],
 ) -> villa::Result<u32> {
@@ -104,9 +105,11 @@ mod tests {
             .unwrap();
             saman::Executor::new(2).unwrap().block_on(async {
                 svc.open_project(&root, "main").await.unwrap();
+                let at = root.clone();
                 let seeded = svc
-                    .call(|b, st| -> villa::Result<()> {
-                        let (s, user) = (st.trunk("main")?, user_writer(st)?);
+                    .call(move |b, st| -> villa::Result<()> {
+                        let key = crate::streams::sessions::repo_branch(b, &at, "main");
+                        let (s, user) = (st.trunk(&key)?, user_writer(st)?);
                         let evs = whole_text_events(
                             b,
                             st,
@@ -132,8 +135,9 @@ mod tests {
                 let paths = vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")];
                 let (events, texts, who) = svc
                     .call(move |b, st| -> villa::Result<_> {
-                        let events = record_merge(b, st, "main", &r, &paths)?;
-                        let s = st.trunk("main")?;
+                        let key = crate::streams::sessions::repo_branch(b, &r, "main");
+                        let events = record_merge(b, st, &key, &r, &paths)?;
+                        let s = st.trunk(&key)?;
                         let text = |st: &mut Store, p: &str| {
                             st.text(b, s, Path::new(p))
                                 .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))

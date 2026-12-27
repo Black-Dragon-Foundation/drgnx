@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
-use forseti::disk_learn::{LOOK_S, MAX_MINUTES, Minute};
+use forseti::control::DiskWindow;
+use forseti::disk_learn::{LOOK_S, MAX_MINUTES, Minute, Windows};
 use jord::linux::probe::{JobRead, PressureRead};
 
 use super::{Next, Serve, calls, control_link::ctl_ms, now_ms};
@@ -21,6 +22,9 @@ use crate::jobs::result::DiskEnd;
 
 const MIB: u64 = 1024 * 1024;
 const LOOK_MS: u64 = LOOK_S * 1000;
+
+/// The minutes whose windows are kept: the open one, and those that a late read may still close.
+const KEPT: usize = 3;
 
 /// What a read knows of the machine.
 struct Now {
@@ -75,8 +79,8 @@ impl Track {
         }
     }
 
-    /// The open minute as it is at the counters LAST; none when nothing was measured in it.
-    fn open(&self, last: &Counts) -> Option<Minute> {
+    /// The open minute as it is at the counters LAST, with its windows of ALL; none when nothing was measured in it.
+    fn open(&self, last: &Counts, all: &BTreeMap<u64, Windows>) -> Option<Minute> {
         let d = |f: fn(&Counts) -> u64| f(last).saturating_sub(f(&self.begin));
         let mib = |bytes: u64| (bytes + MIB / 2) / MIB;
         let machine = last.machine.zip(self.begin.machine);
@@ -89,6 +93,7 @@ impl Track {
             machine_mib: machine.map_or(0, |(now, then)| mib(now.saturating_sub(then))),
             frozen: d(|c| c.held_ms) > 0,
             by_hand: self.by_hand,
+            windows: all.get(&self.minute).copied().unwrap_or_default(),
         })
     }
 }
@@ -101,6 +106,8 @@ pub(super) struct DiskMinutes {
     asked: Option<u64>,
     /// The user held a job of this machine paused at some time since the last read.
     by_hand: bool,
+    /// The machine's windows, by the number of the minute in which they closed.
+    pub(super) windows: BTreeMap<u64, Windows>,
 }
 
 impl std::fmt::Debug for DiskMinutes {
@@ -122,6 +129,20 @@ impl DiskMinutes {
     /// The user pauses a job of this machine now: the minute is no fair one, also when the pause ends before its read.
     pub(super) fn paused_by_hand(&mut self) {
         self.by_hand = true;
+    }
+
+    /// Window W of the controller closed at WALL_MS and was MS long. The first one after a start of the recording stands
+    /// behind a mark, so that no row of windows goes on over the time that nobody recorded.
+    pub(super) fn window(&mut self, wall_ms: u64, w: DiskWindow, ms: u64) {
+        let first = self.windows.is_empty();
+        let of = self.windows.entry(wall_ms / LOOK_MS).or_default();
+        if first {
+            of.push(DiskWindow::Paused, 0);
+        }
+        of.push(w, ms);
+        while self.windows.len() > KEPT {
+            self.windows.pop_first();
+        }
     }
 
     /// The read at NOW found JOB of attempt ID, which launched at STARTED and was held for HELD_MS in all. The first read
@@ -147,7 +168,7 @@ impl DiskMinutes {
         t.by_hand |= by_hand;
         if minute != t.minute {
             if t.closed.len() < MAX_MINUTES {
-                t.closed.extend(t.open(&counts));
+                t.closed.extend(t.open(&counts, &self.windows));
             }
             t.minute = minute;
             t.begin = counts;
@@ -183,7 +204,9 @@ impl DiskMinutes {
             held_ms,
             machine: None,
         });
-        let open = t.open(&last).filter(|_| t.closed.len() < MAX_MINUTES);
+        let open = t
+            .open(&last, &self.windows)
+            .filter(|_| t.closed.len() < MAX_MINUTES);
         let open = open.map(|m| Minute {
             by_hand: m.by_hand || self.by_hand,
             ..m
@@ -376,6 +399,29 @@ mod tests {
             ..Minute::default()
         };
         assert_eq!(d.ended("j_1", START, 3000, Some(&end)), Some(vec![one]));
+    }
+
+    // [D] the windows go into the minute in which they closed, in their order and for each job the same; an end in the minute
+    // has those so far; the first of a recording stands behind a mark; and old minutes go
+    #[test]
+    fn the_windows_go_into_the_minute_in_which_they_closed() {
+        use DiskWindow::{Calm, Full, Paused};
+        let mut d = DiskMinutes::default();
+        let of = |m: &Minute| m.windows.iter().collect::<Vec<_>>();
+        d.window(6_012_000, Full, 2000);
+        d.window(6_059_999, Calm, 2000);
+        d.window(6_060_000, Full, 2000);
+        look(&mut d, 61, [0, 0, 0], false);
+        d.window(6_070_000, Full, 2000);
+        let all = minutes(&d, Some(end(75, [0, 0, 0])));
+        assert_eq!(of(&all[0]), [Paused, Full, Calm]);
+        assert_eq!(of(&all[1]), [Full, Full]);
+        let short = d.ended("j_2", 6065, 0, Some(&end(75, [0, 0, 0])));
+        assert_eq!(of(&short.unwrap()[0]), [Full, Full]);
+        for minute in 2..9 {
+            d.window(6_000_000 + minute * LOOK_MS, Calm, 2000);
+        }
+        assert_eq!(d.windows.len(), KEPT);
     }
 
     // [D] the next read is at the next whole minute of the clock, and at once when this minute has none yet, also after the

@@ -7,11 +7,15 @@ use serde_json::{Value, json};
 use skra::{
     BadRecord, BadWhy, DocId, EventId, JournalPos, Seal, StreamId, TaskId, Version, WriterId,
 };
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
 use crate::db;
 use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, state_to_json};
+use crate::types::RepoBranch;
 use crate::types::{Cause, CloseWhy, Stream, StreamState, WorktreeState, WtEvent};
 
 /// The store's name in the outbox, the version counter and the request table.
@@ -96,7 +100,7 @@ pub enum StreamEvent {
     },
     /// A new stream `s` for a git branch.
     Trunk {
-        branch: String,
+        branch: RepoBranch,
     },
     /// A batch of events was written to the stream's log.
     Take(TakeWrite),
@@ -262,7 +266,7 @@ pub(crate) fn parse_state(s: &str) -> villa::Result<StreamState> {
 /// A stream's row.
 pub(crate) fn read_stream(c: &Connection, id: StreamId) -> villa::Result<Option<Stream>> {
     let mut st = c
-        .prepare("select task, parent, branch, state_json from streams where id = ?1")
+        .prepare("select task, parent, branch, state_json, repo from streams where id = ?1")
         .map_err(db)?;
     let mut rows = st.query([id.0 as i64]).map_err(db)?;
     let Some(r) = rows.next().map_err(db)? else {
@@ -276,6 +280,10 @@ pub(crate) fn read_stream(c: &Connection, id: StreamId) -> villa::Result<Option<
         task: task.map(|t| TaskId(t as u64)),
         parent: parent.map(|p| StreamId(p as u64)),
         branch: r.get(2).map_err(db)?,
+        repo: r
+            .get::<_, Option<Vec<u8>>>(4)
+            .map_err(db)?
+            .map(|p| PathBuf::from(OsString::from_vec(p))),
         state: parse_state(&state)?,
     }))
 }
@@ -457,8 +465,13 @@ pub fn transition(
                 base: Version::default(),
             };
             tx.execute(
-                "insert into streams(id, branch, state_json) values (?1, ?2, ?3)",
-                (s.0 as i64, branch, state_json(&st)),
+                "insert into streams(id, branch, repo, state_json) values (?1, ?2, ?3, ?4)",
+                (
+                    s.0 as i64,
+                    &branch.name,
+                    branch.repo.as_os_str().as_bytes(),
+                    state_json(&st),
+                ),
             )
             .map_err(db)?;
             effects.push(Effect::Materialise { stream: s });

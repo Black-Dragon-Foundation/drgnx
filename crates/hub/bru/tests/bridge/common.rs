@@ -8,6 +8,14 @@ use hulda::Secret;
 use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
 use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 
+/// Branch `name` of the one repository of these tests.
+pub fn on(name: &str) -> spor::RepoBranch {
+    spor::RepoBranch {
+        repo: PathBuf::from("/repo"),
+        name: name.to_owned(),
+    }
+}
+
 pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
     let bus = straumr::Bus::new(straumr::Limits::default());
     Store::open(b, dir, Secret::new([7; 32]), bus).expect("the store opens")

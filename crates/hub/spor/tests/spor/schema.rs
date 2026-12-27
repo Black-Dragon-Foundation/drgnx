@@ -1,6 +1,6 @@
 //! streams.db's schema chain: the generated tests, and a newer file refused untouched.
 
-use super::common::{Author, bus, key, open, take, writer};
+use super::common::{Author, bus, key, on, open, take, writer};
 use spor::{Cause, Store, TakeFrom};
 
 urdr::schema_tests!(spor::SCHEMA_CHAIN);
@@ -39,7 +39,7 @@ fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
         let d = tempfile::tempdir().expect("a folder");
         let (s, w, held, x) = {
             let mut st = open(b, d.path(), &bus());
-            let s = st.trunk("main").expect("a trunk");
+            let s = st.trunk(&on("main")).expect("a trunk");
             let w = writer(&mut st, "a");
             let mut au = Author::new(w);
             let (doc, mut evs) = au.create("a.txt", "x");

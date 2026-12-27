@@ -1869,6 +1869,11 @@ the hold ended before the read.
   the last minute with them (tests: `the_end_of_a_job_has_its_slices_disk_counters`, and with `fleet_` before it on a
   real slice). On a machine whose triggers are not armed the result has no minutes at all (test:
   `a_machine_with_no_armed_trigger_says_no_minutes`). The hub does not get `disk_end`; it gets `launched_at`, the time of the launch.
+- **The windows.** Each minute also has the machine's pressure windows that closed in it, as the controller's rule for a full
+  disk judged them (docs/develop/forseti.md, "The disk's recording"; `DiskMinutes::window`). They need no read of their own.
+  The first one after a start of the recording stands behind a mark that ends every row of windows (tests:
+  `the_windows_go_into_the_minute_in_which_they_closed`, `the_recording_has_the_windows_that_the_rule_counted`). The
+  controller does the same with this recording and without it (test: `the_recording_of_the_windows_changes_no_act`).
 - **Gaps.** A read that came late makes a longer minute. When it is over 90 s, minutes were not measured: the hub's rule
   learns nothing from it.
 

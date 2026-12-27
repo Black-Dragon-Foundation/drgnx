@@ -9,6 +9,14 @@ use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId};
 use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 use straumr::Bus;
 
+/// Branch `name` of the one repository of these tests.
+pub fn on(name: &str) -> spor::RepoBranch {
+    spor::RepoBranch {
+        repo: PathBuf::from("/repo"),
+        name: name.to_owned(),
+    }
+}
+
 pub fn key() -> Secret<[u8; 32]> {
     Secret::new([7; 32])
 }
@@ -406,7 +414,7 @@ pub fn offline_hour(b: &saman::Blocking, st: &mut Store, each: usize, seed: u64)
     let wa = writer(st, "a");
     let wb = writer(st, "b");
     let wo = writer(st, "origin");
-    let trunk = st.trunk("main").expect("a trunk");
+    let trunk = st.trunk(&on("main")).expect("a trunk");
     let mut origin = Author::new(wo);
     let (doc, evs) = origin.create("src/big.rs", &join(&base));
     take(b, st, trunk, &evs);

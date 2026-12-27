@@ -478,7 +478,7 @@ impl History for Front {
     ) -> Boxed<'a, Option<i64>> {
         Box::pin(async move {
             let svc = laekr::streams::service_of(self)?;
-            let branch = svc.branch_at(tree).await?;
+            let branch = svc.repo_branch_at(tree).await?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
             svc.call(move |b, st| laekr::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await
@@ -796,6 +796,7 @@ impl skyggna::host::History for Steps {
     fn steps(
         &self,
         b: &saman::Blocking,
+        root: &Path,
         branch: &str,
         after: Option<usize>,
         since: f64,
@@ -803,7 +804,7 @@ impl skyggna::host::History for Steps {
         let Some(svc) = &self.0 else {
             return Ok(Vec::new());
         };
-        let branch = branch.to_owned();
+        let branch = laekr::streams::sessions::repo_branch(b, root, branch);
         svc.call_sync(b, move |b, st| {
             let s = st.trunk(&branch)?;
             let events = st.events(b, s, None, &skra::Version::default())?;

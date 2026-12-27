@@ -88,6 +88,9 @@ insert into seq_folded(stream, writer, first, last, exact) select stream, writer
 where seq > 0;\
 drop table seq_floor;\
 alter table quarantine add column event blob;\
+alter table streams add column repo blob;\
+drop index streams_branch;\
+create unique index streams_branch on streams(repo, branch) where branch is not null;\
 create table journal_base(\
  root text not null, doc integer not null, segment integer not null, offset integer not null, hash blob not null,\
  stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,\
