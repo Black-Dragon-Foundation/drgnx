@@ -6,6 +6,7 @@ use tafl::{AnyObj, Engine, Key};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
+use crate::keys::group_name;
 use crate::layout::Anchor;
 
 /// How far the wheel moves a list.
@@ -38,7 +39,20 @@ impl Documents {
         for b in self.lists_of(group) {
             self.lay.anchors.remove(&b);
         }
-        self.inp.selection.remove(&format!("group {group}"));
+        let of_group = format!("group {group}\0");
+        self.inp
+            .selection
+            .retain(|name, _| !name.starts_with(&of_group));
+    }
+
+    /// Select the item with key K in the lists of group GROUP of window WINDOW, drawn or not.
+    pub fn select_in_group(&mut self, window: u64, group: &str, k: Key) {
+        self.inp.selection.insert(group_name(group, window), k);
+    }
+
+    /// The lists of group GROUP of window WINDOW have no selection.
+    pub fn clear_group(&mut self, window: u64, group: &str) {
+        self.inp.selection.remove(&group_name(group, window));
     }
 
     /// The list of group GROUP in window WINDOW takes the focus; whether there is one.
@@ -149,6 +163,13 @@ impl Documents {
         let Some(hit) = self.hit(window, at) else {
             return false;
         };
+        if let Some(v) = hit.blocks.iter().find_map(|b| self.view_at_block(*b)) {
+            let (px, lines) = match by {
+                Wheel::Px(px) => (px, 0.0),
+                Wheel::Rows(n) => (0.0, n),
+            };
+            return self.wheel_view(v, px, lines);
+        }
         let found = hit
             .blocks
             .iter()

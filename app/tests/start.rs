@@ -1,12 +1,13 @@
 //! The start page on the app (`drgnx::start`): the recent projects from the file (a folder that is gone stays listed), the
 //! page shown only with no project, and opening a recent project with no hub. test-pattern: the `App` is made on a hub that is not there (a socket nobody listens at), with
 //! the recent list and the user's settings file in a temporary folder; a click is `App::press`, and the run loop's step after
-//! it is `App::run_start`.
+//! it is `App::run_start`; an open or a forget is asked there, and `common::settle` takes its answer.
 
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 const W: u64 = 1;
@@ -92,7 +93,8 @@ fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     // a click on the second row opens that folder: it waits for nothing of the hub
     let (obj, _) = app.start_rows().remove(1);
     assert_eq!(app.press(W, "welcome.open-recent", Some(obj.erase())), Changed::Nothing);
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     assert_eq!(app.project().unwrap().root(), one);
     // the page is gone with a project open
     assert!(!app.start_state().shown);
@@ -100,6 +102,76 @@ fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
     assert_eq!(rows, ["one", "two"]);
     (app, rt)
+}
+
+// Proves: a pressed row is the folder it showed when it was pressed, also when a forget or an open is taken between the
+// press and the turn and the list has another order by then.
+fn a_pressed_row_opens_its_folder_whatever_the_list_does_before_the_turn(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    // forget `two`, then click `one`; the forget's answer is taken between
+    app.open_command(W, "project.forget-recent", serde_json::json!({ "path": two }))
+        .unwrap();
+    app.flush_io();
+    let (row, _) = app.start_rows().remove(1);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.poll_hub(b).unwrap();
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(one.clone()));
+
+    // the same with an open: `two` is asked, the user clicks `one` before its answer is taken
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app2 = app_with(b, &rt, dir.path(), &[&two, &one], &[]);
+    app2.open_command(W, "project.open", serde_json::json!({ "path": two }))
+        .unwrap();
+    app2.flush_io();
+    let (row, shown) = app2.start_rows().remove(0);
+    assert_eq!(shown.name, "one");
+    app2.press(W, "welcome.open-recent", Some(row.erase()));
+    app2.poll_hub(b).unwrap();
+    app2.run_start().unwrap();
+    crate::common::settle(&mut app2, b);
+    assert_eq!(app2.project().map(|p| p.root().to_path_buf()), Some(one));
+    (app, app2, rt)
+}
+
+// Proves: the page's list and the file's say the same after a forget and an open of one root, in both orders.
+fn a_forget_and_an_open_of_one_root_leave_the_page_as_the_file_is(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let mut made = Vec::new();
+    for forget_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+        let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+        let forget = |app: &mut App| {
+            app.open_command(W, "project.forget-recent", serde_json::json!({ "path": one }))
+                .unwrap();
+        };
+        if forget_first {
+            forget(&mut app);
+            app.open_now(b, &one).unwrap();
+        } else {
+            app.open_now(b, &one).unwrap();
+            forget(&mut app);
+        }
+        crate::common::settle(&mut app, b);
+        crate::common::settle(&mut app, b);
+        let kept = Recent::at(Files::in_dir(dir.path()).recent.clone())
+            .list(b)
+            .unwrap();
+        let names: Vec<String> = kept
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
+        assert_eq!(rows, names, "forget first: {forget_first}");
+        made.push((app, dir));
+    }
+    (made, rt)
 }
 
 fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) {
@@ -120,12 +192,14 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     let (gone, _) = app.start_rows().remove(0);
     let before = app.notices().len();
     app.press(W, "welcome.open-recent", Some(gone.erase()));
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     assert!(app.project().is_none() && app.start_state().shown);
     assert_eq!(app.notices().len(), before + 1, "one notice says that it did not open");
     // its X takes it out of the list: the page and the file both
     app.press(W, "welcome.forget", Some(gone.erase()));
-    assert!(app.run_start(b).unwrap().redraws());
+    app.run_start().unwrap();
+    assert!(crate::common::settle(&mut app, b).redraws());
     let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
     assert_eq!(rows, ["one"]);
     let kept = Recent::at(Files::in_dir(dir.path()).recent.clone()).list(b).unwrap();
@@ -134,6 +208,46 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     app.press(W, "file.open-folder", None);
     assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
+}
+
+// Proves: a root whose name is not UTF-8 opens from its row and from a command's path text, and its X takes it out.
+fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"p\xe9"));
+    eitri::fs::create_dir_all(b, &odd).unwrap();
+    let odd = eitri::fs::canonicalize(b, odd).unwrap();
+    let listed = |b: &saman::Blocking| {
+        Recent::at(Files::in_dir(dir.path()).recent.clone())
+            .list(b)
+            .unwrap()
+    };
+
+    let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
+    assert_eq!(listed(b), std::slice::from_ref(&odd));
+    let (row, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.forget", Some(row.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert!(app.start_rows().is_empty());
+    assert!(listed(b).is_empty());
+    let first = app;
+
+    let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
+    let (row, _) = app.start_rows().remove(0);
+    app.press(W, "welcome.open-recent", Some(row.erase()));
+    app.run_start().unwrap();
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(odd.as_path()));
+
+    let mut typed = first;
+    let path = runstav::path_text::encode(&odd);
+    typed
+        .open_command(W, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    crate::common::settle(&mut typed, b);
+    assert_eq!(typed.project().map(|p| p.root()), Some(odd.as_path()));
+    (typed, app, rt)
 }
 
 fn enter_opens_the_first_recent_project_that_is_there(b) {
@@ -148,6 +262,7 @@ fn enter_opens_the_first_recent_project_that_is_there(b) {
     crate::common::draw(&mut app, b, W);
     let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
     crate::common::key(&mut app, b, W, enter);
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().expect("a project is open").root(), one);
     (app, rt)
 }

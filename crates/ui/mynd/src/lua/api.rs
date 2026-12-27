@@ -296,6 +296,20 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "round" => {
                 b.round(token(&v)?);
             }
+            "round_top" => {
+                b.round_top(num(&v).ok_or_else(|| err("`round_top` is a number"))? as f32);
+            }
+            "rule_below" => {
+                b.rule_below(token(&v)?);
+            }
+            "gradient" => {
+                b.gradient(token(&v)?);
+            }
+            "struck" => {
+                if truthy(&v) {
+                    b.struck();
+                }
+            }
             "autofocus" => {
                 if truthy(&v) {
                     b.autofocus();
@@ -330,6 +344,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "hover" => T::Hover,
         "sel" => T::Sel,
         "sel-quiet" => T::SelQuiet,
+        "sel-holds" => T::SelHolds,
         "control" => T::Control,
         "fg" => T::Fg,
         "muted" => T::Muted,

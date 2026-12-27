@@ -3,7 +3,7 @@
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
-//! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
+//! statement about the live window. [`SCENES`] names them.
 
 mod kit;
 mod made;
@@ -15,6 +15,7 @@ use glitnir::frames::gap_px;
 use kvardi::{Lp, Scale};
 use mot::{Theme, Token};
 use serde_json::{Value, json};
+use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,8 +24,11 @@ use std::process::ExitCode;
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
+/// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
+/// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
+/// the Explorer's list. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 32] = [
+pub const SCENES: [(&str, &str); 58] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -54,6 +58,32 @@ pub const SCENES: [(&str, &str); 32] = [
     ("explorer-paused", "dark"),
     ("explorer-more", "dark"),
     ("explorer-changed", "dark"),
+    ("file-dark", "dark"),
+    ("file-light", "light"),
+    ("file-hc", "high-contrast"),
+    ("file-dock-focus-dark", "dark"),
+    ("file-dock-focus-light", "light"),
+    ("file-dock-focus-hc", "high-contrast"),
+    ("file-counts-dark", "dark"),
+    ("file-closed-dark", "dark"),
+    ("file-closed-light", "light"),
+    ("file-closed-hc", "high-contrast"),
+    ("file-binary-dark", "dark"),
+    ("file-binary-light", "light"),
+    ("file-binary-hc", "high-contrast"),
+    ("file-unreadable-dark", "dark"),
+    ("file-unreadable-light", "light"),
+    ("file-unreadable-hc", "high-contrast"),
+    ("file-deleted-dark", "dark"),
+    ("file-deleted-light", "light"),
+    ("file-deleted-hc", "high-contrast"),
+    ("file-empty-dark", "dark"),
+    ("file-empty-light", "light"),
+    ("file-empty-hc", "high-contrast"),
+    ("file-loading-dark", "dark"),
+    ("file-loading-light", "light"),
+    ("file-loading-hc", "high-contrast"),
+    ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -185,7 +215,7 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "kit"]
+    let made_up = ["start", "explorer", "file", "goto-line", "kit"]
         .iter()
         .any(|p| name.starts_with(p));
     let mut app = if made_up {
@@ -212,8 +242,58 @@ pub fn render(
         app
     };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
-    if name.starts_with("start") || name.starts_with("explorer") {
+    if ["start", "explorer", "file", "goto-line"]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
         made::state(&mut app, name)?;
+    }
+    // the states with no text have nothing to colour
+    let no_text = matches!(
+        made::file_state(name),
+        Some("binary" | "unreadable" | "empty" | "loading")
+    );
+    if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
+        colour(b, &mut app, &theme)?;
+    }
+    let dock_focus = name.starts_with("file-dock-focus");
+    if dock_focus {
+        // two groups, the first one worked in last and showing `main.rs`, and then the Explorer's list has the focus
+        let at = |file: &str| std::path::Path::new(made::ROOT).join(file);
+        app.pin_file_tab(WINDOW, &at("Cargo.toml"))?;
+        app.split_file_tab(WINDOW, &at("Cargo.toml"))?;
+        app.pin_file_tab(WINDOW, &at("src/main.rs"))?;
+        app.intent(WINDOW, |d, w| {
+            d.focus(w, FocusTarget::Region(Region::Left), Origin::User)
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.docs.documents().focus_list(WINDOW, "explorer");
+    }
+    // the view of a file has the focus, so that the picture holds its cursor
+    if name.starts_with("file") && !dock_focus {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let view = app
+            .window_boxes(WINDOW)
+            .into_iter()
+            .find(|x| x.kind == "view");
+        match view {
+            Some(at) => {
+                app.docs.documents().set_focus(WINDOW, at.id);
+            }
+            None if made::file_state(name).is_none() => {
+                return Err(villa::Error::internal("The scene has no view to focus."));
+            }
+            None => {}
+        }
+    }
+    if name.starts_with("goto-line") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.view_command(WINDOW, "view.goto-line", &Value::Null)?;
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in "42".chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
     }
     if name.starts_with("kit") {
         app.docs.documents().register("kit", |ui, _| {
@@ -259,6 +339,14 @@ pub fn render(
     // a layer whose picture did not change commits none: every layer is drawn again, so that the picture holds them all
     app.docs.documents().repaint(WINDOW);
     let commits = app.scene_frame(b, WINDOW, &theme)?;
+    // a part of the chrome that failed while it was built has left something out of the picture
+    let problems = app.docs.take_problems();
+    if !problems.is_empty() {
+        return Err(villa::Error::internal(format!(
+            "The scene {name} has a part that was not built: {}",
+            problems.join("; ")
+        )));
+    }
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
     backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
@@ -282,9 +370,33 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        // the notices' words: a document of their own, over the window's
+        "notices": app.notice_boxes(WINDOW).into_iter().map(|x| x.text).collect::<Vec<_>>(),
+        // the palette's words: it is a document of its own, over the window's
+        "palette": app.palette_text(WINDOW),
+        // the rows of text that the views drew
+        "rows": app.window_rows(WINDOW),
         "boxes": boxes(&mut app),
     });
     Ok(Rendered { size, px, facts })
+}
+
+/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of the text, and the parse is
+/// waited for (5 s at most). With no grammars the text stays plain.
+fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+    let env = stig::Env::process().with_profile(stig::profile());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake = std::sync::Arc::new(move || {
+        saman::delivered(tx.send(()), "the parse of a scene");
+    });
+    if app.load_grammars_now(b, &env, wake)? {
+        app.scene_frame(b, WINDOW, theme)?;
+        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+        while rx.try_recv().is_err() && stund::Instant::now() < deadline {
+            stund::sleep_blocking(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(())
 }
 
 /// The scene as a PNG.

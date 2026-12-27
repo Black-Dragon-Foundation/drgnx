@@ -299,6 +299,121 @@ fn the_start_pages_all_commands_row_opens_the_palette(b) {
     (app, rt)
 }
 
+// Proves: an input method's committed text comes into the palette's field through `App::step` and the turn, its preedit
+// does not, and the app lets an input method compose exactly while the field has the focus.
+fn an_input_methods_text_comes_into_the_palettes_field(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, ctrl_shift('p'));
+    app.palette_set_commands(vec![
+        ("test.alpha".into(), "Alpha".into(), String::new()),
+        ("test.beta".into(), "Beta".into(), String::new()),
+    ]);
+    crate::common::draw(&mut app, b, W);
+    crate::common::turn(&mut app, b, W);
+    let both = app.palette_text(W);
+    assert!(both.contains("Alpha") && both.contains("Beta"), "{both}");
+
+    crate::common::compose(&mut app, b, W, false, "bet");
+    assert_eq!(app.palette_text(W), both, "the preedit is not the field's value");
+    crate::common::compose(&mut app, b, W, true, "bet");
+    let text = app.palette_text(W);
+    assert!(text.contains("Beta") && !text.contains("Alpha"), "{text}");
+    assert_eq!(crate::common::text_inputs(), [(W, true)]);
+
+    key(&mut app, b, W, named(Named::Escape));
+    crate::common::turn(&mut app, b, W);
+    assert_eq!(crate::common::text_inputs(), [(W, false)]);
+    (app, rt)
+}
+
+// Proves: the input method hears the field's text and its caret before it may compose, then each change and only a
+// change; a delete counts bytes of UTF-8 (the text has characters of 2 and 3 bytes); the caret is in surface pixels,
+// which scale 2 does not change.
+fn an_input_method_is_told_the_text_and_the_caret_of_the_palettes_field(b) {
+    use crate::common::Told;
+    use skel::ime::Cause;
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    crate::common::told();
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::turn(&mut app, b, W);
+    let told = crate::common::told();
+    let [Told::Text(W, empty, Cause::Other), Told::Caret(W, first), Told::On(W, true)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(empty, "");
+    let first = *first;
+    crate::common::turn(&mut app, b, W);
+    assert_eq!(crate::common::told(), [], "nothing changed");
+
+    crate::common::compose(&mut app, b, W, true, "b\u{e9}\u{597d}");
+    crate::common::turn(&mut app, b, W);
+    let told = crate::common::told();
+    assert!(told.contains(&Told::Text(W, "b\u{e9}\u{597d}".into(), Cause::InputMethod)), "{told:?}");
+    let mut caret = first;
+    for t in &told {
+        if let Told::Caret(_, r) = t {
+            caret = *r;
+        }
+    }
+    assert!(caret[0] > first[0], "the caret did not move: {told:?}");
+
+    crate::common::delete_surrounding(&mut app, b, W, 3, 0);
+    crate::common::turn(&mut app, b, W);
+    let told = crate::common::told();
+    assert!(told.contains(&Told::Text(W, "b\u{e9}".into(), Cause::InputMethod)), "{told:?}");
+    crate::common::delete_surrounding(&mut app, b, W, 2, 5);
+    crate::common::turn(&mut app, b, W);
+    let told = crate::common::told();
+    assert!(told.contains(&Told::Text(W, "b".into(), Cause::InputMethod)), "{told:?}");
+    for t in &told {
+        if let Told::Caret(_, r) = t {
+            caret = *r;
+        }
+    }
+
+    type_keys(&mut app, b, W, "z");
+    let told = crate::common::told();
+    assert!(told.contains(&Told::Text(W, "bz".into(), Cause::Other)), "{told:?}");
+    crate::common::turn(&mut app, b, W);
+    for t in crate::common::told() {
+        if let Told::Caret(_, r) = t {
+            caret = r;
+        }
+    }
+
+    let scale = skel::event::ScaleEv { scale120: 240 };
+    app.step(skel::event::Record::new(skel::event::ShellEvent::Scale(scale), W, 0))
+        .unwrap();
+    crate::common::draw(&mut app, b, W);
+    crate::common::turn(&mut app, b, W);
+    for t in crate::common::told() {
+        if let Told::Caret(_, r) = t {
+            let off = (0..4).map(|i| (r[i] - caret[i]).abs()).max();
+            assert!(off <= Some(3), "not surface pixels at scale 2: {r:?} after {caret:?}");
+        }
+    }
+    (app, rt)
+}
+
+// Proves: a window that closes leaves no composition behind.
+fn a_closed_window_keeps_no_composition(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.add_window(2, (800, 600), 120);
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::turn(&mut app, b, W);
+    crate::common::compose(&mut app, b, W, false, "ka");
+    assert_eq!(app.held_preedits(), 1);
+    app.window_closed(W);
+    assert_eq!(app.held_preedits(), 0);
+    (app, rt)
+}
+
 fn digits_typed_in_the_palette_are_text_not_recent_project_keys(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -432,7 +547,12 @@ fn tab_and_enter_on_a_window_button_is_done_in_its_own_turn(b) {
         if !done.is_empty() {
             break;
         }
-        while crate::common::chooser().is_some() {}
+        // the dialog is answered, as a real one always is: an open one makes a later Enter on a button that asks for a
+        // path post a notice, whose toast can change the order of Tab
+        while let Some(r) = crate::common::chooser() {
+            r.answer(skel::dialog::Answer::Cancelled);
+            app.poll_hub(b).unwrap();
+        }
         key(&mut app, b, W, named(Named::Escape));
     }
     assert!(matches!(done.as_slice(), [(W, WindowAct::Minimise | WindowAct::Maximise(_) | WindowAct::Close)]), "{done:?}");
@@ -503,6 +623,7 @@ fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     assert!(crate::common::chooser().is_none());
     request.answer(skel::dialog::Answer::Chosen(target.clone()));
     app.poll_hub(b).unwrap();
+    crate::common::settle(&mut app, b);
     assert_eq!(app.project().unwrap().root(), target);
     (app, rt)
 }

@@ -663,7 +663,7 @@ pub mod disk {
         Slow(())
     }
 
-    pub(super) fn gate(path: &Path) {
+    pub(crate) fn gate(path: &Path) {
         let held = HELD.load(Ordering::SeqCst);
         if held != 0
             && held == key(path)

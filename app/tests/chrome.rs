@@ -55,7 +55,7 @@ fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("orchard");
     eitri::fs::create_dir(b, &project).unwrap();
-    app.open_path(b, &project).unwrap();
+    app.open_now(b, &project).unwrap();
     app.commit(b);
     app.step(frame_done()).unwrap();
     dir
@@ -115,7 +115,7 @@ fn title_row_is_the_designs() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
         // the project's name, the search box with its key, and the window's three buttons
@@ -167,7 +167,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             app.step(frame_done()).unwrap();
@@ -205,6 +205,44 @@ fn status_bar_never_wider_than_its_window() {
                     p.kind()
                 );
             }
+        }
+    })
+    .unwrap();
+}
+
+/// The status bar draws both counts, grey at zero; an error count above zero is red, a warning count amber.
+#[test]
+fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
+    saman::entry(|b| {
+        let themes = mot::Theme::builtin();
+        let dark = &themes[0];
+        let ink = |token| dark.colour(token).to_argb();
+        for (errors, warnings) in [(0, 0), (3, 12)] {
+            let (mut app, mut f) = first_frame(b, (1440, 900));
+            // the first frame draws the two zeros
+            if errors + warnings > 0 {
+                app.made_counts(errors, warnings);
+                f = next_frame(b, &mut app);
+            }
+            let inks: Vec<u32> = prims(&f)
+                .into_iter()
+                .filter(|p| p.bounds().y >= 900 - 24)
+                .filter_map(|p| match p {
+                    Prim::Sprite { tint, .. } => Some(tint),
+                    Prim::Text { run, .. } => Some(run.color),
+                    _ => None,
+                })
+                .collect();
+            let of = |token| inks.iter().filter(|i| **i == ink(token)).count();
+            let grey = of(mot::Token::Subtle);
+            let (red, amber) = (of(mot::Token::Error), of(mot::Token::Warn));
+            // an icon and its number for each count
+            let want = if errors == 0 { (4, 0, 0) } else { (0, 2, 2) };
+            assert_eq!(
+                (grey.min(4), red, amber),
+                want,
+                "{errors} {warnings}: {inks:08x?}"
+            );
         }
     })
     .unwrap();
@@ -340,7 +378,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b);
         let text = app.window_text(W);
         for part in [

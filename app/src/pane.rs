@@ -1,0 +1,1278 @@
+//! What the tabs show (docs/develop/text-pane.md): one table of the files that the tabs show, and the document of each
+//! tab's place. The UI thread is the one writer of the table: [`App::sync_panes`] makes it match the tabs after each
+//! change of the workbench, and [`App::take_read`] takes what a reading thread read. A file is read on a thread of its
+//! own, never on the thread that draws, and only the files of the tabs that show are read: ten tabs of an earlier
+//! session read one file before the first frame. A thread that a network folder does not answer stops no other one, and
+//! its tab closes as any other.
+//!
+//! A tab's place is the document `source:<tab>`, which the window's card embeds. It shows the file's text in a view
+//! block, nothing while the file is read, or the reason why there is no text.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use mynd::view::ViewModel;
+use runstav::path_text;
+use skald::registry::Grammars;
+use skra::DocId;
+use smidja::{Ref, TabId};
+use tafl::{Obj, Origin};
+use tidindi::{DedupTag, Level, Notice};
+
+use crate::frame::{App, Changed};
+use crate::link::Msg;
+
+/// What a tab's place says when its tab is not a file.
+const NOT_A_FILE: &str = "The editor cannot show this tab yet.";
+
+/// How much of a file is looked at to tell whether it is text.
+const SNIFF: usize = 8 * 1024;
+
+/// A file of at most this size is read into memory. A larger one is mapped, and shows its start while the rest is
+/// indexed.
+const HUGE: u64 = 64 * 1024 * 1024;
+
+/// How much of a file is read at a time: a read stops between two parts when its tab is closed.
+const PART: usize = 1024 * 1024;
+
+/// The least time from the end of one read of a file to the start of the next.
+const GAP: Duration = Duration::from_millis(500);
+
+/// How long a file is left alone after a read that took TOOK: a large file that grows is not indexed all the time.
+fn pause_after(took: Duration) -> Duration {
+    GAP.max(took)
+}
+
+/// How many times a read is made again when the file changed under it and no watch said so.
+const TRIES: u8 = 3;
+
+/// How many lines the start of a huge file has.
+const HEAD_ROWS: u32 = 2_000;
+
+tafl::model! {
+    /// What one tab's place shows. `round` counts the changes, so that the place is built again after each one.
+    pub struct Source {
+        pub status: u64,
+        pub round: u64,
+        pub sentence: String,
+    }
+}
+
+/// The mark of a tab whose file was deleted while it showed its text.
+pub(crate) const GONE: &str = "deleted";
+
+/// What a notice says when the pane shows a text that is older than the file.
+const SHOWS_LAST: &str = "The editor shows the last text that it read.";
+
+const LOADING: u64 = 0;
+const READY: u64 = 1;
+const FAILED: u64 = 2;
+
+/// A file that a tab shows. The reading threads and the watches say what happened; [`App::take_read`] is what
+/// changes it.
+struct File {
+    shows: Shows,
+    /// A thread reads it: only the answer with this number is taken.
+    reading: Option<u64>,
+    /// The file changed while it was read: it is read again.
+    again: bool,
+    /// The file was deleted while it showed its text.
+    gone: bool,
+    /// The watches that say when the file changes: of its folder, and of the folder that a link points into.
+    watches: Vec<eitri::watch::Watch>,
+    /// Ends the read that runs, when no tab shows the file any more.
+    stop: saman::Cancel,
+    /// When the read that runs starts its work (after its wait).
+    started: Option<stund::Instant>,
+    /// Before this time no read of the file starts.
+    not_before: Option<stund::Instant>,
+    /// The reads in a row that ended because the file changed under them.
+    tries: u8,
+}
+
+impl File {
+    fn new(shows: Shows) -> File {
+        File {
+            shows,
+            reading: None,
+            again: false,
+            gone: false,
+            watches: Vec::new(),
+            stop: saman::Cancel::new(),
+            started: None,
+            not_before: None,
+            tries: 0,
+        }
+    }
+}
+
+/// What a file's tabs show.
+enum Shows {
+    /// Nothing yet: it is read for the first time.
+    Nothing,
+    Text(DocId),
+    /// Why there is no text.
+    Why(String),
+}
+
+/// A tab's place.
+struct Tab {
+    /// The file it shows; none for a tab of another kind.
+    path: Option<PathBuf>,
+    model: Obj<Source>,
+    /// The tab's own view of the document: its scroll and cursors.
+    view: Rc<Cell<Option<Obj<ViewModel>>>>,
+}
+
+/// What a thread read, or what a watch heard.
+enum Read {
+    File {
+        path: PathBuf,
+        ticket: u64,
+        doc: villa::Result<Box<skjal::Document>>,
+        /// The start of a huge file, with the rest still to come.
+        head: bool,
+        /// The watches made for the file, when it had none.
+        watches: Vec<eitri::watch::Watch>,
+    },
+    Changed(PathBuf),
+    Grammars(Box<Grammars>),
+}
+
+/// The table.
+pub(crate) struct Panes {
+    tabs: BTreeMap<u64, Tab>,
+    files: BTreeMap<PathBuf, File>,
+    tx: mpsc::Sender<Read>,
+    rx: mpsc::Receiver<Read>,
+    /// The number of the last read that was started.
+    ticket: u64,
+    /// A file above this size is mapped, not read into memory ([`HUGE`]; a test makes it small).
+    huge: u64,
+    /// The next read of a huge file meets the other side of it between the start and the whole: a test holds the whole
+    /// back.
+    hold: Option<Arc<std::sync::Barrier>>,
+    /// The pool the parses run on: made with the grammars.
+    parsers: Option<Arc<saman::Executor>>,
+    /// What colours the views, once the grammars are loaded.
+    highlighting: Option<mynd::Highlighting>,
+    /// The models of closed tabs, for the next ones.
+    spare: Vec<Obj<Source>>,
+    /// Why files show no colour, as far as it was said: once for a session.
+    told: mynd::Told,
+    /// What drops the watches and documents of closed files ([`drop_on_a_thread`]; a test keeps them).
+    closer: Closer,
+}
+
+impl Panes {
+    pub(crate) fn new() -> Panes {
+        let (tx, rx) = mpsc::channel();
+        Panes {
+            tabs: BTreeMap::new(),
+            files: BTreeMap::new(),
+            tx,
+            rx,
+            ticket: 0,
+            huge: HUGE,
+            hold: None,
+            parsers: None,
+            highlighting: None,
+            spare: Vec::new(),
+            told: mynd::Told::default(),
+            closer: Arc::new(drop_on_a_thread),
+        }
+    }
+}
+
+/// The lock and the folder of the grammars that ENV's folders name.
+fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
+    skald::registry::grammar_paths(
+        &runstav::paths::config_dir(env),
+        &runstav::paths::data_dir(env),
+    )
+}
+
+/// The document of tab TAB's place.
+fn source_name(tab: u64) -> String {
+    format!("source:{tab}")
+}
+
+/// The reason ERR in words for the user.
+fn reason(err: &villa::Error) -> String {
+    match err.kind() {
+        villa::Kind::NotFound => "The file is not there.".to_owned(),
+        villa::Kind::Refused => "You do not have permission to read this file.".to_owned(),
+        _ if err.to_string().contains("symbolic links") => {
+            "The path has too many levels of links.".to_owned()
+        }
+        _ => err.message().to_owned(),
+    }
+}
+
+/// DOC with the language that its file's name says: the packs' manifests answer.
+fn named(mut doc: skjal::Document) -> skjal::Document {
+    if let Some(id) = doc.binding.as_deref().and_then(skald::builtin::language_of) {
+        doc.language = skjal::LanguageId(id.to_owned());
+    }
+    doc
+}
+
+/// What a file is made of: it is refused when its first bytes say that it is not text.
+fn text_only(head: &[u8]) -> villa::Result<()> {
+    if head[..head.len().min(SNIFF)].contains(&0) {
+        return Err(villa::Error::invalid("This file is not text."));
+    }
+    Ok(())
+}
+
+/// The first bytes of FROM; refused when they say that it is not text, and then no more of it is read.
+fn text_head(from: &mut impl std::io::Read) -> villa::Result<Vec<u8>> {
+    let mut head = Vec::with_capacity(SNIFF);
+    std::io::Read::take(from, SNIFF as u64).read_to_end(&mut head)?;
+    text_only(&head)?;
+    Ok(head)
+}
+
+/// The bytes of FILE after HEAD, at most LIMIT bytes in all; `None` when the file holds more. STOP ends the read.
+fn read_to_limit(
+    file: &mut std::fs::File,
+    mut head: Vec<u8>,
+    limit: u64,
+    stop: &saman::Cancel,
+) -> villa::Result<Option<Vec<u8>>> {
+    let mut part = vec![0; PART];
+    loop {
+        if stop.is_cancelled() {
+            return Err(villa::Error::unavailable("The tab was closed."));
+        }
+        if head.len() as u64 > limit {
+            return Ok(None);
+        }
+        match file.read(&mut part) {
+            Ok(0) => return Ok(Some(head)),
+            Ok(n) => head.extend_from_slice(&part[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Reads the file at PATH, whose links are followed: the document of a file of at most HUGE bytes holds its text, one
+/// of a larger file is mapped. ANSWER_HEAD takes the start of a large file, when FIRST asks for it.
+fn read_file(
+    b: &saman::Blocking,
+    path: &Path,
+    huge: u64,
+    first: bool,
+    stop: &saman::Cancel,
+    answer_head: impl FnOnce(skjal::Document),
+) -> villa::Result<skjal::Document> {
+    let real = eitri::fs::canonicalize(b, path)?;
+    let mut file = eitri::open_read(b, &real)?;
+    let head = text_head(&mut file)?;
+    if file.metadata()?.len() <= huge
+        && let Some(bytes) = read_to_limit(&mut file, head, huge, stop)?
+    {
+        return Ok(named(skjal::Document::view_bytes(path, &bytes)));
+    }
+    if first && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS) {
+        answer_head(named(start));
+    }
+    skjal::Document::view_file(b, path, &real, stop).map(named)
+}
+
+/// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
+/// and not the file, so that a file a program writes beside and renames over is heard too. When the folder is not there,
+/// the nearest one above it is watched for the next part of the path, so that a folder that is made again is heard. A
+/// watch ends with its folder, so each read makes them again.
+fn watches(
+    b: &saman::Blocking,
+    path: &Path,
+    changed: &(impl Fn() + Clone + Send + Sync + 'static),
+) -> Vec<eitri::watch::Watch> {
+    let mut files = vec![path.to_path_buf()];
+    if let Ok(real) = eitri::fs::canonicalize(b, path)
+        && real != path
+    {
+        files.push(real);
+    }
+    files
+        .iter()
+        .filter_map(|file| watch_one(b, file, changed))
+        .collect()
+}
+
+/// The watch of FILE's folder, or of the nearest folder above it that is there.
+fn watch_one(
+    b: &saman::Blocking,
+    file: &Path,
+    changed: &(impl Fn() + Clone + Send + Sync + 'static),
+) -> Option<eitri::watch::Watch> {
+    use eitri::watch::{Kinds, Spec};
+    loop {
+        // CHILD is the part of the path that the folder DIR holds: the file, or a folder that is still to be made
+        let mut child = file;
+        let mut dir = child.parent()?;
+        while !eitri::fs::is_dir(b, dir) {
+            child = dir;
+            dir = child.parent()?;
+        }
+        let spec = Spec {
+            path: dir.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive: false,
+        };
+        let (heard, folder, changed) = (child.to_path_buf(), dir.to_path_buf(), changed.clone());
+        let watched = eitri::watch::watch_with(spec, move |e| {
+            let gone = e.path == folder && e.kinds.intersects(Kinds::REMOVE_SELF);
+            if e.path == heard || gone || e.kinds.intersects(Kinds::OVERFLOW) {
+                changed();
+            }
+        });
+        match watched {
+            // made while the watch was put on the folder above: that one is watched instead
+            Ok(_) if child != file && eitri::fs::is_dir(b, child) => {}
+            Ok(w) => return Some(w),
+            Err(err) => {
+                tracing::warn!("a file is not watched: {err}");
+                return None;
+            }
+        }
+    }
+}
+
+/// What takes a closed file's watches and documents, to drop them.
+type Closer = Arc<dyn Fn(Box<dyn std::any::Any + Send>) + Send + Sync>;
+
+/// Drops WHAT on a thread of its own: the end of a watch or of a mapping of a folder that does not answer must not
+/// stop the thread that draws.
+fn drop_on_a_thread(what: Box<dyn std::any::Any + Send>) {
+    match saman::spawn_thread("app:close-file", move |_| drop(what)) {
+        Ok(thread) => drop(thread),
+        Err(e) => tracing::warn!("a closed file is let go here: {e}"),
+    }
+}
+
+/// The document of a tab's place: the view of its file; nothing while the file is read; else the kit's empty state
+/// with the reason.
+fn install(
+    docs: &mut mynd::Documents,
+    tab: u64,
+    model: Obj<Source>,
+    view: Rc<Cell<Option<Obj<ViewModel>>>>,
+) {
+    docs.register(&source_name(tab), move |ui, _| {
+        let view = view.clone();
+        ui.column(move |ui| {
+            ui.switch(
+                move |r| {
+                    let s = model.get(r);
+                    s.round * 4 + s.status
+                },
+                move |ui, key| match (key % 4, view.get()) {
+                    (READY, Some(v)) => {
+                        ui.view(v)
+                            .line_numbers()
+                            .read_only()
+                            .width(mynd::Size::Fill(1.0))
+                            .height(mynd::Size::Fill(1.0));
+                    }
+                    (FAILED, _) => {
+                        ui.centred_state("file", move |r| model.get(r).sentence)
+                            .width(mynd::Size::Fill(1.0))
+                            .height(mynd::Size::Fill(1.0));
+                    }
+                    _ => {}
+                },
+            );
+        })
+        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
+        .pad(mynd::Pad {
+            left: 0.0,
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(mynd::Size::Fill(1.0))
+        .height(mynd::Size::Fill(1.0));
+        Ok(())
+    });
+}
+
+impl App {
+    /// Load the grammars that ENV's folders name, on a thread of their own: the views have their colours from the frame
+    /// after they came.
+    pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
+        self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+        let (lock, grammars) = grammar_paths(env);
+        let (tx, post) = (self.panes.tx.clone(), self.post.clone());
+        drop(saman::spawn_thread(
+            "app:grammars",
+            move |b| match Grammars::load_lock(b, &lock, &grammars) {
+                Ok(g) => {
+                    saman::delivered(tx.send(Read::Grammars(Box::new(g))), "the grammars");
+                    post.send(Msg::Pane);
+                }
+                Err(e) => {
+                    tracing::warn!("the grammars were not loaded, so text has no colour: {e}")
+                }
+            },
+        )?);
+        Ok(())
+    }
+
+    /// Load the grammars now, on this thread, for a picture: WAKE is what a finished parse calls. Whether they loaded;
+    /// with none, the text of the picture has no colour.
+    pub(crate) fn load_grammars_now(
+        &mut self,
+        b: &saman::Blocking,
+        env: &runstav::paths::Env,
+        wake: mynd::view::Wake,
+    ) -> villa::Result<bool> {
+        let (lock, grammars) = grammar_paths(env);
+        match Grammars::load_lock(b, &lock, &grammars) {
+            Ok(g) => {
+                self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+                self.colour_with(g, wake);
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::warn!("the grammars were not loaded, so the picture has no colour: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
+    pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
+        let id = self.docs.documents().open_text(named(doc));
+        self.hold(path, Shows::Text(id), false);
+    }
+
+    /// [`App::hold_made`] for a file that was deleted while its text showed: the notice says so.
+    pub(crate) fn hold_made_deleted(&mut self, path: PathBuf, doc: skjal::Document) {
+        let id = self.docs.documents().open_text(named(doc));
+        self.say_deleted(&path);
+        self.hold(path, Shows::Text(id), true);
+        self.sync_chrome();
+    }
+
+    /// [`App::hold_made`] for a file with no text, for the reason WHY.
+    pub(crate) fn hold_made_refused(&mut self, path: PathBuf, why: &str) {
+        self.hold(path, Shows::Why(why.to_owned()), false);
+    }
+
+    /// [`App::hold_made`] for a file that is still read.
+    pub(crate) fn hold_made_loading(&mut self, path: PathBuf) {
+        self.hold(path, Shows::Nothing, false);
+    }
+
+    fn hold(&mut self, path: PathBuf, shows: Shows, gone: bool) {
+        let mut file = File::new(shows);
+        file.gone = gone;
+        self.panes.files.insert(path, file);
+    }
+
+    fn say_deleted(&mut self, path: &Path) {
+        let text = SHOWS_LAST.to_owned();
+        self.post_about(path, "deleted", Level::Warning, "was deleted", Some(text));
+    }
+
+    /// The tabs of files say what their file is: its icon, and that it was deleted. The one writer of both.
+    pub(crate) fn mark_file_tabs(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let want: Vec<(TabId, &'static str, Vec<String>)> = snap
+            .parts()
+            .tabs
+            .iter()
+            .filter_map(|(id, t)| {
+                let Ref::File { path, .. } = &t.r else {
+                    return None;
+                };
+                let file = self.panes.files.get(Path::new(&path_text::decode(path)));
+                let marks = if file.is_some_and(|f| f.gone) {
+                    vec![GONE.to_owned()]
+                } else {
+                    Vec::new()
+                };
+                let icon = crate::explorer::file_icon(&t.title);
+                (t.icon != icon || t.marks != marks).then_some((*id, icon, marks))
+            })
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        let done = smidja::transact(&snap, |d| {
+            for (id, icon, marks) in want {
+                let fields = smidja::TabFields {
+                    icon: Some(icon.to_owned()),
+                    marks: Some(marks),
+                    ..smidja::TabFields::default()
+                };
+                d.update_tab(id, fields)?;
+            }
+            Ok(())
+        });
+        match done {
+            Ok(((), changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
+            Err(r) => tracing::debug!("the tabs were not marked: {r}"),
+        }
+    }
+
+    /// Whether the file PATH is one that was deleted while it showed.
+    fn is_gone(&self, path: &Path) -> bool {
+        self.panes.files.get(path).is_some_and(|f| f.gone)
+    }
+
+    /// Open the file that the editor was started with (`drgnx PATH`) in a tab of window OS, when it was a file.
+    pub fn open_named_file(&mut self, os: u64) -> villa::Result<Changed> {
+        match self.project.as_ref().and_then(|p| p.file()) {
+            Some(file) => {
+                let file = file.to_path_buf();
+                self.open_tab(os, &file, smidja::How::Pin)
+            }
+            None => Ok(Changed::Nothing),
+        }
+    }
+
+    /// The file PATH shows in a tab of its own in window OS: for a test, which clicks no Explorer row.
+    #[doc(hidden)]
+    pub fn pin_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<Changed> {
+        self.open_tab(os, path, smidja::How::Pin)
+    }
+
+    /// The file PATH shows in the preview tab of window OS: for a test.
+    #[doc(hidden)]
+    pub fn preview_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<Changed> {
+        self.open_tab(os, path, smidja::How::Preview)
+    }
+
+    /// Closes the tab that shows PATH in window OS: for a test, which presses no tab.
+    #[doc(hidden)]
+    pub fn close_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
+        let tab = self
+            .panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        self.intent(os, |d, _| d.close(tab, smidja::Origin::User).map(|_| ()))
+            .map_err(|r| villa::Error::refused(r.to_string()))
+    }
+
+    /// CLOSER takes the watches and documents of closed files from now on: for a test.
+    #[doc(hidden)]
+    pub fn set_closer(
+        &mut self,
+        closer: impl Fn(Box<dyn std::any::Any + Send>) + Send + Sync + 'static,
+    ) {
+        self.panes.closer = Arc::new(closer);
+    }
+
+    /// Splits the group whose tab shows PATH to the right: a lone tab is then shown in both, so two tabs show the
+    /// file. For a test.
+    #[doc(hidden)]
+    pub fn split_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
+        let tab = self
+            .panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        let group = self
+            .workbench
+            .snapshot(&mut self.engine)
+            .parts()
+            .groups
+            .iter()
+            .find(|(_, g)| g.active == Some(tab))
+            .map(|(id, _)| *id)
+            .ok_or_else(|| villa::Error::not_found("No group shows this tab."))?;
+        self.intent(os, |d, _| {
+            d.split(group, smidja::Side::Right, smidja::Origin::User)
+                .map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))
+    }
+
+    /// Whether a read of the file PATH runs: a huge file shows its start while its whole is still read.
+    #[doc(hidden)]
+    pub fn is_reading(&self, path: &Path) -> bool {
+        self.panes
+            .files
+            .get(path)
+            .is_some_and(|f| f.reading.is_some())
+    }
+
+    /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
+    pub fn pane_state(&self, path: &Path) -> Option<&'static str> {
+        self.panes.files.get(path).map(|f| match f.shows {
+            Shows::Nothing => "loading",
+            Shows::Text(_) => "ready",
+            Shows::Why(_) => "failed",
+        })
+    }
+
+    /// The table matches the tabs: a tab that is gone takes its view, and its file when no other tab shows it; the
+    /// tab that shows in each group has its place, and its file is read.
+    pub(crate) fn sync_panes(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        let gone: Vec<u64> = self
+            .panes
+            .tabs
+            .keys()
+            .copied()
+            .filter(|id| !parts.tabs.contains_key(&TabId(*id)))
+            .collect();
+        let shown: Vec<(u64, Option<PathBuf>)> = parts
+            .groups
+            .values()
+            .filter_map(|g| g.active)
+            .filter_map(|id| {
+                let path = match &parts.tabs.get(&id)?.r {
+                    Ref::File { path, .. } => Some(PathBuf::from(path_text::decode(path))),
+                    _ => None,
+                };
+                Some((id.0, path))
+            })
+            .collect();
+        for id in gone {
+            self.unbind_tab(id);
+        }
+        for (id, path) in shown {
+            self.bind_tab(id, path);
+        }
+    }
+
+    /// The view of tab TAB, once its file is ready.
+    pub(crate) fn view_of_tab(&self, tab: TabId) -> Option<Obj<ViewModel>> {
+        self.panes.tabs.get(&tab.0)?.view.get()
+    }
+
+    /// The document of the file of tab TAB, once it is ready.
+    pub(crate) fn doc_of_tab(&self, tab: TabId) -> Option<DocId> {
+        match self
+            .panes
+            .files
+            .get(self.panes.tabs.get(&tab.0)?.path.as_ref()?)?
+        {
+            File {
+                shows: Shows::Text(doc),
+                ..
+            } => Some(*doc),
+            _ => None,
+        }
+    }
+
+    /// Every place and file is let go: the documents were made again, and the views of the old ones are gone with them.
+    pub(crate) fn reset_panes(&mut self) {
+        let old = std::mem::take(&mut self.panes.tabs);
+        self.panes.spare.extend(old.into_values().map(|t| t.model));
+        let files = std::mem::take(&mut self.panes.files);
+        (self.panes.closer)(Box::new(
+            files.into_values().map(|f| f.watches).collect::<Vec<_>>(),
+        ));
+        if let Some(h) = self.panes.highlighting.clone() {
+            self.docs.documents().set_highlighting(h);
+        }
+    }
+
+    fn unbind_tab(&mut self, id: u64) {
+        let Some(t) = self.panes.tabs.remove(&id) else {
+            return;
+        };
+        let docs = self.docs.documents();
+        if let Some(v) = t.view.take() {
+            docs.close_view(v);
+        }
+        docs.unregister(&source_name(id));
+        self.panes.spare.push(t.model);
+        self.release(t.path);
+    }
+
+    /// The file PATH is let go when no tab shows it. A read that still runs for it is dropped when it answers.
+    fn release(&mut self, path: Option<PathBuf>) {
+        let Some(path) = path else {
+            return;
+        };
+        if self
+            .panes
+            .tabs
+            .values()
+            .any(|o| o.path.as_ref() == Some(&path))
+        {
+            return;
+        }
+        let Some(file) = self.panes.files.remove(&path) else {
+            return;
+        };
+        file.stop.cancel();
+        let doc = match file.shows {
+            Shows::Text(doc) => self.docs.documents().close_text(doc),
+            Shows::Nothing | Shows::Why(_) => None,
+        };
+        (self.panes.closer)(Box::new((file.watches, doc)));
+    }
+
+    /// Files above BYTES are mapped and show their start first: for a test, which has no file of 64 MB.
+    #[doc(hidden)]
+    pub fn set_mapped_above(&mut self, bytes: u64) {
+        self.panes.huge = bytes;
+    }
+
+    /// The next read of a huge file stops after its start until the one that is answered here waits too: for a test.
+    #[doc(hidden)]
+    pub fn hold_next_whole(&mut self) -> Arc<std::sync::Barrier> {
+        let hold = Arc::new(std::sync::Barrier::new(2));
+        self.panes.hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// The token that ends the read of the file PATH: for a test.
+    #[doc(hidden)]
+    pub fn pane_stop(&self, path: &Path) -> Option<saman::Cancel> {
+        self.panes.files.get(path).map(|f| f.stop.clone())
+    }
+
+    /// How many reads were started: a test counts the reads of a file that changes all the time.
+    #[doc(hidden)]
+    pub fn pane_reads(&self) -> u64 {
+        self.panes.ticket
+    }
+
+    /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
+    /// another file now keeps its place (the window's view holds it) and lets the old view go.
+    fn bind_tab(&mut self, id: u64, path: Option<PathBuf>) {
+        match self.panes.tabs.get_mut(&id) {
+            Some(t) if t.path != path => {
+                let old = std::mem::replace(&mut t.path, path.clone());
+                let (model, view) = (t.model, t.view.take());
+                if let Some(v) = view {
+                    self.docs.documents().close_view(v);
+                }
+                self.clear_place(model);
+                self.release(old);
+            }
+            Some(_) => {}
+            None => {
+                let model = match self.panes.spare.pop() {
+                    Some(m) => {
+                        self.clear_place(m);
+                        m
+                    }
+                    None => self.engine.write(Origin::Model, |w| {
+                        w.insert(Source {
+                            status: LOADING,
+                            round: 0,
+                            sentence: String::new(),
+                        })
+                    }),
+                };
+                let view = Rc::new(Cell::new(None));
+                install(self.docs.documents(), id, model, view.clone());
+                let tab = Tab {
+                    path: path.clone(),
+                    model,
+                    view,
+                };
+                self.panes.tabs.insert(id, tab);
+            }
+        }
+        if let Some(path) = &path
+            && !self.panes.files.contains_key(path)
+        {
+            self.start_read(path.clone());
+        }
+        self.show_tab(id);
+    }
+
+    /// The place MODEL holds nothing of the file before: its next round.
+    fn clear_place(&mut self, model: Obj<Source>) {
+        self.engine.write(Origin::Model, |w| {
+            model.update(w, |s| {
+                s.status = LOADING;
+                s.round += 1;
+                s.sentence = String::new();
+            });
+        });
+    }
+
+    /// A thread reads PATH; [`App::take_read`] takes its answer.
+    fn start_read(&mut self, path: PathBuf) {
+        self.panes.ticket += 1;
+        let ticket = self.panes.ticket;
+        let file = self
+            .panes
+            .files
+            .entry(path.clone())
+            .or_insert_with(|| File::new(Shows::Nothing));
+        file.reading = Some(ticket);
+        file.again = false;
+        let first = matches!(file.shows, Shows::Nothing);
+        let (stop, huge) = (file.stop.clone(), self.panes.huge);
+        let hold = self.panes.hold.take();
+        let now = stund::Instant::now();
+        let wait = file
+            .not_before
+            .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        file.started = now.checked_add(wait);
+        let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
+        let started = saman::spawn_thread("app:open-file", move |b| {
+            if !wait.is_zero() {
+                // a file that changes all the time (a log) is left alone for a pause after each read. No event says that
+                // its writer is done, so this is a one-time wait, on the reading thread
+                stund::sleep_blocking(wait);
+                if stop.is_cancelled() {
+                    return;
+                }
+            }
+            let tell = {
+                let (tx, post, at) = (tx.clone(), post.clone(), at.clone());
+                move || {
+                    saman::delivered(tx.send(Read::Changed(at.clone())), "a changed file");
+                    post.send(Msg::Pane);
+                }
+            };
+            // the watches are made before the read, so that no change falls between them
+            let mut made = watches(b, &at, &tell);
+            let answer = |doc: villa::Result<skjal::Document>, head, watches| {
+                let read = Read::File {
+                    path: at.clone(),
+                    ticket,
+                    doc: doc.map(Box::new),
+                    head,
+                    watches,
+                };
+                saman::delivered(tx.send(read), "a file that was read");
+                post.send(Msg::Pane);
+            };
+            let doc = read_file(b, &at, huge, first, &stop, |start| {
+                answer(Ok(start), true, std::mem::take(&mut made));
+                if let Some(hold) = hold {
+                    hold.wait();
+                }
+            });
+            if !stop.is_cancelled() {
+                answer(doc, false, made);
+            }
+        });
+        match started {
+            Ok(thread) => drop(thread),
+            Err(e) => self.no_reader(&path, &e),
+        }
+    }
+
+    /// No thread could be started to read the file PATH: a text that shows stays, and a notice says why it is old.
+    fn no_reader(&mut self, path: &Path, e: &dyn std::fmt::Display) {
+        let Some(file) = self.panes.files.get_mut(path) else {
+            return;
+        };
+        file.reading = None;
+        let why = format!("The file could not be read: {e}");
+        if matches!(file.shows, Shows::Text(_)) {
+            self.not_read(path, &why);
+        } else {
+            file.shows = Shows::Why(why);
+        }
+    }
+
+    /// Tab ID's place says what its file is now.
+    fn show_tab(&mut self, id: u64) {
+        let Some(t) = self.panes.tabs.get(&id) else {
+            return;
+        };
+        let (model, view) = (t.model, t.view.clone());
+        let file = t.path.as_ref().map(|p| self.panes.files.get(p));
+        let (status, sentence) = match file {
+            None => (FAILED, NOT_A_FILE.to_owned()),
+            Some(
+                None
+                | Some(File {
+                    shows: Shows::Nothing,
+                    ..
+                }),
+            ) => (LOADING, String::new()),
+            Some(Some(File {
+                shows: Shows::Why(why),
+                ..
+            })) => (FAILED, why.clone()),
+            Some(Some(File {
+                shows: Shows::Text(doc),
+                ..
+            })) => {
+                let doc = *doc;
+                if view.get().is_none() {
+                    let docs = self.docs.documents();
+                    match docs.open_view(&mut self.engine, doc) {
+                        Ok(v) => {
+                            // the cursor starts at the first character: its line has a surface
+                            let at = skjal::Sel { anchor: 0, head: 0 };
+                            let me = docs.user_writer();
+                            if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[at]) {
+                                tracing::warn!("the cursor of a view was not set: {e}");
+                            }
+                            view.set(Some(v));
+                        }
+                        Err(e) => tracing::warn!("a view of a file was not opened: {e}"),
+                    }
+                }
+                (READY, String::new())
+            }
+        };
+        self.engine.write(Origin::Model, |w| {
+            model.update(w, |s| {
+                if s.status != status || s.sentence != sentence {
+                    s.status = status;
+                    s.sentence = sentence;
+                    s.round += 1;
+                }
+            });
+        });
+    }
+
+    /// The file at PATH changed on disk: it is read again, after the read that runs when one does.
+    fn file_changed(&mut self, path: PathBuf) {
+        match self.panes.files.get_mut(&path) {
+            Some(f) if f.reading.is_some() => f.again = true,
+            Some(_) => self.start_read(path),
+            None => {}
+        }
+    }
+
+    /// The answer of the read with number TICKET of the file PATH.
+    fn take_file(
+        &mut self,
+        path: PathBuf,
+        ticket: u64,
+        doc: villa::Result<skjal::Document>,
+        head: bool,
+        watches: Vec<eitri::watch::Watch>,
+    ) {
+        let Some(file) = self
+            .panes
+            .files
+            .get_mut(&path)
+            .filter(|f| f.reading == Some(ticket))
+        else {
+            (self.panes.closer)(Box::new((watches, doc.ok())));
+            return;
+        };
+        // the start of a large file carries the watches, its whole none
+        if !watches.is_empty() {
+            let before = std::mem::replace(&mut file.watches, watches);
+            (self.panes.closer)(Box::new(before));
+        }
+        if !head {
+            file.reading = None;
+            let now = stund::Instant::now();
+            let took = file
+                .started
+                .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+            file.not_before = now.checked_add(pause_after(took));
+        }
+        let mut again = !head && std::mem::take(&mut file.again);
+        let deleted_before = file.gone;
+        let (old, was_gone) = match file.shows {
+            Shows::Text(id) => (Some(id), file.gone),
+            _ => (None, false),
+        };
+        match doc {
+            Ok(doc) => {
+                if let Some(file) = self.panes.files.get_mut(&path) {
+                    file.tries = 0;
+                }
+                let size = doc.buffer().len_bytes();
+                let docs = self.docs.documents();
+                let (id, cut) = match old {
+                    Some(id) => {
+                        // the whole of a huge file is not shorter than its start
+                        let cut = !was_gone
+                            && docs
+                                .text_doc(id, |d| d.buffer().len_bytes() > size)
+                                .unwrap_or(false);
+                        let before = docs.reload_text(&mut self.engine, doc);
+                        (self.panes.closer)(Box::new(before));
+                        (id, cut)
+                    }
+                    None => (docs.open_text(doc), false),
+                };
+                self.set_file(&path, Shows::Text(id), false);
+                self.file_notice(&path, "failed", None);
+                if was_gone {
+                    self.file_notice(&path, "deleted", None);
+                }
+                if cut {
+                    let text = "The file is shorter now. It was read again.".to_owned();
+                    self.file_notice(&path, "cut", Some(text));
+                }
+                // the start of a large file is small: its whole says whether it is too large for colours
+                if !head {
+                    self.say_no_colours(&path, id);
+                }
+            }
+            // the file changed under the read: when no watch said so, it is read again, a few times
+            Err(e) if e.kind() == villa::Kind::Conflict => {
+                if !again && !self.try_again(&path) {
+                    let why = "The file changes too fast to be read.".to_owned();
+                    match old {
+                        Some(_) => self.not_read(&path, &why),
+                        None => self.set_file(&path, Shows::Why(why), false),
+                    }
+                } else {
+                    again = true;
+                }
+            }
+            Err(e) if old.is_some() && e.kind() == villa::Kind::NotFound => {
+                if !was_gone {
+                    if let Some(file) = self.panes.files.get_mut(&path) {
+                        file.gone = true;
+                    }
+                    self.say_deleted(&path);
+                }
+            }
+            // a reload that fails keeps the text that shows
+            Err(e) if old.is_some() => {
+                self.not_read(&path, &reason(&e));
+            }
+            Err(e) => self.set_file(&path, Shows::Why(reason(&e)), false),
+        }
+        for tab in self.tabs_of_file(&path) {
+            self.show_tab(tab);
+        }
+        // a text that was read again may have moved the cursor, which the status bar says
+        if old.is_some() || deleted_before != self.is_gone(&path) {
+            self.sync_chrome();
+            self.all_dirty();
+        }
+        if again {
+            self.start_read(path);
+        }
+    }
+
+    /// Whether the file PATH may be read once more after a read that it changed under.
+    fn try_again(&mut self, path: &Path) -> bool {
+        self.panes.files.get_mut(path).is_some_and(|f| {
+            f.tries += 1;
+            f.tries <= TRIES
+        })
+    }
+
+    /// The read of the file PATH that runs ends as one that the file changed under: for a test, which cannot time a
+    /// write into a read.
+    #[doc(hidden)]
+    pub fn conflict_a_read(&mut self, path: &Path) {
+        let Some(ticket) = self.panes.files.get(path).and_then(|f| f.reading) else {
+            return;
+        };
+        let changed = villa::Error::conflict("the file changed under the read");
+        self.take_file(path.to_path_buf(), ticket, Err(changed), false, Vec::new());
+        // as the turn that takes a read does (`App::poll_hub`): the windows draw again
+        self.all_dirty();
+    }
+
+    fn set_file(&mut self, path: &Path, shows: Shows, gone: bool) {
+        if let Some(file) = self.panes.files.get_mut(path) {
+            file.shows = shows;
+            file.gone = gone;
+        }
+    }
+
+    fn tabs_of_file(&self, path: &Path) -> Vec<u64> {
+        self.panes
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Say TEXT about the file PATH under the word ABOUT, or take that notice away when TEXT is none.
+    fn file_notice(&mut self, path: &Path, about: &str, text: Option<String>) {
+        self.post_about(path, about, Level::Info, "", text);
+    }
+
+    /// A later read of the file PATH, whose text shows, failed for the reason WHY.
+    fn not_read(&mut self, path: &Path, why: &str) {
+        let text = format!("{why} {SHOWS_LAST}");
+        self.post_about(path, "failed", Level::Info, "could not be read", Some(text));
+    }
+
+    /// [`App::file_notice`] at LEVEL; the title is the file's name, then WHAT happened to it.
+    fn post_about(
+        &mut self,
+        path: &Path,
+        about: &str,
+        level: Level,
+        what: &str,
+        text: Option<String>,
+    ) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.notices.post(Notice {
+            source: "view".into(),
+            level,
+            title: format!("{name} {what}").trim_end().to_owned(),
+            clear: text.is_none(),
+            text: text.unwrap_or_default(),
+            // path text, so that two names that look alike are two notices
+            key: Some(DedupTag(format!("{about}:{}", path_text::encode(path)))),
+            ..Notice::default()
+        });
+    }
+
+    /// A file that is too large for colours says so, once for a session.
+    fn say_no_colours(&mut self, path: &Path, doc: DocId) {
+        let Some(limit) = self.panes.highlighting.as_ref().map(|h| h.limit) else {
+            return;
+        };
+        let off = self.docs.documents().text_doc(doc, |d| {
+            (d.language.0 != "text")
+                .then(|| mynd::HighlightOff::above_limit(d.buffer().len_bytes() as u64, limit))
+                .flatten()
+        });
+        if let Ok(Some(off)) = off
+            && self.panes.told.say(&off)
+        {
+            let text = "This file is too large for syntax colours.".to_owned();
+            self.file_notice(path, "no-colours", Some(text));
+        }
+    }
+
+    /// Take what the reading threads read (never waits). An answer for a file that was closed meanwhile is dropped.
+    pub(crate) fn take_read(&mut self) {
+        while let Ok(read) = self.panes.rx.try_recv() {
+            match read {
+                Read::Grammars(g) => {
+                    let post = self.post.clone();
+                    self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
+                }
+                Read::File {
+                    path,
+                    ticket,
+                    doc,
+                    head,
+                    watches,
+                } => self.take_file(path, ticket, doc.map(|d| *d), head, watches),
+                Read::Changed(path) => self.file_changed(path),
+            }
+        }
+    }
+
+    fn colour_with(&mut self, grammars: Grammars, wake: mynd::view::Wake) {
+        let Some(pool) = self.panes.parsers.as_ref().map(|p| p.handle()) else {
+            return;
+        };
+        let limit = self
+            .settings()
+            .get::<i64>("view.highlight-above")
+            .map_or(0, |n| u64::try_from(n).unwrap_or(0));
+        self.colour_under(grammars, pool, limit, wake);
+    }
+
+    /// Colours by GRAMMARS from now on, for a test: files above LIMIT bytes show none.
+    #[doc(hidden)]
+    pub fn colour_now(&mut self, grammars: Grammars, limit: u64) -> villa::Result<()> {
+        let parsers = Arc::new(saman::Executor::new(1)?);
+        let pool = parsers.handle();
+        self.panes.parsers = Some(parsers);
+        self.colour_under(grammars, pool, limit, Arc::new(|| {}));
+        Ok(())
+    }
+
+    fn colour_under(
+        &mut self,
+        grammars: Grammars,
+        pool: saman::Handle,
+        limit: u64,
+        wake: mynd::view::Wake,
+    ) {
+        let h = mynd::Highlighting {
+            grammars: Arc::new(grammars),
+            pool,
+            limit,
+            wake,
+        };
+        self.panes.highlighting = Some(h.clone());
+        self.docs.documents().set_highlighting(h);
+        // a file that was read before the grammars came has not been told why it has no colour
+        let shown: Vec<(PathBuf, DocId)> = self
+            .panes
+            .files
+            .iter()
+            .filter_map(|(path, f)| match f.shows {
+                Shows::Text(doc) => Some((path.clone(), doc)),
+                Shows::Nothing | Shows::Why(_) => None,
+            })
+            .collect();
+        for (path, doc) in shown {
+            self.say_no_colours(&path, doc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Sender;
+
+    /// A file that counts what is read of it.
+    struct Counted(u64);
+
+    impl std::io::Read for Counted {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            into.fill(0);
+            self.0 += into.len() as u64;
+            Ok(into.len())
+        }
+    }
+
+    #[test]
+    fn a_binary_file_is_refused_before_the_rest_of_it_is_read() {
+        let mut file = Counted(0);
+        assert!(text_head(&mut file).is_err());
+        assert!(file.0 <= SNIFF as u64, "{} bytes read", file.0);
+    }
+
+    #[test]
+    fn a_read_whose_tab_is_closed_ends_without_reading_on() {
+        let mut file = tempfile::tempfile().expect("a file");
+        let stop = saman::Cancel::new();
+        stop.cancel();
+        assert!(read_to_limit(&mut file, Vec::new(), 10, &stop).is_err());
+    }
+
+    #[test]
+    fn a_read_that_took_long_is_followed_by_a_long_pause() {
+        assert_eq!(pause_after(Duration::ZERO), GAP);
+        assert_eq!(pause_after(Duration::from_secs(7)), Duration::from_secs(7));
+    }
+
+    /// A value that says on which thread it is dropped.
+    struct Where(Sender<std::thread::ThreadId>);
+
+    impl Drop for Where {
+        fn drop(&mut self) {
+            saman::delivered(self.0.send(std::thread::current().id()), "the test");
+        }
+    }
+
+    #[test]
+    fn what_a_closed_file_held_is_dropped_on_a_thread_of_its_own() {
+        let (tx, rx) = mpsc::channel();
+        drop_on_a_thread(Box::new(Where(tx)));
+        let there = saman::entry(|b| saman::recv_timeout(b, &rx, Duration::from_secs(10)))
+            .expect("entry")
+            .expect("the drop ends");
+        assert_ne!(there, std::thread::current().id(), "the drop ran here");
+    }
+}

@@ -287,10 +287,12 @@ impl Io {
             Some(Ok(p)) => match self.session(p).await {
                 Ended::Lost(why) => {
                     self.channel.step(Input::Lost);
-                    for d in self.route.lost() {
+                    // the state says that the connection is gone before any caller learns that its call is lost
+                    let lost = self.route.lost();
+                    self.failed(why);
+                    for d in lost {
                         self.resolve(d);
                     }
-                    self.failed(why);
                 }
                 Ended::Stopped => {
                     self.channel.step(Input::Lost);
@@ -407,6 +409,10 @@ impl Io {
     async fn session(&mut self, proven: Proven) -> Ended {
         let Proven { mut wire, hello } = proven;
         self.machine.ready(hello, self.opts.commit.as_deref());
+        if self.machine.state().is_ready() {
+            self.link += 1;
+            self.shared.connection.store(self.link, Ordering::Release);
+        }
         self.publish();
         if matches!(self.machine.state(), State::Mismatch { .. }) {
             // a hub of another build: no subscription, and only status, ping and restart go
@@ -414,7 +420,6 @@ impl Io {
                 self.resolve(d);
             }
         } else {
-            self.link += 1;
             if let Act::Subscribe = self.channel.step(Input::Ready { link: self.link }) {
                 // the editor's `subscribe` goes before the bus subscription's place: that one is put first after it
                 self.route.submit_first(

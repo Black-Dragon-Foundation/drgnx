@@ -136,6 +136,23 @@ fn c_x_c_equals_zooms_the_pane() {
     );
 }
 
+// Proves: a shifted sign is written as itself, also `<` and `>`, and the key the shell gives for it is that key with and
+// without Shift, so it works on every layout.
+#[test]
+fn a_shifted_sign_is_the_key_of_its_own_character() {
+    for (keysym, text) in [(0x3c, "M-<"), (0x3e, "M->"), (0x25, "M-%")] {
+        let want = lykill::parse_chord(text).expect("a chord");
+        for mods in [NHSHELL_MOD_ALT, NHSHELL_MOD_ALT | NHSHELL_MOD_SHIFT] {
+            assert_eq!(
+                KeyEvent::from_skel(&press(keysym, mods)),
+                Some(want[0]),
+                "{text}"
+            );
+        }
+        assert_eq!(lykill::format_chord(&want), text);
+    }
+}
+
 #[test]
 fn the_shipped_profiles_read_clean() {
     for name in ["emacs", "vscode"] {
@@ -145,8 +162,8 @@ fn the_shipped_profiles_read_clean() {
         };
         let (p, problems) = lykill::Profile::parse(name, text.as_bytes()).expect("parses");
         assert!(problems.is_empty(), "{name}: {problems:?}");
-        // six zoom commands (the pane and the window), the palette's keys, and the vscode profile's quick open and folder
-        let want = if name == "emacs" { 7 } else { 10 };
+        // the palette's and the zoom keys, the keys of a file's view, and the vscode profile's quick open and folder
+        let want = if name == "emacs" { 16 } else { 20 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

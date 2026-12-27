@@ -6,10 +6,13 @@ use drgnx::frame::{App, Changed, WindowAct};
 use drgnx::turn::Desktop;
 use lykill::KeyEvent;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use skel::event::{
     ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
+    TextEv,
 };
+use skel::ime::Cause;
 
 /// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
 pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
@@ -27,22 +30,25 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
 
 /// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
-/// window that was never built again. It fails here, in words, instead.
+/// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
+/// whichever changed: each frame drawn on the way is shown too, for its own window.
 pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
     assert!(
         !app.frame_in_flight(id),
         "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
     );
-    let drawn = app.commit(b).is_some();
-    if drawn {
+    while let Some(frame) = app.commit(b) {
         app.step(Record::new(
             ShellEvent::FrameDone(FrameDoneEv::default()),
-            id,
+            frame.window,
             0,
         ))
         .expect("the frame done");
+        if frame.window == id {
+            return true;
+        }
     }
-    drawn
+    false
 }
 
 /// What the tests' desktop was asked, on this test's thread.
@@ -51,6 +57,13 @@ struct Asked {
     acts: Vec<(u64, WindowAct)>,
     asked: Vec<Request>,
     copy_fails: bool,
+    /// The input method's texts the app has not taken, by their ids; the last id given out.
+    composed: Vec<(u32, String)>,
+    named: u32,
+    /// What the app told the input method, in order.
+    told: Vec<Told>,
+    /// Each window's number of fields that were turned on, as the shell counts them.
+    fields: std::collections::BTreeMap<u64, u32>,
 }
 
 thread_local! {
@@ -71,6 +84,103 @@ impl Desktop for Recording {
     fn choose(&mut self, request: Request) {
         ASKED.with_borrow_mut(|r| r.asked.push(request));
     }
+
+    fn text(&mut self, id: u32) -> Option<String> {
+        ASKED.with_borrow_mut(|r| {
+            let at = r.composed.iter().position(|c| c.0 == id)?;
+            Some(r.composed.remove(at).1)
+        })
+    }
+
+    fn text_input(&mut self, window: u64, on: bool) -> u32 {
+        ASKED.with_borrow_mut(|r| {
+            r.told.push(Told::On(window, on));
+            let fields = r.fields.entry(window).or_default();
+            *fields += u32::from(on);
+            *fields
+        })
+    }
+
+    fn text_surrounding(&mut self, window: u64, text: &str, cause: Cause) {
+        ASKED.with_borrow_mut(|r| r.told.push(Told::Text(window, text.to_owned(), cause)));
+    }
+
+    fn text_cursor(&mut self, window: u64, rect: [i32; 4]) {
+        ASKED.with_borrow_mut(|r| r.told.push(Told::Caret(window, rect)));
+    }
+}
+
+/// An input method's TEXT in window ID, a preedit or (COMMIT) a commit, in through `App::step` as the shell's record;
+/// then the turn.
+pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: &str) {
+    compose_in(app, b, (id, field(id)), commit, text);
+}
+
+/// The number of window ID's newest field.
+pub fn field(id: u64) -> u32 {
+    ASKED.with_borrow(|r| r.fields.get(&id).copied().unwrap_or(0))
+}
+
+/// [`compose`] for window and field number AT: a record that the shell posted under that field.
+pub fn compose_in(app: &mut App, b: &saman::Blocking, at: (u64, u32), commit: bool, text: &str) {
+    let (id, enable) = at;
+    let named = ASKED.with_borrow_mut(|r| {
+        r.named += 1;
+        r.composed.push((r.named, text.to_owned()));
+        r.named
+    });
+    let ev = TextEv {
+        id: named,
+        len: u32::try_from(text.len()).expect("a short text"),
+        enable,
+        ..TextEv::default()
+    };
+    let event = if commit {
+        ShellEvent::CommitText(ev)
+    } else {
+        ShellEvent::Preedit(ev)
+    };
+    app.step(Record::new(event, id, 0))
+        .expect("the input method's text");
+    turn(app, b, id);
+}
+
+/// One thing the app told the input method of a window.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Told {
+    On(u64, bool),
+    Text(u64, String, Cause),
+    Caret(u64, [i32; 4]),
+}
+
+/// What the app told the input method since the last call of this or of [`text_inputs`].
+pub fn told() -> Vec<Told> {
+    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.told))
+}
+
+/// Where an input method may compose, as the app said it since the last call.
+pub fn text_inputs() -> Vec<(u64, bool)> {
+    told()
+        .into_iter()
+        .filter_map(|t| match t {
+            Told::On(w, on) => Some((w, on)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An input method deletes BEFORE and AFTER bytes around the cursor of window ID's field, in through `App::step`; then
+/// the turn.
+pub fn delete_surrounding(app: &mut App, b: &saman::Blocking, id: u64, before: u32, after: u32) {
+    let ev = TextEv {
+        before,
+        after,
+        enable: field(id),
+        ..TextEv::default()
+    };
+    app.step(Record::new(ShellEvent::DeleteSurrounding(ev), id, 0))
+        .expect("the delete");
+    turn(app, b, id);
 }
 
 /// What the desktop was asked to do with windows and the clipboard since the last call.
@@ -189,5 +299,45 @@ pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Cha
             .expect("the button");
     }
     turn(app, b, id);
+    got
+}
+
+/// Runs STEP with the file calls on PATH held, and says whether this thread made one, wherever it stands among the calls
+/// of the others: they all stay held until STEP has returned, so a call of this thread stops it. STEP must not wait for
+/// another thread (a STEP that does ends at the bound and counts as a call). One held path at a time in a process.
+pub fn calls_here(b: &saman::Blocking, path: &std::path::Path, step: impl FnOnce()) -> bool {
+    let gate = std::sync::Arc::new(eitri::fs::disk::slow(path));
+    let here = std::thread::current().id();
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (at, ended) = (gate.clone(), done.clone());
+    let watcher = saman::spawn_thread("test:watch", move |_| {
+        let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+        while !ended.load(Ordering::SeqCst) {
+            // a call of this thread blocks it: it is seen here and let go. The bound ends a test whose held call
+            // another thread's later call hides.
+            if at.waits_on(here) || stund::Instant::now() > bound {
+                at.release();
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    })
+    .expect("the watcher");
+    step();
+    done.store(true, Ordering::SeqCst);
+    let seen = saman::join(b, watcher).expect("the watcher ended");
+    let called = seen || gate.waits_on(here);
+    gate.release();
+    called
+}
+
+/// What was asked of the files (an open, a forget) is done, and its answer is taken as the run loop takes it. The answer
+/// is the poll's.
+pub fn settle(app: &mut App, b: &saman::Blocking) -> Changed {
+    app.flush_io();
+    let got = app.poll_hub(b).expect("the answers");
+    // an answer may start a job of its own (the recent list's write)
+    app.flush_io();
     got
 }

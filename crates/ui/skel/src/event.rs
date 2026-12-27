@@ -327,6 +327,8 @@ pub struct TextEv {
     pub cursor_end: i32,
     pub before: u32,
     pub after: u32,
+    /// The number of the field's `ShellBackend::text_input_enable` that the record was posted under.
+    pub enable: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

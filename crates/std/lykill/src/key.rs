@@ -86,7 +86,12 @@ fn named(name: &str) -> Option<Named> {
 }
 
 fn key_of(name: &str) -> Option<KeyCode> {
-    let name = name.trim_start_matches('<').trim_end_matches('>');
+    // `<f5>` is the key `f5`; `<` and `>` alone are the signs
+    let name = name
+        .strip_prefix('<')
+        .and_then(|n| n.strip_suffix('>'))
+        .filter(|n| !n.is_empty())
+        .unwrap_or(name);
     if name.eq_ignore_ascii_case("spc") || name.eq_ignore_ascii_case("space") {
         return Some(KeyCode::Char(' '));
     }

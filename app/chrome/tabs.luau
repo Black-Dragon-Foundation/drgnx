@@ -5,18 +5,30 @@
 local ui = require "drgnx.ui"
 
 local function tab(ui, t, on)
-  local opts = { height = 30, center = true, gap = 7, pad = { left = 10, right = 8 }, round = "r-btn",
+  local opts = { height = 30, center = true, gap = 7, pad = { left = 10, right = 8 }, round_top = 7,
                  press = "tab.activate", arg = t }
-  if on then opts.fill = "editor" end
+  if on then
+    opts.fill = "editor"
+    opts.ring = "border-subtle"
+  end
   local style = "muted"
   if on then style = "normal" end
   if ui.field(t, "preview") then style = "italic" end
+  local gone = ui.field(t, "gone")
+  local icon = ui.field(t, "icon")
   ui.row(opts, function(ui)
-    ui.text(function() return t.title end, { style = style, colour = on and "fg" or "muted" })
+    if on and icon ~= "" then
+      ui.icon(icon, { width = 14, height = 14, colour = "fg" })
+    end
+    ui.text(function() return t.title end, { style = style, colour = on and "fg" or "muted", struck = gone })
     if ui.field(t, "dirty") then
       ui.row({ width = 7, height = 7, fill = "muted", round = "r-chip" }, function() end)
+    elseif on then
+      ui.icon_button("x", "Close", "tab.close", t,
+                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14 })
     else
-      ui.icon_button("x", "Close", "tab.close", t, { width = 18, height = 18, flat = true, colour = on and "subtle" or "muted" })
+      -- the room of the close button, so that a tab keeps its width when it is the one that shows
+      ui.row({ width = 18, height = 18 }, function() end)
     end
   end)
 end
@@ -27,14 +39,16 @@ ui.present("Group", function(ui, g)
     for i = 1, #g.tabs do
       local t = g.tabs[i]
       k = k .. ";" .. t.id .. ":" .. t.title .. ":" .. tostring(t.preview) .. ":" .. tostring(t.dirty)
+        .. ":" .. t.icon .. ":" .. tostring(t.gone)
     end
     return k
   end
-  -- the strip has no fill of its own: a card's surface is the panel colour (`Level::Raised`) in every theme, and a square
-  -- fill over it would cover the card's rounded top corners (the kit has one radius a block, no corner by corner)
+  -- the strip is the look's `.tabs`: the panel's surface under the card's round upper corners, with a hairline below it
+  -- that the active tab covers
   -- a group with no tab has no strip (the start page shows alone in an empty window)
   ui.when(function() return #g.tabs > 0 end, function(ui)
-    ui.row({ height = 34, gap = 2, pad = { x = 6 }, role = "toolbar", label = "Tabs" }, function(ui)
+    ui.row({ height = 34, gap = 2, pad = { x = 6 }, fill = "panel", round_top = 10, rule_below = "border-subtle",
+             role = "toolbar", label = "Tabs" }, function(ui)
       ui.switch(key, function(ui)
         local active = ui.field(g, "active")
         local tabs = ui.items(ui.field(g, "tabs"))

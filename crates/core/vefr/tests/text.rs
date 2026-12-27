@@ -265,3 +265,86 @@ fn an_edit_near_the_screen_does_not_wait_for_the_index() {
     })
     .unwrap();
 }
+
+/// The start of a mapped file ends with a whole line; one very long line stays as it is.
+#[test]
+fn the_head_of_a_file_ends_with_a_whole_line() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("lines.txt");
+        let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        eitri::fs::write(b, &path, &text).expect("write");
+        let mut head = vefr::Buffer::open_mapped_head(b, &path, 200).expect("head");
+        let start = String::from_utf8(head.rope().to_vec().expect("bytes")).expect("text");
+        assert!(head.rope().is_pending());
+        assert!(!start.ends_with('\n'), "no empty row follows the last line");
+        assert_eq!(
+            text.get(start.len()..start.len() + 1),
+            Some("\n"),
+            "the last line is whole: {:?}",
+            start.lines().next_back()
+        );
+        assert!(start.lines().count() >= 200);
+        let mut rope = head.rope().clone();
+        rope.index_rest().expect("indexed");
+        assert!(
+            rope.to_vec().expect("bytes") == text.as_bytes(),
+            "the whole"
+        );
+        assert_eq!(rope.summary().lines.row, 5_000);
+
+        let long = sb.home().join("long.txt");
+        eitri::fs::write(b, &long, "x".repeat(100_000)).expect("write");
+        head = vefr::Buffer::open_mapped_head(b, &long, 200).expect("head");
+        assert!(!head.rope().to_vec().expect("bytes").is_empty());
+    })
+    .unwrap();
+}
+
+/// A view of a file that only reads accepts what is added to it; a shorter file is a changed one.
+#[test]
+fn a_view_of_a_file_that_grows_is_not_stale() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("log");
+        eitri::fs::write(b, &path, "one\n").expect("write");
+        let view = Buffer::open_mapped_view(b, &path, &saman::Cancel::new()).expect("view");
+        let mut log = eitri::fs::append(b, &path, false).expect("open");
+        log.write_all(b"two\n").expect("append");
+        view.rope()
+            .check()
+            .expect("a longer file is not a changed one");
+        assert_eq!(text(&view), "one\n");
+        eitri::fs::write_in_place(b, &path, b"o").expect("cut");
+        assert!(view.rope().check().is_err(), "a shorter file");
+    })
+    .expect("entry");
+}
+
+/// A log that is cut and written again to a larger size is not the old one with more added.
+#[test]
+fn a_file_written_again_to_a_larger_size_is_stale_for_a_growing_view() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("log");
+        eitri::fs::write(b, &path, "one\n").expect("write");
+        let view = Buffer::open_mapped_view(b, &path, &saman::Cancel::new()).expect("view");
+        eitri::fs::write_in_place(b, &path, b"three\nfour\n").expect("written again");
+        assert!(view.rope().check().is_err(), "other bytes at the old end");
+    })
+    .expect("entry");
+}
+
+/// A stopped indexing ends with an error.
+#[test]
+fn a_cancelled_indexing_ends() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("big");
+        eitri::fs::write(b, &path, "line\n".repeat(100_000)).expect("write");
+        let stop = saman::Cancel::new();
+        stop.cancel();
+        assert!(Buffer::open_mapped_view(b, &path, &stop).is_err());
+    })
+    .expect("entry");
+}

@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub enum Msg {
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
+    /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
+    Pane,
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
@@ -30,10 +32,28 @@ pub enum Msg {
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
+    /// The look of an open request ended (`app::open`): the project, or why not. The windows that wait for it are kept
+    /// under the look's number.
+    Opened {
+        flight: u64,
+        project: Arc<villa::Result<crate::project::Project>>,
+    },
+    /// The recent list was written without ROOT (`project.forget-recent`): the roots it holds now (none when there is
+    /// no list), or why it was not.
+    Forgot {
+        root: std::path::PathBuf,
+        done: Arc<villa::Result<Option<Vec<std::path::PathBuf>>>>,
+    },
+    /// The recent list was written after an open: the roots it holds now.
+    Recent(Vec<std::path::PathBuf>),
     /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
     Gone(Vec<(std::path::PathBuf, bool)>),
-    /// The desktop's file chooser ended a request (`app::chooser`).
-    Chosen(Box<skel::dialog::Answer>),
+    /// The desktop's file chooser ended window WINDOW's request NUMBER (`app::chooser`).
+    Chosen {
+        window: u64,
+        number: u64,
+        answer: Box<skel::dialog::Answer>,
+    },
     /// A new file was made for window WINDOW, and opens in it.
     Created {
         window: u64,
@@ -65,6 +85,18 @@ impl Link {
     /// The pool the link's tasks run on.
     pub fn pool(&self) -> &saman::Handle {
         &self.pool
+    }
+
+    /// The connection that answers now, by its number; none while the link is not ready.
+    pub fn connection(&self) -> Option<u64> {
+        let hub = self.hub();
+        hub.state().is_ready().then(|| hub.connection())
+    }
+
+    /// The number of the connection that a call queued now goes on: this one when the link is ready, else the next.
+    pub fn connection_of_a_call(&self) -> u64 {
+        let hub = self.hub();
+        hub.connection() + u64::from(!hub.state().is_ready())
     }
 
     /// Tells the UI thread.

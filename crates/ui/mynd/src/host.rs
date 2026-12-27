@@ -180,7 +180,7 @@ impl Documents {
     }
 
     /// Document NAME is gone: no new instance opens it (the open ones stay as they are).
-    pub(crate) fn unregister(&mut self, name: &str) {
+    pub fn unregister(&mut self, name: &str) {
         self.docs.remove(name);
     }
 
@@ -619,6 +619,16 @@ impl Documents {
             }
         }
         parts.join(" ")
+    }
+
+    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there.
+    pub fn rows_under(&self, b: BlockId) -> Vec<String> {
+        self.tree
+            .subtree(b)
+            .into_iter()
+            .flat_map(|x| self.view_rows(x))
+            .map(|row| row.1)
+            .collect()
     }
 
     /// Block B's own text (not its children's): a text's value, a button's label, a field's value.

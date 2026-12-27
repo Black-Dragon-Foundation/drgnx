@@ -17,6 +17,8 @@ enum Reply {
     Now(u32),
     /// Never answer.
     Never,
+    /// Never return from the call.
+    Hang,
 }
 
 struct Mock {
@@ -47,6 +49,9 @@ impl Mock {
             .collect();
         named.sort();
         saman::lock(&self.calls).push((method.to_owned(), parent.to_owned(), named));
+        if let Reply::Hang = self.reply {
+            std::future::pending::<()>().await;
+        }
         let path = format!("{OBJECT}/request/p2p/{token}");
         if let Reply::Now(code) = self.reply {
             let results: HashMap<&str, Variant<'_>> =
@@ -215,6 +220,45 @@ fn a_portal_that_goes_away_ends_the_request() {
         };
         let (got, ()) = tokio::join!(asked, gone);
         assert_eq!(got, Answer::Unavailable(NO_PORTAL.to_owned()));
+    });
+}
+
+/// The longest a request may take to end once something ends it.
+const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn a_stop_ends_a_call_that_never_returns() {
+    saman::block_on_current(async {
+        let (m, calls) = mock(4, Reply::Hang, "file:///tmp/x");
+        let (client, _server) = pair(m).await;
+        let stop = async {
+            // the portal has the call, and never returns from it
+            while saman::lock(&calls).is_empty() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let got = stund::timeout(BOUND, portal::choose(&client, "", Ask::File, stop)).await;
+        assert_eq!(got.ok(), Some(Answer::Cancelled));
+    });
+}
+
+#[test]
+fn a_portal_that_goes_away_ends_a_call_that_never_returns() {
+    saman::block_on_current(async {
+        let (m, calls) = mock(4, Reply::Hang, "file:///tmp/x");
+        let (client, server) = pair(m).await;
+        let asked = stund::timeout(
+            BOUND,
+            portal::choose(&client, "", Ask::File, std::future::pending()),
+        );
+        let gone = async {
+            while saman::lock(&calls).is_empty() {
+                tokio::task::yield_now().await;
+            }
+            server.close().await.unwrap();
+        };
+        let (got, ()) = tokio::join!(asked, gone);
+        assert_eq!(got.ok(), Some(Answer::Unavailable(NO_PORTAL.to_owned())));
     });
 }
 

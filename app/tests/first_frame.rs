@@ -71,7 +71,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b);
         app.step(frame_done()).unwrap();
         let before = app.commits;
@@ -135,7 +135,7 @@ fn an_unchanged_window_commits_no_frame() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        assert!(app.open_path(b, &project).unwrap().redraws());
+        assert!(app.open_now(b, &project).unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");

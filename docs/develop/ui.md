@@ -70,11 +70,22 @@ Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
 surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only, and
-with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast);
+with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast); a closed folder that holds the active file
+has a softer mark still (`sel-holds`);
 `.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
 it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `unreadable`, `deleted`, `empty`,
+`loading`).
+A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
+below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card.
+A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
+errors and warnings in the status bar.
+The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
+The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
+are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
+`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.
@@ -428,6 +439,13 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **One owner.** `Explorer` keeps, for each open or kept folder, one `Listed` state: `Loading`, `Ready` (the entries and
   how many the folder holds) or `Failed` (the hub's reason). `Explorer::sync` is the only writer of the `List<File>` that
   the `explorer` document reads. One `File` model is used for files, folders and the notes that say a state.
+- **Names that are not UTF-8.** The hub sends a name as path text (hub.md, "The Explorer's listing"). `File::path`,
+  `Ref::File`, the `path` argument of `file.open`, `project.open` and `project.forget-recent`, and a `path` of
+  `recent.toml` hold such text: decode it (`runstav::path_text::decode`) before it is a path, and encode a path
+  (`encode`) before it goes into one of them. A row, a filter and a tab's title see the name as it is shown, with U+FFFD
+  for each byte that is not UTF-8.
+- **Git marks and windows.** The editor has one Explorer for its project, so one listing and one watch of each folder:
+  every window shows the same marks, and closing one window ends no watch.
 - **Fresh.** A folder is listed with `watch`. The hub tells every change of a watched folder on the bus store
   `explorer` (delta kind `folders`), and the editor lists that folder again; the old rows stay until the new listing
   comes. A resync of the store lists every folder again, which also puts the watches back after a redial. A closed folder
@@ -460,9 +478,40 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The editor
   cannot do these four yet, and says so. `explorer.collapse-all` is a palette command.
 - **The file chooser.** `skel::dialog` asks the desktop's own chooser (the portal's FileChooser on Linux): one typed
-  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
-  open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
-  is a message. A window that closes ends its request.
+  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the open
+  requests, one for each window: the run loop takes it, asks for the window's `xdg_foreign` handle and awaits the chooser on the work
+  pool; the answer is a message. `window_export` never waits: while the compositor has not answered, the run loop keeps
+  the request and asks again after the next events (the answer wakes it; the `sync` sent after the export says when no
+  handle will come). A window that closes ends its request. A second ask
+  while the window has one open is a notice under its command (the portal cannot raise the open dialog from the editor).
+- **Input methods.** `App::step` queues `Preedit`, `CommitText` and `DeleteSurrounding` with the keys. `App::turn` reads
+  the texts through `Desktop::text` (`ShellBackend::take_text`) and gives them to the focused field. At the end of the
+  turn `App::sync_text_input` tells the shell which field may compose: the field's text (`text_surrounding`, never
+  logged), its caret in surface pixels as the last frame drew it (`text_cursor`), then `text_input`; later only the
+  changes. When the focus leaves the field or the window closes, the composition ends and the field's preedit goes, and
+  what still arrives for it is dropped. The shell numbers each field it turns on and puts the number in the
+  field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
+  of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
+  its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
+  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value; `mynd` does not draw it yet.
+- **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
+  task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
+  counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
+  path that is being opened already is not asked again: the window waits for the answer on its way. A look on a mount
+  that hangs keeps its thread until the kernel lets go; when all four threads are taken, the next request says that it
+  waits. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
+  what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
+  The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
+  mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
+  thread (`App::open_now`).
+- **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the
+  file's words and the maximise button are that window's. The file that a window shows is the one of the centre group
+  worked in last, also with the focus in a dock; when that group has no tab, of its first group
+  (`app::nav::shown_tab`); never a file of another window. Each centre group has a breadcrumb of its own active tab,
+  whatever has the focus (`Chrome::sync_crumbs`, by the group's id), so the text of two groups starts at one height; the
+  ring of a split is where the focus is. The
+  selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
+  Explorer are one list for the project, so a closed folder is marked for the file of any window.
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never
   what the card shows.
 - The hub link has one owner for the documents, the cell `models::hub::Link`, and `Msg::Hub` is its one writer. Every

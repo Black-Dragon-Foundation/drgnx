@@ -9,7 +9,7 @@ use glitnir::atlas::Atlases;
 use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::path::Path;
-use glitnir::prim::Prim;
+use glitnir::prim::{Axis, Prim};
 use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
@@ -48,6 +48,8 @@ pub(crate) struct Emit<'a> {
     /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
     /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
     pub focus: Option<BlockId>,
+    /// The caret this walk drew for the focused field.
+    pub caret: Option<(BlockId, Rect)>,
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
@@ -225,12 +227,57 @@ impl Emit<'_> {
         let radius = n.mods.round.map_or(0.0, |r| t.metric(r).to_px_f32(s));
         // a card draws its own surface (the `fill` option replaces the level's colour)
         let own = !matches!(n.kind, Kind::Card(_));
+        // a surface with a square lower edge is the round one, taller than the block and cut at its edge
+        let top = n.mods.round_top.map(|v| Lp(v).to_px_f32(s));
+        let shape = top.map_or((r, radius), |round| {
+            let below = round.ceil() as i32 + hairline(s) as i32;
+            (Rect::new(Px(r.x), Px(r.y), Px(r.w), Px(r.h + below)), round)
+        });
+        if top.is_some() {
+            self.push(Prim::Clip {
+                id: name.item(13),
+                rect: r.intersect(&clip),
+            });
+        }
         if let Some(fill) = n.mods.fill.filter(|_| own) {
+            let (rect, radius) = shape;
+            let fill = t.colour(fill).to_argb();
+            self.push(match n.mods.gradient {
+                Some(to) => Prim::GradQuad {
+                    id: name.item(3),
+                    rect,
+                    radius,
+                    axis: Axis::H,
+                    stops: [(0.0, fill), (1.0, t.colour(to).to_argb())],
+                },
+                None => Prim::Quad {
+                    id: name.item(3),
+                    rect,
+                    radius,
+                    fill,
+                },
+            });
+        }
+        if top.is_some() {
+            if let Some(ring) = n.mods.ring.filter(|_| own) {
+                let (rect, radius) = shape;
+                self.push(Prim::Ring {
+                    id: name.item(4),
+                    rect,
+                    radius,
+                    width: hairline(s),
+                    argb: t.colour(ring).to_argb(),
+                });
+            }
+            self.push(Prim::Unclip { id: name.item(14) });
+        }
+        if let Some(rule) = n.mods.rule_below {
+            let line = hairline(s) as i32;
             self.push(Prim::Quad {
-                id: name.item(3),
-                rect: r,
-                radius,
-                fill: t.colour(fill).to_argb(),
+                id: name.item(15),
+                rect: Rect::new(Px(r.x), Px(r.y + r.h - line), Px(r.w), Px(line)),
+                radius: 0.0,
+                fill: t.colour(rule).to_argb(),
             });
         }
         // the focus state, one for every list and every block that takes the focus: the selected row of a list has a surface
@@ -295,7 +342,7 @@ impl Emit<'_> {
             });
         }
         // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
-        if let Some(ring) = n.mods.ring.filter(|_| own) {
+        if let Some(ring) = n.mods.ring.filter(|_| own && top.is_none()) {
             // a field's box shows the focus of the field in it
             let within =
                 n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
@@ -371,7 +418,16 @@ impl Emit<'_> {
                         Token::ShCardRing,
                     ),
                 };
-                let radius = t.metric(radius).to_px_f32(s);
+                let radius = t.metric(n.mods.round.unwrap_or(radius)).to_px_f32(s);
+                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge
+                let line = hairline(s) as i32;
+                let out = Rect::new(
+                    Px(r.x - line),
+                    Px(r.y - line),
+                    Px(r.w + 2 * line),
+                    Px(r.h + 2 * line),
+                );
+                let round = radius + hairline(s) as f32;
                 let raised = *level != Level::InBuffer;
                 if raised {
                     self.push(Prim::Shadow {
@@ -393,8 +449,8 @@ impl Emit<'_> {
                 if raised {
                     self.push(Prim::Ring {
                         id: name.item(2),
-                        rect: r,
-                        radius,
+                        rect: out,
+                        radius: round,
                         width: hairline(s),
                         argb: t.colour(ring).to_argb(),
                     });
@@ -403,8 +459,8 @@ impl Emit<'_> {
                 if let Some(own_ring) = n.mods.ring {
                     self.push(Prim::Ring {
                         id: name.item(4),
-                        rect: r,
-                        radius,
+                        rect: out,
+                        radius: round,
                         width: hairline(s),
                         argb: t.colour(own_ring).to_argb(),
                     });
@@ -434,6 +490,21 @@ impl Emit<'_> {
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                }
+                if n.mods.struck {
+                    let wide = self
+                        .cache
+                        .get(b2, self.fonts, role, text, None, s)
+                        .width()
+                        .min(r.w);
+                    let line = hairline(s) as i32;
+                    self.push(Prim::Quad {
+                        id: name.item(9),
+                        rect: Rect::new(Px(r.x), Px(r.y + r.h / 2), Px(wide), Px(line))
+                            .intersect(&clip),
+                        radius: 0.0,
+                        fill: self.ink(style.1),
+                    });
                 }
             }
             Kind::Icon(_) => {
@@ -567,14 +638,16 @@ impl Emit<'_> {
                         .line_height
                         .0;
                     let x = (r.x + pad + wide).min(r.x + r.w - hairline(s) as i32);
+                    let caret = Rect::new(
+                        Px(x),
+                        Px(r.y + (r.h - line) / 2),
+                        Px(hairline(s) as i32),
+                        Px(line),
+                    );
+                    self.caret = Some((b, caret));
                     self.push(Prim::Quad {
                         id: name.item(13),
-                        rect: Rect::new(
-                            Px(x),
-                            Px(r.y + (r.h - line) / 2),
-                            Px(hairline(s) as i32),
-                            Px(line),
-                        ),
+                        rect: caret,
                         radius: 0.0,
                         fill: t.colour(Token::Fg).to_argb(),
                     });

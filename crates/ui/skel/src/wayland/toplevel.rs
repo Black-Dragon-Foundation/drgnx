@@ -510,9 +510,9 @@ impl ShellBackend for WaylandShell {
         self.inhibit_idle_impl(id, on)
     }
 
-    fn window_export(&mut self, id: WindowId, timeout_ms: u32) -> ShellResult<String> {
+    fn window_export(&mut self, id: WindowId) -> ShellResult<Option<String>> {
         self.live()?;
-        let r = self.export_impl(id, timeout_ms);
+        let r = self.export_impl(id);
         self.waited(r)
     }
 
@@ -592,9 +592,10 @@ impl ShellBackend for WaylandShell {
         self.abandon_impl()
     }
 
-    fn text_input_enable(&mut self, w: WindowId, on: bool) -> ShellResult {
+    fn text_input_enable(&mut self, w: WindowId, on: bool) -> ShellResult<u32> {
         self.live()?;
-        self.text_input_flush(self.main.surfaces.contains_key(&w), |t| t.enable(w, on))
+        self.text_input_flush(self.main.surfaces.contains_key(&w), |t| t.enable(w, on))?;
+        Ok(self.text_input.enables(w))
     }
 
     fn text_input_cursor(&mut self, w: WindowId, x: i32, y: i32, cw: i32, ch: i32) -> ShellResult {
@@ -604,12 +605,17 @@ impl ShellBackend for WaylandShell {
         })
     }
 
-    fn text_input_surrounding(&mut self, w: WindowId, s: &crate::ime::Surrounding) -> ShellResult {
+    fn text_input_surrounding(
+        &mut self,
+        w: WindowId,
+        s: &crate::ime::Surrounding,
+        cause: crate::ime::Cause,
+    ) -> ShellResult {
         self.live()?;
         // text-input-v3 counts bytes
         let (cursor, anchor) = s.byte_offsets();
         self.text_input_flush(self.main.surfaces.contains_key(&w), |t| {
-            t.surrounding(w, &s.text, cursor, anchor)
+            t.surrounding(w, &s.text, cursor, anchor, cause)
         })
     }
 

@@ -1,0 +1,241 @@
+//! The commands of a file's view (docs/develop/text-pane.md): scroll, go to a line, keep the preview tab; what an edit
+//! key in a view says; and what the status bar says of the file. A command acts on the file that shows in the focused
+//! group of its window.
+
+use mynd::view::ViewModel;
+use mynd::{Obj, ScrollBy};
+use serde_json::{Value, json};
+use smidja::{GroupId, Origin, Parts, TabId, WinId};
+use tidindi::{DedupTag, Level, Notice};
+
+use crate::frame::{App, Changed};
+use crate::palette::Mode;
+
+/// How many lines from the top are looked at to tell the indent.
+const LOOK: usize = 200;
+
+/// What the status bar says of the file that shows.
+#[derive(Default)]
+pub(crate) struct FileStatus {
+    pub cursor: String,
+    pub indent: String,
+    pub encoding: String,
+    pub eol: String,
+    pub language: String,
+}
+
+/// The name the user reads for the language ID.
+fn language_name(id: &str) -> &str {
+    match id {
+        "text" => "Plain text",
+        other => skald::builtin::language_name(other).unwrap_or(other),
+    }
+}
+
+/// How the lines of BUF are indented: with tabs, or with the smallest number of spaces (2 or more) a line starts with.
+/// Empty when no line of the first [`LOOK`] is indented.
+fn indent_of(buf: &vefr::Buffer) -> String {
+    let mut spaces: Option<usize> = None;
+    for line in (0..buf.lines().min(LOOK)).filter_map(|n| buf.line_chars(n)) {
+        let start = buf.slice(line.start..line.end.min(line.start + 16));
+        if start.starts_with('\t') {
+            return "Tabs".to_owned();
+        }
+        let n = start.len() - start.trim_start_matches(' ').len();
+        if n >= 2 {
+            spaces = Some(spaces.map_or(n, |s| s.min(n)));
+        }
+    }
+    spaces.map_or_else(String::new, |n| format!("Spaces {n}"))
+}
+
+/// The line ending of BUF, as its first line ends.
+fn eol_of(buf: &vefr::Buffer) -> &'static str {
+    match buf.line_chars(0) {
+        Some(first) if buf.slice(first.end.saturating_sub(1)..first.end) == "\r" => "CRLF",
+        _ => "LF",
+    }
+}
+
+/// The tab that shows in window WIN of PARTS: the active tab of the centre group the user worked in last (it stays when
+/// the focus goes to a dock), else, when that group is gone or has no tab, of the window's first group in layout order.
+/// Never a tab of another window.
+pub(crate) fn shown_tab(parts: &Parts, win: WinId) -> Option<TabId> {
+    let window = parts.windows.iter().find(|w| w.id == win)?;
+    let tab_of = |g: &GroupId| parts.groups.get(g)?.active;
+    tab_of(&window.center.active_group)
+        .or_else(|| window.center.tree.leaves().first().and_then(tab_of))
+}
+
+impl App {
+    /// Whether a file's view has the focus in window OS, for a test.
+    pub fn view_has_focus(&mut self, os: u64) -> bool {
+        self.docs.documents().focused_view(os).is_some()
+    }
+
+    /// The view of the file that shows in window OS.
+    fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
+        let win = *self.wins.get(&os)?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let tab = shown_tab(snap.parts(), win)?;
+        Some((tab, self.view_of_tab(tab)?))
+    }
+
+    /// What the status bar says of the file of tab TAB; nothing for a tab with no view.
+    pub(crate) fn file_status(&mut self, tab: TabId) -> FileStatus {
+        let Some(view) = self.view_of_tab(tab) else {
+            return FileStatus::default();
+        };
+        let docs = self.docs.documents();
+        let (line, col) = docs.view_cursor(view).unwrap_or((0, 0));
+        let Some(doc) = self.doc_of_tab(tab) else {
+            return FileStatus::default();
+        };
+        self.docs
+            .documents()
+            .text_doc(doc, |d| FileStatus {
+                cursor: format!("Ln {}, Col {}", line + 1, col + 1),
+                indent: indent_of(d.buffer()),
+                encoding: "UTF-8".to_owned(),
+                eol: eol_of(d.buffer()).to_owned(),
+                language: language_name(&d.language.0).to_owned(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Run the view command ID with ARGS in window OS.
+    pub(crate) fn view_command(
+        &mut self,
+        os: u64,
+        id: &str,
+        args: &Value,
+    ) -> villa::Result<Changed> {
+        let none = || villa::Error::invalid("No file is open.");
+        let (tab, view) = self.shown_view(os).ok_or_else(none)?;
+        let docs = self.docs.documents();
+        let by = match id {
+            "view.scroll-up" => Some(ScrollBy::Lines(-1)),
+            "view.scroll-down" => Some(ScrollBy::Lines(1)),
+            "view.page-up" => Some(ScrollBy::Pages(-1)),
+            "view.page-down" => Some(ScrollBy::Pages(1)),
+            "view.top" => Some(ScrollBy::Top),
+            "view.bottom" => Some(ScrollBy::Bottom),
+            _ => None,
+        };
+        if let Some(by) = by {
+            docs.scroll_view(view, by);
+        } else if id == "view.goto-line" {
+            let Some(line) = args["line"].as_u64().filter(|n| *n > 0) else {
+                // with no number it asks for one: quick open with `:` typed
+                self.palette_open(os, Mode::Files);
+                self.palette_set_field(os, ":");
+                self.quick_sync();
+                return Ok(self.all_dirty());
+            };
+            let line = usize::try_from(line - 1).unwrap_or(usize::MAX);
+            docs.goto_line(&mut self.engine, view, line, 0);
+        } else if id == "view.keep" {
+            self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
+                .map_err(|r| villa::Error::refused(r.to_string()))?;
+        } else {
+            return Err(villa::Error::unavailable("The editor cannot do this yet."));
+        }
+        self.sync_chrome();
+        Ok(self.all_dirty())
+    }
+
+    /// A key that would change the text of the focused view of window OS says that the file is read only, once for each
+    /// tab; none when no view has the focus.
+    pub(crate) fn refuse_edit(&mut self, os: u64) -> Option<Changed> {
+        self.docs.documents().focused_view(os)?;
+        let (tab, _) = self.shown_view(os)?;
+        self.notices.post(Notice {
+            source: "view".into(),
+            level: Level::Info,
+            title: "This file is read only".to_owned(),
+            text: "The editor does not change files yet.".to_owned(),
+            key: Some(DedupTag(format!("read-only:{}", tab.0))),
+            ..Notice::default()
+        });
+        Some(self.all_dirty())
+    }
+}
+
+bod::command! {
+    id: "view.scroll-up",
+    title: "Scroll up a line",
+    doc: "Scroll the file that shows up by one line. The cursor stays.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "scroll-up" })),
+}
+
+bod::command! {
+    id: "view.scroll-down",
+    title: "Scroll down a line",
+    doc: "Scroll the file that shows down by one line. The cursor stays.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "scroll-down" })),
+}
+
+bod::command! {
+    id: "view.page-up",
+    title: "Scroll up a page",
+    doc: "Scroll the file that shows up by one view of lines, less one line.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "page-up" })),
+}
+
+bod::command! {
+    id: "view.page-down",
+    title: "Scroll down a page",
+    doc: "Scroll the file that shows down by one view of lines, less one line.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "page-down" })),
+}
+
+bod::command! {
+    id: "view.top",
+    title: "Go to the start of the file",
+    doc: "Show the first lines of the file.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "top" })),
+}
+
+bod::command! {
+    id: "view.bottom",
+    title: "Go to the end of the file",
+    doc: "Show the last lines of the file.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "bottom" })),
+}
+
+bod::command! {
+    id: "view.goto-line",
+    title: "Go to a line",
+    doc: "Put the cursor at the start of line LINE (the first is 1) and show it; past the end it is the last line. With no LINE it asks for one: quick open with `:` typed.",
+    args: bod::ArgSpec {
+        args: vec![bod::Arg {
+            name: "line".into(),
+            kind: bod::ArgKind::Number,
+            required: false,
+            doc: "The line's number.".into(),
+        }],
+    },
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "goto-line" })),
+}
+
+bod::command! {
+    id: "view.keep",
+    title: "Keep the tab",
+    doc: "Make the preview tab a tab of its own, which the next preview does not replace.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "keep" })),
+}

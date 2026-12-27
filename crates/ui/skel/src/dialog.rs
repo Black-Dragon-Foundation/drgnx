@@ -4,7 +4,8 @@
 //! On Linux it is the portal's `org.freedesktop.portal.FileChooser`. The call returns a `Request` object whose
 //! `Response` signal is the answer, so the signal is followed before the call is made (the object's path comes from the
 //! caller's bus name and a token the caller chooses). The wait has no timer: it ends with the answer, with the caller's
-//! `stop` (the request is then closed) or when the portal goes away. It runs where the caller runs it, never on the UI
+//! `stop` (the request is then closed) or when the portal goes away, also while the portal has not returned from a call.
+//! It runs where the caller runs it, never on the UI
 //! thread.
 //!
 //! On macOS the panel is not built yet: the answer is [`Answer::Unavailable`].
@@ -70,6 +71,7 @@ pub mod portal {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::PathBuf;
     use std::pin::pin;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::task::Poll;
 
@@ -111,15 +113,76 @@ pub mod portal {
         }
     }
 
+    /// The call and its wait. STOP and a portal that loses its name end all of it, also while the portal has not
+    /// returned from a call: a hung portal holds nothing of the editor.
     async fn call(
         conn: &zbus::Connection,
         parent: &str,
         ask: Ask,
         stop: impl Future<Output = ()>,
     ) -> zbus::Result<Answer> {
-        static ASKED: AtomicU64 = AtomicU64::new(0);
         let chooser = zbus::Proxy::new(conn, BUS, OBJECT, CHOOSER).await?;
-        if ask == Ask::Folder {
+        // followed before the first call to the portal. A peer connection has no names: there the calls and the signal's
+        // stream end with the peer
+        let mut owners = match conn.unique_name() {
+            Some(_) => Some(chooser.receive_owner_changed().await?),
+            None => None,
+        };
+        // the path of the request object, once a call that opens a dialog is on its way
+        let sent = Mutex::new(String::new());
+
+        enum End {
+            Done(zbus::Result<Answer>),
+            Gone,
+            Stopped,
+        }
+        let end = {
+            let mut asked = pin!(asking(conn, &chooser, parent, &ask, &sent));
+            let mut stop = pin!(stop);
+            poll_fn(|cx| {
+                if stop.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(End::Stopped);
+                }
+                if let Poll::Ready(done) = asked.as_mut().poll(cx) {
+                    return Poll::Ready(End::Done(done));
+                }
+                while let Some(Poll::Ready(owner)) = owners.as_mut().map(|o| pin!(o).poll_next(cx))
+                {
+                    // a new owner (the portal was started by the call) is not a loss
+                    if owner.flatten().is_none() {
+                        return Poll::Ready(End::Gone);
+                    }
+                }
+                Poll::Pending
+            })
+            .await
+        };
+        match end {
+            End::Done(done) => done,
+            End::Gone => Ok(Answer::Unavailable(NO_PORTAL.to_owned())),
+            End::Stopped => {
+                // the dialog goes with the request; a portal that hangs is not waited for
+                let path = saman::lock(&sent).clone();
+                if !path.is_empty() {
+                    let request = zbus::Proxy::new(conn, BUS, path, REQUEST).await?;
+                    if let Err(e) = request.call_noreply("Close", &()).await {
+                        tracing::debug!("the chooser's request was not closed: {e}");
+                    }
+                }
+                Ok(Answer::Cancelled)
+            }
+        }
+    }
+
+    /// Ask CHOOSER and wait for the answer; SENT gets the request object's path when the dialog is asked for.
+    async fn asking(
+        conn: &zbus::Connection,
+        chooser: &zbus::Proxy<'_>,
+        parent: &str,
+        ask: &Ask,
+        sent: &Mutex<String>,
+    ) -> zbus::Result<Answer> {
+        if *ask == Ask::Folder {
             let version: u32 = chooser.get_property("version").await?;
             if version < FOLDERS {
                 return Ok(Answer::Unavailable(format!(
@@ -128,6 +191,7 @@ pub mod portal {
                 )));
             }
         }
+        static ASKED: AtomicU64 = AtomicU64::new(0);
         // unguessable enough for a name on the user's own bus, and new for each request
         let token = format!(
             "drgnx_{}_{}_{}",
@@ -138,6 +202,7 @@ pub mod portal {
                 .map_or(0, |d| d.subsec_nanos()),
         );
         let expected = request_path(conn, &token);
+        saman::lock(sent).clone_from(&expected);
         // followed before the call, so that an answer that comes at once is not lost
         let mut request = zbus::Proxy::new(conn, BUS, expected.clone(), REQUEST).await?;
         let mut answers = request.receive_signal("Response").await?;
@@ -145,7 +210,7 @@ pub mod portal {
         let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
         options.insert("handle_token", Variant::from(token.as_str()));
         options.insert("modal", Variant::from(true));
-        let (method, title) = match &ask {
+        let (method, title) = match ask {
             Ask::Folder => {
                 options.insert("directory", Variant::from(true));
                 ("OpenFile", "Open a folder")
@@ -163,51 +228,19 @@ pub mod portal {
             }
         };
         let handle: OwnedObjectPath = chooser.call(method, &(parent, title, options)).await?;
+        saman::lock(sent).clear();
+        saman::lock(sent).push_str(handle.as_str());
         if handle.as_str() != expected {
             // an old portal names the object its own way
             request = zbus::Proxy::new(conn, BUS, handle.as_str().to_owned(), REQUEST).await?;
             answers = request.receive_signal("Response").await?;
         }
-        // an owner that goes away never answers. A peer connection has no names: there the streams end with the peer
-        let mut owners = match conn.unique_name() {
-            Some(_) => Some(request.receive_owner_changed().await?),
-            None => None,
+        let message = poll_fn(|cx| pin!(&mut answers).poll_next(cx)).await;
+        let Some(m) = message else {
+            return Ok(Answer::Unavailable(NO_PORTAL.to_owned()));
         };
-
-        enum End {
-            Answer(Option<zbus::Message>),
-            Gone,
-            Stopped,
-        }
-        let mut stop = pin!(stop);
-        let end = poll_fn(|cx| {
-            if stop.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(End::Stopped);
-            }
-            if let Poll::Ready(m) = pin!(&mut answers).poll_next(cx) {
-                return Poll::Ready(End::Answer(m));
-            }
-            match owners.as_mut().map(|o| pin!(o).poll_next(cx)) {
-                Some(Poll::Ready(Some(None) | None)) => Poll::Ready(End::Gone),
-                _ => Poll::Pending,
-            }
-        })
-        .await;
-        Ok(match end {
-            End::Stopped => {
-                // the dialog goes with the request
-                if let Err(e) = request.call::<_, _, ()>("Close", &()).await {
-                    tracing::debug!("the chooser's request was not closed: {e}");
-                }
-                Answer::Cancelled
-            }
-            End::Gone | End::Answer(None) => Answer::Unavailable(NO_PORTAL.to_owned()),
-            End::Answer(Some(m)) => {
-                let (code, results): (u32, HashMap<String, OwnedVariant>) =
-                    m.body().deserialize()?;
-                answer(code, &results)
-            }
-        })
+        let (code, results): (u32, HashMap<String, OwnedVariant>) = m.body().deserialize()?;
+        Ok(answer(code, &results))
     }
 
     /// What a `Response` with CODE and RESULTS says.

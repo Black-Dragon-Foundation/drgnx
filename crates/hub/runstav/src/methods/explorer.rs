@@ -3,7 +3,7 @@
 //! only the folders it watches for a connection, and says on the change bus (the store `explorer`) when one changed.
 
 use super::{Method, invalid, method};
-use crate::types::AbsPath;
+use crate::types::{AbsPath, PathText};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,11 +22,12 @@ pub const LIMIT_DEFAULT: u32 = 5_000;
 /// change of the bus store `explorer` (`Delta::Folders`, which names DIR) each time DIR changes (a name made, removed
 /// or renamed in it); with WATCH false or left out, an earlier watch of DIR by this connection ends. The watches of a
 /// connection end with it. WATCH false asks for that end alone: the folder is not read and the answer has no entries,
-/// so its TOTAL of 0 does not say that the folder is empty.
+/// so its TOTAL of 0 does not say that the folder is empty. DIR, each entry's name and the folders of the bus change
+/// keep every byte of a name ([`crate::path_text`]).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
-    pub dir: AbsPath,
+    pub dir: PathText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +59,7 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListEntry {
+    /// As [`crate::path_text`] writes it.
     pub name: String,
     /// A folder, or a link to one.
     pub folder: bool,
@@ -116,5 +118,11 @@ mod tests {
             "a folder is an absolute path"
         );
         assert!(decode(json!({"dir": "/r", "other": 1})).is_err());
+        assert!(
+            decode(json!({"dir": "/r\u{0}E9/d\u{0}FF"})).is_ok(),
+            "a folder whose name is not UTF-8"
+        );
+        assert!(decode(json!({"dir": "/r/\u{0}2F"})).is_err());
+        assert!(decode(json!({"dir": "/r/\u{0}"})).is_err());
     }
 }

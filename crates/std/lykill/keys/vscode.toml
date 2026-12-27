@@ -41,3 +41,54 @@ keys = "ctrl+alt+-"
 [[bind]]
 command = "zoom.window-reset"
 keys = "ctrl+alt+0"
+
+# The keys of a file's view. They work when no field takes the keys (`fileView`).
+[[bind]]
+command = "view.scroll-up"
+keys = "up"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-down"
+keys = "down"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-up"
+keys = "ctrl+up"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-down"
+keys = "ctrl+down"
+when = "fileView"
+
+[[bind]]
+command = "view.page-up"
+keys = "pageup"
+when = "fileView"
+
+[[bind]]
+command = "view.page-down"
+keys = "pagedown"
+when = "fileView"
+
+[[bind]]
+command = "view.top"
+keys = "ctrl+home"
+when = "fileView"
+
+[[bind]]
+command = "view.bottom"
+keys = "ctrl+end"
+when = "fileView"
+
+[[bind]]
+command = "view.keep"
+keys = "ctrl+k enter"
+when = "fileView"
+
+[[bind]]
+command = "view.goto-line"
+keys = "ctrl+g"
+when = "fileView"

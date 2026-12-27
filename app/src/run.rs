@@ -6,6 +6,7 @@
 //! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`.
 
 use crate::args::Args;
+use crate::chooser::Request;
 use crate::chrome::Mode;
 use crate::frame::{App, Changed, ROOT, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
@@ -15,8 +16,9 @@ use crate::turn::Desktop;
 use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
 use kvardi::Px;
-use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
+use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, ShellResult, WindowDesc};
 use skel::shell::{Native, Shell};
+use std::collections::BTreeMap;
 use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
@@ -67,9 +69,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.watch_hub_version(crate::install::OWN_COMMIT);
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
+    app.load_grammars(&env)?;
     if let Some(path) = &args.path {
-        // opening is local: it waits for nothing of the hub
-        app.open_path(b, path)?;
+        // opening is local: it waits for nothing of the hub. There is no window yet, so it may wait for the disk
+        app.open_now(b, path)?;
     }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,
@@ -81,6 +84,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // a window's scale is 1 until the compositor says otherwise
     let scale = shell.backend().window_scale(id).unwrap_or(120);
     app.add_window(id, DEFAULT_SIZE, scale);
+    app.open_named_file(id)?;
     shell
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
@@ -101,6 +105,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
+        // the file chooser's requests whose window the compositor has not given a handle yet, by window
+        let mut dialog = BTreeMap::new();
         loop {
             while let Some(rec) = shell.next_event() {
                 if app.step(rec)? == Changed::Quit {
@@ -112,7 +118,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             // the keys of the step, then what a key or a click asked, of the app and of the desktop
             let mut desk = ShellDesk {
                 shell: &mut shell,
-                pool: &pool,
+                dialog: &mut dialog,
             };
             if app.turn(b, &mut desk)? == Changed::Quit {
                 return Ok(ExitCode::SUCCESS);
@@ -138,6 +144,12 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 trace(Trace::Idle);
                 idle_said = true;
             }
+            // asked last: the answer to the export is an event, which wakes the wait below
+            for request in std::mem::take(&mut dialog).into_values() {
+                if let Some(waits) = start_chooser(&mut shell, &pool, request) {
+                    dialog.insert(waits.window, waits);
+                }
+            }
             // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
             let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
             // an override of a chrome part that is edited wakes the loop too
@@ -151,19 +163,44 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     outcome
 }
 
-/// How long the compositor has to give the window's handle: one round trip, and no event says that it will not.
-const EXPORT_MS: u32 = 200;
+/// What a request of the file chooser is asked over.
+pub enum Parent {
+    /// The compositor has not answered for the window yet: ask again after the next events.
+    Waits(Request),
+    /// The request ended meanwhile (its window closed): it asks nothing.
+    Gone,
+    /// Ask over this parent; empty when the compositor gives the window no handle.
+    Is(String, Request),
+}
 
-/// Ask the desktop's chooser for REQUEST over its window, off the UI thread. A compositor that gives no handle means a
-/// dialog with no parent.
-fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::chooser::Request) {
-    let parent = match shell.backend().window_export(request.window, EXPORT_MS) {
-        Ok(handle) => format!("wayland:{handle}"),
+/// What REQUEST is asked over, from EXPORT's word about its window (`ShellBackend::window_export`). It waits for
+/// nothing.
+pub fn chooser_parent(
+    request: Request,
+    export: impl FnOnce(u64) -> ShellResult<Option<String>>,
+) -> Parent {
+    if request.stop.is_cancelled() {
+        return Parent::Gone;
+    }
+    match export(request.window) {
+        Ok(Some(handle)) => Parent::Is(format!("wayland:{handle}"), request),
+        Ok(None) => Parent::Waits(request),
         Err(e) => {
             tracing::debug!("the file chooser has no parent window: {e:?}");
-            String::new()
+            Parent::Is(String::new(), request)
         }
-    };
+    }
+}
+
+/// Ask the desktop's chooser for REQUEST over its window, off the UI thread; the request comes back while it waits for
+/// the window's handle.
+fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -> Option<Request> {
+    let (parent, request) =
+        match chooser_parent(request, |window| shell.backend().window_export(window)) {
+            Parent::Waits(request) => return Some(request),
+            Parent::Gone => return None,
+            Parent::Is(parent, request) => (parent, request),
+        };
     pool.spawn("app:file-chooser", async move {
         let answer =
             skel::dialog::choose(&parent, request.ask.clone(), request.stop.cancelled()).await;
@@ -172,12 +209,13 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::cho
     .detach(
         "the dialog ends with its answer, with its window (the request's stop) or with the editor",
     );
+    None
 }
 
-/// The desktop of the run loop: the shell, and the pool that the file chooser runs on.
+/// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
-    pool: &'a saman::Executor,
+    dialog: &'a mut BTreeMap<u64, Request>,
 }
 
 impl Desktop for ShellDesk<'_> {
@@ -202,8 +240,48 @@ impl Desktop for ShellDesk<'_> {
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }
 
-    fn choose(&mut self, request: crate::chooser::Request) {
-        start_chooser(self.shell, self.pool, request);
+    fn choose(&mut self, request: Request) {
+        self.dialog.insert(request.window, request);
+    }
+
+    fn text(&mut self, id: u32) -> Option<String> {
+        let text = self.shell.backend().take_text(id).ok()?;
+        String::from_utf8(text).ok()
+    }
+
+    fn text_input(&mut self, window: u64, on: bool) -> u32 {
+        self.shell
+            .backend()
+            .text_input_enable(window, on)
+            .unwrap_or_else(|e| {
+                tracing::debug!("the window {window} has no input method: {e:?}");
+                0
+            })
+    }
+
+    fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause) {
+        let end = text.chars().count();
+        let around = skel::ime::Surrounding {
+            text: text.to_owned(),
+            cursor: end,
+            anchor: end,
+        };
+        // the text is what the user typed: the log gets the error only
+        let sent = self
+            .shell
+            .backend()
+            .text_input_surrounding(window, &around, cause);
+        if let Err(e) = sent {
+            tracing::debug!("the window {window}'s input method got no text: {e:?}");
+        }
+    }
+
+    fn text_cursor(&mut self, window: u64, rect: [i32; 4]) {
+        let [x, y, w, h] = rect;
+        let sent = self.shell.backend().text_input_cursor(window, x, y, w, h);
+        if let Err(e) = sent {
+            tracing::debug!("the window {window}'s input method got no caret: {e:?}");
+        }
     }
 }
 

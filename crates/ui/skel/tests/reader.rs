@@ -265,7 +265,7 @@ mod reader {
         }),
         ("bell", |s, w| s.bell(w)),
         ("inhibit_idle", |s, w| s.inhibit_idle(w, true)),
-        ("window_export", |s, w| s.window_export(w, 100).map(drop)),
+        ("window_export", |s, w| s.window_export(w).map(drop)),
         ("session_open", |s, _| {
             s.session_open(None, NHSHELL_SESSION_LAUNCH)
         }),
@@ -309,12 +309,15 @@ mod reader {
             s.selection_read(NHSHELL_SEL_CLIPBOARD, "text/plain", 100)
                 .map(drop)
         }),
-        ("text_input_enable", |s, w| s.text_input_enable(w, true)),
+        ("text_input_enable", |s, w| {
+            s.text_input_enable(w, true).map(drop)
+        }),
         ("text_input_cursor", |s, w| {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),
         ("text_input_surrounding", |s, w| {
-            s.text_input_surrounding(w, &skel::ime::Surrounding::from_bytes("abc", 1, 1))
+            let around = skel::ime::Surrounding::from_bytes("abc", 1, 1);
+            s.text_input_surrounding(w, &around, skel::ime::Cause::Other)
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),

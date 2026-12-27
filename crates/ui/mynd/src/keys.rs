@@ -265,15 +265,16 @@ impl Documents {
         );
     }
 
-    /// The name of B's selection: its group, or the list itself.
+    /// The name of B's selection: its group in its window, or the list itself.
     fn selection_name(&self, b: BlockId) -> String {
-        self.tree
-            .get(b)
-            .and_then(|n| n.mods.group.clone())
-            .map_or_else(
-                || format!("list {}.{}", b.idx, b.round),
-                |g| format!("group {g}"),
-            )
+        let node = self.tree.get(b);
+        let window = node
+            .and_then(|n| self.instance(n.key.instance))
+            .map_or(0, |x| x.at.window);
+        node.and_then(|n| n.mods.group.as_deref()).map_or_else(
+            || format!("list {}.{}", b.idx, b.round),
+            |g| group_name(g, window),
+        )
     }
 
     /// List block B's selected item (its group's, when it has one), while the item is in the list.
@@ -307,4 +308,9 @@ impl Documents {
         let name = self.selection_name(b);
         self.inp.selection.insert(name, k);
     }
+}
+
+/// The name of the selection that the lists of group GROUP share in window WINDOW. Each window has its own.
+pub(crate) fn group_name(group: &str, window: u64) -> String {
+    format!("group {group}\0{window}")
 }

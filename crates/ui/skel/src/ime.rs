@@ -2,6 +2,15 @@
 //! selection's other end (the anchor) as 0-based character offsets into it. The protocols want other units (UTF-8
 //! bytes on Wayland's text-input-v3); they are derived here, never kept.
 
+/// Who changed the text that an input method is told about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// The input method's own commit or delete.
+    InputMethod,
+    #[default]
+    Other,
+}
+
 /// The text around the cursor, the cursor and the anchor (characters of `text`; equal without a selection).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Surrounding {

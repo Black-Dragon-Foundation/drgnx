@@ -3,6 +3,7 @@
 //! packs are read from disk.
 
 use crate::manifest::{Manifest, read};
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// (name, manifest text) of every built-in pack, by name.
@@ -65,4 +66,43 @@ pub fn manifests() -> &'static [Manifest] {
 /// The built-in manifest named NAME.
 pub fn get(name: &str) -> Option<&'static Manifest> {
     manifests().iter().find(|m| m.pack == name)
+}
+
+/// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.
+const NO_PACK: &[(&str, &str, &[&str])] = &[
+    ("markdown", "Markdown", &["md", "markdown"]),
+    ("luau", "Luau", &["luau"]),
+];
+
+/// Which language the file PATH is, by its name and then its extension: a pack's name, or a language of no pack. The
+/// one answer to this question.
+pub fn language_of(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if let Some(m) = manifests()
+        .iter()
+        .find(|m| m.files.names.iter().any(|n| n == name))
+    {
+        return Some(&m.pack);
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    manifests()
+        .iter()
+        .find(|m| m.files.extensions.contains(&ext))
+        .map(|m| m.pack.as_str())
+        .or_else(|| {
+            NO_PACK
+                .iter()
+                .find(|(_, _, exts)| exts.contains(&ext.as_str()))
+                .map(|(id, _, _)| *id)
+        })
+}
+
+/// The name the user reads for the language ID, when one is known.
+pub fn language_name(id: &str) -> Option<&'static str> {
+    get(id).map(|m| m.name.as_str()).or_else(|| {
+        NO_PACK
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, name, _)| *name)
+    })
 }

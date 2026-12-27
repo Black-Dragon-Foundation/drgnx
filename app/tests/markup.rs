@@ -162,7 +162,7 @@ fn why_says_the_model_field_a_point_on_the_window_read() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         // the project's name is the title row's first text
         app.ui_command(b, W, "ui.why", json!({ "x": 52.0, "y": 19.0 }))

@@ -11,6 +11,15 @@ open either one.
 - The project's root is the real path. A link to a folder and the folder are the same project.
 - The window's title is the project's name: the name of its folder.
 
+The window does not wait for the disk when you open a folder or forget a recent project: the project shows when the
+editor has found it. When you ask to open another folder in the same window before that, the newer request counts. When
+you close a window, its requests end with it. A folder that cannot be opened is a notice.
+
+A drive or a network folder that does not answer does not freeze the window. The editor does not ask for the same path
+a second time while it still waits for it. Four opens can run at one time; a further open says that it has not started
+and waits for its turn. A new file that you make in such a folder holds the file changes that come after it,
+until the folder answers.
+
 ## Commands
 
 | Command | What it does |
@@ -24,12 +33,13 @@ open either one.
 An agent cannot run them.
 
 **The file chooser.** "Open folder…" and "New file" use your desktop's own file chooser (on Linux, the
-`xdg-desktop-portal` FileChooser). One chooser is open at a time. When no portal answers, a notice says so: install
+`xdg-desktop-portal` FileChooser). A window has one chooser at a time: a second "Open folder…" or "New file" in it
+says that a file dialog is open already. Another window can open its own. When no portal answers, a notice says so: install
 `xdg-desktop-portal` and a backend for your desktop, or open a folder with `drgnx PATH`. On macOS the chooser is not
 built yet.
 
-**Files.** A click on a file in the Explorer shows it in the preview tab. There is no text view yet: the tab shows the
-file's name and says so.
+**Files.** A click on a file in the Explorer shows it in the preview tab. The tab shows the file's text with line numbers and
+syntax colour. You can only read it: the editor does not change files yet. `drgnx PATH` with a file opens that file's tab.
 
 **Filter.** The filter button of the Explorer (or `explorer.filter`) opens a field over the rows. The rows follow what
 you type, the first file that matches is selected, and `Enter` shows it. `Up` and `Down` move the selection. `Esc` ends
@@ -38,7 +48,8 @@ the filter.
 ## The recent list
 
 The editor keeps the recent projects in `recent.toml` in its state folder (`schema = 1`, one `[[project]]` row with a
-`path` per project, the newest first, at most 50). The editor is the only program that writes it.
+`path` per project, the newest first, at most 50). The editor is the only program that writes it. In a `path`, a byte of
+a name that is not UTF-8 is a NUL and two hex digits, which the file writes as `\u0000E9`.
 
 - Opening a project puts it first. A project that is in the list moves to the front.
 - The editor keeps a copy of the last good list in `recent.toml.good`. When `recent.toml` is not TOML any more, the
@@ -79,8 +90,8 @@ part above its results.
 
 ## The start page
 
-A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
-and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
+A window with no project and no file in a tab shows the start page in its editor area, and only then: once you open a
+project the page is gone and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
 and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
 (`project.forget-recent`). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
 ("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in

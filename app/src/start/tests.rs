@@ -289,8 +289,8 @@ fn recent_projects_are_presentations() {
             )
             .unwrap();
         }
-        assert_eq!(p.w.take_opens(&mut p.e), [0, 1]);
-        assert!(p.w.take_opens(&mut p.e).is_empty(), "taken once");
+        assert_eq!(p.w.take_opens(), roots(&["alpha", "beta"]));
+        assert!(p.w.take_opens().is_empty(), "taken once");
     })
     .unwrap();
 }

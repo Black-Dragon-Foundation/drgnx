@@ -5,10 +5,11 @@
 //! at once. The project's id is the hub's (it mints it when it first sees the root), so the editor keeps none.
 //!
 //! [`Recent`] is the one writer of `recent.toml` (`schema = 1`, one `[[project]]` row with a `path` per root, the newest
-//! first). The file is read again at every call, so it never has a second copy in memory. A write keeps a last-good copy
+//! first). A `path` is path text (`runstav::path_text`), which keeps every byte of a name. The file is read again at every call, so it never has a second copy in memory. A write keeps a last-good copy
 //! beside it (`recent.toml.good`): a file that is not TOML reads from that copy, and a file of another schema is refused
 //! with its line, never replaced.
 
+use runstav::path_text;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,31 @@ impl Project {
     }
 }
 
+/// What was asked to open.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// A folder or a file.
+    Path(PathBuf),
+    /// The recent project at this place in the list, as the file holds it when the request runs.
+    Recent(usize),
+}
+
+impl Wanted {
+    /// The project that was asked for. It reads the file system.
+    pub(crate) fn open(&self, b: &saman::Blocking, recent: &Recent) -> villa::Result<Project> {
+        match self {
+            Wanted::Path(path) => Project::open(b, path),
+            Wanted::Recent(i) => {
+                let list = recent.list(b)?;
+                let root = list.get(*i).ok_or_else(|| {
+                    villa::Error::not_found(format!("There is no recent project at {i}."))
+                })?;
+                Project::open(b, root)
+            }
+        }
+    }
+}
+
 /// The recent projects: the one writer of the list's file.
 pub struct Recent {
     file: Option<PathBuf>,
@@ -113,25 +139,37 @@ impl Recent {
 
     /// ROOT is now the newest root. A link to a root is the root; a root already in the list moves to the front.
     pub fn remember(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
+        self.remember_canonical(b, &root).map(drop)
+    }
+
+    /// [`Recent::remember`] for a ROOT that is canonical already ([`Project::open`]'s): it reads nothing of the root, so
+    /// a root on a mount that hangs holds no job. The roots as written; none when there is no list.
+    pub fn remember_canonical(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+    ) -> villa::Result<Option<Vec<PathBuf>>> {
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
         let _turn = self.write.enter(b);
-        let rows = crate::start::after(&read(b, file)?, &root, MAX_RECENT);
-        write(b, file, &rows)
+        let rows = crate::start::after(&read(b, file)?, root, MAX_RECENT);
+        write(b, file, &rows)?;
+        Ok(Some(rows))
     }
 
     /// ROOT is no longer in the list (a root that is not in it changes nothing). ROOT is a root as the list holds it, so a
-    /// folder that is gone can be forgotten too.
-    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+    /// folder that is gone can be forgotten too. The roots as written; none when there is no list.
+    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<Option<Vec<PathBuf>>> {
         let Some(file) = &self.file else {
-            return Ok(());
+            return Ok(None);
         };
         let _turn = self.write.enter(b);
         let mut rows = read(b, file)?;
         rows.retain(|r| r != root);
-        write(b, file, &rows)
+        write(b, file, &rows)?;
+        Ok(Some(rows))
     }
 }
 
@@ -210,12 +248,13 @@ pub enum Open {
 }
 
 impl Open {
-    /// The action an opening command's handler returned.
+    /// The action an opening command's handler returned. Its `path` is path text (`runstav::path_text`).
     pub fn parse(v: &Value) -> villa::Result<Open> {
+        let path = |p| PathBuf::from(path_text::decode(p));
         match v["open"].as_str() {
             Some("project" | "file") => v["path"]
                 .as_str()
-                .map(|p| Open::Path(PathBuf::from(p)))
+                .map(|p| Open::Path(path(p)))
                 .ok_or_else(|| villa::Error::invalid("An open action names no path.")),
             Some("recent") => v["index"]
                 .as_u64()
@@ -224,7 +263,7 @@ impl Open {
                 .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
             Some("forget") => v["path"]
                 .as_str()
-                .map(|p| Open::Forget(PathBuf::from(p)))
+                .map(|p| Open::Forget(path(p)))
                 .ok_or_else(|| villa::Error::invalid("A forget action names no path.")),
             _ => Err(villa::Error::invalid("An open action names no kind.")),
         }
@@ -318,7 +357,7 @@ fn parse(text: &str, file: &Path) -> villa::Result<Vec<PathBuf>> {
                 file.display()
             )));
         };
-        out.push(PathBuf::from(path));
+        out.push(PathBuf::from(path_text::decode(path)));
     }
     Ok(out)
 }
@@ -330,7 +369,7 @@ fn write(b: &saman::Blocking, file: &Path, rows: &[PathBuf]) -> villa::Result<()
     let mut tables = toml_edit::ArrayOfTables::new();
     for r in rows {
         let mut t = toml_edit::Table::new();
-        t["path"] = toml_edit::value(r.to_string_lossy().as_ref());
+        t["path"] = toml_edit::value(path_text::encode(r));
         tables.push(t);
     }
     if !tables.is_empty() {

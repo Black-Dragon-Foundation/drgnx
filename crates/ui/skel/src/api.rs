@@ -339,8 +339,10 @@ pub trait ShellBackend {
     /// Hold (`on`) or release an idle inhibitor on the window's surface.  `Unsupported` without the protocol.
     fn inhibit_idle(&mut self, window: WindowId, on: bool) -> ShellResult;
     /// The window's xdg-foreign handle (no scheme prefix), exported at the first call and cached until the window
-    /// goes; waits at most `timeout_ms` for it (`Timeout`).  `Unsupported` without the exporter.
-    fn window_export(&mut self, window: WindowId, timeout_ms: u32) -> ShellResult<String>;
+    /// goes.  It never waits: `None` while the compositor has not answered, and its answer makes `wake_fd` readable,
+    /// so the host asks again after its next `next_event`.  `Unsupported` without the exporter, and when the
+    /// compositor answered and gave no handle.
+    fn window_export(&mut self, window: WindowId) -> ShellResult<Option<String>>;
     /// Open the session (`id` None: a new one) for `reason` (`NHSHELL_SESSION_*`); `ShellEvent::Session` answers.
     /// `Unsupported` without session management.
     fn session_open(&mut self, id: Option<&str>, reason: u32) -> ShellResult;
@@ -429,7 +431,9 @@ pub trait ShellBackend {
     fn drag_cancel(&mut self) -> ShellResult;
 
     /// Text input for `window` on or off; the state survives the window losing and regaining text-input focus.
-    fn text_input_enable(&mut self, window: WindowId, on: bool) -> ShellResult;
+    /// Returns the number of the window's newest field: it grows each time the host turns text input on, and the records
+    /// of that field carry it ([`crate::event::TextEv::enable`]).
+    fn text_input_enable(&mut self, window: WindowId, on: bool) -> ShellResult<u32>;
     /// The cursor rectangle in the window (logical pixels); sent to the input method only when it changed.
     fn text_input_cursor(
         &mut self,
@@ -445,6 +449,7 @@ pub trait ShellBackend {
         &mut self,
         window: WindowId,
         s: &crate::ime::Surrounding,
+        cause: crate::ime::Cause,
     ) -> ShellResult;
     /// The size of text `id` from a `PREEDIT` or `COMMIT_TEXT` record.
     fn text_len(&self, id: u32) -> ShellResult<usize>;

@@ -1,7 +1,10 @@
 //! Git marks of a listing: a repository's status as a mark per changed path, and each entry's mark from it.
 
 use runstav::methods::explorer::{ListEntry, Mark};
+use runstav::path_text;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -36,33 +39,35 @@ fn after_fields(entry: &str, n: usize) -> Option<&str> {
     Some(rest)
 }
 
-/// Read `git status --porcelain=v2 -z --ignored=matching` OUTPUT.
+/// Read `git status --porcelain=v2 -z --ignored=matching` OUTPUT. A path keeps its bytes, as the listing's names do
+/// ([`path_text`]).
 pub(crate) fn parse(output: &[u8]) -> Status {
-    let text = String::from_utf8_lossy(output);
     let mut st = Status::new();
     let mut ignored: Vec<String> = Vec::new();
     let mut skip = false;
-    for e in text.split('\0').filter(|e| !e.is_empty()) {
+    for record in output.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // the fields before the path are ASCII, so they read as they did
+        let e = path_text::encode(OsStr::from_bytes(record));
         if std::mem::take(&mut skip) {
             continue; // the original path of a rename
         }
         match e.bytes().next() {
             // "1 XY sub mH mI mW hH hI path"
             Some(b'1') => {
-                if let Some(p) = after_fields(e, 8) {
+                if let Some(p) = after_fields(&e, 8) {
                     st.insert(p.to_owned(), xy(&e[2..]));
                 }
             }
             // "2 XY sub mH mI mW hH hI Xscore path", then the origin as a record of its own
             Some(b'2') => {
-                if let Some(p) = after_fields(e, 9) {
+                if let Some(p) = after_fields(&e, 9) {
                     st.insert(p.to_owned(), xy(&e[2..]));
                 }
                 skip = true;
             }
             // "u XY sub m1 m2 m3 mW h1 h2 h3 path"
             Some(b'u') => {
-                if let Some(p) = after_fields(e, 10) {
+                if let Some(p) = after_fields(&e, 10) {
                     st.insert(p.to_owned(), Mark::Conflict);
                 }
             }
@@ -79,7 +84,8 @@ pub(crate) fn parse(output: &[u8]) -> Status {
     st
 }
 
-/// ROOT's git status, read now on the caller's thread; git's complaint when it cannot.
+/// ROOT's git status, read now on the caller's thread with the trusted, read-only git (it writes no index, runs no
+/// hook and no fsmonitor program); git's complaint when it cannot.
 pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
     let out = stofn::git::git(
         b,
@@ -138,7 +144,7 @@ pub(crate) fn mark(
     let Ok(rel) = dir.strip_prefix(repo) else {
         return;
     };
-    let rel = rel.to_string_lossy();
+    let rel = path_text::encode(rel);
     let at = |name: &str| {
         if rel.is_empty() {
             name.to_owned()
@@ -156,14 +162,14 @@ pub(crate) fn mark(
     let inherited = rel
         .match_indices('/')
         .map(|(i, _)| &rel[..i])
-        .chain((!rel.is_empty()).then_some(rel.as_ref()))
+        .chain((!rel.is_empty()).then_some(rel.as_str()))
         .find_map(|p| match status.get(p) {
             Some(m @ (Mark::Ignored | Mark::Untracked)) => Some(*m),
             _ => None,
         });
     for e in entries.iter_mut() {
         let path = at(&e.name);
-        if e.folder && eitri::fs::present(b, dir.join(&e.name).join(".git")) {
+        if e.folder && eitri::fs::present(b, dir.join(path_text::decode(&e.name)).join(".git")) {
             continue;
         }
         let own = if e.folder {

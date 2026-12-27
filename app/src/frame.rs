@@ -8,9 +8,10 @@ use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
+use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::models;
-use crate::project::{Open, Project, Recent};
+use crate::project::{Open, Project, Recent, Wanted};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
@@ -117,12 +118,14 @@ pub struct App {
     pub(crate) notices: Arc<Notices>,
     /// What the hub link's tasks post, read by [`App::poll_hub`].
     inbox: Inbox<Msg>,
-    /// The open project (none until one is opened); `open_path` is its one writer.
+    /// The open project (none until one is opened); `opened` is its one writer.
     pub(crate) project: Option<Project>,
-    /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
-    recent: Arc<Recent>,
+    /// The recent projects: it is their one writer. Its writes run on the work pool.
+    pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
     pub(crate) io: Background,
+    /// The looks at the recent folders, a queue of their own: one may never end ([`App::check_recent`]).
+    pub(crate) looks: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
     pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
@@ -133,7 +136,7 @@ pub struct App {
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
     ask: Option<spurn::Ask>,
-    /// The task that reads the open project's index; `open_path` replaces it.
+    /// The task that reads the open project's index; `opened` replaces it.
     _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
     pub(crate) engine: Engine,
@@ -143,6 +146,9 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
+    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
+    /// state does ([`App::made_counts`]).
+    pub(crate) counts: (u64, u64),
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -170,6 +176,8 @@ pub struct App {
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The open request of the desktop's file chooser ([`crate::chooser`]).
     pub(crate) chooser: crate::chooser::Chooser,
+    /// The windows' open requests: [`crate::open`] writes them.
+    pub(crate) opens: crate::open::Opens,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -185,12 +193,17 @@ pub struct App {
     pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
     /// The keymap the chords resolve through (the profile `vscode`).
     pub(crate) keymap: lykill::Keymap,
-    /// The keys the step took and the run loop has not done yet.
-    pub(crate) keys_in: Vec<(u64, lykill::KeyEvent)>,
+    /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
+    pub(crate) keys_in: Vec<(u64, Input)>,
+    /// Per window where an input method may compose: the field, and what the desktop was last told about it
+    /// ([`App::sync_text_input`]).
+    pub(crate) text_inputs: BTreeMap<u64, Composing>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
     pub(crate) lines: stafr::LineCache,
+    /// The files the tabs show, and each tab's place (`app::pane`).
+    pub(crate) panes: crate::pane::Panes,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -299,7 +312,9 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
+        let looks = Background::new(pool.clone(), notices.clone());
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
         // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
@@ -351,6 +366,7 @@ impl App {
             held,
             hub_state,
             rows,
+            counts: (0, 0),
             workbench,
             chrome,
             views: models::view::Views::default(),
@@ -364,6 +380,7 @@ impl App {
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
+            opens: Default::default(),
             welcome,
             palette,
             quick: Default::default(),
@@ -372,6 +389,7 @@ impl App {
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
+            text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -385,6 +403,7 @@ impl App {
             project: None,
             recent: Arc::new(recent),
             io,
+            looks,
             post,
             model: None,
             active_drag: None,
@@ -393,6 +412,7 @@ impl App {
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
+            panes: crate::pane::Panes::new(),
         };
         app.check_recent();
         Ok(app)
@@ -447,7 +467,7 @@ impl App {
         self.project.as_ref()
     }
 
-    /// The recent projects (read only: `open_path` is their one writer).
+    /// The recent projects, read from their file now (a test or a tool).
     pub fn recent(&self, b: &saman::Blocking) -> villa::Result<Vec<std::path::PathBuf>> {
         self.recent.list(b)
     }
@@ -459,14 +479,34 @@ impl App {
             .map_or_else(|| UNTITLED.into(), Project::name)
     }
 
-    /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
-    /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, b2: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
-        let project = Project::open(b2, path)?;
+    /// Ask to open PATH, a folder or a file (a file opens its project), for window WINDOW. It reads no file: the file
+    /// system is read off this thread, and the project opens when the answer comes ([`Msg::Opened`], taken by
+    /// [`App::poll_hub`]). A newer request of the window ends an older one. A path that cannot be opened is a notice. It
+    /// never waits for the hub.
+    pub fn open_path(&mut self, window: u64, path: &Path) -> Changed {
+        self.ask_open(window, "project.open", Wanted::Path(path.to_path_buf()))
+    }
+
+    /// [`App::open_path`] for a caller that may wait, with the project open when it returns: the editor's start, before
+    /// its first window (the window's title is the project's, and a path that cannot be opened ends the start), and a
+    /// test. Never in the run loop's turn.
+    pub fn open_now(&mut self, b: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
+        let project = Project::open(b, path)?;
+        Ok(self.opened(project))
+    }
+
+    /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
+    pub(crate) fn opened(&mut self, project: Project) -> Changed {
         // the list's file is read and written on the work pool: a failure is one notice
+        // the page follows the file: each write tells what the file holds, in the writes' order
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
-        self.io
-            .run("app:recent", move |b| recent.remember(b, &root));
+        let post = self.post.clone();
+        self.io.run("app:recent", move |b| {
+            if let Some(roots) = recent.remember_canonical(b, &root)? {
+                post.send(Msg::Recent(roots));
+            }
+            Ok(())
+        });
         self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
@@ -481,33 +521,34 @@ impl App {
         self.project = Some(project);
         self.open_explorer();
         self.sync_chrome();
-        Ok(self.all_dirty())
+        self.all_dirty()
     }
 
-    /// Run the opening command ID (`project.open`, `project.open-recent`, `file.open`) with ARGS, as the user.
+    /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]).
+    fn forget_recent(&mut self, root: std::path::PathBuf) -> Changed {
+        let (recent, post) = (self.recent.clone(), self.post.clone());
+        self.io.run("app:forget-recent", move |b| {
+            let done = Arc::new(recent.forget(b, &root));
+            post.send(Msg::Forgot { root, done });
+            Ok(())
+        });
+        Changed::Nothing
+    }
+
+    /// Run the opening command ID (`project.open`, `project.open-recent`, `project.forget-recent`, `file.open`) with
+    /// ARGS, as the user in window WINDOW. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
     pub fn open_command(
         &mut self,
-        b: &saman::Blocking,
+        window: u64,
         id: &str,
         args: serde_json::Value,
     ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
-        match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(b, &p),
-            Open::Recent(i) => {
-                let list = self.recent.list(b)?;
-                let root = list.get(i).ok_or_else(|| {
-                    villa::Error::not_found(format!("There is no recent project at {i}."))
-                })?;
-                self.open_path(b, root)
-            }
-            Open::Forget(root) => {
-                self.recent.forget(b, &root)?;
-                self.welcome.forget(&root);
-                self.sync_chrome();
-                Ok(self.all_dirty())
-            }
-        }
+        Ok(match Open::parse(&v)? {
+            Open::Path(p) => self.ask_open(window, id, Wanted::Path(p)),
+            Open::Recent(i) => self.ask_open(window, id, Wanted::Recent(i)),
+            Open::Forget(root) => self.forget_recent(root),
+        })
     }
 
     /// Start reading the render plan's cost model kept in STATE (or calibrating it, at the first start) on its own thread:
@@ -538,11 +579,6 @@ impl App {
             crate::install::say_last_update(b, &data, &notices);
             Ok(())
         });
-    }
-
-    /// Wait until the UI thread's file jobs sent so far are done (a test or a tool; never the UI thread).
-    pub fn flush_io(&self) {
-        self.io.flush();
     }
 
     /// Every window needs a frame.
@@ -653,6 +689,30 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Opened { flight, project } => {
+                    shown |= self.open_answered(*flight, project) != Changed::Nothing;
+                }
+                Msg::Recent(roots) => {
+                    self.welcome.relist(roots.clone());
+                    shown = true;
+                }
+                Msg::Forgot { root, done } => match done.as_ref() {
+                    Ok(roots) => {
+                        match roots {
+                            Some(roots) => self.welcome.relist(roots.clone()),
+                            None => self.welcome.forget(root),
+                        }
+                        shown = true;
+                    }
+                    Err(e) => {
+                        shown |=
+                            self.command_failed("project.forget-recent", e) != Changed::Nothing;
+                    }
+                },
+                Msg::Pane => {
+                    self.take_read();
+                    shown = true;
+                }
                 Msg::Gone(told) => {
                     self.welcome.set_gone(told);
                     shown = true;
@@ -677,6 +737,7 @@ impl App {
                         shown |= self.hub_state.set(&mut self.engine, state);
                     }
                     shown |= self.explorer_away();
+                    shown |= self.explorer_hub();
                     self.quick_hub();
                 }
                 Msg::Embedder(read) => {
@@ -697,7 +758,13 @@ impl App {
                     self.quick.listed();
                     self.quick_sync();
                 }
-                Msg::Chosen(answer) => shown |= self.chosen(b, answer) != Changed::Nothing,
+                Msg::Chosen {
+                    window,
+                    number,
+                    answer,
+                } => shown |= self.chosen(*window, *number, answer) != Changed::Nothing,
+                // the file is made; a window that closed meanwhile opens nothing
+                Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
                     let got = self.open_tab(*window, path, smidja::How::Pin);
                     shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
@@ -842,6 +909,9 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
+        self.unsay_wait(id);
+        self.opens.window_closed(id);
+        self.end_composition(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -933,6 +1003,37 @@ impl App {
                 if let Some(key) = lykill::KeyEvent::from_skel(&k) {
                     self.queue_key(ev.window, key);
                 }
+                return Ok(scaled);
+            }
+            // an input method's text waits for the turn as a key does: the turn reads it from the shell
+            ShellEvent::Preedit(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: false,
+                        enable: t.enable,
+                    },
+                ));
+                return Ok(scaled);
+            }
+            ShellEvent::CommitText(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: true,
+                        enable: t.enable,
+                    },
+                ));
+                return Ok(scaled);
+            }
+            ShellEvent::DeleteSurrounding(t) => {
+                let delete = Input::Delete {
+                    before: t.before,
+                    enable: t.enable,
+                };
+                self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
             }
             ShellEvent::Scroll(s) => {
@@ -1068,8 +1169,13 @@ impl App {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
         let toasts = self.rows.toast_rows(&mut self.engine).len();
-        self.docs
-            .place(id, (size.0 as f32 / eff, size.1 as f32 / eff), toasts);
+        let right = self.views.right_of_editor(id);
+        self.docs.place(
+            id,
+            (size.0 as f32 / eff, size.1 as f32 / eff),
+            toasts,
+            right,
+        );
         let roots = self.docs.roots(id);
         let App {
             engine,
@@ -1109,6 +1215,10 @@ impl App {
         id: u64,
         theme: &mot::Theme,
     ) -> villa::Result<Vec<LayerCommit>> {
+        // as `commit` does: a notice posted since the last frame shows in this one
+        if self.rows.sync(&mut self.engine, &self.notices) {
+            self.all_dirty();
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let size = self
             .windows

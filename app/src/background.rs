@@ -3,7 +3,12 @@
 //! takes the jobs in the order they were sent and awaits each on the files' blocking class
 //! ([`saman::blocking::FS`]) before it takes the next: the jobs run in order, the job gets the class's
 //! [`saman::Blocking`] token, and the pool's worker never blocks on the disk.
+//!
+//! A job that may never end (a look at a folder on a mount that hangs) has a queue of its own (a second
+//! [`Background`]), so that no other job waits for it. An open request is a task
+//! of its own ([`Background::spawn`]); `app::open` keeps them.
 
+use saman::Task;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +46,21 @@ impl Background {
         }
     }
 
+    /// TASK, named NAME, on the pool, outside the queue of [`Background::run`]: it waits on a blocking class of its own
+    /// for its file work. Dropping it cancels it.
+    pub fn spawn(
+        &self,
+        name: &'static str,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> Task<()> {
+        self.pool.spawn(name, task)
+    }
+
+    /// Wait until TASK has ended (a test or a tool; never the UI thread, never a pool worker).
+    pub fn wait(&self, task: Task<()>) {
+        self.pool.block_on(task).unwrap_or_default();
+    }
+
     /// WORK, named NAME, after every job sent before it. It never waits for the job: a failure is one notice.
     pub fn run(
         &self,
@@ -58,7 +78,8 @@ impl Background {
         }
     }
 
-    /// Wait until every job sent before this call has run (a test or a tool; never the UI thread, never a pool worker).
+    /// Wait until every job sent before this call has run (a
+    /// test or a tool; never the UI thread, never a pool worker).
     pub fn flush(&self) {
         let consumer = saman::lock(&self.queue).consumer.take();
         // the consumer ends only when the queue is empty, so the jobs sent before this call have run when it has

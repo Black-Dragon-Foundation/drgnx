@@ -289,6 +289,7 @@ fn the_write_back_stages_say_what_comes_back() {
         ("fix", "**/*.rs"),
         ("lock", "Cargo.lock"),
         ("schema", "crates/hub/vitni/schema/**"),
+        ("schema", "crates/hub/norn/schema/**"),
     ] {
         let w = canon(stage, "writes");
         assert!(w.contains(writes), "{stage}: writes {w}");
@@ -345,6 +346,80 @@ fn the_write_back_stages_say_what_comes_back() {
             "{stage} is in a pipeline"
         );
     }
+}
+
+/// Whether a Rust source under DIR calls `schema_tests!`: its crate then owns a store file.
+fn schema_owners(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        let p = e.path();
+        if eitri::fs::is_dir(b, &p) {
+            return e.file_name() != "target" && schema_owners(b, &p);
+        }
+        p.extension().is_some_and(|x| x == "rs")
+            && eitri::fs::read_to_string(b, &p).is_ok_and(|t| {
+                t.lines()
+                    .any(|l| l.trim_start().starts_with("urdr::schema_tests!("))
+            })
+    })
+}
+
+/// [D] pure: the `schema` stage writes the dumps of every store: each crate that has `schema_tests!` is a package of its
+/// command and its `schema/` folder is in `writes`, and no other crate is. Catches: a new store whose dump somebody must
+/// then write by hand.
+#[test]
+fn the_schema_stage_writes_the_dumps_of_every_store() {
+    let hub = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/hub");
+    let mut owners: Vec<String> = saman::entry(|b| {
+        eitri::fs::read_dir(b, &hub)
+            .unwrap()
+            .flatten()
+            .filter(|e| schema_owners(b, &e.path()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    })
+    .unwrap();
+    owners.sort_unstable();
+    assert!(owners.len() >= 7, "the scan found {owners:?}");
+    let p = pack();
+    let schema = p.resolve("schema").unwrap();
+    let run = strs(&schema, "run");
+    let mut packages: Vec<String> = run
+        .windows(2)
+        .filter(|w| w[0] == "-p")
+        .map(|w| w[1].clone())
+        .collect();
+    packages.sort_unstable();
+    assert_eq!(packages, owners);
+    let mut writes = strs(&schema, "writes");
+    writes.sort_unstable();
+    let folders: Vec<String> = owners
+        .iter()
+        .map(|o| format!("crates/hub/{o}/schema/**"))
+        .collect();
+    assert_eq!(writes, folders);
+}
+
+/// [D] pure: the `scenes` stage gets the pack-built grammars, as the first word of its script and before the rows, so a
+/// picture has the colours of its text; it stops when the script gives none. Catches: pictures with no colours that nobody
+/// sees as a fault.
+#[test]
+fn the_scenes_stage_draws_with_the_grammars() {
+    let p = pack();
+    let e = p.entry("scenes").unwrap();
+    assert!(e.uses.iter().any(|u| u.artifact == "hub-grammars"));
+    let run = strs(&p.resolve("scenes").unwrap(), "run");
+    // the resolved command has the pack's own words first: the script and its arguments are the end of it
+    let (head, args) = run.split_at(run.len() - 3);
+    assert_eq!(args, ["sh", "{art:hub-grammars}", "{rows}"]);
+    let [.., flag, script] = head else {
+        panic!("no script: {run:?}");
+    };
+    assert_eq!(flag, "-c");
+    assert!(script.contains("g=$1; shift; eval"), "{script}");
+    assert!(script.contains("[ -n \"$DRGNX_PACK_LOCK\" ]"), "{script}");
 }
 
 /// [D] pure: the `full` pipeline names every stage that a full run of `tooling/drgnx-check.sh` has. The shell has no

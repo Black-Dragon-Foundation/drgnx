@@ -83,6 +83,8 @@ pub struct Extras {
     bells: Vec<Value>,
     idle: Vec<IdleRec>,
     exports: Vec<Value>,
+    /// The next exports get no handle, as from a compositor that refuses one.
+    pub(crate) export_mute: bool,
     store: Store,
     store_path: Option<PathBuf>,
     live: Vec<Live>,
@@ -248,6 +250,9 @@ impl Dispatch<ZxdgExporterV2, ()> for State {
                     zxdg_exporter_v2::Error::InvalidSurface,
                     "the surface is not an xdg_toplevel",
                 );
+                return;
+            }
+            if state.extras.export_mute {
                 return;
             }
             let handle = format!("rec-{}", state.extras.exports.len() + 1);

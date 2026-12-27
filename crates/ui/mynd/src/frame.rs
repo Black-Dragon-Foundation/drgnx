@@ -205,6 +205,7 @@ impl Documents {
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
             linked: &self.inp.linked,
             focus,
+            caret: None,
             selected: &selected,
             hover: self.inp.hover.get(&window).copied(),
             dim: false,
@@ -219,7 +220,11 @@ impl Documents {
             };
             emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
-        let (base, floats) = (emit.out, emit.floats);
+        let (base, floats, caret) = (emit.out, emit.floats, emit.caret);
+        match caret {
+            Some(c) => self.lay.carets.insert(window, c),
+            None => self.lay.carets.remove(&window),
+        };
         let commits = self.lay.layers.commits(window, base, floats, full);
         if commits.iter().any(|c| !c.damage.is_empty()) {
             self.lay.counters.frames += 1;

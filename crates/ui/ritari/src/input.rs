@@ -604,7 +604,8 @@ fn axis(state: &mut State, req: &Value) -> Value {
 
 /// `{"cmd":"text_input","preedit":"…","cursor":[B,E],"commit":"…"}`: text-input-v3 events to the focused client's
 /// enabled text input, in protocol order (preedit_string, commit_string), then one `done`.  `"delete":[BEFORE,AFTER]`
-/// (bytes) adds a delete_surrounding_text before the `done`.
+/// (bytes) adds a delete_surrounding_text before the `done`.  `"behind":N` sends the `done` with the serial of N commits
+/// ago: an input method's answer that crossed the client's newer requests.
 fn text_input(state: &mut State, req: &Value) -> Value {
     state.text_inputs.retain(|t| t.res.is_alive());
     let Some(focus) = state.focus.clone() else {
@@ -651,6 +652,9 @@ fn text_input(state: &mut State, req: &Value) -> Value {
     if let Some((before, after)) = delete {
         ti.res.delete_surrounding_text(before, after);
     }
-    ti.res.done(ti.data.commits.load(Ordering::SeqCst));
+    let behind = req.get("behind").and_then(Value::as_u64).unwrap_or(0);
+    let behind = u32::try_from(behind).unwrap_or(u32::MAX);
+    ti.res
+        .done(ti.data.commits.load(Ordering::SeqCst).wrapping_sub(behind));
     json!({"ok": true})
 }

@@ -8,7 +8,7 @@ use lykill::{KeyCode, KeyEvent, Named};
 use serde_json::{Value, json};
 
 use crate::common::{self, key, type_keys};
-use crate::explorer::{Wire, app_at, listing, pool, told_listed, until, woken};
+use crate::explorer::{Wire, app_at, listing, lose_unseen, pool, told_listed, until, woken};
 use std::path::PathBuf;
 
 macro_rules! tests {
@@ -41,7 +41,7 @@ fn open(b: &saman::Blocking, rt: &saman::Executor, dir: &std::path::Path) -> (Wi
     let mut app = app_at(b, rt, dir, stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     common::draw(&mut app, b, 1);
     rt.drive(told_listed(b, &mut app));
     common::press(&mut app, b, 1, "palette.quick-open", None);
@@ -98,10 +98,9 @@ fn names(files: &[&str]) -> Vec<String> {
 
 /// The tab of the file NAME is open: the centre says the name a second time.
 fn opened(app: &mut App, name: &str) -> bool {
-    app.window_text(1).contains(name)
-        && app
-            .window_text(1)
-            .contains("The text view is not built yet.")
+    app.project()
+        .is_some_and(|p| app.pane_state(&p.root().join(name)).is_some())
+        && app.window_text(1).matches(name).count() > 1
 }
 
 /// Take what the link tells until WANT accepts a message.
@@ -127,21 +126,21 @@ fn pump(
     common::turn(app, b, 1);
 }
 
-/// The hub drops the connection, the editor sees it, and the link comes back.
+/// The hub drops the connection, and the editor takes the one that comes back. It waits for what the editor took, not for
+/// the link's state now: the link may be ready again before the editor read the message that says so.
 fn lose_the_link(b: &saman::Blocking, rt: &saman::Executor, stub: &Wire, app: &mut App) {
+    let before = app.connection_taken();
     stub.drop_connection();
-    for ready in [false, true] {
-        rt.drive(async {
-            stund::timeout(std::time::Duration::from_secs(10), async {
-                while app.hub_state().is_some_and(|s| s.is_ready()) != ready {
-                    woken(app).await;
-                    app.poll_hub_told(b).unwrap();
-                }
-            })
-            .await
-            .expect("the link did not change");
-        });
-    }
+    rt.drive(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            while app.connection_taken() == before {
+                woken(app).await;
+                app.poll_hub_told(b).unwrap();
+            }
+        })
+        .await
+        .expect("the editor never took a new connection");
+    });
     common::turn(app, b, 1);
 }
 
@@ -230,6 +229,19 @@ fn an_error_of_the_hub_shows_with_the_files_the_explorer_holds(b) {
     (stub, app, rt)
 }
 
+fn a_file_opened_by_quick_open_has_its_explorer_row_marked(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let request = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &request, &names(&["held.rs"]));
+    assert_eq!(app.selected_explorer_row(1), None);
+    key(&mut app, b, 1, named(Named::Enter));
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("held.rs"));
+    (stub, app, rt)
+}
+
 fn without_a_hub_quick_open_lists_the_held_files_and_says_so(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -287,6 +299,66 @@ fn a_waiting_enter_ends_when_the_hub_goes_away(b) {
     let again = asked(&rt, &mut stub);
     answer(b, &rt, &stub, &mut app, &again, &names(&["x.rs"]));
     assert_eq!(app.palette_mode(1), Some(Mode::Files), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+// the four below: a link that is lost and ready again before the window reads that it was lost
+
+fn a_question_of_a_connection_that_was_lost_unseen_is_asked_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    asked(&rt, &mut stub);
+    lose_unseen(&rt, &mut stub);
+    pump(b, &rt, &mut app, |m| matches!(m, drgnx::link::Msg::Hub));
+    let again = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &again, &names(&["new.rs"]));
+    assert!(app.palette_text(1).contains("new.rs"), "{}", app.palette_text(1));
+    (stub, app, rt)
+}
+
+fn an_error_of_a_connection_that_was_lost_unseen_is_not_kept(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    stub.push(&json!({"id": first["id"], "error": {"code": "internal", "message": "broken"}}));
+    pump(b, &rt, &mut app, |m| matches!(m, drgnx::link::Msg::Files(_)));
+    assert!(app.palette_text(1).contains("broken"), "{}", app.palette_text(1));
+    lose_unseen(&rt, &mut stub);
+    pump(b, &rt, &mut app, |m| matches!(m, drgnx::link::Msg::Hub));
+    let again = asked(&rt, &mut stub);
+    assert_eq!(again["params"]["query"], json!(""));
+    (stub, app, rt)
+}
+
+fn the_explorer_lists_again_after_a_connection_that_was_lost_unseen(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = open(b, &rt, dir.path());
+    lose_unseen(&rt, &mut stub);
+    pump(b, &rt, &mut app, |m| matches!(m, drgnx::link::Msg::Hub));
+    let again = rt.drive(until(&mut stub, "explorer/list"));
+    assert_eq!(again["params"]["dir"], json!(root.to_string_lossy()));
+    assert_eq!(again["params"]["watch"], json!(true), "the hub watches it again");
+    (stub, app, rt)
+}
+
+fn a_first_read_of_the_index_that_lost_its_link_is_made_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["held.rs"]));
+    stub.hold("search/status");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_now(b, &root).unwrap();
+    rt.drive(until(&mut stub, "search/status"));
+    lose_unseen(&rt, &mut stub);
+    let again = rt.drive(until(&mut stub, "search/status"));
+    assert_eq!(again["params"]["root"], json!(root.to_string_lossy()));
     (stub, app, rt)
 }
 
@@ -352,7 +424,7 @@ fn a_project_that_changes_under_a_waiting_enter_opens_nothing(b) {
     let other = dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();
     let other = eitri::fs::canonicalize(b, other).unwrap();
-    app.open_path(b, &other).unwrap();
+    app.open_now(b, &other).unwrap();
     common::turn(&mut app, b, 1);
     answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
     assert!(!opened(&mut app, "old.rs"), "{}", app.window_text(1));
