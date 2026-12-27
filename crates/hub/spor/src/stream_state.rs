@@ -45,14 +45,19 @@ pub(crate) fn why_text(why: &BadWhy) -> String {
         BadWhy::Undecodable(m) => format!("undecodable:{m}"),
         BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
         BadWhy::Clash { id, text } => format!("clash:{}:{text}", id_str(id)),
+        BadWhy::Diverged => DIVERGED.to_owned(),
     }
 }
+
+/// The `why` of a quarantine row that says a document's text is not known ([`skra::BadWhy::Diverged`]).
+pub(crate) const DIVERGED: &str = "diverged:";
 
 /// The reason that [`why_text`] wrote.
 pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
     match s.split_once(':')? {
         ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
         ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        ("diverged", _) => Some(BadWhy::Diverged),
         ("clash", rest) => {
             let mut parts = rest.splitn(3, ':');
             let id = format!("{}:{}", parts.next()?, parts.next()?);

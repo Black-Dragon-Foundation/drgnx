@@ -378,6 +378,17 @@ impl Journal {
         Ok(next)
     }
 
+    /// Where the journal first says that its events are not all of one text: a `Base` record that sets unsaved events
+    /// aside, or one of another text than before it with an event after it. `None` with no such record, also when the
+    /// records before a `Base` are retired.
+    pub fn diverged(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+    ) -> villa::Result<Option<(u32, u64)>> {
+        Ok(Fold::read(b, &doc_dir(root, doc))?.diverged)
+    }
+
     /// [`Journal::read_from`] for a reader that must not stop at a bad record: a frame that is whole but is no record is
     /// skipped and given in `bad`, with its place, and the reader goes on after it (the position moves past it).
     pub fn read_checked(
@@ -499,6 +510,9 @@ pub enum BadWhy {
     Undecodable(String),
     /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
     MissingParent(EventId),
+    /// A `Base` record says that the file's text changed under the editor, and the store's text of the document holds or
+    /// gets events that were not made on it: the store's text is not to be read.
+    Diverged,
     /// An event under an id that another event has, or a later one of its journal that stands on it: its id and its text,
     /// which is nowhere else in the hub.
     Clash { id: EventId, text: String },
@@ -527,6 +541,10 @@ struct Fold {
     events: Vec<(u32, Event)>,
     /// The segment of the first event that was set aside.
     aside_from: Option<u32>,
+    /// A `Base` of another text than the one before it, with no event after it yet: where it is.
+    changed: Option<(u32, u64)>,
+    /// The first `Base` record from which the journal's events are not of one text: where it is.
+    diverged: Option<(u32, u64)>,
     /// The last `Saving` with no `Saved` after it.
     pending: Option<(Option<EventId>, [u8; 32])>,
 }
@@ -536,8 +554,10 @@ impl Fold {
         let mut f = Fold::default();
         for num in segments_in(b, dir)? {
             for item in Segment::reader(b, dir, &seg_name(num), 0) {
-                match item?.1 {
+                let (offset, record) = item?;
+                match record {
                     Record::Event(ev) | Record::Applied(ev) => {
+                        f.diverged = f.diverged.or(f.changed);
                         let n = f.out.seqs.entry(ev.id.writer).or_insert(0);
                         *n = (*n).max(ev.id.seq + 1);
                         f.events.push((num, ev));
@@ -545,6 +565,10 @@ impl Fold {
                     Record::Base { hash, .. } => {
                         if let Some((first, _)) = f.events.first() {
                             f.aside_from.get_or_insert(*first);
+                            // the store has those events, and they are not in this text
+                            f.diverged.get_or_insert((num, offset));
+                        } else if f.out.base.is_some_and(|before| before != hash) {
+                            f.changed = Some((num, offset));
                         }
                         f.out.aside.extend(f.events.drain(..).map(|(_, ev)| ev));
                         f.out.base = Some(hash);

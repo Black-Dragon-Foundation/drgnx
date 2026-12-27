@@ -35,6 +35,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   text follows them, no save point and no `retire` removes them, and what is typed next is replayed as usual. The
   document stays `Conflicted` after each restart while the journal holds set-aside events. To take the hash, a load reads
   every byte of the file once more on its own thread.
+- **The hub does not give a text it cannot know.** Its text of such a document holds, or would get, edits that were not
+  made on the file. When the intake reads a journal that says so (a `Base` record that sets unsaved events aside, or one of
+  another text than before it with an edit after it), it writes a quarantine row `diverged` first; from then on a read of
+  that document's text (a reader of the store, `streams/text`, an agent's edit, the unsaved texts that search and commits
+  use) is an error that says why. Nothing ends this yet: the hub has no event for a change outside the editor.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
   writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
   buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),

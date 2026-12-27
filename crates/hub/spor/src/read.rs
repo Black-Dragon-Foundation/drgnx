@@ -12,6 +12,7 @@ use crate::db;
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
+use crate::stream_state::DIVERGED;
 use crate::types::Cause;
 
 /// A document as a version of its stream had it.
@@ -168,6 +169,7 @@ impl Store {
         doc: DocId,
         v: &Version,
     ) -> villa::Result<DocAt> {
+        self.known_text(doc, &format!("document {}", doc.0))?;
         let list = self.list(b, s)?;
         let past = past_of(&list, v);
         let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
@@ -283,6 +285,27 @@ impl Store {
         Ok(eng)
     }
 
+    /// Refuses a document whose text is not known: an editor's journal says that its file changed outside the editor,
+    /// and no event of the store says how (`skra::BadWhy::Diverged`). NAME is what the refusal calls it.
+    fn known_text(&self, doc: DocId, name: &str) -> villa::Result<()> {
+        let marked: bool = self
+            .owned
+            .conn()
+            .query_row(
+                "select exists(select 1 from quarantine where doc = ?1 and why = ?2)",
+                (doc.0 as i64, DIVERGED),
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if marked {
+            return Err(villa::Error::invalid(format!(
+                "The text of {name} is not known: the file changed outside the editor, and the hub has no record of \
+                 that change yet."
+            )));
+        }
+        Ok(())
+    }
+
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
     pub fn text(
         &mut self,
@@ -298,6 +321,7 @@ impl Store {
         else {
             return Ok(None);
         };
+        self.known_text(doc, &path.display().to_string())?;
         let bytes = self.doc_is_bytes(b, s, doc)?;
         let eng = self.engine(b, s, doc)?;
         Ok(Some(chars_to_bytes(eng.text(), bytes)?))

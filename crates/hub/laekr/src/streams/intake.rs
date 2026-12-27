@@ -182,6 +182,35 @@ fn intake_doc(
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
     // and an event that was quarantined is not taken when a later pass reads it again
     let known: Vec<BadRecord> = st.quarantined(root, doc)?;
+    // the store's text stops being readable before anything else of the journal is taken: a take that fails after this
+    // leaves no wrong text to read
+    if !known.iter().any(|k| k.why == BadWhy::Diverged)
+        && let Some((segment, offset)) = Journal::diverged(b2, root, doc)?
+    {
+        let record = BadRecord {
+            segment,
+            offset,
+            why: BadWhy::Diverged,
+        };
+        let s = st.stream_for(b2, None, branch)?;
+        st.take(
+            b2,
+            s,
+            &[],
+            cause,
+            TakeFrom::JournalChecked {
+                root: root.to_path_buf(),
+                doc,
+                upto: from,
+                bad: vec![record.clone()],
+            },
+        )?;
+        told(&Quarantined {
+            root: root.to_path_buf(),
+            doc,
+            record,
+        });
+    }
     let (events, at): (Vec<Event>, Vec<(u32, u64)>) = events
         .into_iter()
         .zip(at)

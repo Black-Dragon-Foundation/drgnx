@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use hulda::Secret;
 use skra::{
-    DocId, Event, EventId, JournalPos, Op, Record, Segment, Snapshot, StreamId, TaskId, Version,
-    WriterId,
+    BadWhy, DocId, Event, EventId, JournalPos, Op, Record, Segment, Snapshot, StreamId, TaskId,
+    Version, WriterId,
 };
 use straumr::{Bus, StoreId};
 use urdr::{Mode, StoreSpec};
@@ -977,17 +977,29 @@ impl Store {
             _ => (None, Vec::new()),
         };
         // one notice for the document, however many records: the user's text that did not land
-        let notices: Vec<(String, String)> = match (&journal, bad.is_empty()) {
-            (Some((root, doc, _)), false) => vec![(
-                format!("quarantine:{root}:{}", doc.0),
-                format!(
-                    "{} record(s) of the journal of document {} could not be taken; the text they held did not land",
-                    bad.len(),
-                    doc.0
-                ),
-            )],
-            _ => Vec::new(),
-        };
+        let lost = bad.iter().filter(|b| b.why != BadWhy::Diverged).count();
+        let mut notices: Vec<(String, String)> = Vec::new();
+        if let Some((root, doc, _)) = &journal {
+            if lost > 0 {
+                notices.push((
+                    format!("quarantine:{root}:{}", doc.0),
+                    format!(
+                        "{lost} record(s) of the journal of document {} could not be taken; the text they held did not land",
+                        doc.0
+                    ),
+                ));
+            }
+            if lost < bad.len() {
+                notices.push((
+                    format!("diverged:{root}:{}", doc.0),
+                    format!(
+                        "A file changed outside the editor, so its text is not known (document {}): search and agents do \
+                         not get it.",
+                        doc.0
+                    ),
+                ));
+            }
+        }
         let committed = self.logs.get(&s).map_or((0, 0), Log::committed);
         let mut tops: BTreeMap<WriterId, u64> = BTreeMap::new();
         for ev in &new {
