@@ -566,36 +566,91 @@ fn deliver(s: &dyn stjorn::host::AgentSession, text: Out, id: &str) {
     s.steer_in(text);
 }
 
-/// TEXT of the thread ROOT on RECORD, as an agent may be given it. Held, it waits, and the user is told why, once for
-/// the thread.
+/// TEXT of the thread ROOT on RECORD, as an agent may be given it. Held, it waits, and the user is told why, once until
+/// a text of the thread goes out again.
 async fn cleared(f: &dyn Host, root: &str, record: &str, text: String) -> Option<Out> {
     let facts = stjorn::cleared::Facts {
         records: vec![record.to_owned(), root.to_owned()],
         ..Default::default()
     };
-    if let Some(out) = stjorn::cleared::judged(f, facts, text).await {
-        return Some(out);
-    }
-    let id = root.to_owned();
-    let first = f
+    let out = stjorn::cleared::judged(f, facts, text).await;
+    let (id, held) = (root.to_owned(), out.is_none());
+    let changed = f
         .writer()
         .db
         .write(hub_meta("comments/held"), move |tx| {
-            let held =
+            let was =
                 urdr::graph::entity::by_id(tx.sql(), &id)?.is_some_and(|e| e.data["held"] == true);
-            if !held {
-                w::comment_patch(tx, &id, json!({"held": true}))?;
+            if was != held {
+                w::comment_patch(tx, &id, json!({"held": held}))?;
             }
-            Ok(!held)
+            Ok(was != held)
         })
         .await;
-    if matches!(first, Ok(true)) {
+    if held && matches!(changed, Ok(true)) {
         let title = format!(
             "your comment {root} waits: your deny list keeps something in it from agents, or it cannot be asked"
         );
         stjorn::cleared::say_held(f, title, json!({"comment": root})).await;
     }
-    None
+    out
+}
+
+/// The user's reply REPLY with TEXT in thread T, to the session the thread went to, or, when that one is gone, to the
+/// record's writer now. Not sent, the reply says so (MARKED: it said so before), and [`deliver_waiting`] sends it.
+async fn send_reply(f: &dyn Host, t: &Root, reply: &str, text: &str, marked: bool) {
+    let to = t.data["sent_to"].as_str();
+    let sent = match to.and_then(|s| f.agents().find(s).ok()) {
+        Some(s) => {
+            let title = record_of(&f.writer().db, &t.record)
+                .await
+                .map(|r| r.title)
+                .unwrap_or_default();
+            let text = steer_text(&title, &t.anchor, text, &t.id);
+            match cleared(f, &t.id, &t.record, text).await {
+                Some(out) => {
+                    deliver(&*s, out, reply);
+                    true
+                }
+                None => false,
+            }
+        }
+        None => send(f, &t.id, &t.record, &t.anchor, text).await.is_some(),
+    };
+    if sent != marked {
+        return;
+    }
+    let id = reply.to_owned();
+    let noted = f
+        .writer()
+        .db
+        .write(hub_meta("comments/send"), move |tx| {
+            w::comment_patch(tx, &id, json!({"not_sent": !sent}))
+        })
+        .await;
+    if let Err(e) = noted {
+        tracing::warn!(comment = reply, "the reply's state is not noted: {e}");
+    }
+}
+
+/// The replies of the user that were not sent, of the threads that are not resolved: id, thread and text.
+async fn unsent(db: &CoordDb) -> Result<Vec<(String, String, String)>, CoordError> {
+    db.read(|c| {
+        let mut st = c.prepare(
+            "select e.id, r.id, coalesce(json_extract(e.data, '$.text'), '') from link l \
+             join entity e on e.n = l.src join entity r on r.n = l.dst \
+             where l.kind = 'replies_to' and l.tx_to = ?1 and e.retired_tx is null \
+               and json_extract(e.data, '$.not_sent') = 1 \
+               and coalesce(json_extract(r.data, '$.resolved'), 0) = 0 order by e.n",
+        )?;
+        let rows = st
+            .query_map(urdr::sql::params![SENTINEL], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await
 }
 
 /// Steer the thread ROOT (on RECORD, at ANCHOR) to its record's writer with TEXT, and note where it went; none when
@@ -678,24 +733,8 @@ pub async fn reply(f: &dyn Host, _: &Caller, p: ReplyParams) -> Result<Comment, 
         .await
         .map_err(|e| invalid("comment", e.to_string()))?;
     f.writer().signals.wrote();
-    let thread = root_thread(db, &root).await;
-    if let Some(t) = thread {
-        let to = t.data["sent_to"].as_str().map(str::to_owned);
-        match to.and_then(|s| f.agents().find(&s).ok()) {
-            Some(s) => {
-                let title = record_of(db, &t.record)
-                    .await
-                    .map(|r| r.title)
-                    .unwrap_or_default();
-                let text = steer_text(&title, &t.anchor, &p.text, &root);
-                if let Some(out) = cleared(f, &root, &t.record, text).await {
-                    deliver(&*s, out, &id);
-                }
-            }
-            None => {
-                send(f, &root, &t.record, &t.anchor, &p.text).await;
-            }
-        }
+    if let Some(t) = root_thread(db, &root).await {
+        send_reply(f, &t, &id, &p.text, false).await;
     }
     Ok(Comment {
         id,
@@ -783,8 +822,8 @@ pub async fn reply_from(
     Ok(format!("replied as {id}"))
 }
 
-/// The waiting threads (steered to no one, not resolved) each look for their record's writer again, at most every
-/// [`RETRY_SECS`].
+/// The waiting threads (steered to no one, not resolved) each look for their record's writer again, and the replies that
+/// were not sent go out, at most every [`RETRY_SECS`].
 pub async fn deliver_waiting(f: &dyn Host) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = crate::clock::wall_secs() as u64;
@@ -798,5 +837,13 @@ pub async fn deliver_waiting(f: &dyn Host) {
     for r in waiting {
         let text = r.data["text"].as_str().unwrap_or_default().to_owned();
         send(f, &r.id, &r.record, &r.anchor, &text).await;
+    }
+    let Ok(replies) = unsent(&f.writer().db).await else {
+        return;
+    };
+    for (reply, root, text) in replies {
+        if let Some(t) = root_thread(&f.writer().db, &root).await {
+            send_reply(f, &t, &reply, &text, true).await;
+        }
     }
 }

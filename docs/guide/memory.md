@@ -83,7 +83,7 @@ after the title was judged, and before that search has sent it, is not seen (the
 at most 16 memories embedded, then the question).
 A message of the hub to a session is judged by the records and files that it comes from, and judged again when it
 leaves the session's queue: held, it does not go, and you get a card. A reply to your comment that is held waits, and you
-get a card for the thread. A huddle whose briefs are held asks you again. The words of an agent to another agent (a
+get a card for the thread; it goes out when the list lets it. A huddle whose briefs are held asks you again. The words of an agent to another agent (a
 manager's message, a huddle reply) are not judged, because nobody can know what they quote. The first text
 of a fresh session or a fork (a restart, a rotation, a rewind) is judged in the same way: when it is held, the session
 starts with a short fixed text or your own message instead, or with none. The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
