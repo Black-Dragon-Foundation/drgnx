@@ -3,7 +3,7 @@
 use super::common::{Author, bus, open, take, text_of, writer};
 use proptest::prelude::*;
 use skra::{DocId, Event, Op, StreamId, TaskId, Version};
-use spor::{MergeMode, Store};
+use spor::{Keep, MergeMode, Step, Store};
 
 const TEN: &str = "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n";
 
@@ -290,5 +290,152 @@ proptest! {
         Ok(())
         })
         .expect("the test thread takes the token")?;
+    }
+}
+
+/// Two streams that an older drgnx wrote can have two events under one id: the merge says so and changes nothing.
+#[test]
+fn two_events_under_one_id_are_not_merged() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let trunk = st.trunk("main").expect("a trunk");
+        let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
+        let w = writer(&mut st, "a");
+        take(
+            b,
+            &mut st,
+            trunk,
+            &Author::new(w).create("t.txt", "trunk").1,
+        );
+        take(b, &mut st, fork, &Author::new(w).create("f.txt", "fork").1);
+        let version = st.version().expect("a version");
+        let err = st
+            .merge(b, trunk, fork)
+            .expect_err("two events under one id")
+            .to_string();
+        assert!(
+            err.contains(&format!("streams {} and {}", trunk.0, fork.0)),
+            "names both streams: {err}"
+        );
+        assert!(err.contains("number 0"), "names the number: {err}");
+        assert_eq!(st.version().expect("a version"), version, "nothing changed");
+        assert_eq!(text_of(b, &mut st, trunk, "t.txt"), "trunk");
+        assert_eq!(text_of(b, &mut st, fork, "f.txt"), "fork");
+    })
+    .unwrap();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Edit(usize),
+    Fork,
+    Compact(usize),
+    Merge(usize),
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        4 => (0usize..4).prop_map(Act::Edit),
+        1 => Just(Act::Fork),
+        1 => (0usize..4).prop_map(Act::Compact),
+        1 => (1usize..4).prop_map(Act::Merge),
+    ]
+}
+
+fn compact(b: &saman::Blocking, st: &mut Store, s: StreamId) {
+    let head = st.stream_version(b, s).expect("a version");
+    let keep = Keep {
+        versions: vec![head],
+    };
+    while let Step::More { .. } = spor::compact_step(b, st, s, &keep, 4).expect("a step") {}
+}
+
+/// Every edit of one writer, in the trunk (slot 0) and in its forks, with compactions and merges in any order: after all
+/// forks are merged each edit is in the trunk one time, or the merge of its fork was refused and it is still in the fork.
+fn each_edit_lands_once_or_is_refused(b: &saman::Blocking, acts: &[Act]) {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(b, d.path(), &bus());
+    st.set_segment_events(2);
+    let w = writer(&mut st, "a");
+    // (stream, still open, its edits)
+    let mut slots = vec![(st.trunk("main").expect("a trunk"), true, Vec::new())];
+    let mut merged: Vec<usize> = Vec::new();
+    let mut edits = 0usize;
+    let ends = (1..4).map(Act::Merge);
+    for act in acts.iter().copied().chain(ends) {
+        match act {
+            Act::Edit(i) => {
+                let Some(slot) = slots.get_mut(i).filter(|s| s.1) else {
+                    continue;
+                };
+                let mut au = Author::new(w);
+                au.number_from(st.next_seq(w).expect("a number"));
+                let (_, evs) = au.create(&format!("e{edits}.txt"), &format!("t{edits}"));
+                take(b, &mut st, slot.0, &evs);
+                slot.2.push(edits);
+                edits += 1;
+            }
+            Act::Fork if slots.len() < 4 => {
+                let task = TaskId(slots.len() as u64);
+                let fork = st.fork(b, slots[0].0, task).expect("a fork");
+                slots.push((fork, true, Vec::new()));
+            }
+            Act::Fork => {}
+            Act::Compact(i) => {
+                if let Some(slot) = slots.get(i) {
+                    compact(b, &mut st, slot.0);
+                }
+            }
+            Act::Merge(i) => {
+                let trunk = slots[0].0;
+                let Some(slot) = slots.get_mut(i).filter(|s| s.1) else {
+                    continue;
+                };
+                match st.merge(b, trunk, slot.0) {
+                    Ok(_) => {
+                        slot.1 = false;
+                        merged.push(i);
+                    }
+                    Err(e) => assert!(
+                        e.to_string().contains("a compaction has folded"),
+                        "no other reason to refuse: {e}"
+                    ),
+                }
+            }
+        }
+    }
+    let trunk = slots[0].0;
+    let list = st
+        .events(b, trunk, None, &Version::default())
+        .expect("events");
+    for (i, (s, _, own)) in slots.iter().enumerate() {
+        let at = if i == 0 || merged.contains(&i) {
+            trunk
+        } else {
+            *s
+        };
+        for n in own {
+            let text = format!("t{n}");
+            assert_eq!(
+                text_of(b, &mut st, at, &format!("e{n}.txt")),
+                text,
+                "{acts:?}"
+            );
+            let times = list
+                .iter()
+                .filter(|e| matches!(&e.op, Op::Insert { text: t, .. } if *t == text))
+                .count();
+            assert!(times <= 1, "edit {n} is there {times} times: {acts:?}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn each_edit_is_merged_once_or_refused(acts in proptest::collection::vec(act(), 1..30)) {
+        saman::entry(|b| each_edit_lands_once_or_is_refused(b, &acts)).expect("an entry");
     }
 }

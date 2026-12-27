@@ -164,7 +164,10 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   the events it lacks before it answers.
 - **Merge.** `merge` joins a stream into another by its engine. A conflict is a line cluster of the base, ours and theirs
   (over `similar`); it is an `Op::Conflict` event of the hub writer until `resolve` keeps one side. Above
-  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
+  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so. A merge never leaves an event out without a word: it compares each event that both
+  streams have, and two events under one id (streams that an older drgnx wrote) refuse the merge, as does an event that
+  only an old floor covers. A stream with folded events of its own is not merged: the merge would leave them behind.
+  Nothing changes on a refusal, and both texts stay readable.
 - **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
   delete is inserted again from the event's `text`, from the end of the text to its start.
 - **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,

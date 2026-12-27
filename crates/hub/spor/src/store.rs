@@ -827,6 +827,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Whether a compaction has folded events out of stream `s` itself.
+    pub(crate) fn folded_in(&self, s: StreamId) -> villa::Result<bool> {
+        self.owned
+            .conn()
+            .query_row(
+                "select exists(select 1 from seq_folded where stream = ?1)",
+                [s.0 as i64],
+                |r| r.get(0),
+            )
+            .map_err(db)
+    }
+
     /// The next free number of `w`, in all streams: an event's id is one in the whole store. A number is used up when a
     /// take that has it commits.
     pub fn next_seq(&self, w: WriterId) -> villa::Result<u64> {
