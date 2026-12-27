@@ -29,6 +29,7 @@ stund.workspace = true
 # the view block: the documents (skjal) over the text (vefr), their writers (skra), and the display rows (skuggsja)
 skjal = { path = "../skjal", version = "0.1.0" }
 skuggsja = { path = "../skuggsja", version = "0.1.0" }
+skald = { path = "../../hub/skald", version = "0.1.0" }  # the grammars a view's text is coloured with
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
 # file.save: a refused save is a notice (tidindi); the command's value is JSON (bod)

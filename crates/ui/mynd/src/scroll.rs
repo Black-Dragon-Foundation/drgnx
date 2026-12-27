@@ -41,6 +41,16 @@ impl Documents {
         self.inp.selection.remove(&format!("group {group}"));
     }
 
+    /// Select the item with key K in the lists of group GROUP, drawn or not.
+    pub fn select_in_group(&mut self, group: &str, k: Key) {
+        self.inp.selection.insert(format!("group {group}"), k);
+    }
+
+    /// The lists of group GROUP have no selection.
+    pub fn clear_group(&mut self, group: &str) {
+        self.inp.selection.remove(&format!("group {group}"));
+    }
+
     /// The list of group GROUP in window WINDOW takes the focus; whether there is one.
     pub fn focus_list(&mut self, window: u64, group: &str) -> bool {
         self.list_in_window(window, group)
@@ -149,6 +159,13 @@ impl Documents {
         let Some(hit) = self.hit(window, at) else {
             return false;
         };
+        if let Some(v) = hit.blocks.iter().find_map(|b| self.view_at_block(*b)) {
+            let (px, lines) = match by {
+                Wheel::Px(px) => (px, 0.0),
+                Wheel::Rows(n) => (0.0, n),
+            };
+            return self.wheel_view(v, px, lines);
+        }
         let found = hit
             .blocks
             .iter()

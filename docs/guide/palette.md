@@ -47,3 +47,6 @@ Explorer's list, and so the list without a hub, shows their names.
 `1` to `9` open the recent projects of the start page, and `Ctrl+O` asks for a folder. Enter runs the row that has the
 focus: when the page shows, that is the first recent project whose folder is there, else the first action. Tab moves it.
 A digit you type in the palette's field is text.
+
+**A line.** `ctrl+g` (`view.goto-line`) opens quick open with `:` typed. Type the number: one row says "Go to line 42",
+and `Enter` goes there. A number past the end goes to the last line.

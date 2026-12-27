@@ -214,7 +214,6 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsFd;
 
     const MIB: usize = 1 << 20;
 
@@ -251,9 +250,11 @@ mod tests {
 
     /// [D] a reflinked copy holds the same extents: each reads them shared and the pair has no exclusive bytes of its
     /// file data (the folder holds both). The test needs a filesystem that clones and maps extents (btrfs, xfs with reflink); elsewhere it ends
-    /// at the first step with nothing asserted.
+    /// at the first step with nothing asserted. Linux only: the clone call and the extent map are its own.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_clone_shares_its_extents_with_its_seed() {
+        use std::os::fd::AsFd;
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (t.path().join("a"), t.path().join("b"));
         std::fs::write(&a, vec![9u8; 4 * MIB]).unwrap();

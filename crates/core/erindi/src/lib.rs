@@ -132,6 +132,8 @@ pub(crate) struct Shared {
     pub closed: AtomicBool,
     /// How many times the I/O task dialled: what a wake of the idle link costs, for the rows that count it.
     pub dials: AtomicU64,
+    /// The number of the last proven connection (0: none yet).
+    pub connection: AtomicU64,
     /// The requests of the editor channel that the receiver did not take: the queue was full or the receiver was gone.
     pub directed_dropped: AtomicU64,
 }
@@ -167,6 +169,7 @@ impl Hub {
             bytes: queue::Bytes::new(opts.queue_cap),
             closed: AtomicBool::new(false),
             dials: AtomicU64::new(0),
+            connection: AtomicU64::new(0),
             directed_dropped: AtomicU64::new(0),
         });
         let (tx, rx) = mpsc::unbounded_channel();
@@ -296,6 +299,13 @@ impl Hub {
     /// came or the backoff's timer ends.
     pub fn dials(&self) -> u64 {
         self.shared.dials.load(Ordering::Relaxed)
+    }
+
+    /// The number of the last proven connection (0: none yet): it goes up with each new one, and it is set before the
+    /// state says that the connection is ready. A question and its answer belong to one connection. A reader that keeps
+    /// either compares this number, not the state: the link may be lost and ready again before the reader looks.
+    pub fn connection(&self) -> u64 {
+        self.shared.connection.load(Ordering::Acquire)
     }
 
     /// The link's state now.

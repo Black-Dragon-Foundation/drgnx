@@ -12,7 +12,8 @@ is listed when you open it. When files change on disk, the rows change too.
 | `Up`, `Down` | moves the selected row, also from a row that `Tab` stands on |
 | the wheel | scrolls the rows under the pointer |
 
-The text view is not built yet: the tab of a file shows its name and says so.
+The tab shows the file's text ([read a file](reading-files.md)). The row of the file that shows is the marked one, when
+its folder is open.
 
 A letter at the end of a row is the file's git state: `M` changed, `A` added, `U` not tracked, `D` deleted, `R`
 renamed, `C` in conflict. A folder that holds changes has a dot. A file that git ignores is dim.

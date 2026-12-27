@@ -29,33 +29,9 @@ pub fn scratch_stream(user: WriterId) -> String {
 /// How many scratch documents this process made: part of each one's id, so two never share a journal.
 static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
 
-/// A language's id (`rust`, `markdown`, `text`).
+/// A language's id (`rust`, `markdown`, `text`): the name of its pack.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct LanguageId(pub String);
-
-impl LanguageId {
-    /// Detected from the file name's extension; `text` for no known one.
-    pub fn detect(path: &Path) -> LanguageId {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let id = match ext.as_str() {
-            "rs" => "rust",
-            "md" | "markdown" => "markdown",
-            "toml" => "toml",
-            "json" => "json",
-            "luau" | "lua" => "luau",
-            "py" => "python",
-            "sh" => "shell",
-            "c" | "h" => "c",
-            "zig" => "zig",
-            _ => "text",
-        };
-        LanguageId(id.to_string())
-    }
-}
 
 /// The editor's document set: the one owner of the open documents.
 #[derive(Default)]
@@ -77,10 +53,10 @@ impl Docs {
 
     /// Adds a document (one open under the same id is replaced). From now on it draws its event numbers from the set's
     /// counters; the numbers it has already used raise them.
-    pub fn insert(&mut self, mut doc: Document) {
+    pub fn insert(&mut self, mut doc: Document) -> Option<Document> {
         self.space.absorb(&doc.space);
         doc.space = self.space.clone();
-        self.docs.insert(doc.id, doc);
+        self.docs.insert(doc.id, doc)
     }
 
     pub fn get(&self, id: DocId) -> villa::Result<&Document> {
@@ -93,6 +69,11 @@ impl Docs {
         self.docs
             .get_mut(&id)
             .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+
+    /// Takes document ID out of the set (its tab is closed).
+    pub fn remove(&mut self, id: DocId) -> Option<Document> {
+        self.docs.remove(&id)
     }
 
     /// The open documents, in id order.
@@ -317,14 +298,75 @@ impl Document {
         // no typed event is ever in the journal before what it stands on
         let base = skra::content_hash_of(buffer.rope().chunks());
         buffer.rope().check()?;
-        Ok(Document {
-            base: Some(base),
+        let ro = read_only.then_some(ReadOnlyWhy::Mapped);
+        Ok(Document::of_file(path, buffer, ro, Some(base)))
+    }
+
+    /// A read-only document of the file `path` whose text is `bytes`, read into memory by the caller: no file stays
+    /// open and no mapping is held, so a change on the disk cannot touch it. It has no journal and no hash of its text
+    /// (no edit is ever made).
+    pub fn view_bytes(path: &Path, bytes: &[u8]) -> Document {
+        let buffer = Buffer::from_bytes(bytes);
+        Document::of_file(path, buffer, Some(ReadOnlyWhy::Mapped), None)
+    }
+
+    /// The document of the file `path`, read only and mapped from `real` (`path` with its links followed): for a file
+    /// that is too large to read into memory.
+    pub fn view_file(
+        b: &saman::Blocking,
+        path: &Path,
+        real: &Path,
+        stop: &saman::Cancel,
+    ) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped_view(b, real, stop)?;
+        buffer.rope().check()?;
+        Ok(Document::of_file(
+            path,
+            buffer,
+            Some(ReadOnlyWhy::Mapped),
+            None,
+        ))
+    }
+
+    /// The start of the file at `path` (mapped from `real`), read only, with `rows` lines indexed: what a huge file
+    /// shows while [`Document::view_file`] still indexes it.
+    pub fn view_head(
+        b: &saman::Blocking,
+        path: &Path,
+        real: &Path,
+        rows: u32,
+    ) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped_head(b, real, rows)?;
+        buffer.rope().check()?;
+        Ok(Document::of_file(
+            path,
+            buffer,
+            Some(ReadOnlyWhy::Mapped),
+            None,
+        ))
+    }
+
+    /// A read-only document that is the file PATH with the text TEXT: nothing is read (a made-up state of a picture).
+    pub fn made(path: &Path, text: &str) -> Document {
+        Document::view_bytes(path, text.as_bytes())
+    }
+
+    /// The document of the file PATH whose text is BUFFER.
+    fn of_file(
+        path: &Path,
+        buffer: Buffer,
+        read_only: Option<ReadOnlyWhy>,
+        base: Option<[u8; 32]>,
+    ) -> Document {
+        Document {
+            base,
             id: skra::doc_id_of(path),
             stream: None,
             stream_name: None,
             binding: Some(path.to_path_buf()),
-            language: LanguageId::detect(path),
-            state: DocState::loaded(read_only.then_some(ReadOnlyWhy::Mapped)),
+            // whoever opens a file knows which language it is (the packs' manifests); it sets it
+            language: LanguageId("text".to_string()),
+            state: DocState::loaded(read_only),
             buffer,
             journal: None,
             journal_root: None,
@@ -334,7 +376,7 @@ impl Document {
             writers: BTreeSet::new(),
             had: Had::default(),
             next_req: 0,
-        })
+        }
     }
 
     /// A document with no file and no text.

@@ -37,6 +37,8 @@ pub mod size {
     pub const NOTICE_PAD: f32 = 7.0;
     pub const NOTICE_SIDE: f32 = 9.0;
     pub const BIG_ICON: f32 = 28.0;
+    /// The icon of a state in the middle of the editor.
+    pub const STATE_ICON: f32 = 24.0;
     pub const GIT_MARK: f32 = 12.0;
     /// A chip, a field inside a card, and an empty state's room at its sides and above.
     pub const CHIP: f32 = 20.0;
@@ -283,6 +285,36 @@ impl Ui<'_> {
         .ring(Token::BorderStrong)
         .round(Token::RBtn)
         .focus_within();
+        b
+    }
+
+    /// A state in the middle of its room: an icon over one sentence (the look's `empty-states.html`, "Editor page").
+    pub fn centred_state(
+        &mut self,
+        icon: &'static str,
+        sentence: impl Fn(&Rd) -> String + 'static,
+    ) -> BlockRef<'_> {
+        let mut b = self.column(move |ui| {
+            ui.spacer();
+            ui.row(move |ui| {
+                ui.spacer();
+                ui.icon(move |_| Icon(icon))
+                    .width(Lp(size::STATE_ICON))
+                    .height(Lp(size::STATE_ICON))
+                    .colour(Token::Subtle);
+                ui.spacer();
+            });
+            ui.row(move |ui| {
+                ui.spacer();
+                ui.text(sentence)
+                    .style(Style::Label)
+                    .colour(Token::Muted)
+                    .cut();
+                ui.spacer();
+            });
+            ui.spacer();
+        });
+        b.gap(Lp(size::S2));
         b
     }
 

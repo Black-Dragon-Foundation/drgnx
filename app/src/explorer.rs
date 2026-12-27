@@ -61,6 +61,8 @@ tafl::model! {
         pub kind: String,
         /// A folder that is open.
         pub open: bool,
+        /// A closed folder that holds the active file: it has the soft mark.
+        pub holds_open: bool,
         /// The git mark's name (`modified`, …), or none.
         pub git: String,
         /// The row's end slots, drawn empty until their source exists (each has an owner in the plan's Task 19 owed rows):
@@ -92,6 +94,7 @@ impl File {
             depth,
             kind: kind.to_owned(),
             open: false,
+            holds_open: false,
             git: String::new(),
             agents: String::new(),
             errors: 0,
@@ -174,7 +177,7 @@ pub const ICONS: [&str; 10] = [
 ];
 
 /// The icon of a file by its name's end.
-fn file_icon(name: &str) -> &'static str {
+pub(crate) fn file_icon(name: &str) -> &'static str {
     match name.rsplit('.').next() {
         Some("rs" | "luau" | "lua" | "zig" | "c" | "h" | "py" | "js" | "ts" | "sh") => "file-code",
         Some("md" | "toml" | "txt" | "json" | "yaml" | "yml") => "file-text",
@@ -234,8 +237,8 @@ fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     .gap(Lp(size::TREE_GAP));
 }
 
-/// The row of one entry, one line; DIM for one that git ignores.
-fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool, entry: bool) {
+/// The row of one entry, one line; DIM for one that git ignores, HOLDS for a closed folder that holds the active file.
+fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: bool) {
     use mot::Token as T;
     let mut row = ui.tree_row(move |ui| {
         ui.tree_lead(
@@ -339,6 +342,10 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool, entry: bool) {
     if entry {
         row.press("file.preview", Some(f.erase()));
     }
+    // a soft mark with no ring: weaker than a selected row
+    if holds {
+        row.fill(T::SelHolds).round(T::RBtn);
+    }
     // a file git ignores is there, but not the project's
     if dim {
         row.dim();
@@ -361,6 +368,8 @@ impl mynd::Present for File {
                 match (f.kind.as_str(), f.tone.as_str()) {
                     ("empty", _) => 1u8,
                     ("note", "error") => 2,
+                    ("folder", _) if f.holds_open && f.git == "ignored" => 6,
+                    ("folder", _) if f.holds_open => 5,
                     ("file" | "folder", _) if f.git == "ignored" => 3,
                     ("file" | "folder", _) => 0,
                     // a note, a "more" row, a loading bar: a click on it does nothing
@@ -380,7 +389,7 @@ impl mynd::Present for File {
                     );
                 }
                 2 => refused(ui, f),
-                shape => tree_row(ui, f, shape == 3, shape != 4),
+                shape => tree_row(ui, f, (shape == 3 || shape == 6, shape >= 5), shape != 4),
             },
         );
     }
@@ -475,6 +484,8 @@ pub struct Explorer {
     /// The number of the last listing asked for each folder, and the last number given: an older answer is not the
     /// folder's state any more.
     asked: BTreeMap<PathBuf, u64>,
+    /// The connection that the listings and their watches belong to, by its number (`erindi::Hub::connection`).
+    connection: u64,
     asks: u64,
     outbox: Rc<RefCell<Vec<Raised>>>,
     list: List<File>,
@@ -492,6 +503,10 @@ pub struct Explorer {
     all: BTreeSet<PathBuf>,
     /// The folders the user closed while the rows are narrowed (the narrowing opens the others).
     shut: BTreeSet<PathBuf>,
+    /// The file whose row each window marked last, so that a later choice of the user stays.
+    marked: HashMap<u64, PathBuf>,
+    /// The closed folders that hold an active file, one for each window that has such a file.
+    holds: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
     /// The rows built since the Explorer was made (a test counts them).
@@ -539,6 +554,8 @@ impl Explorer {
             work: std::cell::Cell::new(0),
             all: BTreeSet::new(),
             shut: BTreeSet::new(),
+            marked: HashMap::new(),
+            holds: BTreeSet::new(),
             away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
@@ -546,6 +563,7 @@ impl Explorer {
             listed: BTreeMap::new(),
             wants: Vec::new(),
             asked: BTreeMap::new(),
+            connection: 0,
             asks: 0,
             outbox: Rc::default(),
             list,
@@ -1090,6 +1108,7 @@ impl Explorer {
         }
         let mut f = File::row("folder", &node, label, depth);
         f.open = open;
+        f.holds_open = !open && self.holds.contains(&node);
         f.git = git;
         out.push(f);
         out.extend(kids);
@@ -1151,6 +1170,33 @@ impl Explorer {
             .into_iter()
             .find(|(o, _)| o.erase() == a)
             .map(|(_, f)| f)
+    }
+
+    /// The closed folder, of those that have a row, that is nearest above the file PATH of the project.
+    fn closed_above(&self, e: &mut Engine, path: &Path) -> Option<PathBuf> {
+        let rows = e.pull(self.shown);
+        path.ancestors()
+            .skip(1)
+            .take_while(|above| above.starts_with(&self.root))
+            .find_map(|above| {
+                // a row holds path text ([`path_text`]), so the path is made into it
+                let text = path_text::encode(above);
+                let (_, row) = rows
+                    .iter()
+                    .find(|(_, f)| Path::new(&f.path) == Path::new(&text))?;
+                Some((above.to_path_buf(), row.open))
+            })
+            // the nearest row above is open: the file is not in a closed folder (it is filtered out, or not listed yet)
+            .and_then(|(folder, open)| (!open).then_some(folder))
+    }
+
+    /// The list's key of the row of the file at PATH, if it is one of the list now.
+    fn key_of(&self, e: &mut Engine, path: &Path) -> Option<tafl::Key> {
+        let text = path_text::encode(path);
+        e.pull(self.shown)
+            .into_iter()
+            .find(|(_, f)| Path::new(&f.path) == Path::new(&text))
+            .map(|(o, _)| o.key())
     }
 
     /// The rows of the list now (what a document reads), for a test.
@@ -1258,6 +1304,9 @@ impl App {
             return;
         };
         self.explorer = Some(Explorer::new(&mut self.engine, root));
+        if let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) {
+            x.connection = link.connection_of_a_call();
+        }
         self.install_explorer();
         // the left dock embeds the `explorer` document: it builds it again over the new objects
         self.views.bump_left();
@@ -1277,6 +1326,22 @@ impl App {
         }
     }
 
+    /// The hub's link changed. The watches end with their connection, and an answer of it is none: on another
+    /// connection every listed folder is listed again, also when the link was lost and ready again before this thread
+    /// looked. True when the rows changed.
+    pub(crate) fn explorer_hub(&mut self) -> bool {
+        let Some(now) = self.link.as_ref().and_then(Link::connection) else {
+            return false;
+        };
+        let Some(x) = self.explorer.as_mut() else {
+            return false;
+        };
+        if std::mem::replace(&mut x.connection, now) == now {
+            return false;
+        }
+        self.explorer_told(&Msg::FoldersResync)
+    }
+
     /// What the link told the Explorer. True when its rows changed.
     pub(crate) fn explorer_told(&mut self, m: &Msg) -> bool {
         let Some(x) = self.explorer.as_mut() else {
@@ -1289,6 +1354,74 @@ impl App {
             _ => return false,
         }
         self.explorer_step()
+    }
+
+    /// The name of the row that is selected in window OS, for a test.
+    pub fn selected_explorer_row(&mut self, os: u64) -> Option<String> {
+        let docs = self.docs.documents();
+        let obj = docs.selected_item(&mut self.engine, os, "explorer")?;
+        let x = self.explorer.as_ref()?;
+        x.row_of(&mut self.engine, obj).map(|f| f.name)
+    }
+
+    /// The names of the folder rows that have the soft mark of the active file, for a test.
+    pub fn marked_folder_rows(&mut self) -> Vec<String> {
+        let Some(x) = self.explorer.as_ref() else {
+            return Vec::new();
+        };
+        let rows = self.engine.pull(x.shown);
+        rows.iter()
+            .filter(|(_, f)| f.holds_open)
+            .map(|(_, f)| f.name.clone())
+            .collect()
+    }
+
+    /// The row of the file that shows is the marked one, one time for each file that comes to show: a row the user
+    /// chooses after that stays chosen. A file in a closed folder marks that folder softly, and the folder stays closed.
+    pub(crate) fn mark_open_row(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        let shown: Vec<(u64, PathBuf)> = self
+            .wins
+            .iter()
+            .filter_map(|(os, win)| {
+                let tab = crate::nav::shown_tab(parts, Some(*win))?;
+                match &parts.tabs.get(&tab)?.r {
+                    smidja::Ref::File { path, .. } => Some((*os, path_of(path))),
+                    _ => None,
+                }
+            })
+            .collect();
+        let Some(x) = self.explorer.as_mut() else {
+            return;
+        };
+        let mut holds = std::collections::BTreeSet::new();
+        for (os, path) in shown {
+            let docs = self.docs.documents();
+            if let Some(key) = x.key_of(&mut self.engine, &path) {
+                if x.marked.get(&os) != Some(&path) {
+                    // the selection is the group's, so it holds also before the list is drawn
+                    docs.select_in_group("explorer", key);
+                    docs.reveal_selection(&mut self.engine, os, "explorer");
+                    x.marked.insert(os, path);
+                }
+                continue;
+            }
+            // no row: the mark of another file goes. A file whose folder is closed gets it again when its row is back
+            let holder = x.closed_above(&mut self.engine, &path);
+            let other = x.marked.get(&os).is_some_and(|before| *before != path);
+            if other || holder.is_some() {
+                x.marked.remove(&os);
+            }
+            if other {
+                docs.clear_group("explorer");
+            }
+            holds.extend(holder);
+        }
+        if x.holds != holds {
+            x.holds = holds;
+            x.sync(&mut self.engine);
+        }
     }
 
     /// Ask the hub for what the Explorer wants, and bring its rows to its state. True when the rows changed.
@@ -1309,7 +1442,11 @@ impl App {
                 fetch(link, x.root(), x.all(), wants);
             }
         }
-        x.sync(&mut self.engine)
+        let changed = x.sync(&mut self.engine);
+        if changed {
+            self.mark_open_row();
+        }
+        changed
     }
 
     /// Run the file command ID on ARGS (a row, or two for a drop), as the user: a folder opens or closes here, and what

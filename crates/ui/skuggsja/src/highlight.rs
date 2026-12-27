@@ -50,6 +50,13 @@ impl fmt::Display for HighlightOff {
     }
 }
 
+impl HighlightOff {
+    /// Why a file of SIZE bytes shows no colour under LIMIT (the setting `view.highlight-above`), when it does not.
+    pub fn above_limit(size: u64, limit: u64) -> Option<HighlightOff> {
+        (size > limit).then_some(HighlightOff::AboveLimit { size, limit })
+    }
+}
+
 /// The reasons already told in this session: each is told once.
 #[derive(Default)]
 pub struct Told(BTreeSet<String>);
@@ -87,8 +94,13 @@ struct Compiled {
 struct Live {
     tree: Tree,
     rope: Rope,
-    version: u64,
+    /// The version of the text that was parsed; none for a tree that was moved onto a text read again, whose colours
+    /// show until the parse of that text ends.
+    version: Option<u64>,
 }
+
+/// A text of at most this many bytes keeps its colours while it is parsed again: moving the tree reads both texts.
+const CARRIED: usize = 4 << 20;
 
 /// What a parse on the pool hands back.
 struct Done {
@@ -104,6 +116,29 @@ struct Pending {
     version: u64,
     rx: oneshot::Receiver<Result<Done, String>>,
     _task: saman::Task<()>,
+}
+
+/// What a finished parse calls, from the pool: the owner's wake, so that a frame is drawn with the colours.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The colours of a row of LEN chars from SPANS (chars of the row, in the order they paint, so a later one is over an
+/// earlier one): the pieces of the row in order, each with its token (none: the text's own colour). The pieces cover the
+/// row with no gap.
+pub fn segments(spans: &[(Range<usize>, Token)], len: usize) -> Vec<(Range<usize>, Option<Token>)> {
+    let mut paint: Vec<Option<Token>> = vec![None; len];
+    for (r, t) in spans {
+        for p in paint.iter_mut().take(r.end.min(len)).skip(r.start) {
+            *p = Some(*t);
+        }
+    }
+    let mut out: Vec<(Range<usize>, Option<Token>)> = Vec::new();
+    for (i, t) in paint.into_iter().enumerate() {
+        match out.last_mut() {
+            Some((r, last)) if *last == t => r.end = i + 1,
+            _ => out.push((i..i + 1, t)),
+        }
+    }
+    out
 }
 
 /// The highlighting of one document.
@@ -122,6 +157,7 @@ pub struct Highlighter {
     broken: bool,
     stats: HlStats,
     off: Option<HighlightOff>,
+    wake: Option<Wake>,
 }
 
 impl Highlighter {
@@ -133,6 +169,18 @@ impl Highlighter {
         grammars: &Grammars,
         pool: &saman::Handle,
         limit: u64,
+    ) -> Highlighter {
+        Highlighter::start_waking(buf, language, grammars, pool, limit, None)
+    }
+
+    /// [`Highlighter::start`] with WAKE: each parse that ends calls it.
+    pub fn start_waking(
+        buf: &Buffer,
+        language: &str,
+        grammars: &Grammars,
+        pool: &saman::Handle,
+        limit: u64,
+        wake: Option<Wake>,
     ) -> Highlighter {
         let mut h = Highlighter {
             language: language.to_string(),
@@ -147,6 +195,7 @@ impl Highlighter {
             broken: false,
             stats: HlStats::default(),
             off: None,
+            wake,
         };
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
@@ -174,11 +223,8 @@ impl Highlighter {
             return;
         }
         let size = buf.len_bytes() as u64;
-        if size > self.limit {
-            self.off = Some(HighlightOff::AboveLimit {
-                size,
-                limit: self.limit,
-            });
+        if let Some(off) = HighlightOff::above_limit(size, self.limit) {
+            self.off = Some(off);
             self.live = None;
             if self.pending.take().is_some() {
                 self.stats.dropped += 1;
@@ -219,7 +265,11 @@ impl Highlighter {
                 }
             }
         }
-        if self.live.as_ref().is_some_and(|l| l.version == self.seen) {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.version == Some(self.seen))
+        {
             return;
         }
         self.launch(buf);
@@ -234,8 +284,28 @@ impl Highlighter {
         self.live = Some(Live {
             tree: done.tree,
             rope: done.rope,
-            version: done.version,
+            version: Some(done.version),
         });
+    }
+
+    /// The text was read again: it is BUF now, and its versions start again. The tree of the text before is moved onto
+    /// it, so that what did not change keeps its colour while BUF is parsed.
+    pub fn replaced(&mut self, buf: &Buffer) {
+        self.pending = None;
+        self.broken = false;
+        self.live = self.live.take().and_then(|mut live| {
+            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED {
+                return None;
+            }
+            // a mapped text that was written in place cannot be read: its tree goes
+            let before = live.rope.to_vec().ok()?;
+            let after = buf.rope().to_vec().ok()?;
+            live.tree.edit(&input_edit(&before, &after));
+            live.rope = buf.rope().clone();
+            live.version = None;
+            Some(live)
+        });
+        self.sync(buf);
     }
 
     /// Starts the parse of BUF's version on the pool.
@@ -248,10 +318,14 @@ impl Highlighter {
         let rope = buf.rope().clone();
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
         let (compiled, source) = (self.compiled.clone(), self.source);
+        let wake = self.wake.clone();
         let task = self.pool.spawn("highlight:parse", async move {
             // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
             let result = parse_job(&grammar, compiled, source, old, rope, version);
             saman::delivered(tx.send(result), "the highlight parse");
+            if let Some(wake) = wake {
+                wake();
+            }
         });
         self.pending = Some(Pending {
             version,
@@ -264,7 +338,7 @@ impl Highlighter {
     pub fn ready(&self, buf: &Buffer) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|l| l.version == buf.local_version())
+            .is_some_and(|l| l.version == Some(buf.local_version()))
     }
 
     pub fn off(&self) -> Option<&HighlightOff> {
@@ -355,7 +429,7 @@ impl Highlights for Highlighter {
         let (Some(live), Some(compiled)) = (&self.live, &self.compiled) else {
             return Vec::new();
         };
-        if live.version != self.seen {
+        if live.version.is_some_and(|v| v != self.seen) {
             return Vec::new();
         }
         let rope = &live.rope;

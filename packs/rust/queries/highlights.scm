@@ -8,8 +8,9 @@
 
 (field_identifier) @property
 
-((identifier) @constructor
- (#match? @constructor "^[A-Z]"))
+;; a name with a capital first letter and a small one: a variant or a tuple struct (a constant in capitals is not one)
+((identifier) @type
+ (#match? @type "^[A-Z].*[a-z]"))
 
 ((scoped_identifier
   path: (identifier) @type)
@@ -19,6 +20,10 @@
   path: (scoped_identifier
     name: (identifier) @type))
  (#match? @type "^[A-Z]"))
+
+((scoped_identifier
+  path: (identifier) @type.builtin)
+ (#any-of? @type.builtin "bool" "char" "f32" "f64" "i8" "i16" "i32" "i64" "i128" "isize" "str" "u8" "u16" "u32" "u64" "u128" "usize"))
 
 ((scoped_type_identifier
   path: (identifier) @type)
@@ -31,10 +36,11 @@
 
 (struct_pattern
   type: (scoped_type_identifier
-    name: (type_identifier) @constructor))
+    name: (type_identifier) @type))
 
-(call_expression
+((call_expression
   function: (identifier) @function)
+ (#not-match? @function "^[A-Z]"))
 
 (call_expression
   function: (field_expression

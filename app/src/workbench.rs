@@ -20,6 +20,7 @@ use crate::chrome::Mode;
 use crate::explorer::Intent;
 use crate::frame::{App, Changed, UNTITLED, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
+use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
 
@@ -103,6 +104,15 @@ bod::command! {
 }
 
 bod::command! {
+    id: "notices.dismiss",
+    title: "Dismiss a notice",
+    doc: "Take the notice that was clicked away. A click on a notice's close button runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(json!({ "notices": "dismiss" })),
+}
+
+bod::command! {
     id: "chrome.reset",
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
@@ -140,6 +150,9 @@ impl App {
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
         self.install_explorer();
         install_documents(self.docs.documents(), &self.welcome, &self.palette);
+        // the views were the old documents': each tab's place and view is made again
+        self.reset_panes();
+        self.sync_panes();
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -243,6 +256,9 @@ impl App {
     /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a
     /// source (`open_path`, `poll_hub`, an intent): the view models are write-through copies, never a source.
     pub(crate) fn sync_chrome(&mut self) {
+        // a tab's place is registered before a window's view names it
+        self.sync_panes();
+        self.mark_file_tabs();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
@@ -290,6 +306,7 @@ impl App {
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }
         }
+        self.mark_open_row();
     }
 
     /// What the chrome's view models hold: the project, the hub link, the index, the attention count and the focused tab.
@@ -306,6 +323,9 @@ impl App {
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
+        let file = crate::nav::shown_tab(parts, None)
+            .map(|tab| self.file_status(tab))
+            .unwrap_or_default();
         ChromeParts {
             title: TitleRow {
                 project,
@@ -319,6 +339,13 @@ impl App {
                 hub_tone: tone.to_owned(),
                 index,
                 needs_you: attention,
+                cursor: file.cursor,
+                errors: self.counts.0,
+                warnings: self.counts.1,
+                indent: file.indent,
+                encoding: file.encoding,
+                eol: file.eol,
+                language: file.language,
                 ..StatusBar::default()
             },
             crumbs: self.crumbs(parts),
@@ -352,12 +379,11 @@ impl App {
             .and_then(|p| path.strip_prefix(p.root()).ok())
             .unwrap_or(&path)
             .to_string_lossy();
+        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let name = parts.pop().unwrap_or_default().to_owned();
         Crumbs {
-            path: rel
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" / "),
+            path: parts.join(" \u{203a} "),
+            name,
             symbol: String::new(),
         }
     }
@@ -402,6 +428,10 @@ impl App {
         }
         // the click sets the focus and the selection, then gives its command
         let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
+        if moved {
+            // the status bar says where the cursor is
+            self.sync_chrome();
+        }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return if moved {
                 self.all_dirty()
@@ -426,6 +456,19 @@ impl App {
 
     fn press_command(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         match id {
+            "notices.dismiss" => {
+                let row = arg.and_then(|a| a.downcast::<NoticeRow>());
+                let Some(id) = row.and_then(|o| self.rows.id_of(&mut self.engine, o)) else {
+                    return Changed::Nothing;
+                };
+                match self.notices.dismiss(tidindi::NoticeId(id)) {
+                    Ok(()) => self.all_dirty(),
+                    Err(e) => {
+                        tracing::debug!("a notice was not dismissed: {e}");
+                        Changed::Nothing
+                    }
+                }
+            }
             "tab.activate" | "tab.close" => {
                 let Some(t) = arg
                     .and_then(|a| a.downcast::<Tab>())
@@ -576,6 +619,45 @@ impl App {
             }
             None => String::new(),
         }
+    }
+
+    /// The rows of text that window ID's views drew in the last frame (a test reads them).
+    pub fn window_rows(&mut self, id: u64) -> Vec<String> {
+        let Some(root) = self.docs.window_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root)
+            .map_or_else(Vec::new, |b| docs.rows_under(b))
+    }
+
+    /// The boxes of the notices over window ID (a test reads them).
+    pub fn notice_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some(root) = self.docs.notices_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The status bar counts ERRORS and WARNINGS: a made state of a picture or of a test.
+    #[doc(hidden)]
+    pub fn made_counts(&mut self, errors: u64, warnings: u64) {
+        self.counts = (errors, warnings);
+        self.sync_chrome();
+        self.all_dirty();
+    }
+
+    /// The titles of the tabs that are crossed out, as their file was deleted (a test reads them).
+    pub fn crossed_out_tabs(&mut self) -> Vec<String> {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        parts
+            .tabs
+            .values()
+            .filter(|t| t.marks.iter().any(|m| m == crate::pane::GONE))
+            .map(|t| t.title.clone())
+            .collect()
     }
 
     /// The boxes of the palette over window ID (a test reads them).

@@ -51,7 +51,14 @@ fn every_scene_renders_at_s1_and_s2() {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
-                let shown = if name.starts_with("explorer") { 3 } else { 1 };
+                let shown = if ["explorer", "file", "goto-line"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                {
+                    3
+                } else {
+                    1
+                };
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
@@ -101,6 +108,59 @@ fn a_start_or_explorer_scene_shows_its_state() {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(shown), "{name} does not say {shown}: {text}");
         }
+    })
+    .unwrap();
+}
+
+/// A `file` scene shows its source: the first line and a line with tabs, with or without colours.
+#[test]
+fn a_file_scene_shows_the_text_of_its_file() {
+    saman::entry(|b| {
+        let r = render(b, "file-dark", 1, None).unwrap();
+        let text = r.facts["text"].to_string();
+        assert!(text.contains("main.rs"), "{text}");
+        let rows = r.facts["rows"].to_string();
+        assert!(rows.contains("//! The gateway"), "{rows}");
+        assert!(rows.contains("    let mut gateway"), "{rows}");
+    })
+    .unwrap();
+}
+
+/// Each approved state of a file's tab has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_a_files_states_show_them() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("file-binary-dark", "This file is not text."),
+            (
+                "file-unreadable-light",
+                "You do not have permission to read this file.",
+            ),
+            ("file-deleted-hc", "lib.rs was deleted"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            // a notice is a document of its own, over the window's
+            let text = format!("{} {}", facts["text"], facts["notices"]);
+            assert!(text.contains(said), "{name}: {text}");
+        }
+        let empty = render(b, "file-empty-dark", 1, None).unwrap();
+        assert!(
+            empty.facts["rows"].to_string().contains("\"\""),
+            "{}",
+            empty.facts["rows"]
+        );
+        let loading = render(b, "file-loading-dark", 1, None).unwrap();
+        assert_eq!(loading.facts["rows"], serde_json::json!([]));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_goto_line_scene_asks_for_its_line() {
+    saman::entry(|b| {
+        let r = render(b, "goto-line-dark", 1, None).unwrap();
+        let text = r.facts["palette"].to_string();
+        assert!(text.contains("Go to line 42"), "{text}");
     })
     .unwrap();
 }
@@ -375,6 +435,61 @@ fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
     let c = &facts["cards"][n];
     let v = |k: &str| c[k].as_f64().expect(k);
     (v("x"), v("y"), v("w"), v("h"))
+}
+
+/// The tab strip is 34 px high and its tabs, 30 px high, stand on its lower edge (the look's `.tabs`).
+#[test]
+fn the_tabs_stand_on_the_lower_edge_of_their_strip() {
+    saman::entry(|b| {
+        let all = boxes(b, "file-dark");
+        // the Explorer and the breadcrumb say the name too: the tab's is the one in a block of 30 px
+        let of_30 = |mut i: usize| loop {
+            if all[i].h == 30.0 {
+                return Some(i);
+            }
+            i = all[i].parent?;
+        };
+        let tab = (0..all.len())
+            .filter(|&i| all[i].text == "main.rs")
+            .find_map(of_30)
+            .expect("a tab of 30 px");
+        let mut strip = tab;
+        while all[strip].h != 34.0 {
+            strip = all[strip].parent.expect("a strip of 34 px");
+        }
+        near(
+            "the tab's lower edge",
+            all[tab].y + all[tab].h,
+            all[strip].y + all[strip].h,
+        );
+    })
+    .unwrap();
+}
+
+/// The state of a file with no text stands in the middle of the editor card, with a 24 px icon.
+#[test]
+fn a_file_with_no_text_says_why_in_the_middle_of_the_editor() {
+    saman::entry(|b| {
+        let all = boxes(b, "file-binary-dark");
+        let sentence = text(&all, "This file is not text.");
+        // the editor's card is the second of the two
+        let card = card(b, "file-binary-dark", 1);
+        near(
+            "the sentence's middle",
+            all[sentence].x + all[sentence].w / 2.0,
+            card.0 + card.2 / 2.0,
+        );
+        let icon = all
+            .iter()
+            .find(|x| x.kind == "icon" && x.text == "file" && x.w == 24.0)
+            .expect("an icon of 24 px");
+        near(
+            "the icon's middle",
+            icon.x + icon.w / 2.0,
+            card.0 + card.2 / 2.0,
+        );
+    })
+    .unwrap();
 }
 
 #[test]

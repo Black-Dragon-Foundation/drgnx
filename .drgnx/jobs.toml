@@ -976,16 +976,25 @@ writes = ["Cargo.lock", "**/Cargo.lock"]
 class = "light"
 env = { CARGO_TERM_COLOR = "never" }
 
-# The committed schema dumps (`crates/hub/vitni/schema/`), rewritten after a store schema change.
+# The committed schema dumps (`crates/hub/NAME/schema/`), rewritten after a store schema change: every crate that has
+# `urdr::schema_tests!` (a test of xtask finds a crate that is not here).
 [[stage]]
 name = "schema"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "vitni", "--test", "schema"]
+run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "fylgja", "-p", "hrafn", "-p", "leidangr", "-p", "muninn", "-p", "norn", "-p", "spor", "-p", "vitni", "--tests", "the_committed_dump_is_what_the_code_makes"]
 parser = "exit"
-writes = ["crates/hub/vitni/schema/**"]
+writes = [
+  "crates/hub/fylgja/schema/**",
+  "crates/hub/hrafn/schema/**",
+  "crates/hub/leidangr/schema/**",
+  "crates/hub/muninn/schema/**",
+  "crates/hub/norn/schema/**",
+  "crates/hub/spor/schema/**",
+  "crates/hub/vitni/schema/**",
+]
 caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -993,19 +1002,20 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # The look scenes (`drgnx scene NAME --out DIR --scale 1|2`, docs/develop/ui.md): builds the drgnx binary and draws each
 # named scene (none named: window-dark, window-light, window-hc) at scale 1 and 2. Rows are scene names. The PNGs and their
 # facts come back as `scene-out/NAME-sN.png` and `NAME-sN-facts.json`, the shots `tooling/look-side.sh` puts beside the
-# approved mockup.
+# approved mockup. The pack-built grammars give the text of a scene its colours: `hub-grammars.sh`
+# only prints its two variables, as the artifact has the folder already, and the stage stops when it prints none.
 [[stage]]
 name = "scenes"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx-editor; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx-editor scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
+run = ["sh", "-c", 'set -eu; g=$1; shift; eval "$(bash test/packs/hub-grammars.sh "$g" | grep "^export ")"; [ -n "$DRGNX_PACK_LOCK" ]; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx-editor; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx-editor scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{art:hub-grammars}", "{rows}"]
 parser = "exit"
 select = "args:{name}"
 outputs = ["scene-out/"]
 caches = ["sccache"]
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }, { artifact = "hub-grammars", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as `xtask-out/xtask`

@@ -67,6 +67,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.watch_hub_version(crate::install::OWN_COMMIT);
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
+    app.load_grammars(&env)?;
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub
         app.open_path(b, path)?;
@@ -81,6 +82,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // a window's scale is 1 until the compositor says otherwise
     let scale = shell.backend().window_scale(id).unwrap_or(120);
     app.add_window(id, DEFAULT_SIZE, scale);
+    app.open_named_file(id)?;
     shell
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?

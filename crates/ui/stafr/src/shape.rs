@@ -5,7 +5,7 @@ use crate::discover::{ChainKey, Discovery};
 use crate::fallback::{Faces, is_emoji, pick};
 use crate::settings::RoleFont;
 use glitnir::atlas::AtlasKind;
-use harfrust::{Buffer, ShapeOptions, ShaperFont};
+use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One shaped glyph.
@@ -47,7 +47,13 @@ impl Inner {
         text: &str,
         lang: Option<&str>,
         size: f32,
+        ligatures: bool,
     ) -> (Vec<G>, f32) {
+        let off = [
+            Feature::new(Tag::new(b"liga"), 0, ..),
+            Feature::new(Tag::new(b"calt"), 0, ..),
+        ];
+        let features: &[Feature] = if ligatures { &[] } else { &off };
         let key = ChainKey {
             family: rf.family.clone(),
             weight: rf.weight,
@@ -97,7 +103,9 @@ impl Inner {
             harfrust::shape(
                 &ShaperFont::new(&face.hb),
                 &mut buf,
-                ShapeOptions::new().point_size(Some(size)),
+                ShapeOptions::new()
+                    .point_size(Some(size))
+                    .features(features),
             )
             .expect("harfrust shapes a buffer it was given");
             let k = size / face.upem;

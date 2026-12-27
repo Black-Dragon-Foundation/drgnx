@@ -210,6 +210,44 @@ fn status_bar_never_wider_than_its_window() {
     .unwrap();
 }
 
+/// The status bar draws both counts, grey at zero; an error count above zero is red, a warning count amber.
+#[test]
+fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
+    saman::entry(|b| {
+        let themes = mot::Theme::builtin();
+        let dark = &themes[0];
+        let ink = |token| dark.colour(token).to_argb();
+        for (errors, warnings) in [(0, 0), (3, 12)] {
+            let (mut app, mut f) = first_frame(b, (1440, 900));
+            // the first frame draws the two zeros
+            if errors + warnings > 0 {
+                app.made_counts(errors, warnings);
+                f = next_frame(b, &mut app);
+            }
+            let inks: Vec<u32> = prims(&f)
+                .into_iter()
+                .filter(|p| p.bounds().y >= 900 - 24)
+                .filter_map(|p| match p {
+                    Prim::Sprite { tint, .. } => Some(tint),
+                    Prim::Text { run, .. } => Some(run.color),
+                    _ => None,
+                })
+                .collect();
+            let of = |token| inks.iter().filter(|i| **i == ink(token)).count();
+            let grey = of(mot::Token::Subtle);
+            let (red, amber) = (of(mot::Token::Error), of(mot::Token::Warn));
+            // an icon and its number for each count
+            let want = if errors == 0 { (4, 0, 0) } else { (0, 2, 2) };
+            assert_eq!(
+                (grey.min(4), red, amber),
+                want,
+                "{errors} {warnings}: {inks:08x?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// An override of the status bar whose first segment fails when it is built (while the hub says something, which the
 /// probe's default model does not): the other segments show, and the failure is one notice, however many frames come.
 #[test]

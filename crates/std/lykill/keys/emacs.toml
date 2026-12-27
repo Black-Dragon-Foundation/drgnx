@@ -29,3 +29,49 @@ keys = "C-x M--"
 [[bind]]
 command = "zoom.window-reset"
 keys = "C-x M-0"
+
+# The keys of a file's view. They work when no field takes the keys (`fileView`).
+[[bind]]
+command = "view.scroll-up"
+keys = "up"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-down"
+keys = "down"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-up"
+keys = "C-p"
+when = "fileView"
+
+[[bind]]
+command = "view.scroll-down"
+keys = "C-n"
+when = "fileView"
+
+[[bind]]
+command = "view.page-up"
+keys = "M-v"
+when = "fileView"
+
+[[bind]]
+command = "view.page-down"
+keys = "C-v"
+when = "fileView"
+
+[[bind]]
+command = "view.top"
+keys = "M-<"
+when = "fileView"
+
+[[bind]]
+command = "view.bottom"
+keys = "M->"
+when = "fileView"
+
+[[bind]]
+command = "view.goto-line"
+keys = "M-g g"
+when = "fileView"

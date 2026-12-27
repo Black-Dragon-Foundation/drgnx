@@ -143,6 +143,9 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
+    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
+    /// state does ([`App::made_counts`]).
+    pub(crate) counts: (u64, u64),
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -191,6 +194,8 @@ pub struct App {
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
     pub(crate) lines: stafr::LineCache,
+    /// The files the tabs show, and each tab's place (`app::pane`).
+    pub(crate) panes: crate::pane::Panes,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -299,7 +304,8 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
         // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
@@ -351,6 +357,7 @@ impl App {
             held,
             hub_state,
             rows,
+            counts: (0, 0),
             workbench,
             chrome,
             views: models::view::Views::default(),
@@ -393,6 +400,7 @@ impl App {
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
+            panes: crate::pane::Panes::new(),
         };
         app.check_recent();
         Ok(app)
@@ -653,6 +661,10 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Pane => {
+                    self.take_read();
+                    shown = true;
+                }
                 Msg::Gone(told) => {
                     self.welcome.set_gone(told);
                     shown = true;
@@ -677,6 +689,7 @@ impl App {
                         shown |= self.hub_state.set(&mut self.engine, state);
                     }
                     shown |= self.explorer_away();
+                    shown |= self.explorer_hub();
                     self.quick_hub();
                 }
                 Msg::Embedder(read) => {
@@ -1068,8 +1081,13 @@ impl App {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
         let toasts = self.rows.toast_rows(&mut self.engine).len();
-        self.docs
-            .place(id, (size.0 as f32 / eff, size.1 as f32 / eff), toasts);
+        let right = self.views.right_of_editor(id);
+        self.docs.place(
+            id,
+            (size.0 as f32 / eff, size.1 as f32 / eff),
+            toasts,
+            right,
+        );
         let roots = self.docs.roots(id);
         let App {
             engine,
@@ -1109,6 +1127,10 @@ impl App {
         id: u64,
         theme: &mot::Theme,
     ) -> villa::Result<Vec<LayerCommit>> {
+        // as `commit` does: a notice posted since the last frame shows in this one
+        if self.rows.sync(&mut self.engine, &self.notices) {
+            self.all_dirty();
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let size = self
             .windows

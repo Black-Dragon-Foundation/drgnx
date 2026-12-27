@@ -22,6 +22,10 @@ drop(w);                                             // the watch ends; no event
   may share one `tx`. `map` runs on the owner's thread: it must not block.
 - A watcher hears only the [`Kinds`] it asked for. Two watchers of one path both hear each event. An
   `OVERFLOW` event (the OS lost events) goes to every watcher: it looks again.
+- On Linux a watcher hears a change under the path that it gave, also when another one named the same folder through a
+  link.
+- Putting a watch looks its path up, so a network folder that does not answer holds that call. A watch of one path
+  on Linux makes the call with no lock held: the other watches, a `sync` and a drop go on. A drop looks no path up.
 - `recursive` watches the tree, folders made later included: the owner watches each new folder and sends a `CREATE`
   for the entries it finds in it, so a file made in the gap is not lost.
 - Make the watch before the first look, so no change in between is lost; the reader looks again on any event.

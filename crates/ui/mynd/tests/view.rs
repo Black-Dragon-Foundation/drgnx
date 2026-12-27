@@ -18,7 +18,8 @@ use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
-    Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, TextEv, Ui,
+    Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
+    TextEv, Ui, Wheel,
 };
 use skjal::{Document, ExcerptPos, Excerpts, Sel};
 use skra::{DocId, WriterId};
@@ -34,7 +35,12 @@ const CAROL: WriterId = WriterId([4; 16]);
 fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
     let p = sb.home().join(name);
     eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
-    Document::open_file(b, &p, false).expect("open the file")
+    let mut d = Document::open_file(b, &p, false).expect("open the file");
+    // as the app does it: whoever opens a file says which language it is
+    if name.ends_with(".rs") {
+        d.language = skjal::LanguageId("rust".into());
+    }
+    d
 }
 
 /// N lines, `line 0` …
@@ -684,6 +690,358 @@ fn a_selection_highlight_is_inset_and_rounded() {
             "the highlight is not inset in its row: {r:?}"
         );
         assert!(r.w > 0, "the highlight is empty");
+    })
+    .unwrap();
+}
+
+/// The text items of COMMITS: (colour, x, width).
+fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
+    content_prims(commits)
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => Some((run.color, run.x, run.width())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd\n"));
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (fg, subtle) = (
+            w.theme.colour(mot::Token::Fg).to_argb(),
+            w.theme.colour(mot::Token::Subtle).to_argb(),
+        );
+        // the gutter of one digit is the look's: 5 px of bar and a 48 px column, its number 18 px before the text
+        let numbers: Vec<i32> = runs
+            .iter()
+            .filter(|r| r.0 == subtle)
+            .map(|r| r.1 + r.2)
+            .collect();
+        assert_eq!(numbers, [35, 35], "{runs:?}");
+        let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
+        assert_eq!(text, [53, 53], "{runs:?}");
+    })
+    .unwrap();
+}
+
+/// One turn of the current runtime: a task that waits runs before this returns.
+async fn a_turn() {
+    let mut turned = false;
+    std::future::poll_fn(|cx| {
+        if turned {
+            return std::task::Poll::Ready(());
+        }
+        turned = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
+}
+
+#[test]
+fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_parse_old() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        let grammars = skald::registry::Grammars::load_lock(
+            b2,
+            std::path::Path::new(&lock),
+            std::path::Path::new(&dir),
+        )
+        .expect("the pack job's grammars");
+        // the parses run on this thread's runtime: a turn of it ends one
+        saman::block_on_current(async {
+            let (tx, rx) = std::sync::mpsc::channel();
+            docs.set_highlighting(mynd::Highlighting {
+                grammars: Arc::new(grammars),
+                pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                limit: 1 << 20,
+                wake: Arc::new(move || {
+                    saman::delivered(tx.send(()), "the wake");
+                }),
+            });
+            let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() {}\n"));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+            let kw = w.theme.colour(mot::Token::Kw).to_argb();
+            let first = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(first.iter().all(|r| r.0 != kw), "{first:?}");
+            a_turn().await;
+            rx.try_recv().expect("the parse never ended");
+            let coloured = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(coloured.iter().any(|r| r.0 == kw), "{coloured:?}");
+            docs.edit(
+                b2,
+                &mut e,
+                v,
+                ME,
+                Edit {
+                    at: 0,
+                    del: 0,
+                    ins: "x".into(),
+                },
+            )
+            .expect("the edit");
+            let old = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(!old.is_empty() && old.iter().all(|r| r.0 != kw), "{old:?}");
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        let grammars = skald::registry::Grammars::load_lock(
+            b2,
+            std::path::Path::new(&lock),
+            std::path::Path::new(&dir),
+        )
+        .expect("the pack job's grammars");
+        saman::block_on_current(async {
+            let (tx, rx) = std::sync::mpsc::channel();
+            docs.set_highlighting(mynd::Highlighting {
+                grammars: Arc::new(grammars),
+                pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                limit: 1 << 20,
+                wake: Arc::new(move || {
+                    saman::delivered(tx.send(()), "the wake");
+                }),
+            });
+            let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() {}\n"));
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+            let kw = w.theme.colour(mot::Token::Kw).to_argb();
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            a_turn().await;
+            rx.try_recv().expect("the parse never ended");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let again = document(b2, &sb, "a.rs", "fn main() {}\nfn two() {}\n");
+            docs.reload_text(&mut e, again);
+            // drawn before the parse of the new text can end
+            let kept = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(kept.iter().any(|r| r.0 == kw), "{kept:?}");
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_view_that_is_closed_gives_its_model_to_the_next_one() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "a\n"));
+        let first = docs.open_view(&mut e, doc).expect("a view");
+        docs.close_view(first);
+        let next = docs.open_view(&mut e, doc).expect("a view");
+        assert_eq!(next.key(), first.key());
+    })
+    .unwrap();
+}
+
+/// A view with line numbers over N lines in a W×H pane, drawn once.
+fn numbered(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    (docs, e, w): (&mut Documents, &mut Engine, &mut common::Win),
+    n: usize,
+) -> (InstanceId, Obj<ViewModel>, Vec<Prim>) {
+    let doc = docs.open_text(document(b, sb, "long.txt", &lines(n)));
+    let (i, v) = editor(docs, e, doc, 800.0, 600.0, |ui, v| {
+        ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+    });
+    let prims = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+    (i, v, prims)
+}
+
+/// The scroll bar's thumbs among PRIMS: 12 px less 3 px on each side.
+fn thumbs(prims: &[Prim]) -> usize {
+    prims
+        .iter()
+        .filter(|p| matches!(p, Prim::Quad { rect, .. } if rect.w == 6))
+        .count()
+}
+
+#[test]
+fn a_view_scrolls_by_lines_pages_and_the_wheel_and_stops_at_its_ends() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
+        assert!(!docs.scroll_view(v, ScrollBy::Lines(-1)), "above the start");
+        assert!(docs.scroll_view(v, ScrollBy::Pages(1)));
+        assert_eq!(docs.top_line(v), Some(rows - 1));
+        assert!(docs.scroll_view(v, ScrollBy::Bottom));
+        assert_eq!(docs.top_line(v), Some(100 - rows));
+        assert!(!docs.scroll_view(v, ScrollBy::Lines(1)), "below the end");
+        assert!(docs.scroll_view(v, ScrollBy::Top));
+        assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::Rows(3.0)));
+        assert_eq!(docs.top_line(v), Some(3));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, prims) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert_eq!(thumbs(&prims), 1);
+        let lh = line_h(b2, &w) as f32;
+        assert!(docs.click_focus(&mut e, 1, (Lp(53.0), Lp(3.0 * lh + 5.0))));
+        assert_eq!(docs.view_cursor(v), Some((3, 0)));
+        assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
+        docs.click_focus(&mut e, 1, (Lp(794.0), Lp(598.0)));
+        let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
+        assert_eq!(docs.top_line(v), Some(100 - rows));
+        assert_eq!(
+            docs.view_cursor(v),
+            Some((3, 0)),
+            "the bar moved the cursor"
+        );
+        docs.goto_line(&mut e, v, 0, 0);
+        assert_eq!(docs.top_line(v), Some(0), "the line did not come into view");
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_cursor_is_2_by_17_and_the_current_line_and_the_bar_take_the_whole_width() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
+            .expect("the cursor");
+        // the cursor changes the content layer; the focus draws the caret in the layer over it, so it does not
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let b = view_block(&docs, i);
+        assert!(docs.set_focus(1, b), "a view does not take the focus");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let caret = docs.caret(b).expect("a focused view shows a caret");
+        assert_eq!((caret.y.0, caret.w.0, caret.h.0), (1.0, 2.0, 17.0));
+        let lh = line_h(b2, &w);
+        let quad = |want: &dyn Fn(&Rect) -> bool| {
+            prims
+                .iter()
+                .any(|p| matches!(p, Prim::Quad { rect, .. } if want(rect)))
+        };
+        assert!(
+            quad(&|r| r.x == 0 && r.y == 0 && r.w == 800 && r.h == lh),
+            "the current line's band stops short of the edge"
+        );
+        // the thumb lies over the text, 3 px in from the view's edge
+        assert!(quad(&|r| r.w == 6 && r.x == 800 - 9), "the thumb's place");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_that_fits_its_view_has_no_scroll_bar() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, _, prims) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 3);
+        assert_eq!(thumbs(&prims), 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_text_that_is_read_again_keeps_the_line_at_the_top_and_the_cursor() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
+            .expect("the cursor");
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        // three lines more above the one at the top
+        let longer = format!("new\nnew\nnew\n{}", lines(100));
+        docs.reload_text(&mut e, document(b2, &sb, "long.txt", &longer));
+        assert_eq!(docs.top_line(v), Some(43));
+        assert_eq!(docs.view_cursor(v).map(|c| c.0), Some(0));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_text_that_is_empty_for_a_moment_keeps_the_place_of_its_view() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // a program that writes a file in place cuts it first
+        let path = sb.home().join("long.txt");
+        docs.reload_text(&mut e, Document::view_bytes(&path, b""));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.reload_text(&mut e, Document::view_bytes(&path, lines(100).as_bytes()));
+        assert_eq!(docs.top_line(v), Some(40));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_mapped_text_written_in_place_keeps_the_line_at_the_top() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let longer = format!("new\nnew\nnew\n{}", lines(100));
+        let path = sb.home().join("long.txt");
+        eitri::fs::write_in_place(b2, &path, longer.as_bytes()).expect("write in place");
+        docs.reload_text(&mut e, Document::view_bytes(&path, longer.as_bytes()));
+        assert_eq!(docs.top_line(v), Some(43));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_read_only_view_with_the_focus_keeps_its_caret_and_arms_no_timer() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "long.txt", &lines(3)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).read_only().width(Lp(800.0)).height(Lp(600.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.click_focus(&mut e, 1, (Lp(20.0), Lp(5.0)));
+        assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(e.stats().timers, 0, "a read-only view armed a timer");
     })
     .unwrap();
 }

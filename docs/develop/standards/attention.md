@@ -14,6 +14,7 @@ let rows: Vec<rodd::Row> = notices.rows();   // newest first; a Sjá list
 ```
 
 - A deduplicated notice keeps its id and counts its postings (`(×3)` in its row).
+- A notice with `clear` adds no row: it takes away the notice of its key, when there is one.
 - The row's text is `level: title: body`, which is what search, copy and the accessibility tree see; the level's mark
   uses the standard faces (`shadow`, `warning`, `error`).
 

@@ -104,6 +104,27 @@ fn tidindi_has_no_rows() {
 }
 
 #[test]
+fn a_clear_takes_its_notice_away_and_adds_none() {
+    let clear = |key: &str| Notice {
+        key: Some(DedupTag(key.into())),
+        clear: true,
+        ..Notice::default()
+    };
+    let n = Notices::new();
+    let v0 = n.version();
+    n.post(clear("disk"));
+    assert!(n.is_empty(), "a clear with nothing to clear is no notice");
+    assert_eq!(n.version(), v0, "nothing changed");
+    let a = n.post(notice(Level::Warning, "Low disk", Some("disk")));
+    n.post(notice(Level::Info, "Indexing", Some("index")));
+    let v = n.version();
+    assert_eq!(n.post(clear("disk")), a);
+    assert!(n.get(a).is_none());
+    assert_eq!(n.len(), 1, "the other notice stays");
+    assert!(n.version() > v);
+}
+
+#[test]
 fn a_repeat_notice_only_counts() {
     let n = Notices::new();
     let a = n.post(notice(Level::Info, "Indexing", Some("index")));

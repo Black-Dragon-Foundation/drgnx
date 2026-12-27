@@ -18,7 +18,7 @@ ui.present("TitleRow", function(ui, t)
   ui.row({ height = 38, center = true, gap = 10, pad = { left = 14, right = 8 }, role = "toolbar",
            label = "Title row" }, function(ui)
     ui.row({ center = true, gap = 8 }, function(ui)
-      ui.row({ width = 18, height = 18, fill = "accent-fill", round = "r-btn" }, function() end)
+      ui.row({ width = 18, height = 18, fill = "accent", gradient = "a5", round = "r-btn" }, function() end)
       ui.text(function() return t.project end, { style = "strong" })
     end)
     ui.when(function() return t.branch ~= "" end, function(ui)
