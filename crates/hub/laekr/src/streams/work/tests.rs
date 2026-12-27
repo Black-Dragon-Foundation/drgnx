@@ -117,9 +117,10 @@ fn work_files_and_hunks_read_the_agents_stream() {
         let (edits, diff) = f
             .on(|b, st, base| {
                 let in_base = |p: &str| base.contains_key(p);
+                let main = crate::streams::repo_branch_in(st, "main");
                 Ok((
-                    own_edits(b, st, "main", "s1", &in_base)?,
-                    own_diff(b, st, "main", "s1", "a.txt")?,
+                    own_edits(b, st, &main, "s1", &in_base)?,
+                    own_diff(b, st, &main, "s1", "a.txt")?,
                 ))
             })
             .await;
@@ -130,7 +131,8 @@ fn work_files_and_hunks_read_the_agents_stream() {
         let at = |rel: &'static str, seq: u64| {
             f.on(move |b, st, base| {
                 let from_base = || base.get(rel).map(|t| t.clone().into_bytes());
-                file_at(b, st, "main", "s1", rel, seq, &from_base)
+                let main = crate::streams::repo_branch_in(st, "main");
+                file_at(b, st, &main, "s1", rel, seq, &from_base)
             })
         };
         assert_eq!(
@@ -165,10 +167,11 @@ fn a_shared_tree_lists_only_the_sessions_own_lines() {
             .svc
             .call(move |b, st| -> villa::Result<_> {
                 let in_base = |p: &str| b2.contains_key(p);
+                let main = crate::streams::repo_branch_in(st, "main");
                 Ok((
-                    own_edits(b, st, "main", "s1", &in_base)?,
-                    own_diff(b, st, "main", "s1", "a.txt")?,
-                    own_diff(b, st, "main", "s1", "NOTES.txt")?,
+                    own_edits(b, st, &main, "s1", &in_base)?,
+                    own_diff(b, st, &main, "s1", "a.txt")?,
+                    own_diff(b, st, &main, "s1", "NOTES.txt")?,
                 ))
             })
             .await
@@ -193,7 +196,8 @@ fn untracked_counts_from_the_stream() {
         let edits = f
             .on(|b, st, base| {
                 let in_base = |p: &str| base.contains_key(p);
-                own_edits(b, st, "main", "s1", &in_base)
+                let main = crate::streams::repo_branch_in(st, "main");
+                own_edits(b, st, &main, "s1", &in_base)
             })
             .await;
         assert_eq!(counts(edits), [("sub/new.txt".to_string(), 3, 0, true)]);

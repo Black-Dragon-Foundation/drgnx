@@ -36,9 +36,7 @@ fn a_duplicate_command_returns_its_first_outcome() {
         let (first, _) = transition(
             &tx,
             s,
-            &StreamEvent::Trunk {
-                branch: "main".into(),
-            },
+            &StreamEvent::Trunk { branch: on("main") },
             "agent-1",
             "req-1",
         )
