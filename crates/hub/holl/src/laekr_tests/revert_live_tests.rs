@@ -807,7 +807,7 @@ fn manager_is_told() {
 #[test]
 fn a_returned_patch_goes_to_the_branch_that_head_names() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        use crate::runners::returned::ReturnedHistory as _;
+        use leidangr::exec::ReturnedHistory as _;
         let fx = Fx::open().await;
         let wt = base_repo(&fx).await;
         streams_on(&fx).await;
