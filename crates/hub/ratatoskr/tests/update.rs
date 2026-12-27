@@ -186,7 +186,7 @@ struct Fake {
     /// The looks at the lock that still find it held.
     lock_held: Cell<u32>,
     /// How long the lock stays held after `stop`.
-    lock_after_stop: Cell<u32>,
+    lock_after_stop: std::rc::Rc<Cell<u32>>,
     /// The update holds the hub's lock (`hold_lock` until the next `start`).
     holding: Cell<bool>,
     /// `hold_lock` takes the hub's lock of `env` as the real host does (and lets it go at once), not a played one.
@@ -214,6 +214,8 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// The looks at a hub that starts and does not answer yet.
+    silent_looks: Cell<u32>,
     /// What the new hub does while the check runs.
     on_check: RefCell<Option<Happens>>,
     /// What a hub does at its start.
@@ -239,7 +241,7 @@ impl Fake {
             busy_looks: Cell::new(0),
             unread: Cell::new(None),
             lock_held: Cell::new(0),
-            lock_after_stop: Cell::new(0),
+            lock_after_stop: std::rc::Rc::default(),
             holding: Cell::new(false),
             real_lock: Cell::new(false),
             paused: Cell::new(Duration::ZERO),
@@ -257,6 +259,7 @@ impl Fake {
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            silent_looks: Cell::new(0),
             on_check: RefCell::new(None),
             on_start: RefCell::new(None),
             on_pause: RefCell::new(None),
@@ -361,7 +364,10 @@ impl Host for Fake {
     }
 
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
-        if !self.running.get() {
+        let silent = self
+            .silent_looks
+            .replace(self.silent_looks.get().saturating_sub(1));
+        if !self.running.get() || silent > 0 {
             return None;
         }
         Some(HubNow {
@@ -2990,3 +2996,4 @@ mod editor;
 mod in_use;
 mod log_kept;
 mod rename;
+mod sets;

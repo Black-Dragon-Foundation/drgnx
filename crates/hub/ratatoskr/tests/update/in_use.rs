@@ -36,7 +36,7 @@ fn names_it(why: &str, file: &Path) {
     assert!(why.contains("drgnx stop"), "{why}");
 }
 
-fn refused_with(end: UpdateEnd, fake: &Fake) -> (Step, i32, String) {
+pub(super) fn refused_with(end: UpdateEnd, fake: &Fake) -> (Step, i32, String) {
     match end {
         UpdateEnd::Refused { at, code, why } => (at, code, why),
         other => panic!("{other:?}: {}", fake.said()),
@@ -230,6 +230,74 @@ fn an_update_that_does_not_get_the_lock_puts_no_older_copy_back() {
             let started = fake.called().iter().any(|c| c.starts_with("start "));
             assert_eq!(started, was_running, "only a hub that the update stopped");
         }
+    })
+    .unwrap();
+}
+
+// a hub at its start holds its stores before it answers: the second question finds it
+#[test]
+fn a_hub_that_was_at_its_start_is_no_hub_that_this_shell_cannot_reach() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = installed_twice(b, d.path());
+        fake.silent_looks.set(1);
+        let hub = RefCell::new(Some(held(b, &file)));
+        *fake.on_pause.borrow_mut() = Some(Box::new(move || drop(hub.take())));
+        done(fake.update(b, &fake.from(&build(b, d.path(), "c3"))), &fake);
+    })
+    .unwrap();
+}
+
+// the new version is current, did not pass its check, and could not be rolled back
+#[test]
+fn a_version_that_did_not_pass_is_never_told_as_done() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, _) = installed_twice(b, d.path());
+        *fake.says_commit.borrow_mut() = Some("other".into());
+        // the new hub does not end, so it keeps the hub's lock
+        fake.lock_after_stop.set(0);
+        let build = build(b, d.path(), "c3");
+        let args = Args {
+            force: true,
+            ..fake.from(&build)
+        };
+        *fake.on_check.borrow_mut() = Some(Box::new({
+            let keep = fake.lock_after_stop.clone();
+            move |_| keep.set(u32::MAX)
+        }));
+        let (at, code, why) = refused_with(fake.update(b, &args), &fake);
+        assert_eq!((at, code), (Step::RollBack, 1), "{why}");
+        assert!(!why.contains("The hub is stopped"), "{why}");
+        for command in ["`drgnx stop`", "`drgnx update --back`", "`drgnx ensure`"] {
+            assert!(why.contains(command), "{command}: {why}");
+        }
+        assert_eq!(fake.current_commit(b), "c3");
+
+        let last = || {
+            let data = paths::data_dir(&fake.env);
+            eitri::fs::read_to_string(b, holl::update::last::path(&data)).unwrap()
+        };
+        let not_passed = |text: &str| text.contains("refused") && text.contains("rollback");
+        assert!(not_passed(&last()), "{}", last());
+        // `--back` is refused while the lock is held, and that hides nothing
+        let (at, _, why) = refused_with(fake.update(b, &back_args()), &fake);
+        assert_eq!(at, Step::Stop, "{why}");
+        assert!(not_passed(&last()), "{}", last());
+        // the same update again: not done
+        let (at, code, why) = refused_with(fake.update(b, &args), &fake);
+        assert_eq!((at, code), (Step::RollBack, 1), "{why}");
+        assert!(why.contains("did not pass its check"), "{why}");
+        assert!(why.contains("`drgnx update --back`"), "{why}");
+        assert!(not_passed(&last()), "{}", last());
+
+        // the hub has ended: the way that the text names
+        fake.lock_after_stop.set(0);
+        fake.lock_held.set(0);
+        *fake.says_commit.borrow_mut() = None;
+        *fake.on_check.borrow_mut() = None;
+        done(fake.update(b, &back_args()), &fake);
+        assert_eq!(fake.current_commit(b), "c2");
     })
     .unwrap();
 }

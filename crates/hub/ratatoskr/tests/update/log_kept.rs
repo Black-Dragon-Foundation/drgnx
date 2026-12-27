@@ -251,7 +251,7 @@ impl Machine {
     }
 }
 
-const OFF: &str = "off until the next update";
+const OFF: &str = "off until an update to a version that knows this store";
 
 /// The update to `c2` fails its check, after its hub has done WORK.
 fn failed_update(
@@ -409,8 +409,8 @@ fn a_back_leaves_the_event_log_whole_and_says_before_the_yes_what_is_off() {
     .unwrap();
 }
 
-/// An update that fails before its swap has run no hub: the copy it made itself goes back, and one of an earlier try does
-/// not, because the log went on since.
+/// An update that fails before its swap has run no hub: the copy it made itself goes back, never one of an earlier try,
+/// because the log went on since.
 #[test]
 fn an_update_that_fails_at_its_stores_puts_back_only_its_own_copy_of_the_streams() {
     saman::entry(|b| {
@@ -425,6 +425,10 @@ fn an_update_that_fails_at_its_stores_puts_back_only_its_own_copy_of_the_streams
                 eitri::fs::create_dir_all(b, copy.parent().unwrap()).unwrap();
                 eitri::fs::copy(b, &file, &copy).unwrap();
             }
+            urdr::open_fixture(&file)
+                .unwrap()
+                .execute("insert into meta values ('later', '1')", [])
+                .unwrap();
             *fake.schemas.borrow_mut() = vec![newer_streams(), &FAILS];
             let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
             assert!(matches!(end, UpdateEnd::Refused { .. }), "{end:?}");
@@ -432,13 +436,16 @@ fn an_update_that_fails_at_its_stores_puts_back_only_its_own_copy_of_the_streams
             let found = urdr::schema::plan(b, streams_schema(), &file)
                 .unwrap()
                 .found;
-            let want = if earlier {
-                newer_streams().target()
-            } else {
-                streams_schema().target()
-            };
+            let want = streams_schema().target();
             assert_eq!(found, Some(want), "{}", fake.said());
-            assert_eq!(fake.said().contains(OFF), earlier, "{}", fake.said());
+            let later: i64 = urdr::open_readonly(&file)
+                .unwrap()
+                .query_row("select count(*) from meta where key = 'later'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(later, 1, "what was written before this update is there");
+            assert!(!fake.said().contains(OFF), "{}", fake.said());
         }
     })
     .unwrap();

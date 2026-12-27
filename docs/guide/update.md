@@ -91,7 +91,8 @@ The steps, in order:
    again and waits 60 s at most: then it ends with exit 1, no store is changed, and the hub that it stopped starts again. A
    `FILE.writer` that a dead program left stops nothing. A roll back that finds a store held after 60 s changes no version
    and no store, and the hub stays stopped. End the process that the text names (`kill PID`). Then `drgnx update --back`
-   puts the stores back and starts the old version, or `drgnx ensure` starts the new one, which did not pass its check.
+   puts the stores back and starts the old version, or `drgnx ensure` starts the new one, which did not pass its check. An
+   `update` to the version that is current and did not pass says the same and exits 1.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
@@ -176,8 +177,9 @@ The steps, in order:
     until you set it again, also when the backup has an older list for it. The other lists are kept.
     `streams.db` is not put back when the update changed its schema: its event log is in files beside it, and the backup
     has no copy of them. The store stays whole, as the newer version left it. The older hub does not open it, so the edit
-    history, the undo and the agents' edit tools are off until the next update; nothing is lost. The update says this, and
-    `drgnx doctor` says it as long as it is so. When the update did not change that schema, the older hub opens the store as
+    history, the undo and the agents' edit tools are off until an update to a version that knows this store; nothing is
+    lost. The update says this, and `drgnx doctor` says it as long as it is so. An update to another version with the older
+    schema works: its plan names the store as refused. When the update did not change that schema, the older hub opens the store as
     before.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
@@ -281,6 +283,11 @@ lock is free.
 
 `--back` leaves `streams.db` as it is when the update changed its schema and there is an event log, as a roll back does
 (step 10). It says this before it asks.
+
+Each update makes its own backup set. `pre-COMMIT` is the state directly before the last update to that commit; the set of
+an earlier try gets a number (`pre-COMMIT.1`). After a way back, `previous` is the newer version, and a second `--back`
+puts no store back. When the newer version changes stores, the second `--back` stops with exit 2 and names the command
+that installs it again with a new backup: `drgnx update --from <data>/versions/ID`.
 
 ## What is kept
 

@@ -221,7 +221,7 @@ pub fn commands_of(b: &saman::Blocking, layout: &Layout, id: &str) -> Vec<String
     names
 }
 
-/// `previous` made current again, and the version that was current now `previous` (so another `--back` returns).
+/// `previous` made current again, and the version that was current now `previous`.
 pub fn swap_back(b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
     let Some(back) = layout.previous_id(b) else {
         return Err(villa::Error::invalid("there is no previous version"));

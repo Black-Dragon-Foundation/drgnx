@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use runstav::methods::hub::HubStatus;
+use runstav::methods::hub::{HubStatus, StoreOutcome};
 use runstav::paths::{self, Env};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use straumr::Cursor;
 
 use super::busy::NotIdle;
-use super::plan::{Applied, StorePlan};
+use super::plan::{Act, Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
 use crate::client::{Client, Process, Wait, moves_services};
@@ -368,22 +368,11 @@ impl Host for RealHost<'_> {
     ) -> villa::Result<Checked> {
         let st = self.status_of_new_hub(b)?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
-        let mut surprises = Vec::new();
-        for s in st.store.map(|s| s.stores).unwrap_or_default() {
-            let planned = plan
-                .rows
-                .iter()
-                .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && !r.act.warns());
-            match s.outcome.as_str() {
-                "refused" => surprises.push(format!("{} refused", s.file)),
-                "rebuilt" if !planned => surprises.push(format!("{} rebuilt", s.file)),
-                _ => {}
-            }
-        }
+        let stores = st.store.map(|s| s.stores).unwrap_or_default();
         Ok(Checked {
             commit,
             build_id: None,
-            surprises,
+            surprises: surprises(plan, &stores),
         })
     }
 
@@ -722,6 +711,26 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
         build_id: None,
         busy,
     })
+}
+
+/// What the new hub's opens of STORES did that PLAN did not say. A store that the plan showed as refused is none: the user
+/// said yes to it (`streams.db` of a newer version, after a roll back).
+fn surprises(plan: &StorePlan, stores: &[StoreOutcome]) -> Vec<String> {
+    let planned = |s: &StoreOutcome, as_said: &dyn Fn(Act) -> bool| {
+        plan.rows
+            .iter()
+            .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && as_said(r.act))
+    };
+    let refused = |a: Act| matches!(a, Act::RefusedNewer | Act::RefusedForeign);
+    stores
+        .iter()
+        .filter(|s| match s.outcome.as_str() {
+            "refused" => !planned(s, &refused),
+            "rebuilt" => !planned(s, &|a| !a.warns()),
+            _ => false,
+        })
+        .map(|s| format!("{} {}", s.file, s.outcome))
+        .collect()
 }
 
 /// Why this binary cannot read the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`): it is the

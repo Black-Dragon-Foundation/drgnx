@@ -9,8 +9,8 @@ use urdr::Schema;
 use urdr::schema::Class;
 
 /// What the user is told when `streams.db` is of a newer version than the hub: after a roll back, and by the doctor.
-pub const STREAMS_OFF: &str = "the edit history, the undo and the agents' edit tools are off until the next update. Nothing \
-     is lost: streams.db and its event log stay as the newer version wrote them. Do not reset or replace streams.db";
+pub const STREAMS_OFF: &str = "the edit history, the undo and the agents' edit tools are off until an \
+     update to a version that knows this store. Nothing is lost: streams.db and its event log stay as the newer version wrote them. Do not reset or replace streams.db";
 
 /// A store that a program holds open for writing. The text says which one and how its hold ends; what to run after that is
 /// the caller's to say.

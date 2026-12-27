@@ -877,7 +877,9 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   holds it shared from its first look until it returns, so no hub start falls in an update's window). A lock is believed only in a private folder
   (`paths::trusted_dir`), so the update and `ensure` make the data folder 0700 first (`Layout::make_private`, by
   `paths::private_dir`). An unreadable lock is `Updating::Unread`, never "no update", and `supervise::pass_update` has
-  a wait between any two of its looks. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  a wait between any two of its looks. A backup set belongs to one update (`update::sets`): the set of an earlier
+  update to the same commit moves to `backup/pre-<commit>.<n>/` first, and the file `from` in a set names the version that
+  was current. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
   schema number, and a sha256 per file. `drgnx version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
@@ -905,6 +907,9 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   3). The child takes no lock and lets none go; it refuses when that descriptor is not the open hub lock file
   (same device and inode as the lock path), when nothing holds the lock, or when the descriptor's open file is not the
   one that holds it (`lock::inherited`). A user's own `store apply` takes the lock itself.
+- **A store that is in use** (`update::guard::in_use`) stops an update, `--back` and a roll back. The lock depends on the
+  shell's runtime folder, a store's lease (`FILE.writer`, `urdr::lease_holder`) does not. The leases are asked, not held:
+  a program that opens a store after the question is not seen.
 - **The idle watch** (`idle::watch_path`) watches the stable path when it resolves to the running executable, so a swap
   of `current` is seen as a change of the binary.
 - **Clean** (`update::clean`): keeps `current`, `previous` and 3 more versions, 3 backup sets, and drops the oldest set

@@ -2171,7 +2171,10 @@ mod tests {
         let row = |why: &str| json!([{"file": spor::SCHEMA_CHAIN.file, "outcome": "refused", "from": 7, "to": 6, "why": why}]);
         let t = outcome_lines(row("NewerSource").as_array().unwrap());
         assert!(t.contains("found 7, this binary reads 6"), "{t}");
-        assert!(t.contains("off until the next update"), "{t}");
+        assert!(
+            t.contains("off until an update to a version that knows"),
+            "{t}"
+        );
         assert!(t.contains("Nothing is lost"), "{t}");
         assert!(!t.contains("store reset") && !t.contains("--back"), "{t}");
         assert_eq!(t.trim().lines().count(), 1, "one line: {t}");
@@ -2187,7 +2190,7 @@ mod tests {
             backup: None,
         }]);
         let text = notices[0]["text"].as_str().unwrap();
-        assert!(text.contains("off until the next update"), "{text}");
+        assert!(text.contains("off until an update"), "{text}");
     }
 
     /// A start where one store file is rebuilt (a derived one of a newer number) and one is refused (work.db, a source
