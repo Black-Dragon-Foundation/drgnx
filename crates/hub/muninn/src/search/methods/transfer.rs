@@ -5,6 +5,7 @@ use super::{Hub, error, internal, pack_error, project_error};
 use crate::clock;
 use crate::host::Host;
 use crate::search as s;
+use crate::search::packs::Pending;
 use crate::search::project::Project;
 use hrafn_embed::fingerprint::Fingerprint;
 use runstav::methods::search as w;
@@ -12,61 +13,54 @@ use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The pack that a question for an export has written. It stays on the disk only when the question ends well: a pack that was
-/// written under a list which is not in force any more can hold vectors of a file that the user keeps out now.
+/// The pack that a question for an export makes, under its temporary name from before the first byte. It gets its last
+/// name only when the question ends well: a pack that was written under a list which is not in force any more can hold
+/// vectors of a file that the user keeps out now.
 #[derive(Default)]
-struct Written(Mutex<Option<PathBuf>>);
+struct Written(Mutex<Option<Arc<Pending>>>);
 
 impl Written {
-    /// The question's pack is at PATH now.
-    fn at(&self, path: &Path) {
-        *saman::lock(&self.0) = Some(path.to_path_buf());
+    /// The question's pack is PACK.
+    fn holds(&self, pack: Arc<Pending>) {
+        *saman::lock(&self.0) = Some(pack);
     }
 
-    /// The pack is the answer, so it stays.
-    fn stays(&self) {
-        *saman::lock(&self.0) = None;
+    fn pack(&self) -> Option<Arc<Pending>> {
+        saman::lock(&self.0).clone()
     }
 
     /// The pack goes, when there is one.
     async fn goes(&self) -> Result<(), Error> {
+        self.goes_with(Pending::gone).await
+    }
+
+    /// [`Written::goes`] by REMOVE. The pack is the question's until it is gone: the look of a try can end a question during
+    /// the removal ([`Hub::steady`]), which cancels a removal that did not begin yet.
+    async fn goes_with(
+        &self,
+        remove: impl FnOnce(&saman::Blocking, &Path) -> std::io::Result<()> + Send + 'static,
+    ) -> Result<(), Error> {
         let Some(pack) = saman::lock(&self.0).take() else {
             return Ok(());
         };
-        let at = pack.clone();
-        let gone = clock::blocking(move |b| gone(b, &at)).await;
+        let at = pack.path().to_path_buf();
+        let gone = clock::blocking(move |b| remove(b, &at)).await;
         gone.map_err(internal)?.map_err(|e| {
             internal(format!(
                 "the deny-list changed while the pack {} was written, and it could not be removed ({e}): delete it, it can \
                  hold a file that you keep out",
-                pack.display()
+                pack.path().display()
             ))
-        })
+        })?;
+        pack.kept();
+        Ok(())
     }
 }
 
-impl Drop for Written {
-    /// A question that nobody waits for any more has no answer, so its pack goes too.
-    fn drop(&mut self) {
-        if let Some(pack) = saman::lock(&self.0).take() {
-            clock::spawn("search:pack-goes", async move {
-                let at = pack.clone();
-                match clock::blocking(move |b| gone(b, &at)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => tracing::warn!("search: the pack {} stays: {e}", pack.display()),
-                    Err(e) => tracing::warn!("search: the pack {} stays: {e}", pack.display()),
-                }
-            });
-        }
-    }
-}
-
-/// The file AT is not there after this.
-fn gone(b: &saman::Blocking, at: &Path) -> std::io::Result<()> {
-    match eitri::fs::remove_file(b, at) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+/// One try's pack: its answer, which names the last name.
+struct Made {
+    answer: w::ExportAnswer,
+    to: PathBuf,
 }
 
 impl Hub {
@@ -79,12 +73,26 @@ impl Hub {
         let written = Written::default();
         let asked = self.steady(|| self.export_once(host, p.clone(), &written));
         let answer = asked.await;
-        if answer.is_ok() {
-            written.stays();
-        } else {
+        let made = match answer {
+            Ok(made) => made,
+            Err(e) => {
+                written.goes().await?;
+                return Err(e);
+            }
+        };
+        // the last step: from the rename on the export is done, and a file that was there before is replaced only here
+        let Some(pack) = written.pack() else {
+            return Err(internal("the export wrote no pack"));
+        };
+        let to = made.to.clone();
+        let named =
+            clock::blocking(move |b| eitri::fs::rename(b, pack.path(), &to).map(|()| pack.kept()))
+                .await;
+        if let Err(e) = named.map_err(internal).and_then(|r| r.map_err(internal)) {
             written.goes().await?;
+            return Err(e);
         }
-        answer
+        Ok(made.answer)
     }
 
     /// One try of [`Hub::export`]; its pack is WRITTEN.
@@ -93,7 +101,7 @@ impl Hub {
         host: &dyn Host,
         p: w::ExportParams,
         written: &Written,
-    ) -> Result<w::ExportAnswer, Error> {
+    ) -> Result<Made, Error> {
         // the one of the try before, which the list moved under
         written.goes().await?;
         let all = p.all_trees == Some(true);
@@ -121,18 +129,18 @@ impl Hub {
         } else {
             hrafn::ExportScope::View(of.view)
         };
-        // without `out` the pack goes into the repo's own `.drgnx/packs/`, under a temporary name until its sha is known
+        // without `out` the pack goes into the repo's own `.drgnx/packs/`, under its sha
         let given = p.out.as_ref().map(|o| PathBuf::from(o.as_str()));
-        let write_to = match &given {
-            Some(o) => o.clone(),
+        let dir = project.base_root().join(".drgnx/packs");
+        let pending = match &given {
+            Some(o) => Pending::at(o.clone()),
             None => {
-                let dir = project.base_root().join(".drgnx/packs");
                 let d = dir.clone();
                 clock::blocking(move |b| eitri::fs::create_dir_all(b, d))
                     .await
                     .map_err(internal)?
                     .map_err(internal)?;
-                dir.join(format!("pending-{}.vpack", std::process::id()))
+                Pending::at(dir.join("pack.vpack"))
             }
         };
         let created = clock::wall_secs() as i64;
@@ -142,40 +150,31 @@ impl Hub {
         } else {
             None
         };
-        let done = s::packs::export_with(
+        let done = s::packs::export_held(
             project.caches(),
             project.store(),
             scope,
-            &write_to,
+            (pending.path(), None),
             created,
             (None, None),
             history.as_deref(),
         )
         .await
         .map_err(pack_error)?;
-        written.at(&done.path);
+        written.holds(pending.clone());
         // not the look of this question, which is as old as the question: a long history can be in the pack, and it stays on
         // the disk
         let stands = self.dirs()?.deny.stands(&list).await;
         stands.map_err(|why| internal(format!("no pack is written: {why}")))?;
-        let mut path = done.path.clone();
-        if given.is_none() {
-            let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
-            let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move |b| eitri::fs::rename(b, from, dest))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-            written.at(&to);
-            path = to;
-        }
-        Ok(w::ExportAnswer {
-            path: runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
+        let to = given.unwrap_or_else(|| dir.join(format!("{}.vpack", &done.sha256[..16])));
+        let answer = w::ExportAnswer {
+            path: runstav::types::AbsPath::new(to.to_string_lossy().into_owned())
                 .map_err(internal)?,
             sha256: done.sha256,
             keys: done.keys,
             warning: s::packs::WARNING.to_string(),
-        })
+        };
+        Ok(Made { answer, to })
     }
 
     /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
@@ -251,5 +250,86 @@ impl Hub {
             skipped_unreferenced: got.skipped_unreferenced,
             already_had: got.already_had,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: handshake (C): the removal and the write each wait on a gate that the test holds; each wait is bounded.
+
+    use super::*;
+    use crate::search::packs::held_write;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    fn run(f: impl AsyncFnOnce(&saman::Blocking)) {
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(f(b))).unwrap();
+    }
+
+    /// The removal that a try's end cancels half-way is not forgotten: the question still removes the pack.
+    #[test]
+    fn a_pack_whose_removal_is_ended_is_still_the_questions_to_remove() {
+        run(async |b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("pending.vpack");
+            eitri::fs::write(b, &file, "rows").unwrap();
+            let written = Written::default();
+            written.holds(Pending::at(file.clone()));
+            let (started, starts) = oneshot::channel();
+            let (go, goes) = mpsc::channel::<()>();
+            // held at its start until the test is over, so it removes nothing
+            let held = written.goes_with(move |b, _| {
+                annall::done(started.send(()), "the removal started");
+                annall::done(saman::recv_timeout(b, &goes, LIMIT), "the gate");
+                Ok(())
+            });
+            tokio::select! {
+                biased;
+                r = held => panic!("{r:?}"),
+                s = starts => s.unwrap(),
+            }
+            written.goes().await.unwrap();
+            assert!(eitri::fs::metadata(b, &file).is_err());
+            drop(go);
+        });
+    }
+
+    /// The caller goes away while the pack is written: the writer ends after it, and no file stays.
+    #[test]
+    fn a_pack_written_after_its_caller_left_is_removed() {
+        run(async |b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("pending.vpack");
+            let pack = Pending::at(file.clone());
+            let written = Written::default();
+            written.holds(pack.clone());
+            let (started, starts) = oneshot::channel();
+            let (ended, ends) = oneshot::channel();
+            let (go, goes) = mpsc::channel::<()>();
+            let at = file.clone();
+            let question = held_write(
+                Some(pack),
+                move |b| {
+                    annall::done(started.send(()), "the write started");
+                    saman::recv_timeout(b, &goes, LIMIT).unwrap();
+                    eitri::fs::write(b, &at, "rows").unwrap();
+                },
+                move || {
+                    annall::done(ended.send(()), "the write ended");
+                },
+            );
+            tokio::select! {
+                biased;
+                r = question => panic!("{r:?}"),
+                s = starts => s.unwrap(),
+            }
+            drop(written);
+            go.send(()).unwrap();
+            ends.await.unwrap();
+            assert!(eitri::fs::metadata(b, &file).is_err());
+        });
     }
 }

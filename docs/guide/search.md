@@ -205,7 +205,8 @@ error comes after 20 seconds at most. The hub closes each open
 project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
 history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
 waits for the project. A text that waits to be sent to a provider is not sent, and a vector pack that is being written
-is removed and written again. Reading such a file through `code op=read` is refused, and so is the text of it that is in
+is removed and written again. An export writes under a temporary name and takes the last name only when it ends well, so
+a file that is at `--out` already stays as it was when the export fails or when you end it. Reading such a file through `code op=read` is refused, and so is the text of it that is in
 your editor (`streams/text`, `streams/edit`, `streams/events`): an agent does not get it. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
