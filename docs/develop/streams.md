@@ -92,8 +92,11 @@ the store drops the events it has by id. A job that panics on the store's thread
 
 **One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It
 first compares the content. Another event under an id that the stream holds is an error that names the writer and the
-number: nothing of that batch is taken. For a journal, the position stays, so the text stays in the journal, each pass
-reads it again, and one notice (`clash:<folder>:<doc>:<id>`) tells the user. An event that the store redacted is the
+number: nothing of that batch is taken. The intake of a journal does not stop at it: the event goes to the quarantine
+(`BadWhy::Clash`, a row with its id and its text), and so does each later event of that journal that stands on it (it has
+it as a parent, or has no parent: the new file did not land); the others are taken, the position moves on, and the
+document's quarantine notice tells the user. The journal keeps the text too. A number of 2^53 or more, which JSON does not
+hold exactly, is set aside as well. An event that the store redacted is the
 same event as its original. Of an event that a compaction folded away only its number is left, so it cannot be
 compared and counts as the same.
 

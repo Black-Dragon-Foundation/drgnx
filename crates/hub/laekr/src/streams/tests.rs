@@ -1427,3 +1427,68 @@ fn a_damaged_first_event_registers_no_writer() {
     })
     .unwrap();
 }
+
+/// A clash does not stop a journal for ever: the event and what stands on it are in the quarantine with their text, the
+/// user is told, and an edit that does not stand on it is taken. Nothing typed is in neither place.
+#[test]
+fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            let good = typed(w, 1, "a.txt", "good ");
+            journal_events(b, &root, 1, &good);
+            svc.intake_once().await.unwrap();
+            let insert = |seq: u64, parent: EventId, pos: usize, text: &str| {
+                event(
+                    w,
+                    seq,
+                    &[parent],
+                    Op::Insert {
+                        doc: DocId(1),
+                        pos,
+                        text: text.into(),
+                    },
+                )
+            };
+            // the number of the first insert again, with another text, and typing on top of it
+            let clash = insert(1, good[1].id, 5, "clashed");
+            let after = insert(2, clash.id, 12, " after");
+            let beside = event(
+                run_writer(8),
+                0,
+                &[good[1].id],
+                Op::Insert {
+                    doc: DocId(1),
+                    pos: 5,
+                    text: "beside".into(),
+                },
+            );
+            journal_events(b, &root, 1, &[clash, after, beside]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("good beside")
+            );
+            let held: Vec<String> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(held, ["clashed", " after"]);
+            let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+            assert!(
+                told.iter()
+                    .any(|e| e.kind == "notice" && e.payload.contains("quarantine:")),
+                "{told:?}"
+            );
+        })
+    })
+    .unwrap();
+}

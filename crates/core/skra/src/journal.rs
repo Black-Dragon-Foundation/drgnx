@@ -519,6 +519,9 @@ pub enum BadWhy {
     Undecodable(String),
     /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
     MissingParent(EventId),
+    /// An event under an id that another event has, or a later one of its journal that stands on it: its id and its text,
+    /// which is nowhere else in the hub.
+    Clash { id: EventId, text: String },
 }
 
 /// What a restart replays: the events the file does not hold, in order, and each writer's next event number.

@@ -199,7 +199,7 @@ impl Store {
             )));
         }
         let held: HashMap<EventId, &Event> = list_into.iter().map(|e| (e.id, &**e)).collect();
-        let folded = self.folded(into)?;
+        let folded = self.folded(into, None)?;
         let own = &self.parts(from)?.1.known;
         let mut new = Vec::new();
         for ev in list_from {

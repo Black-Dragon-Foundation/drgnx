@@ -44,6 +44,7 @@ pub(crate) fn why_text(why: &BadWhy) -> String {
     match why {
         BadWhy::Undecodable(m) => format!("undecodable:{m}"),
         BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
+        BadWhy::Clash { id, text } => format!("clash:{}:{text}", id_str(id)),
     }
 }
 
@@ -52,6 +53,14 @@ pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
     match s.split_once(':')? {
         ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
         ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        ("clash", rest) => {
+            let mut parts = rest.splitn(3, ':');
+            let id = format!("{}:{}", parts.next()?, parts.next()?);
+            Some(BadWhy::Clash {
+                id: parse_id(&id)?,
+                text: parts.next()?.to_owned(),
+            })
+        }
         _ => None,
     }
 }

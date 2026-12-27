@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, TaskId};
+use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, Op, StreamId, TaskId};
 use spor::{Cause, Store, TakeFrom, Taken};
 
 use super::{Quarantined, Service};
@@ -77,6 +77,80 @@ pub(super) fn docs_in(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Doc
     Ok(docs)
 }
 
+/// A journal's events and where each one is.
+type Placed = (Vec<Event>, Vec<(u32, u64)>);
+
+/// The first event number that is not exact in JSON.
+const SEQ_LIMIT: u64 = 1 << 53;
+
+/// The text that an event holds, for the quarantine.
+fn text_in(op: &Op) -> String {
+    match op {
+        Op::Insert { text, .. } | Op::Delete { text, .. } => text.clone(),
+        Op::Create { path, .. } => path.display().to_string(),
+        Op::Rename { from, to } => format!("{} -> {}", from.display(), to.display()),
+        Op::Remove { .. } | Op::Conflict { .. } | Op::Resolve { .. } | Op::Redact { .. } => {
+            String::new()
+        }
+    }
+}
+
+/// Takes the events that cannot be taken out of a journal's events and into `bad`: a number of [`SEQ_LIMIT`] or more, an id
+/// that another event has, and each later one that stands on such an event (its parent, or, with no parent, the new file
+/// that did not land). `known`: the journal's rows of the quarantine, whose events later ones may stand on too.
+fn set_aside(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+    (events, at): Placed,
+    known: &[BadRecord],
+    bad: &mut Vec<BadRecord>,
+) -> villa::Result<Placed> {
+    let mut streams: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (i, ev) in events.iter().enumerate() {
+        let s = st.stream_for(b, ev.task, branch)?;
+        streams.entry(s.0).or_default().push(i);
+    }
+    let mut clashed = BTreeSet::new();
+    for (s, of) in streams {
+        let evs: Vec<Event> = of.iter().map(|i| events[*i].clone()).collect();
+        for i in st.clashes(b, StreamId(s), &evs)? {
+            clashed.extend(of.get(i).copied());
+        }
+    }
+    let mut aside: BTreeSet<EventId> = known
+        .iter()
+        .filter_map(|k| match &k.why {
+            BadWhy::Clash { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut kept: Placed = (Vec::new(), Vec::new());
+    for (i, (ev, (segment, offset))) in events.into_iter().zip(at).enumerate() {
+        let stands = !aside.is_empty()
+            && (ev.parents.0.is_empty() || ev.parents.0.iter().any(|p| aside.contains(p)));
+        let why = if ev.id.seq >= SEQ_LIMIT {
+            BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
+        } else if clashed.contains(&i) || stands {
+            aside.insert(ev.id);
+            BadWhy::Clash {
+                id: ev.id,
+                text: text_in(&ev.op),
+            }
+        } else {
+            kept.0.push(ev);
+            kept.1.push((segment, offset));
+            continue;
+        };
+        bad.push(BadRecord {
+            segment,
+            offset,
+            why,
+        });
+    }
+    Ok(kept)
+}
+
 /// One project of the intake: its journal folder ROOT and its BRANCH.
 struct Project<'a> {
     root: &'a Path,
@@ -117,6 +191,7 @@ fn intake_doc(
                 .any(|k| k.segment == *segment && k.offset == *offset)
         })
         .unzip();
+    let (events, at) = set_aside(b2, st, branch, (events, at), &known, &mut bad)?;
     let place: HashMap<EventId, (u32, u64)> = events
         .iter()
         .map(|e| e.id)

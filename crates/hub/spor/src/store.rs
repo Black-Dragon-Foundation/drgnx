@@ -159,6 +159,11 @@ pub fn doc_of(op: &Op) -> Option<DocId> {
     }
 }
 
+/// The writers of `evs`.
+fn writers_in(evs: &[Event]) -> BTreeSet<WriterId> {
+    evs.iter().map(|e| e.id.writer).collect()
+}
+
 /// The numbers that compactions folded away, for each writer: `(first, last, exact)`, both ends included. A range that is
 /// not exact is a floor of a store from before schema step 6, which may cover numbers that were never in the stream.
 #[derive(Debug, Default)]
@@ -797,35 +802,48 @@ impl Store {
         Ok(p.events.iter().chain(l.events.iter()).cloned().collect())
     }
 
-    /// The numbers that compactions folded away from stream `s` and from the streams it was forked from.
-    pub(crate) fn folded(&self, s: StreamId) -> villa::Result<Folded> {
+    /// The numbers that compactions folded away from stream `s` and from the streams it was forked from, for the writers
+    /// of `of` (every writer with none).
+    pub(crate) fn folded(
+        &self,
+        s: StreamId,
+        of: Option<&BTreeSet<WriterId>>,
+    ) -> villa::Result<Folded> {
         let mut out = Folded::default();
+        let mut st = self
+            .owned
+            .conn()
+            .prepare(
+                "select writer, first, last, exact from seq_folded where stream = ?1 and (?2 is null or writer = ?2)",
+            )
+            .map_err(db)?;
+        let asked: Vec<Option<&WriterId>> = match of {
+            Some(of) => of.iter().map(Some).collect(),
+            None => vec![None],
+        };
         let mut at = Some(s);
         while let Some(s) = at {
-            let mut st = self
-                .owned
-                .conn()
-                .prepare("select writer, first, last, exact from seq_folded where stream = ?1")
-                .map_err(db)?;
-            let rows = st
-                .query_map([s.0 as i64], |r| {
-                    Ok((
-                        r.get::<_, Vec<u8>>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, bool>(3)?,
-                    ))
-                })
-                .map_err(db)?;
-            for row in rows {
-                let (w, first, last, exact) = row.map_err(db)?;
-                let w = <[u8; 16]>::try_from(w.as_slice()).map_err(|_| {
-                    villa::Error::invalid("a folded row in streams.db does not read")
-                })?;
-                out.0
-                    .entry(WriterId(w))
-                    .or_default()
-                    .push((first as u64, last as u64, exact));
+            for w in &asked {
+                let rows = st
+                    .query_map((s.0 as i64, w.map(|w| w.0.to_vec())), |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    })
+                    .map_err(db)?;
+                for row in rows {
+                    let (w, first, last, exact) = row.map_err(db)?;
+                    let w = <[u8; 16]>::try_from(w.as_slice()).map_err(|_| {
+                        villa::Error::invalid("a folded row in streams.db does not read")
+                    })?;
+                    out.0
+                        .entry(WriterId(w))
+                        .or_default()
+                        .push((first as u64, last as u64, exact));
+                }
             }
             at = self.stream(s)?.parent;
         }
@@ -901,9 +919,9 @@ impl Store {
             _ => Vec::new(),
         };
         // before anything is written: a number that holds another event is never left out without a word
-        if let Some(id) = self.clash(s, evs)? {
+        if let Some(id) = self.clashes(b, s, evs)?.first().map(|i| evs[*i].id) {
             let text = format!(
-                "stream {}: writer {} already has another event with number {}",
+                "stream {}: writer {} has another event with number {}, or may have had one that an older compaction folded",
                 s.0,
                 writer_hex(id.writer),
                 id.seq
@@ -926,7 +944,7 @@ impl Store {
                 "{text}: nothing of this batch is taken"
             )));
         }
-        let folded = self.folded(s)?;
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
         let (prefix, log) = self.parts(s)?;
         let has =
             |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
@@ -1089,16 +1107,20 @@ impl Store {
         Ok(new)
     }
 
-    /// The first id of `evs` that stands for another event too: one that stream `s` holds, or an earlier one of `evs`.
-    /// Of an event that a compaction has folded only its number is left: its content is gone, so it cannot
-    /// be compared and counts as the same. The view of `s` is loaded.
-    fn clash(&self, s: StreamId, evs: &[Event]) -> villa::Result<Option<EventId>> {
+    /// The positions in `evs` of the events whose id stands for another event too: one that stream `s` holds with another
+    /// content, an earlier one of `evs`, or one that only a floor of an older compaction covers, which may or may not be
+    /// this one. Of an event that a compaction has folded only its number is left: it counts as the same.
+    pub fn clashes(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+    ) -> villa::Result<Vec<usize>> {
+        self.ensure_view(b, s)?;
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
         let (prefix, log) = self.parts(s)?;
-        let repeats: HashSet<EventId> = evs
-            .iter()
-            .map(|e| e.id)
-            .filter(|id| log.known.contains(id) || prefix.ids.contains(id))
-            .collect();
+        let has = |id: &EventId| log.known.contains(id) || prefix.ids.contains(id);
+        let repeats: HashSet<EventId> = evs.iter().map(|e| e.id).filter(|id| has(id)).collect();
         // one pass over the stream, and only when something is sent again
         let held: HashMap<EventId, &Event> = if repeats.is_empty() {
             HashMap::new()
@@ -1114,11 +1136,14 @@ impl Store {
         let mut batch: HashMap<EventId, &Event> = HashMap::new();
         Ok(evs
             .iter()
-            .find(|ev| {
+            .enumerate()
+            .filter(|(_, ev)| {
                 held.get(&ev.id).is_some_and(|h| !same_event(h, ev))
                     || batch.insert(ev.id, ev).is_some_and(|first| first != *ev)
+                    || (!has(&ev.id) && folded.unsure(&ev.id))
             })
-            .map(|ev| ev.id))
+            .map(|(i, _)| i)
+            .collect())
     }
 
     /// [`Store::notice`], and the same `key` only once from the open of the store to its end: the cause stays (a journal
@@ -1265,7 +1290,7 @@ impl Store {
         evs: &[Event],
     ) -> villa::Result<Split> {
         self.ensure_view(b, s)?;
-        let folded = self.folded(s)?;
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
         let (prefix, log) = self.parts(s)?;
         let has =
             |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
