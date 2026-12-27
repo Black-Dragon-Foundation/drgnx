@@ -339,6 +339,53 @@ fn a_full_disk_pauses_the_job_that_works_it_and_says_how_much() {
     .unwrap();
 }
 
+/// What two jobs on a full disk get, window after window: the pauses, the thaws and the kills so far. RECORDS: the windows
+/// are recorded; without, the recording is emptied before each window.
+fn on_a_full_disk(records: bool) -> (Vec<[usize; 3]>, Vec<forseti::control::DiskWindow>) {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, _) = two_jobs(b, d.path(), &clock, 0);
+        let mut acts = vec![];
+        for i in 0..30 {
+            if !records {
+                s.link.disk_minutes = Default::default();
+            }
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.io_full_system_us += if i == 0 { 0 } else { 1_800_000 }
+            });
+            let c = saman::lock(&calls);
+            acts.push([c.paused.len(), c.unpaused.len(), c.killed.len()]);
+        }
+        let windows = s.link.disk_minutes.windows.values();
+        (acts, windows.flat_map(|w| w.iter()).collect())
+    })
+    .unwrap()
+}
+
+/// [D] The recording has the windows as the rule counted them: fifteen full ones up to the pause, then those of the paused
+/// job.
+#[test]
+fn the_recording_has_the_windows_that_the_rule_counted() {
+    use forseti::control::DiskWindow::{Full, Paused};
+    let (acts, windows) = on_a_full_disk(true);
+    let at = acts.iter().position(|a| a[0] == 1).expect("a pause");
+    assert_eq!(at, 15, "{acts:?}");
+    let row = windows
+        .windows(17)
+        .any(|w| w[..15].iter().all(|w| *w == Full) && w[15] == Paused && w[16] == Paused);
+    assert!(row, "{windows:?}");
+}
+
+/// [D] The controller does the same with the recording and without it, window after window.
+#[test]
+fn the_recording_of_the_windows_changes_no_act() {
+    let (with, without) = (on_a_full_disk(true).0, on_a_full_disk(false).0);
+    assert_eq!(with, without);
+    assert!(with.iter().any(|a| a[0] == 1), "{with:?}");
+}
+
 /// The CPU and the IO weight of the last properties in PROPS that hold them.
 fn weights(props: &[(String, String)]) -> (Option<&str>, Option<&str>) {
     let last = |name: &str| {

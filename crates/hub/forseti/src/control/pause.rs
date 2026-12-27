@@ -7,8 +7,8 @@ use crate::model::JobId;
 
 use super::step::{Cx, after, reason_of};
 use super::{
-    Action, Ctl, DiskFreeze, PauseLook, Push, Reason, Running, Signal, State, WINDOW_MS, freeze,
-    rank,
+    Action, Ctl, DiskFreeze, DiskWindow, PauseLook, Push, Reason, Running, Signal, State,
+    WINDOW_MS, freeze, rank,
 };
 
 /// One step of a reclaim, MiB: a freeze looks at its effect before it pushes more out.
@@ -232,12 +232,18 @@ impl Cx<'_> {
     /// Count a window in which the disk was full of work, with two or more jobs that run and none that a pressure froze, and
     /// the work that each job did on it.
     pub(super) fn count_disk(&self, n: &mut Ctl) -> Option<DiskFreeze> {
-        let Some(d) = self.tg.disk_freeze.filter(|d| {
+        let full = self.tg.disk_freeze.filter(|d| {
             self.mode == Mode::Away
                 && self.val(Signal::IoFullSystem) >= d.over
                 && self.running() >= 2
-                && rank::paused(self.f).is_empty()
-        }) else {
+        });
+        let (window, full) = match full {
+            _ if !rank::paused(self.f).is_empty() => (DiskWindow::Paused, None),
+            Some(d) => (DiskWindow::Full, Some(d)),
+            None => (DiskWindow::Calm, None),
+        };
+        n.disk_window = Some(window);
+        let Some(d) = full else {
             end_disk_count(n);
             return None;
         };

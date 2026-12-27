@@ -83,7 +83,7 @@ fn a_minute_is_a_list_of_numbers() {
         ..minute(120, 50)
     };
     let text = serde_json::to_string(&m).unwrap();
-    assert_eq!(text, "[120,60000,30000,50,50,100,1,0]");
+    assert_eq!(text, "[120,60000,30000,50,50,100,1,0,0]");
     assert_eq!(serde_json::from_str::<Minute>(&text).unwrap(), m);
 }
 
@@ -289,6 +289,51 @@ fn the_report_says_why_facts_are_missing() {
         "1 because the link to the hub broke",
         "2 because their runner measured no minutes",
         "1 because no figures came",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
+// [D] pure: the report says how often each of the two rules would start to hold and how much that is a day, each minute of the
+// machine once for all its jobs, and what it left out; also where no disk job ran
+#[test]
+fn the_report_compares_two_rules_for_a_full_disk() {
+    use crate::control::{DiskWindow, WINDOW_MS};
+    let mut windows = Windows::default();
+    let all = [
+        (DiskWindow::Paused, 1),
+        (DiskWindow::Full, 9),
+        (DiskWindow::Calm, 1),
+    ];
+    for (w, n) in all.into_iter().chain([(DiskWindow::Full, 9)]) {
+        (0..n).for_each(|_| windows.push(w, WINDOW_MS));
+    }
+    let mut a = run("a", 0, 5, 10);
+    a.disk_job = false;
+    let day = |at: u64| i64::from(at >= 180);
+    let span = Span {
+        now: 600,
+        days: 7,
+        day_of: &day,
+    };
+    let text = |runs: &[Run]| report("r1", runs, &span, &Rule::default()).join("\n");
+    let none = text(std::slice::from_ref(&a));
+    assert!(
+        none.contains("no window of the pressure was recorded"),
+        "{none}"
+    );
+    for i in [0, 3] {
+        a.minutes.as_mut().unwrap()[i].windows = windows;
+    }
+    let mut b = a.clone();
+    b.job = "b".into();
+    let text = text(&[a, b]);
+    for line in [
+        "36 of 40 windows, on 2 days",
+        "15 of the last 15 windows (today's rule): it would start to hold 0 times, 0.0 a day",
+        "12 of the last 15 windows (not in use): it would start to hold 2 times, 1.0 a day",
+        "Compare how often, not how long",
+        "left out: 2 windows (a job was paused in them",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }

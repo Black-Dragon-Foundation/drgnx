@@ -83,7 +83,12 @@ fn each_minute_of_a_job_is_measured_with_no_event() {
             "at_ms": (MINUTE + 200) * 1000, "wait_us": 3_500_000, "read": 7 << 20, "written": 0,
         });
         let result = ends(b, &mut started, d.path(), end);
-        let minutes: Vec<Minute> = serde_json::from_value(result["disk_minutes"].clone()).unwrap();
+        let mut minutes: Vec<Minute> =
+            serde_json::from_value(result["disk_minutes"].clone()).unwrap();
+        // the machine's windows are not what this is about
+        minutes
+            .iter_mut()
+            .for_each(|m| m.windows = Default::default());
         let of = |n: u64, ms: u64, wait_ms: u64| Minute {
             at: MINUTE + n * 60,
             ms,

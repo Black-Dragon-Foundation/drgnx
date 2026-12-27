@@ -168,9 +168,23 @@ pub struct Ctl {
     pub disk_windows: u32,
     /// The disk work of each job in those windows: the sum of its MB/s of each.
     pub disk_work: std::collections::BTreeMap<JobId, f64>,
+    /// What the window of this step was for the pause at a full disk; none: the step is no window. For the recording only
+    /// (`disk_learn`): no rule reads it.
+    pub disk_window: Option<DiskWindow>,
     /// The last look at a freeze for memory; none: no job is frozen for memory. Not stored: after a restart the look
     /// starts again.
     pub pause: Option<PauseLook>,
+}
+
+/// One window as the pause at a full disk judged it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskWindow {
+    /// It counts: the disk was full, with two or more jobs that run.
+    Full,
+    /// It does not count, and the count starts again.
+    Calm,
+    /// A job was paused in it, so the rule did not look.
+    Paused,
 }
 
 /// The controller's last look at a machine on which a job is frozen for memory.
@@ -828,6 +842,7 @@ impl Ctl {
             above: None,
             disk_windows: 0,
             disk_work: Default::default(),
+            disk_window: None,
             pause: None,
         }
     }
