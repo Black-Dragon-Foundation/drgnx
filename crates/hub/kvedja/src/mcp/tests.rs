@@ -1222,3 +1222,55 @@ fn a_limit_over_the_maximum_gives_the_maximum_and_says_so() {
         assert!(ok.is_ok(), "{tool}: {ok:?}");
     }
 }
+
+/// A `worktree` of a repository with many of them is judged with no git process, from git's own files.
+#[test]
+fn a_worktree_is_judged_with_no_git_process() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let home = dir.join("org");
+        let main = home.join("repo");
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&home, &["init", "-q"]);
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        for i in 0..30 {
+            let at = format!("../../w{i}");
+            git(&main, &["worktree", "add", "-q", "--detach", at.as_str()]);
+        }
+        let linked = dir.join("w7");
+        let ctx = |root: &std::path::Path, agent: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(agent.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": [{"root": main}]}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let before = draugr::spawn::started();
+        for ctx in [ctx(&main, &main), ctx(&home, &home)] {
+            let found = exec.block_on(super::checkout_of_worktree(&ctx, &linked.to_string_lossy()));
+            assert_eq!(found.unwrap(), linked);
+        }
+        // the folder of an agent that does not hold the main checkout reads nothing there
+        let other = ctx(&dir.join("w1"), &dir.join("w1"));
+        let ours = exec.block_on(super::checkout_of_worktree(&other, &main.to_string_lossy()));
+        assert_eq!(ours.unwrap(), main, "the same repository");
+        let out = ctx(&dir, &dir.join("elsewhere"));
+        let refused = exec.block_on(super::checkout_of_worktree(&out, &linked.to_string_lossy()));
+        assert!(refused.is_err());
+        assert_eq!(draugr::spawn::started(), before, "no process is started");
+    })
+    .unwrap();
+}
