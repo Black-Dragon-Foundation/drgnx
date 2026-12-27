@@ -5,7 +5,7 @@ local ui = require "drgnx.ui"
 ui.present("Crumbs", function(ui, c)
   -- no row when there is no document path (the start page shows alone). A file at the project's root has no folders,
   -- and no chevron before its name: each case is a row of its own, because a condition inside a row makes a column.
-  local function crumbs(folders)
+  local function crumbs(ui, folders)
     ui.row({ height = 26, center = true, gap = 6, pad = { x = 14 }, label = "Breadcrumb" }, function(ui)
       if folders then
         ui.text(function() return c.path end, { style = "small", colour = "subtle" })
@@ -18,6 +18,6 @@ ui.present("Crumbs", function(ui, c)
       end)
     end)
   end
-  ui.when(function() return c.name ~= "" and c.path ~= "" end, function() crumbs(true) end)
-  ui.when(function() return c.name ~= "" and c.path == "" end, function() crumbs(false) end)
+  ui.when(function() return c.name ~= "" and c.path ~= "" end, function(ui) crumbs(ui, true) end)
+  ui.when(function() return c.name ~= "" and c.path == "" end, function(ui) crumbs(ui, false) end)
 end)
