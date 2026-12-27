@@ -1155,8 +1155,14 @@ fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
         0,
     ))
     .expect("the frame done");
-    assert!(app.commit(b).is_some(), "no frame with the words");
+    let words = app.commit(b).expect("no frame with the words");
     assert!(says(&mut app), "not said after the frame");
+    app.step(Record::new(
+        ShellEvent::FrameDone(FrameDoneEv::default()),
+        words.window,
+        0,
+    ))
+    .expect("the frame done");
     gate.release();
     read_done(b, &rt, &mut app, &file);
     (stub, app, rt)
@@ -1279,8 +1285,8 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
 
     // a split: the tab with the focus stays where it is
     app.split_file_tab(1, &sea).unwrap();
-    let rows = enter(&mut app, b, 1);
-    assert!(rows.iter().all(|r| r == "c"), "after a split: {rows:?}");
+    enter(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "after a split");
 
     // the focused tab closes: nothing has the focus, and Enter does nothing
     app.pin_file_tab(2, &bee).unwrap();
@@ -1326,18 +1332,18 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
         app.keys_in(1)
     };
 
+    // a split moves the current tab into the new group: its text has the keys
     click_tab(&mut app, b, 1, "b.txt");
     app.split_file_tab(1, &bee).unwrap();
     assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a split");
-    // tabs without the keys close: the keys stay
+    // a tab without the keys closes: the keys stay
     app.close_file_tab(1, &a).unwrap();
-    app.close_file_tab(1, &sea).unwrap();
     assert_eq!(keys(&mut app, b), Some((bee.clone(), true)));
     // the last tab of a group that has the keys closes: the active group's text
     click_tab(&mut app, b, 1, "b.txt");
     assert_eq!(keys(&mut app, b), Some((bee.clone(), false)));
     app.close_file_tab(1, &bee).unwrap();
-    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a group");
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a group");
 
     // a tab that closes by no command of the user: nowhere, and Tab starts at the active group
     app.pin_file_tab(1, &a).unwrap();
@@ -1353,7 +1359,7 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     assert_eq!(keys(&mut app, b), None, "an event moved the keys");
     let tab = lykill::KeyCode::Named(lykill::Named::Tab);
     common::key(&mut app, b, 1, lykill::KeyEvent::plain(tab));
-    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after Tab");
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after Tab");
 
     // "Cancel" of a file that is still read: the text of the tab before it
     let hung = a.with_file_name("hung.txt");
@@ -1363,11 +1369,11 @@ fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
     gate.reached();
     common::draw(&mut app, b, 1);
     click_word(&mut app, b, 1, "Cancel");
-    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after Cancel");
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after Cancel");
     gate.release();
 
     // the last tab of the only group: no text, no keys
-    app.close_file_tab(1, &bee).unwrap();
+    app.close_file_tab(1, &sea).unwrap();
     assert_eq!(keys(&mut app, b), None);
     (stub, app, rt)
 }
@@ -1403,23 +1409,35 @@ fn a_drag_and_the_markup_beside_leave_the_keys_on_their_text(b) {
         app.keys_in(1)
     };
 
-    let (_, right) = tab_in_strip(&mut app, b, 1, "c.txt");
+    // the card of the group whose strip has the tab NAME (a strip is only as wide as its tabs: the cards say where the
+    // divider is)
+    let card = |app: &mut App, b: &saman::Blocking, name: &str| {
+        let at = mid(tab_in_strip(app, b, 1, name).0);
+        let holds = |c: &LpRect| {
+            c.x.0 <= at.0 && at.0 < c.x.0 + c.w.0 && c.y.0 <= at.1 && at.1 < c.y.0 + c.h.0
+        };
+        app.cards(1).into_iter().find(holds).expect("the tab's card")
+    };
+    let right = card(&mut app, b, "c.txt");
     common::click(&mut app, b, 1, (right.x.0 + right.w.0 / 2.0, right.y.0 + 200.0));
     assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "a click in the text");
 
-    let (_, left) = tab_in_strip(&mut app, b, 1, "a.txt");
+    let left = card(&mut app, b, "a.txt");
     let divider = (left.x.0 + left.w.0 + right.x.0) / 2.0;
     common::drag(&mut app, b, 1, (divider, 400.0), (divider + 80.0, 400.0));
     assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a resize");
-    let (_, resized) = tab_in_strip(&mut app, b, 1, "c.txt");
+    let resized = card(&mut app, b, "c.txt");
     assert!(resized.w.0 < right.w.0, "the divider did not move");
 
     let (tab, _) = tab_in_strip(&mut app, b, 1, "c.txt");
-    let (_, left) = tab_in_strip(&mut app, b, 1, "a.txt");
+    let left = card(&mut app, b, "a.txt");
     common::drag(&mut app, b, 1, mid(tab), (left.x.0 + left.w.0 / 2.0, left.y.0 + 300.0));
     assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a drop");
-    let (_, to) = tab_in_strip(&mut app, b, 1, "c.txt");
-    assert!((to.x.0 - left.x.0).abs() < 0.5, "the tab was not dropped");
+    assert_eq!(
+        card(&mut app, b, "c.txt"),
+        card(&mut app, b, "a.txt"),
+        "the tab was not dropped"
+    );
 
     app.ui_command(
         b,

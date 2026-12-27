@@ -2,10 +2,10 @@
 //! older one. Each ask starts a look of its own ([`crate::looks`]); a look that its window does not wait for any more
 //! counts for nobody. While a window waits, its chrome says so, with "Cancel" (`open.cancel`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tidindi::{DedupTag, Level, Notice};
+use tokio::sync::oneshot;
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -28,22 +28,15 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({})),
 }
 
-/// What makes window WINDOW's notice of a waiting open the same notice again.
-fn wait_key(window: u64) -> DedupTag {
-    DedupTag(format!("open-waits:{window}"))
-}
-
 /// The requests that have no answer yet. [`App::ask_open`], [`App::end_open`] and [`App::open_answered`] are its writers.
 #[derive(Default)]
 pub(crate) struct Opens {
     /// The open each window waits for.
     flights: BTreeMap<u64, Flight>,
-    /// The tasks of the looks whose threads have not ended, by look.
-    tasks: BTreeMap<u64, saman::Task<()>>,
+    /// For each thread of a look that has not ended: it disconnects when the thread ends.
+    threads: BTreeMap<u64, oneshot::Receiver<()>>,
     /// The windows whose request is not said yet, with the frame of the window that it was asked after.
     quiet: BTreeMap<u64, u64>,
-    /// The windows whose notice says that their open waits.
-    said: BTreeSet<u64>,
 }
 
 impl Opens {
@@ -72,7 +65,7 @@ impl Opens {
 
     /// The thread of LOOK ended.
     pub(crate) fn ended(&mut self, look: u64) {
-        self.tasks.remove(&look);
+        self.threads.remove(&look);
     }
 }
 
@@ -97,8 +90,6 @@ impl App {
         );
         if now {
             self.start_held_open(look);
-        } else {
-            self.look_waits(window, command);
         }
         self.opens_changed()
     }
@@ -114,23 +105,57 @@ impl App {
         else {
             return false;
         };
-        self.unsay_wait(window);
         let (recent, post) = (self.recent.clone(), self.post.clone());
-        let task = self.io.spawn("app:open", async move {
-            let looked = saman::spawn_blocking("app:open", move |b| {
-                let _ends = Ends {
-                    post: post.clone(),
-                    look,
-                };
-                let project = wanted.open(b, &recent);
-                post.send(Msg::Opened {
-                    flight: look,
-                    project: Arc::new(project),
-                });
+        let lose = std::mem::take(&mut self.asks.lose_next);
+        let (done, ended) = oneshot::channel();
+        // made here and moved in: a thread that does not start says that it ended too
+        let ends = Ends {
+            post,
+            look,
+            done: Some(done),
+        };
+        // a thread of its own, which no end of the editor waits for: a look at a drive that does not answer never ends
+        let started = saman::spawn_thread("app:open", move |b| {
+            let ends = ends;
+            if lose {
+                return;
+            }
+            let project = wanted.open(b, &recent);
+            ends.post.send(Msg::Opened {
+                flight: look,
+                project: Arc::new(project),
             });
-            drop(looked.await);
         });
-        self.opens.tasks.insert(look, task);
+        match started {
+            Ok(thread) => {
+                drop(thread);
+                self.opens.threads.insert(look, ended);
+            }
+            Err(e) => tracing::warn!("an open has no thread: {e}"),
+        }
+        true
+    }
+
+    /// The window that waits for the open LOOK, and the command that asked it.
+    pub(crate) fn window_of_open(&self, look: u64) -> Option<(u64, String)> {
+        self.opens
+            .flights
+            .iter()
+            .find(|(_, f)| f.look == look)
+            .map(|(window, f)| (*window, f.command.clone()))
+    }
+
+    /// The thread of LOOK ended: a window that still waits for it got no answer, and is told. Whether one did.
+    pub(crate) fn open_ended(&mut self, look: u64) -> bool {
+        self.opens.ended(look);
+        let Some((window, command)) = self.window_of_open(look) else {
+            return false;
+        };
+        self.opens.flights.remove(&window);
+        self.opens.quiet.remove(&window);
+        let lost = villa::Error::unavailable("The open ended with no answer.");
+        self.command_failed_in(window, &command, &lost);
+        self.sync_chrome();
         true
     }
 
@@ -154,7 +179,6 @@ impl App {
 
     /// Window WINDOW waits for no open any more: a newer ask, `open.cancel`, or the window closed. Whether it waited.
     pub(crate) fn end_open(&mut self, window: u64) -> bool {
-        self.unsay_wait(window);
         self.opens.quiet.remove(&window);
         let Some(f) = self.opens.flights.remove(&window) else {
             return false;
@@ -170,39 +194,6 @@ impl App {
             return self.command_failed_in(window, "open.cancel", &nothing);
         }
         self.opens_changed()
-    }
-
-    /// The notice of a request of window WINDOW that waits for a place.
-    pub(crate) fn look_waits(&mut self, window: u64, command: &str) {
-        self.opens.said.insert(window);
-        let title = self
-            .registry
-            .get(command)
-            .map_or_else(|| command.to_owned(), |c| c.title.clone());
-        let running = self.asks.abandoned();
-        self.notices.post(Notice {
-            source: "command".into(),
-            level: Level::Warning,
-            title: format!("{title} has not started"),
-            text: format!(
-                "{running} opens have not ended yet: a drive or a network folder may not answer. This one waits for \
-                 its turn."
-            ),
-            key: Some(wait_key(window)),
-            ..Notice::default()
-        });
-    }
-
-    /// Window WINDOW's open waits no more, or it is not the window's newest request any more.
-    pub(crate) fn unsay_wait(&mut self, window: u64) {
-        if self.opens.said.remove(&window) {
-            self.notices.post(Notice {
-                source: "command".into(),
-                key: Some(wait_key(window)),
-                clear: true,
-                ..Notice::default()
-            });
-        }
     }
 
     /// The look FLIGHT ended with PROJECT: it counts for the window that waits for it, and for nobody else.
@@ -224,9 +215,14 @@ impl App {
             return Changed::Nothing;
         };
         self.opens.quiet.remove(&window);
-        self.unsay_wait(window);
         match project {
-            Ok(project) => self.opened(project.clone()),
+            Ok(project) => {
+                let changed = self.opened(project.clone());
+                // the window that asked: to the text of its current tab, or with none to what takes the focus
+                let tab = self.current_tab(window);
+                self.keys_to(window, tab);
+                changed
+            }
             Err(e) => {
                 let out = self.command_failed(&f.command, e);
                 self.sync_chrome();
@@ -239,8 +235,9 @@ impl App {
     /// tool; never the UI thread).
     pub fn flush_io(&mut self) {
         self.io.flush();
-        for task in std::mem::take(&mut self.opens.tasks).into_values() {
-            self.io.wait(task);
+        for ended in std::mem::take(&mut self.opens.threads).into_values() {
+            // nothing is sent: it ends when the thread drops its end
+            self.io.wait(ended);
         }
     }
 }

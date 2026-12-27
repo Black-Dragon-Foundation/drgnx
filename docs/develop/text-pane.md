@@ -62,7 +62,9 @@ column, where the caret shows.
 
 While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
 (`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before is abandoned.
-Each tab that waits has a read of its own, and the first answer counts for every tab of the file. The reads are looks
+Each tab that waits has a read of its own, and the first answer counts for every tab of the file; from then the reads
+are the file's, so that a tab that closes does not cut what the other tabs show. A closed window abandons the reads of
+its tabs; the tabs stay. The reads are looks
 (`app/src/looks.rs`; see ui.md).
 "Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. The line shows only after a
 frame drawn after the ask was shown (the window's `FrameDone`) and there is still no text: the tab's place is empty

@@ -705,7 +705,7 @@ impl App {
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
                 Msg::LookEnded(look) => {
-                    self.look_ended(*look);
+                    shown |= self.look_ended(*look);
                 }
                 Msg::Opened { flight, project } => {
                     shown |= self.open_answered(*flight, project) != Changed::Nothing;
@@ -784,7 +784,7 @@ impl App {
                 // the file is made; a window that closed meanwhile opens nothing
                 Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
-                    let got = self.open_tab(*window, path, smidja::How::Pin);
+                    let got = self.open_for_user(*window, path, smidja::How::Pin);
                     shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
                         != Changed::Nothing;
                 }
@@ -928,7 +928,6 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
-        self.unsay_wait(id);
         self.end_open(id);
         self.end_composition(id);
         if self.palette.at == Some(id) {
@@ -936,6 +935,8 @@ impl App {
         }
         self.windows.remove(&id);
         self.close_window_docs(id);
+        self.abandon_closed_reads();
+        self.say_held();
         if self.windows.is_empty() {
             Changed::Quit
         } else {

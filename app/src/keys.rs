@@ -416,7 +416,7 @@ impl App {
                     .as_str()
                     .ok_or_else(|| villa::Error::invalid("Choose a file to open."))?;
                 let path = runstav::path_text::decode(path);
-                self.open_tab(os, std::path::Path::new(&path), smidja::How::Pin)
+                self.open_for_user(os, std::path::Path::new(&path), smidja::How::Pin)
             }
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),

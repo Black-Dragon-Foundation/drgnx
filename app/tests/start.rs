@@ -384,7 +384,19 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     let path = two.to_str().unwrap();
     app.open_command(2, "project.open", serde_json::json!({ "path": path }))
         .unwrap();
-    let frame = app.commit(b).expect("a frame for the ask");
+    // the other window draws first: its frame is not the ask's
+    let frame = loop {
+        let frame = app.commit(b).expect("a frame for the ask");
+        if frame.window == 2 {
+            break frame;
+        }
+        app.step(Record::new(
+            ShellEvent::FrameDone(FrameDoneEv::default()),
+            frame.window,
+            0,
+        ))
+        .expect("the frame done");
+    };
     assert!(
         frame.layers.iter().any(|c| !c.damage.is_empty()),
         "no damage: the compositor sends no FrameDone for this frame"

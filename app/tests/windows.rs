@@ -427,3 +427,20 @@ fn the_app_ends_while_an_open_hangs() {
     })
     .unwrap();
 }
+
+/// Proves: a look that ends with no answer does not leave its window waiting or the count up, and the window is told.
+#[test]
+fn a_look_that_ends_with_no_answer_is_told() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let p = folder(b, &d.path().join("p"));
+        let mut app = two_windows(b, &ex, d.path());
+        app.lose_next_open();
+        open(&mut app, A, &p);
+        settle(&mut app, b);
+        assert_eq!(app.looks_now(), (0, 0, 0));
+        assert_eq!(app.notices().len(), 1);
+    })
+    .unwrap();
+}

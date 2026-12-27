@@ -81,9 +81,16 @@ impl Documents {
             }
             at = x.parent;
         }
-        let obj = press
-            .as_ref()
-            .and_then(|(_, arg)| arg.map(|a| a.key()))
+        // a text view is the document and the tab it shows: two texts are never the same block
+        let view = match &n.kind {
+            Kind::View(v) => Some(match v.src {
+                crate::view::Source::View(o) => o.key(),
+                crate::view::Source::Excerpts(o) => o.key(),
+            }),
+            _ => None,
+        };
+        let obj = view
+            .or_else(|| press.as_ref().and_then(|(_, arg)| arg.map(|a| a.key())))
             .or(item);
         // a block that runs nothing and stands for no object is known by its name
         let name = (press.is_none() && obj.is_none())
@@ -134,6 +141,11 @@ impl Documents {
     pub fn focus_view(&mut self, window: u64, view: Rc<Cell<Option<Obj<ViewModel>>>>) {
         self.inp.focus.remove(&window);
         self.inp.wanted.insert(window, view);
+    }
+
+    /// The view that window WINDOW's focus waits for ([`Documents::focus_view`]).
+    pub fn wanted_view(&self, window: u64) -> Option<&Rc<Cell<Option<Obj<ViewModel>>>>> {
+        self.inp.wanted.get(&window)
     }
 
     /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).

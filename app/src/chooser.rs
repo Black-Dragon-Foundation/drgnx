@@ -138,7 +138,7 @@ impl App {
                 Purpose::OpenFolder => {
                     Ok(self.ask_open(os, "file.open-folder", Wanted::Path(path.clone())))
                 }
-                Purpose::OpenFile => self.open_tab(os, path, How::Preview),
+                Purpose::OpenFile => self.open_for_user(os, path, How::Preview),
                 Purpose::NewFile => {
                     self.make_file(os, path.clone());
                     Ok(Changed::Nothing)

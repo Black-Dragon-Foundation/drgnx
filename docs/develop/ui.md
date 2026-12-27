@@ -295,7 +295,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping. A branch (`switch`,
   `when`) that builds another arm while the focus is in it gives the focus to (1) the one new block that is the same:
   the same kind, the same press command and the same object (the press's argument, else the list item's); a block with
-  no press and no object is known by its `label`; else (2) the first `autofocus` block of the new arm (itself, or the
+  no press and no object is known by its `label`; a text view is the document and the tab it shows, so two texts are
+  never the same block; else (2) the first `autofocus` block of the new arm (itself, or the
   first block in it that takes the focus); else (3) nowhere. It is never "the first with a press" or "the only one",
   so an Enter that was meant for one thing never does another. A block that left a list (`each`) gives the focus to
   nothing too. A focus that was lost this way stays nowhere until a click or Tab: a later `autofocus` block does not
@@ -304,7 +305,9 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   at the frame in which it is built; `App::keys_to`), in its own window only. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
   group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
-  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it. A tab or part
+  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it. An open that
+  the user asks for (quick open, the answer of "New file", an Explorer open, a recent row) gives the keys to the text of
+  the tab it opens; a preview gives nothing. A tab or part
   that goes by no command of the user moves nothing: the focus is nowhere, and Tab starts at the active group's text.
   There is no command yet that closes a group or hides a dock.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
@@ -416,7 +419,10 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 - **Looks** (`app/src/looks.rs`, `App::asks`). Each open and each read of a tab's file is a look of its own, on a thread of its own:
   no ask joins another look, so a new ask is never behind one that hangs. A look that nobody waits for any more (a newer
   ask of the window or the tab, "Cancel", a closed window or tab) is abandoned. Only abandoned looks that still run are
-  counted, with 32 for the app (`MOST_ABANDONED`): at that number a new ask waits until one ends, and says so.
+  counted, with 32 for the app (`MOST_ABANDONED`): at that number a new ask waits until one ends, and says so. The notice
+  "… has not started" has one owner (`App::say_held`): it is there while the window has a look that is held, and no
+  longer. A look that ends with no answer (a panic, a thread that cannot start) ends its wait with an error. The app does
+  not wait for a look to end: the last window closes and the app ends.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
   uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the

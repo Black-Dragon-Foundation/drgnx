@@ -6,9 +6,17 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use tidindi::{DedupTag, Level, Notice};
+use tokio::sync::oneshot;
+
 use crate::frame::App;
 use crate::inbox::Post;
 use crate::link::Msg;
+
+/// What makes window WINDOW's notice of a wait the same notice again.
+fn wait_key(window: u64) -> DedupTag {
+    DedupTag(format!("open-waits:{window}"))
+}
 
 /// The most abandoned looks that run while a new ask still starts at once. A thread that waits on a disk costs a stack
 /// only, so the number is small in memory and large beside the drives that hang at one time.
@@ -21,6 +29,10 @@ pub(crate) struct Looks {
     running: BTreeMap<u64, bool>,
     /// Asked at the limit: they start when an abandoned look ends.
     held: VecDeque<u64>,
+    /// The windows whose notice says that they wait, with the command it names. [`App::say_held`] is its writer.
+    said: BTreeMap<u64, String>,
+    /// The next open's thread ends with no answer: a test.
+    pub(crate) lose_next: bool,
 }
 
 impl Looks {
@@ -71,6 +83,8 @@ impl Looks {
 pub(crate) struct Ends {
     pub(crate) post: Post<Msg>,
     pub(crate) look: u64,
+    /// Disconnects when the thread ended, after the message: what a test or a tool waits on.
+    pub(crate) done: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Ends {
@@ -80,15 +94,78 @@ impl Drop for Ends {
 }
 
 impl App {
-    /// The thread of LOOK ended ([`Msg::LookEnded`]): the looks that waited for its place start.
-    pub(crate) fn look_ended(&mut self, look: u64) {
-        self.opens.ended(look);
-        self.read_ended(look);
-        for next in self.asks.ended(look) {
-            if !self.start_held_open(next) {
-                self.start_held_read(next);
+    /// The thread of LOOK ended ([`Msg::LookEnded`]): one that gave no answer is told, and the looks that waited for its
+    /// place start. Whether something shows.
+    pub(crate) fn look_ended(&mut self, look: u64) -> bool {
+        let lost = self.open_ended(look) | self.read_ended(look);
+        let next = self.asks.ended(look);
+        let started = !next.is_empty();
+        for look in next {
+            if !self.start_held_open(look) {
+                self.start_held_read(look);
             }
         }
+        self.say_held();
+        lost || started
+    }
+
+    /// The one writer of the notice "has not started": a window has it exactly while a look of its own waits for a place,
+    /// an open or a file's read.
+    pub(crate) fn say_held(&mut self) {
+        let mut waits: BTreeMap<u64, String> = BTreeMap::new();
+        for look in self.asks.held.clone() {
+            let owner = self.window_of_open(look).or_else(|| {
+                let window = self.window_of_read(look)?;
+                Some((window, "file.open".to_owned()))
+            });
+            if let Some((window, command)) = owner {
+                waits.entry(window).or_insert(command);
+            }
+        }
+        let over: Vec<u64> = self
+            .asks
+            .said
+            .keys()
+            .filter(|window| !waits.contains_key(window))
+            .copied()
+            .collect();
+        for window in over {
+            self.asks.said.remove(&window);
+            self.notices.post(Notice {
+                source: "command".into(),
+                key: Some(wait_key(window)),
+                clear: true,
+                ..Notice::default()
+            });
+        }
+        for (window, command) in waits {
+            if self.asks.said.get(&window) == Some(&command) {
+                continue;
+            }
+            let title = self
+                .registry
+                .get(&command)
+                .map_or_else(|| command.clone(), |c| c.title.clone());
+            let running = self.asks.abandoned();
+            self.notices.post(Notice {
+                source: "command".into(),
+                level: Level::Warning,
+                title: format!("{title} has not started"),
+                text: format!(
+                    "{running} opens have not ended yet: a drive or a network folder may not answer. This one waits for \
+                     its turn."
+                ),
+                key: Some(wait_key(window)),
+                ..Notice::default()
+            });
+            self.asks.said.insert(window, command);
+        }
+    }
+
+    /// The next open's look ends with no answer, as one whose thread failed: for a test.
+    #[doc(hidden)]
+    pub fn lose_next_open(&mut self) {
+        self.asks.lose_next = true;
     }
 
     /// How many looks run, how many of them nobody waits for, and how many asks wait for a place (a test reads it).

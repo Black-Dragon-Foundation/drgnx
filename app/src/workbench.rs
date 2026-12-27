@@ -275,6 +275,15 @@ impl App {
         if let Some(view) = self.docs.docs().focused_view(os) {
             return self.tab_of_view(view).map(|t| (t, true));
         }
+        // a command sent the keys to a text that no frame has built yet
+        if let Some(tab) = self
+            .docs
+            .docs()
+            .wanted_view(os)
+            .and_then(|view| self.tab_of_cell(view))
+        {
+            return Some((tab, true));
+        }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
         let strip = arg
@@ -300,6 +309,19 @@ impl App {
         }
     }
 
+    /// The user asks to open the file PATH in window OS: its tab shows it, and the keys go to its text.
+    pub(crate) fn open_for_user(
+        &mut self,
+        os: u64,
+        path: &Path,
+        how: How,
+    ) -> villa::Result<Changed> {
+        let changed = self.open_tab(os, path, how)?;
+        let tab = self.current_tab(os);
+        self.keys_to(os, tab);
+        Ok(changed)
+    }
+
     /// The user closes tab TAB of window OS: when it had the keys, they go to the tab that is current then in the active
     /// group.
     pub(crate) fn close_tab(&mut self, os: u64, tab: TabId) -> Result<(), Refusal> {
@@ -320,11 +342,8 @@ impl App {
     ) -> Result<R, Refusal> {
         let held = self.focused_tab(os).filter(|(_, text)| *text);
         let done = self.intent(os, f)?;
-        if let Some((tab, _)) = held
-            && self
-                .focused_tab(os)
-                .is_none_or(|(t, text)| t != tab || !text)
-        {
+        // always: the old blocks are still there, so what has the focus now says nothing of the new ones
+        if let Some((tab, _)) = held {
             self.keys_to(os, Some(tab));
         }
         Ok(done)
@@ -336,6 +355,7 @@ impl App {
         // a tab's place is registered before a window's view names it
         self.sync_panes();
         self.mark_file_tabs();
+        self.say_held();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
@@ -667,7 +687,7 @@ impl App {
                     Ok(self.choose(os, Purpose::NewFile, Some(&dir))),
                 ),
                 Intent::Preview(p) => ("file.preview", self.open_tab(os, &p, How::Preview)),
-                Intent::Open(p) => ("file.open", self.open_tab(os, &p, How::Pin)),
+                Intent::Open(p) => ("file.open", self.open_for_user(os, &p, How::Pin)),
                 Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
                 Intent::Rename(_) => ("file.rename", Err(not_yet())),
                 Intent::CopyPath(p) => (
