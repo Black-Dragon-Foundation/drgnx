@@ -644,6 +644,13 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
+    /// The machine has the memory free, but the job goes over the ceiling that the machine sets for all its jobs: they
+    /// hold or still take USED_MIB, the job takes NEED_MIB, and the ceiling is CEILING_MIB.
+    OverCeiling {
+        need_mib: u64,
+        used_mib: u64,
+        ceiling_mib: u64,
+    },
     HeadProtection(JobId),
     State {
         dir: PathBuf,
@@ -810,6 +817,16 @@ pub enum WaitReason {
         depth: u64,
         age_ms: u64,
     },
+    /// The runner was told to stop the job's attempt ATTEMPT and has not said that it ended: it does not get the job again
+    /// before UNTIL (seconds since the epoch), so one machine never has two attempts of a job. Any other machine may take
+    /// the job at once.
+    LastAttempt {
+        attempt: u32,
+        until: u64,
+    },
+    /// The hub has not put the log of the job's last attempt aside yet: no machine gets the job before, so the next attempt
+    /// never writes into that log.
+    LogAside,
 }
 
 /// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes

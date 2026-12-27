@@ -201,6 +201,10 @@ pub struct Status {
     /// A page of the stream's takes in order, each with its cause.
     #[schemars(length(max = 1000))]
     pub takes: Vec<TakeView>,
+    /// For an agent: how many conflicts and documents judged by lines are left out, because the user's deny list keeps the
+    /// document out. Missing when it is none, and for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<u64>,
     /// The `cursor` of the next page: each list goes on where it ended; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PageCursor>,
@@ -237,6 +241,10 @@ pub struct Events {
     /// The stream's version now. While `next` is there, the client has not read every event up to it: it goes on with
     /// `cursor` first, and takes this version only from the last page.
     pub version: Vec<String>,
+    /// For an agent: how many events are left out, because the user's deny list keeps their document out. Missing when it is
+    /// none, and for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<u64>,
     /// The `cursor` of the next page; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PageCursor>,

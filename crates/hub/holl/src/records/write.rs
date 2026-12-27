@@ -38,7 +38,7 @@ mod tests {
             scope: Scope::Anyone,
             root: Some(f.root.clone()),
             may_approve: true,
-            deny: f.deny.now(),
+            deny: f.deny.held().now(),
         }
     }
 
@@ -60,7 +60,7 @@ mod tests {
             },
             root: Some(f.root.clone()),
             may_approve,
-            deny: f.deny.now(),
+            deny: f.deny.held().now(),
         }
     }
 

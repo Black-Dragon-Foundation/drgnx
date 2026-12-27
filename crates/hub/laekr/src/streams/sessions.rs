@@ -17,6 +17,7 @@ use skra::TaskId;
 use spor::{Cause, TakeFrom};
 
 use super::Service;
+use super::door::tool_writer;
 use super::edit::{Agent, agent_writer, whole_text_events};
 use crate::git_actions::run::{As, LOCAL, git};
 
@@ -235,6 +236,7 @@ impl TreeHistory for InTree {
             self.root.clone(),
             Agent {
                 sid: sid.to_owned(),
+                root: Some(self.root.clone()),
             },
         );
         let task = task_of(&cause);
@@ -254,7 +256,7 @@ impl TreeHistory for InTree {
                         head
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
-                        let disk = bru::outside_writer(st, DISK_BASE)?;
+                        let disk = tool_writer(st, DISK_BASE, &root)?;
                         let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
                         if !evs.is_empty() {
                             st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
@@ -369,6 +371,7 @@ impl TreeHistory for InTree {
         let (branch, rel, text) = (self.branch.clone(), PathBuf::from(rel), text.to_owned());
         let who = Agent {
             sid: sid.to_owned(),
+            root: Some(self.root.clone()),
         };
         let task = task_of(&cause);
         let (root, landing) = (self.root.clone(), landing.clone());
@@ -385,7 +388,7 @@ impl TreeHistory for InTree {
                         .and_then(|b| String::from_utf8(b).ok())
                 });
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
-                    let disk = bru::outside_writer(st, DISK_BASE)?;
+                    let disk = tool_writer(st, DISK_BASE, &root)?;
                     let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
                     st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }

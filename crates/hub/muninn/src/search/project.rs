@@ -60,7 +60,7 @@ use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
 use super::sources::{
-    ChainEntry, DocSource, FillOutcome, Item, Slot, Source, SourceChain, run_pass_with,
+    ChainEntry, DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, run_pass_with,
 };
 use super::{DocEmbedder, power};
 use crate::clock;
@@ -70,7 +70,7 @@ use hrafn::{
     CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
-use norn::deny::{DenyList, RootVerdict, SharedDeny, Verdict};
+use norn::deny::{After, DenyList, RootVerdict, SharedDeny, Verdict};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
@@ -351,7 +351,9 @@ pub enum Wait {
     /// A disk of the stores is slow (its pressure, [`urdr::disk`]): `elevated` holds tier 2, `saturated` holds it even for
     /// `index now`. It ends when the disk's reading moves, or when the reading is older than [`urdr::pressure::STALE`].
     StoreSlow(Slow),
-    /// The user bypasses a problem of the deny-list ([`norn::deny::SharedDeny::bypass`]).
+    /// Nothing may be sent under the deny-list as it is: the user bypasses a problem of it
+    /// ([`norn::deny::SharedDeny::bypass`]), another one is in force and the project has not followed it yet, or no look has an
+    /// answer.
     DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
@@ -450,8 +452,11 @@ struct Inner {
     /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's version then
     /// (a write since, a worktree's rows too, makes it a miss and the set is told again).
     held: Mutex<HashMap<String, urdr::Version>>,
-    /// The hub's deny-list, read at each check.
-    deny: SharedDeny,
+    /// The hub's deny-list since the look that let the project open, read at each check.
+    deny: After,
+    /// What may go to a source, and the list that the rows hold to: the one of the open, then each one that the hub let the
+    /// project stay open under ([`Project::follow_list`]).
+    sends: Arc<Sends>,
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
     sources: Mutex<Vec<Arc<dyn Source>>>,
@@ -734,7 +739,8 @@ impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
         // one list for the whole open; the hub opens the project again when the list moves
-        let list = spec.deny.search().map_err(ProjectError::NoDenyList)?;
+        let looked = spec.deny.look().await;
+        let list = looked.search().map_err(ProjectError::NoDenyList)?;
         let refused = async |root: PathBuf| {
             let list = list.clone();
             match saman::blocking::FS
@@ -820,7 +826,8 @@ impl Project {
                 store,
                 caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
-                deny: spec.deny,
+                deny: looked.after(),
+                sends: Arc::new(Sends::new(spec.deny, list.clone())),
                 config: spec.config,
                 sources: Mutex::new(
                     spec.embedders
@@ -1140,6 +1147,23 @@ impl Project {
 
     /// The host's power moved (the host watch's event, or a stand-in's): tier 2 reads the host's facts again.
     pub fn host_changed(&self) {
+        self.inner.wake.notify_one();
+    }
+
+    /// The deny-list that the project's rows hold to.
+    pub fn judged(&self) -> Arc<DenyList> {
+        self.inner.sends.judged()
+    }
+
+    /// The project stays open under LIST, which touches no file of it. Tier 2 goes on when it waited for that.
+    pub fn follow_list(&self, list: Arc<DenyList>) {
+        if self.inner.sends.follow(list) {
+            self.inner.wake.notify_one();
+        }
+    }
+
+    /// A look at the user's files has an answer again, and no other list: tier 2 goes on when it waited for that.
+    pub fn list_answers(&self) {
         self.inner.wake.notify_one();
     }
 

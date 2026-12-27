@@ -336,7 +336,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
 - **Schedule.** `holl::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
   is due when the local time is 03:00 or later, no good copy was made today, and the last try is over an hour old (a
   failure is retried hourly). The hub's task `server:watch-schema` asks it at each look and then waits once for the time
-  that it says (no tick). A look comes from a change in work.db's folder or in the config folder; a config folder that is
+  that it says (no tick). A look comes from a change in work.db's folder or from another deny list in force; a folder that is
   not there yet, or that is made again, is heard of when it is made (`dirwatch::FolderWatch`), and no folder is needed for
   the copy. So a hub that was off at 03:00 copies at its first look after it is ready and has run five minutes (`SETTLE`: the copy is a request on the store's writer, which a shutdown waits out, so a hub stopped in its first minutes never waits for one; a `test-hooks` hub with `DRGNX_TEST_BACKUP_SETTLE_SECS=N` counts as settled after N seconds, for the live row). At start the newest `work-*.db` seeds the record, so a restart does not copy
   twice a day. No copy starts while an excise runs (`backup_timer::excising`) or the writer is not `Ready`.
@@ -433,9 +433,32 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 `norn::deny` keeps the user's personal notes out of the store (storage §5.6). The denied root is `HOME/org/`; the
 one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak` is denied).
 
-- **`DenyList::load(home, config_dir)`** is the only constructor; nothing sets a list's contents (a test reads the
-  source to keep it so). The hub keeps the current list in one `SharedDeny` (a `tokio::sync::watch`): a reload
-  replaces it whole, readers take a snapshot, and a list that says something else is an event for its followers.
+- **`DenyList::read(home, config_dir)`** is the only constructor, and it is private; nothing sets a list's contents (a
+  test reads the source to keep it so). The hub has one owner of the list in force, `SharedDeny`, which also has the stamps
+  of the files that the list was loaded from. A load replaces the list whole, and a list that says something else is an event
+  for its followers (`SharedDeny::changes`).
+- **The look at the files** (`norn/src/deny/look.rs`). `SharedDeny` gives nobody a list. A door calls `SharedDeny::look` for
+  each question and takes its list from the answer (`Looked`); the getters without a look are built only with `test-hooks`, so
+  a door that goes around the look does not compile. (`SharedDeny::refusals` answers for many paths with one look.)
+  - The look compares the stamps of the two files (time, size, inode and its change time) with the ones of the list in force,
+    and loads first when they differ. It takes the stamps before the load, so a save during the load is another stamp for the
+    next look. A file that the disk did not give keeps no stamp, so the next look reads it again.
+  - A question counts for a look that begins after it, so a file that was saved before the question is in force for it. One
+    look runs at a time: the questions that come meanwhile wait together for the next one.
+  - A look that fails or gives no answer in 5 s (`LOOK_WITHIN`) is a refusal, never the list before. A question waits for at
+    most the look that runs and its own, and each of the two has the limit for itself. The list stays the same one, with its
+    generation, so an answer that comes later is no change of it. `SharedDeny::words` tells of both, a change and an answer
+    after a refusal: who was refused follows it and tries again. `SharedDeny::changes` tells of a change only.
+  - The search's process has no files. Its look asks the hub (`index/deny-look`), which makes the look and sends the list only
+    when the process has another one. A link that is down, or that gives no answer in the time of two looks, is a refusal.
+  - Work that goes on after a question's look (a write that waits for the store's thread, a pass of the index) reads the
+    list of the last look (`After`) and waits for nothing.
+  - What a list let through may leave the machine, or stay on a disk, only while that list is still the one of the files.
+    `SharedDeny::stands(&judged)` looks for that. It is asked before each request to a provider (`Sends`, for the lookup of
+    keys too), after a vector pack is written and after an export of the graph: else nothing is sent, or the pack or folder
+    is removed. `records::if_moved` is the same for writes to the store: what the newer list denies goes again.
+  - The hub's task `server:watch-deny-list` makes a look at each word of the config folder, so the followers hear of a change
+    also when nobody asks. It waits for no store.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
   `notes`, `journal`, `diary` or `personal` (any case), or anything under a folder so named (`HARD_PATTERNS`); and
   the user's own entries. The soft tier is the rest of `HOME/org/`. `check` tries the hard tier before the opt-ins,
@@ -453,10 +476,10 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   or others opens nothing. A deny file that is unreadable or malformed leaves the built-ins; one writable by group
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
   user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
-  entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
+  entry that cannot be read also makes the list `Broken`, which stops the search: `Looked::search` gives an error
   then. No fault deletes a record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below)
   waits then.
-- **The doors of the work graph** ask one list, `SharedDeny::door`: the list in force (with the user's bypass, what the
+- **The doors of the work graph** ask one list, `Looked::door`: the list in force (with the user's bypass, what the
   bypass holds to), and while the list is `Broken` one that denies every path, with the problem as the reason
   (`DenyList::closed`). So `graph/put-parsed`, `graph/record`, `graph/import`, `records/import`, `records/adopt` and
   `graph/export` refuse a record with a path then, and one with no path goes on. The reader of a record file asks
@@ -489,7 +512,8 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   listed file it denies is dropped before anything reads it.
 - **Import and export** (doors 2 and 5): `may_import` and `may_export` are the hub's filters for `graph/import` and
   `graph/export` (`check_record` over the record's source, id and `data`; an unreadable source string is denied).
-  Export asks again at each run, so a path the user denied after it came in does not leave.
+  Export asks again at each run, so a path the user denied after it came in does not leave. When the list changes while the
+  export writes, its folder is removed and the call is an error; what an import wrote under the older list goes again.
 - **The canary** (Task 19): `norn/tests/canary.rs` drives the Rust-only doors (crafted `graph/put-parsed` payloads,
   the 6 → 7 migration of `test/fixtures/work-db-6-canary.sql`, a tampered import, export after a new deny entry) and
   `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the scan and Hrafn; random

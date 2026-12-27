@@ -15,6 +15,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use straumr::{Cursor, StoreId};
+use tokio::sync::watch;
 
 /// What a wait may take before the row fails.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -24,6 +25,8 @@ struct HubEnd {
     host: Arc<dyn Host>,
     bus: straumr::Bus,
     said: Lines,
+    deny: SharedDeny,
+    looks: watch::Receiver<bool>,
 }
 
 /// The names of the lines that the process sent, in their order.
@@ -37,6 +40,14 @@ impl Wire for HubEnd {
             self.bus
                 .register(said.store, &said.instance_id, said.version);
             return Ok(Box::pin(std::future::ready(Ok(json!(true)))));
+        }
+        if method == DENY_LOOK {
+            let (deny, mut looks) = (self.deny.clone(), self.looks.clone());
+            return Ok(Box::pin(async move {
+                let open = looks.wait_for(|open| *open).await.is_ok();
+                assert!(open, "the rig is gone");
+                answer_look(deny, params).await
+            }));
         }
         let answer = answer_host(self.host.clone(), method, params);
         Ok(answer.unwrap_or_else(|| panic!("the hub takes no `{method}`")))
@@ -63,6 +74,8 @@ struct Rig {
     /// The hub's folder.
     folder: PathBuf,
     deny: SharedDeny,
+    /// Whether the hub answers a look at the deny-list; while it is false, the look waits.
+    looks: watch::Sender<bool>,
     _runtime: urdr::Store,
 }
 
@@ -74,10 +87,14 @@ impl Rig {
         let (host, _runtime, _) = host_in(dir).await;
         let bus = straumr::Bus::new(straumr::Limits::default());
         let said = Lines::default();
+        let deny = SharedDeny::load(b, &dir.join("home"), &dir.join("config"));
+        let looks = watch::Sender::new(true);
         let wire = HubEnd {
             host: host.clone(),
             bus: bus.clone(),
             said: said.clone(),
+            deny: deny.clone(),
+            looks: looks.subscribe(),
         };
         Rig {
             process: Process::new(env, Arc::new(wire)),
@@ -85,7 +102,8 @@ impl Rig {
             bus,
             said,
             folder,
-            deny: SharedDeny::load(b, &dir.join("home"), &dir.join("config")),
+            deny,
+            looks,
             _runtime,
         }
     }
@@ -97,6 +115,8 @@ impl Rig {
             host: self.host.clone(),
             bus: self.bus.clone(),
             said: self.said.clone(),
+            deny: self.deny.clone(),
+            looks: self.looks.subscribe(),
         };
         self.process = Process::new(env_of(dir), Arc::new(wire));
     }
@@ -168,12 +188,15 @@ fn the_search_opens_a_project_after_its_first_lines_and_the_hub_has_its_stores()
     run(async |b, dir| {
         let r = Rig::new(b, dir).await;
         let root = repo(b, dir);
+        // the process looks for refused indexes when it starts, and the answer of that look is a list too
+        r.looks.send_replace(false);
         assert_eq!(r.ask(SETTINGS, r.settings()).await, Ok(json!(true)));
         let early = r.open(&root).await.unwrap_err();
         assert_eq!(early.code, ErrorCode::Unavailable, "{early:?}");
         assert!(saman::lock(&r.host.moves).is_empty(), "nothing is opened");
 
         assert_eq!(r.ask(DENY, r.deny.crossing()).await, Ok(json!(true)));
+        r.looks.send_replace(true);
         let id = r.open(&root).await.unwrap();
         let id = id.as_str().unwrap();
         r.hub_has(&format!("hrafn/{id}")).await;
@@ -336,6 +359,28 @@ fn after_the_end_of_the_link_the_search_answers_nothing() {
         let late = r.open(&root).await.unwrap_err();
         assert_eq!(late.code, ErrorCode::Unavailable, "{late:?}");
         assert!(r.process.ended.is_cancelled(), "nobody waits for the hub");
+        r.process.prepare_stop().await;
+        r.host.end().await;
+    });
+}
+
+/// Catches: a process that answers under the list that its hub told last, when the user has saved the file since.
+#[test]
+fn the_process_asks_its_hub_for_the_list_of_now() {
+    run(async |b, dir| {
+        let r = Rig::new(b, dir).await;
+        r.starts().await;
+        let root = repo(b, dir);
+        r.open(&root).await.unwrap();
+        let config = dir.join("config");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let folder = eitri::fs::canonicalize(b, &root).unwrap();
+        let list = json!({"version": 1, "entries": [{"kind": "folder", "path": folder}]});
+        let file = config.join(norn::deny::DENY_FILE);
+        eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+        // nothing tells the hub, and the hub tells the process nothing
+        let refused = r.open(&root).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotAllowed, "{refused:?}");
         r.process.prepare_stop().await;
         r.host.end().await;
     });

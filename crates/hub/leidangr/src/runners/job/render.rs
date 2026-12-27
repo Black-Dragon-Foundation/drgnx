@@ -1,7 +1,7 @@
 //! A job's phase in the user's words: `jobs why`, the live view, a check's lines. Every machine of a wait is named,
 //! with the command that ends its refusal where one does.
 
-use super::phase::{Class, Held, How, Phase, Refusal, Requeue, Why};
+use super::phase::{Class, Held, How, Phase, Refusal, Requeue, Site, Why};
 
 /// When a machine was last heard from, as `HH:MM UTC`.
 fn clock(at: u64) -> String {
@@ -9,7 +9,7 @@ fn clock(at: u64) -> String {
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
 }
 
-/// One machine's refusal: `r1: benched (`ratatoskr runner unbench r1`)`, with when it was last heard from.
+/// One machine's refusal: `r1: benched (`drgnx runner unbench r1`)`, with when it was last heard from.
 pub fn refusal(r: &Refusal) -> String {
     let mut s = format!(
         "{}: {}",
@@ -119,6 +119,28 @@ pub fn waiting(p: &Phase) -> Option<String> {
     }
 }
 
+/// Why a job of PHASE stands still on its machine, in words; none for one that is not frozen.
+pub fn paused(p: &Phase) -> Option<String> {
+    match p {
+        Phase::Frozen { why, .. } => Some(why.text()),
+        _ => None,
+    }
+}
+
+/// What `jobs pause` answers for a job of PHASE after it: the phase, but for a job that still runs on a runner, where the
+/// pause is the runner's to make and its word comes later.
+pub fn pause_answer(p: &Phase) -> String {
+    match p {
+        Phase::Running {
+            site: Site::Runner(r),
+            ..
+        } => {
+            format!("{r} is asked to pause it; it runs until {r} says that it is paused")
+        }
+        _ => phase(p),
+    }
+}
+
 /// PHASE as one line.
 pub fn phase(p: &Phase) -> String {
     match p {
@@ -134,7 +156,9 @@ pub fn phase(p: &Phase) -> String {
             needs.join(", job ")
         ),
         Phase::Held(Held::Inputs { machine, waits }) => {
-            format!("held on {machine} while {} is made there", waits.join(", "))
+            // the phase has the names only; the queue, which has the copies, says each one's way with the same words
+            let each: Vec<_> = waits.iter().map(|name| (name.clone(), None)).collect();
+            super::super::queue::inputs_text(machine, &each)
         }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
         Phase::Starting { site, .. } => format!("starting on {}", site.name()),

@@ -105,7 +105,7 @@ that drgnx runs): commit or discard first.
 - **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
   `path:line@hash` as a search answer gives it, or `path:all` for a
   whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
-  no file on the deny-list, at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
+  no file on the deny-list (the answer says how many it left out), at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
   depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
   When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
   does the same for all its lines. Give `old` and
@@ -141,7 +141,9 @@ that drgnx runs): commit or discard first.
     type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
     (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
   - Run `tx check` and then your type check: they are the proof of the rename.
-  - A file on the deny list, and a link that leaves the worktree, are not read.
+  - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
+    deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
+    While the hub cannot tell what the deny list says, the whole call is refused.
 - **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of
   `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
@@ -242,8 +244,8 @@ Without one, the first `change` is refused with the command to run, not the comm
 
 - A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
   `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
-- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, and asks a last time
-  directly before it writes, after every wait, so a list that you change after the edit stops it.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` looks at your list again, and
+  a last time directly before it writes, after every wait, so a list that you save before that stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file
   (`.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration `.cargo/config.toml` or `.cargo/config` at any
   depth, a toolchain file `rust-toolchain.toml` or `rust-toolchain` at any depth, the job pack `.drgnx/jobs.toml` or a

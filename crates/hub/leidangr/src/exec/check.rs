@@ -9,6 +9,7 @@ use crate::runners::check_priority;
 use crate::runners::checks::{CheckRec, JobEnd, StageRec};
 use crate::runners::frozen::{BaseFiles, FrozenFiles};
 use crate::runners::images::{Registry, TagDigests};
+use crate::runners::job::Reused;
 use crate::runners::jobpack::{self, Source};
 use crate::runners::netid::Files;
 use crate::runners::sync;
@@ -526,7 +527,7 @@ pub async fn output<H: Host>(
         .iter()
         .find(|pl| pl.stage == stage)
         .ok_or_else(|| invalid(format!("the stage `{stage}` is not in the project file")))?;
-    let Some((job, _at)) = asked
+    let Some(Reused { job, .. }) = asked
         .q
         .reusable(
             &pl.job.stage_id,
@@ -982,7 +983,7 @@ pub async fn start<H: Host>(
     };
     // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role, so a
     // gate's passes answer a gate's check only)
-    let mut passes: BTreeMap<&str, (String, u64)> = BTreeMap::new();
+    let mut passes: BTreeMap<&str, Reused> = BTreeMap::new();
     for pl in &planned {
         let hit = q
             .reusable(
@@ -1039,17 +1040,21 @@ pub async fn start<H: Host>(
                 built.map_err(villa_err)?.map(|had| {
                     let known = (had.job.clone(), Some(had.on), b.clone());
                     builds.insert(&pl.stage, known);
-                    (had.job, had.at)
+                    Reused {
+                        job: had.job,
+                        at: had.at,
+                        others: 0,
+                    }
                 })
             }
             None => passes.get(pl.stage.as_str()).cloned(),
         };
-        if let Some((from, at)) = hit {
-            let id = from.clone();
+        if let Some(hit) = hit {
+            let (note, id, at) = (reused_note(&hit), hit.job, hit.at);
             ends.insert(
                 id.clone(),
                 JobEnd {
-                    verdict: forseti::Verdict::Cached(forseti::JobId(from)),
+                    verdict: forseti::Verdict::Cached(forseti::JobId(id.clone())),
                     tests: None,
                     machine: String::new(),
                     started: at,
@@ -1061,7 +1066,7 @@ pub async fn start<H: Host>(
             stages.push(StageStarted {
                 stage: pl.stage.clone(),
                 job: id.clone(),
-                note: Some(format!("reused pass from job {id} at {}", utc(at))),
+                note: Some(note),
             });
             recs.push(StageRec {
                 stage: pl.stage.clone(),
@@ -1200,6 +1205,17 @@ async fn keep_fetches_of(
         .and_then(|kept| kept)
 }
 
+/// What a check says of a stage that the passes of HIT answer: the job of the newest pass, and how many other jobs the
+/// passes of the stage's other units are of.
+fn reused_note(hit: &Reused) -> String {
+    let newest = format!("reused pass from job {} at {}", hit.job, utc(hit.at));
+    match hit.others {
+        0 => newest,
+        1 => format!("{newest}, and from 1 other job (each unit has its own pass)"),
+        n => format!("{newest}, and from {n} other jobs (each unit has its own pass)"),
+    }
+}
+
 /// `HH:MM UTC` of T seconds since the epoch.
 fn utc(t: u64) -> String {
     let day = t % 86400;
@@ -1209,6 +1225,21 @@ fn utc(t: u64) -> String {
 #[cfg(test)]
 mod keep_tests {
     use super::*;
+
+    // [D] pure: the note names the newest job, and says when other jobs' passes are part of the answer
+    #[test]
+    fn the_note_of_a_reuse_counts_the_other_jobs() {
+        let note = |others| {
+            reused_note(&Reused {
+                job: "j1".into(),
+                at: 3_660,
+                others,
+            })
+        };
+        assert_eq!(note(0), "reused pass from job j1 at 01:01 UTC");
+        let more = "reused pass from job j1 at 01:01 UTC, and from 2 other jobs";
+        assert!(note(2).starts_with(more), "{}", note(2));
+    }
 
     /// A use of the artifact built by a job that keeps KEEP.
     fn fetch_use(key: &str, keep: forseti::FetchKeep) -> forseti::ArtifactUse {

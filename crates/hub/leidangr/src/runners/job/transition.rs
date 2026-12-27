@@ -83,8 +83,6 @@ pub struct Ctx {
     pub stall_max: u32,
 }
 
-/// How long an attempt on a runner keeps its place after a hub restart, until its runner lists it again.
-pub const RESTART_GRACE_S: u64 = 600;
 /// How long a job may wait on machines that may still take it, by default (`jobs.wait-limit`): an hour.
 pub const WAIT_LIMIT_S: u64 = 3600;
 /// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
@@ -222,8 +220,9 @@ pub enum Event {
     Paused { by: String },
     /// `jobs resume`: a paused job is queued again, a user-frozen attempt goes on.
     Resumed,
-    /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
-    LinkLost { grace_until: Option<u64> },
+    /// Its runner can't be heard. RUNS_ON: its attempt keeps running there for its grace, which the attempt protocol alone
+    /// holds and ends ([`Event::GraceEnded`]); else it ends with the link.
+    LinkLost { runs_on: bool },
     /// Its runner listed the detached attempt again. FROZEN: the runner's own report of whether it holds the attempt frozen
     /// (`hello-ok`'s list): the one source of that fact after a loss, so the phase follows it, never the hub's guess.
     Reattached { frozen: Option<Reported> },
@@ -233,7 +232,8 @@ pub enum Event {
     Stop(Stop),
     /// The user answered its card.
     CardAnswered(bool),
-    /// The clock moved: deadlines, graces and stop waits.
+    /// The clock moved: deadlines and stop waits. (A detached attempt's grace is the attempt protocol's:
+    /// [`Event::GraceEnded`].)
     Clock,
     /// The hub started again; FOUND: what the kernel says of its process here ([`super::adopt`]): alive (adopted), or lost
     /// with its reason. A job with no process here takes it too, and ignores it.
@@ -1229,20 +1229,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 attempt,
                 ..
             },
-            Event::LinkLost { grace_until },
-        ) => Ok(match grace_until {
-            Some(g) => (
+            Event::LinkLost { runs_on },
+        ) => Ok(if *runs_on {
+            (
                 Phase::Detached {
                     runner: runner.clone(),
                     attempt: *attempt,
-                    grace_until: *g,
                     since: now,
                     // a frozen attempt keeps its start and its time box's end through the loss: the hub's deadline needs them
                     kept: kept_freeze(&job.phase),
                 },
                 vec![],
-            ),
-            None => lost(runner),
+            )
+        } else {
+            lost(runner)
         }),
         (Phase::Detached { .. }, Event::LinkLost { .. }) => same(),
         (
@@ -1333,14 +1333,6 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= since + ctx.stop_wait_s => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
-        (
-            Phase::Detached {
-                runner,
-                grace_until,
-                ..
-            },
-            Event::Clock,
-        ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
         // a runner's word of the attempt's outputs is data of the job, from any phase
         (_, Event::Lent { .. } | Event::DiskFull(_)) => same(),
@@ -1390,7 +1382,6 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Detached {
                 runner: runner.clone(),
                 attempt: *attempt,
-                grace_until: now + RESTART_GRACE_S,
                 since: now,
                 kept: kept_freeze(&job.phase),
             },

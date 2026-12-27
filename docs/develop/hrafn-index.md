@@ -128,13 +128,16 @@ answer, and the answer's `owed` lag names it (an owed file that was read is no l
 read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
 text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
 
-**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`: the work graph and the memory
-read that value, and a change of it is an event. The search's process has a copy that only the hub's lines write
-(`index/deny`): the first one comes before any question, and each change after it. The search has one door for its answers
-(`Hub::steady`): a question is asked under the list in force, and its answer goes out only when the same list is in force
-at its end; else it is asked again, three times at most, then it is an error. `search/read` looks at the list after it has
-the text, because a read is noted in the agent's ledger and must not run twice. A new method that shows a file goes
-through the door in `search::methods::answer`.
+**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`, and each question gets it by a
+look at the user's files ([store.md](store.md), "The look at the files"). The search's process has a copy that only the
+hub's lines write (`index/deny`): the first one comes before any question, and each change after it. For each question the
+process asks its hub for a look (`index/deny-look`), because the user can have saved the file since the last line. The
+search has one door for its answers (`Hub::steady`). A question has one look, for all that it asks on its way. The look
+runs at the same time as the first questions to the hub, so it adds no way there and back over the link. The answer goes
+out only when the list of the look was in force from the begin of the question to its end; else the question is asked
+again, three times at most, then it is an error. `search/read` looks at the list after it has the text, because a read is
+noted in the agent's ledger and must not run twice. A new method that shows a file goes through the door in
+`search::methods::answer`.
 
 A project holds the list that it was opened under. When the list in force differs about a path under its checkout, its
 base or one of its worktrees (`DenyList::moved_under`), the project ends and opens again, in one turn of its slot, so
@@ -149,12 +152,13 @@ the next start tries again: nothing is deleted on a guess. An index that stays a
 for the project first and a refused root does not open. In the same way, a project does not open while the hub cannot say
 whether `search.base` names a checkout of it; the question is an error, and the next one asks again.
 
-While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
+While the user's deny file has a problem, `Looked::search` is an error, so the door answers nothing and no project
 opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
 file is right. A pass that still runs before that end holds to the last list that had no problem
-(`SharedDeny::last_whole`). A file that is gone is a problem too when the list before it had entries or a problem
-(`SharedDeny::set`): an editor that removes the file and writes it new gives a moment with no file, and the hub can look in
-that moment. There is no wait for the new file: its write is an event, and it ends the stop.
+(`After::last_whole`). A look that gave no answer refuses the question and ends no project. A file that is gone is a problem
+too when the list before it had entries or a problem (`SharedDeny::put`): an editor that removes the file and writes it new
+gives a moment with no file, and the hub can look in that moment. There is no wait for the new file: its write is an event,
+and it ends the stop.
 
 **The user's bypass of a problem** (`search/bypass-deny`). A problem has a mark: a hash of the file's bytes, or of what the
 system said when it could not be read, and of the reason. `SharedDeny::bypass(mark)` holds for that problem only, so the user

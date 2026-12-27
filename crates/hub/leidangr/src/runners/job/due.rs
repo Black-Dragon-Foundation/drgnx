@@ -1,5 +1,6 @@
-//! Time as scheduled transitions (runners rebuild, item 7): a job's deadline, its detached grace and its stop wait are
-//! each a time the store knows ([`Store::next_due`]), kept as the job's `due_at` beside its phase in the same write. The
+//! Time as scheduled transitions (runners rebuild, item 7): a job's deadline, its time box while frozen and its stop wait
+//! are each a time the store knows ([`Store::next_due`]), kept as the job's `due_at` beside its phase in the same write. (A
+//! detached attempt's grace is not one of them: the attempt protocol holds it and ends it.) The
 //! queue sleeps until the earliest, then asks the store to run what is due ([`Store::run_due`]): [`Event::Clock`] goes to
 //! the jobs whose time has come, never to every live job on every tick. A job whose time has not come is not looked at.
 
@@ -7,8 +8,8 @@ use super::store::Store;
 use super::transition::{Ctx, Effect, Event};
 
 impl Store {
-    /// When the earliest time any job waits for comes (a ready job's deadline, a detached job's grace, a stop's wait); none
-    /// when no job waits for a time.
+    /// When the earliest time any job waits for comes (a ready job's deadline, a frozen job's time box, a stop's wait);
+    /// none when no job waits for a time.
     pub fn next_due(&self) -> Option<u64> {
         self.jobs
             .values()
@@ -65,9 +66,9 @@ mod tests {
         })
     }
 
-    // [D] pure (a file): each of the three times is the job's own, and the earliest is the queue's next wake
+    // [D] pure (a file): each time is the job's own, and the earliest is the queue's next wake; a detached job has none
     #[test]
-    fn the_next_due_time_is_the_earliest_deadline_grace_or_stop_wait() {
+    fn the_next_due_time_is_the_earliest_deadline_or_stop_wait_and_never_a_grace() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let mut s = store(b, dir.path());
@@ -78,19 +79,18 @@ mod tests {
             s.apply("xj0", Event::Waits(unreachable_runner()), &ctx(100))
                 .unwrap();
             assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
-            // xj1 is detached with its grace until 700
+            // xj1 is detached: its grace is the attempt protocol's, never a time of the store
             s.submit(job("xj1", &[]), &ctx(100)).unwrap();
             s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
                 .unwrap();
-            s.apply(
-                "xj1",
-                Event::LinkLost {
-                    grace_until: Some(700),
-                },
-                &ctx(120),
-            )
-            .unwrap();
-            assert_eq!(s.next_due(), Some(700));
+            s.apply("xj1", Event::LinkLost { runs_on: true }, &ctx(120))
+                .unwrap();
+            assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
+            s.apply("xj1", Event::Clock, &ctx(1_000_000)).unwrap();
+            assert!(
+                matches!(s.get("xj1").unwrap().phase, Phase::Detached { .. }),
+                "no clock ends a grace"
+            );
             // xj2 is stopping on a runner since 130: its end is awaited until 130 + 30
             s.submit(job("xj2", &[]), &ctx(100)).unwrap();
             s.apply("xj2", placed(Site::Runner("r1".into()), 1, 125), &ctx(125))
@@ -146,7 +146,7 @@ mod tests {
         Submit(u8),
         Wait(u8),
         Place(u8, bool),
-        Lose(u8, u64),
+        Lose(u8),
         Stop(u8),
         Advance(u64),
     }
@@ -156,7 +156,7 @@ mod tests {
             (0u8..4).prop_map(Op::Submit),
             (0u8..4).prop_map(Op::Wait),
             (0u8..4, any::<bool>()).prop_map(|(i, l)| Op::Place(i, l)),
-            (0u8..4, 1u64..900).prop_map(|(i, g)| Op::Lose(i, g)),
+            (0u8..4).prop_map(Op::Lose),
             (0u8..4).prop_map(Op::Stop),
             (1u64..2000).prop_map(Op::Advance),
         ]
@@ -192,13 +192,8 @@ mod tests {
                             let n = s.get(&id(*i)).map_or(1, |j| j.attempt + 1);
                             tried(s, &id(*i), placed(site, n, now), &ctx(now));
                         }
-                        Op::Lose(i, g) => {
-                            tried(
-                                s,
-                                &id(*i),
-                                Event::LinkLost { grace_until: Some(now + g) },
-                                &ctx(now),
-                            );
+                        Op::Lose(i) => {
+                            tried(s, &id(*i), Event::LinkLost { runs_on: true }, &ctx(now));
                         }
                         Op::Stop(i) => {
                             tried(s, &id(*i), stop(now), &ctx(now));

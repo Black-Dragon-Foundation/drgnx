@@ -38,11 +38,12 @@ use spor::{Cause, Store, TakeFrom};
 use self::check::{Changed, Commands, Verdict, check, texts_of};
 use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
 use crate::streams::Service;
+use crate::streams::door::tool_writer;
 use crate::streams::edit::{Agent, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
 
 /// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
-const BASE_DIR: &str = ".drgnx-overlay-base";
+pub(crate) const BASE_DIR: &str = ".drgnx-overlay-base";
 
 /// The most bytes of a file that the overlay reads from the disk.
 const FILE_MAX: u64 = 64 << 20;
@@ -401,9 +402,10 @@ fn edit_in<T>(
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
-    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut touched: Vec<(String, String)> = Vec::new();
     for (path, after) in &texts {
         if before.get(path) == Some(after) {
@@ -1362,9 +1364,10 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
-    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut conflicts = Vec::new();
     for c in &files_in(b, st, seat)? {
         let disk = match eitri::read_string(b, &seat.root.join(&c.path), FILE_MAX) {

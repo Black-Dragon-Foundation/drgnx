@@ -618,7 +618,8 @@ impl Inner {
                 slot.chain.record_skipped(&files, &slot.cache).await?;
                 match out {
                     FillOutcome::Filled { n, .. } => chunks += n,
-                    FillOutcome::AllDown | FillOutcome::Nothing => break,
+                    // when the list moved, the pass over the backlog finds it too, and waits for it
+                    FillOutcome::AllDown | FillOutcome::ListMoved | FillOutcome::Nothing => break,
                 }
             }
         }

@@ -134,3 +134,74 @@ fn admission_follows_the_state_frame() {
     })
     .unwrap();
 }
+
+/// [D] A job that only the machine's ceiling for jobs refuses is refused for that, while the memory is free; and the
+/// controller holds for it, so a later look can say that it fits.
+#[test]
+fn a_job_over_the_ceiling_is_refused_for_the_ceiling_and_holds_the_controller() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        set_avail(&calls, 14_000);
+        hello(b, &mut s);
+        let sizing = forseti::sizing::SizingSettings {
+            max_job_mib: Some(4000),
+            ..Default::default()
+        };
+        s.machine(b, MachineRole::Dedicated, sizing);
+        s.ready(b);
+        out.take();
+        let mut answer = |job: &str| {
+            let r = JobRef {
+                job: job.into(),
+                ..jr()
+            };
+            let offer = Frame::Job {
+                r,
+                spec: Box::new(super::super::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                head: None,
+                est: forseti::estimate::KeyEstimate {
+                    mem_p95_mib: Some(3500),
+                    ..Default::default()
+                },
+            };
+            s.handle(b, offer);
+            let mut frames = out.take();
+            s.ready(b);
+            frames.extend(out.take());
+            frames
+        };
+        let first = answer("j1");
+        assert!(
+            first.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "{first:?}"
+        );
+        let second = answer("j2");
+        assert!(
+            second.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::OverCeiling {
+                        need_mib: 3500,
+                        ceiling_mib: 4000,
+                        ..
+                    }),
+                    ..
+                }
+            )),
+            "{second:?}"
+        );
+        let said = states(&second);
+        assert!(
+            said.last().is_some_and(|f| matches!(
+                f.state,
+                forseti::control::State::Hold(forseti::control::Reason::OverCeiling { .. })
+            )),
+            "{said:?}"
+        );
+    })
+    .unwrap();
+}

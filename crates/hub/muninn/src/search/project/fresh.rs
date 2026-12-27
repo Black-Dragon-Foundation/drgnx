@@ -21,7 +21,7 @@ pub enum FreshWhy {
     SourceDown(String),
     /// The time limit ran out first.
     Timeout,
-    /// The user bypasses a problem of the deny-list: nothing gets a vector.
+    /// Nothing may be sent under the deny-list as it is ([`Wait::DenyList`]).
     DenyList,
 }
 
@@ -74,6 +74,11 @@ async fn flight(
                     Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
                         "every source is down, held or not due".to_string()
                     })));
+                break;
+            }
+            // these texts were read under the list before: the next question reads them again
+            FillOutcome::ListMoved => {
+                saman::lock(&progress).why = Some(FreshWhy::DenyList);
                 break;
             }
             FillOutcome::Nothing => break,
@@ -195,7 +200,7 @@ impl Project {
                 "no source states this model now".to_string()
             }))));
         };
-        let mut chain = SourceChain::new(fp, sources);
+        let mut chain = SourceChain::new(fp, sources, self.inner.sends.clone());
         chain.set_gates(false, true);
         let (done, ends) = watch::channel(false);
         {

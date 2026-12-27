@@ -3,8 +3,11 @@
 //! jobs).
 
 use hattr::host::Boxed;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Why the user keeps a path out, for each path that was asked ([`Host::refusals`]).
+pub type Refusals = Vec<Option<String>>;
 
 /// What the edit history asks of the hub.
 pub trait Host: einherjar::host::Host {
@@ -24,8 +27,10 @@ pub trait Host: einherjar::host::Host {
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet>;
     /// What the session KEY was sent by its reads (the seen ledger).
     fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>>;
-    /// Why the text of PATH is not shown and the file not written: it is on the deny list in force. `None`: it is not.
-    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>>;
+    /// For each of PATHS, in their order, why its text is not shown and the file not written: it is on the deny list in
+    /// force. `None`: it is not. One look for all of them. An error says that nobody knows what the list keeps out now:
+    /// then none of them is read or written, and none of them is called denied.
+    fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>>;
     /// The texts under ROOT that the user's editor holds and has not saved: `tx` does not write over them.
     fn editor_unsaved<'a>(
         &'a self,
@@ -58,8 +63,8 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>> {
         (**self).seen(key)
     }
-    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
-        (**self).denied(path)
+    fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>> {
+        (**self).refusals(paths)
     }
     fn editor_unsaved<'a>(
         &'a self,

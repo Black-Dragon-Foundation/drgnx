@@ -539,7 +539,7 @@ impl Queue {
         files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
-    ) -> villa::Result<Option<(String, u64)>> {
+    ) -> villa::Result<Option<jb::Reused>> {
         let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
         let later = self
             .ask_owner(move |_, q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))

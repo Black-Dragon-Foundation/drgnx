@@ -48,6 +48,57 @@ fn a_no_room_hold_ends_only_when_the_free_memory_covers_the_need() {
     .unwrap();
 }
 
+// [D] pure: a refusal by the machine's ceiling for jobs ends only when the ceiling leaves the job's need: the free memory,
+// which covers the need all the time, ends nothing
+#[test]
+fn an_over_ceiling_hold_ends_only_when_the_ceiling_leaves_the_need() {
+    let reason = forseti::WaitReason::OverCeiling {
+        need_mib: 3000,
+        used_mib: 8000,
+        ceiling_mib: 10_000,
+    };
+    // the jobs there give memory back, or the machine's ceiling rises
+    for by_ceiling in [false, true] {
+        let reason = reason.clone();
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                held(&q, (500_000, 1000), &reason);
+                // the free memory covers the need all the time, and never changes
+                let say = |used: u64, now: u64| {
+                    say_state(&q, "r1", now, false, None, |s| {
+                        s.free_mib = 9000;
+                        s.need_mib = used;
+                        s.ceiling_mib = 10_000;
+                    });
+                    placed(&q, now)
+                };
+                let raise = |mib: u64, now: u64| {
+                    frame(&q, "r1", Frame::Ceiling { mib }, now);
+                    placed(&q, now)
+                };
+                assert_eq!(say(8000, 106), None, "2000 MiB are left");
+                let (short, enough) = if by_ceiling {
+                    (raise(10_500, 107), raise(11_000, 108))
+                } else {
+                    (say(7500, 107), say(7000, 108))
+                };
+                assert_eq!(
+                    short, None,
+                    "2500 MiB are left, by the ceiling: {by_ceiling}"
+                );
+                assert_eq!(
+                    enough.as_deref(),
+                    Some("r1"),
+                    "3000 MiB are left, by the ceiling: {by_ceiling}"
+                );
+            })
+        })
+        .unwrap();
+    }
+}
+
 // [D] pure: the disk need ends only when the disk's free space covers the need and the reserve above the stop floor
 #[test]
 fn a_disk_need_hold_ends_only_when_the_disk_covers_the_need_above_the_floor() {

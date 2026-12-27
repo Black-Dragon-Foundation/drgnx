@@ -35,7 +35,7 @@ mod shared_caches {
 }
 use muninn::search::project::{Project, ProjectSpec};
 use muninn::search::sources::{
-    DocSource, FillOutcome, Item, Slot, Source, SourceChain, SourceKind, run_pass,
+    DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, SourceKind, run_pass,
 };
 use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use serde_json::json;
@@ -78,9 +78,18 @@ struct Fake {
     poison: Option<String>,
     /// Its failure on the poison text is the engine's "over the model's tokens".
     too_long: bool,
+    /// What happens elsewhere while the next request is on its way.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Fake {
+    fn requested(&self) {
+        let meanwhile = saman::lock(&self.meanwhile).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+
     fn new(id: &str, kind: SourceKind, ident: Option<Identity>) -> Fake {
         Fake {
             id: id.into(),
@@ -97,6 +106,7 @@ impl Fake {
             remote: None,
             poison: None,
             too_long: false,
+            meanwhile: Mutex::new(None),
         }
     }
 
@@ -144,6 +154,7 @@ impl Source for Fake {
         keys: &'a [[u8; 32]],
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         saman::lock(&self.lookups).push((kind, keys.len()));
+        self.requested();
         Box::pin(async move {
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
@@ -167,6 +178,7 @@ impl Source for Fake {
         _overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
+        self.requested();
         let up = self.up.load(Ordering::SeqCst);
         let poisoned = items
             .iter()
@@ -202,13 +214,25 @@ fn items(range: std::ops::Range<u8>) -> Vec<Item> {
         .collect()
 }
 
+/// The door to the sources under a deny list that keeps nothing out.
+pub(crate) fn sends() -> Arc<Sends> {
+    let deny = SharedDeny::empty();
+    let judged = deny.held().now();
+    Arc::new(Sends::new(deny, judged))
+}
+
 fn chain(id: &Identity, sources: &[&Arc<Fake>]) -> SourceChain {
+    chain_under(id, sources, sends())
+}
+
+fn chain_under(id: &Identity, sources: &[&Arc<Fake>], sends: Arc<Sends>) -> SourceChain {
     SourceChain::new(
         id.fp,
         sources
             .iter()
             .map(|s| Arc::clone(*s) as Arc<dyn Source>)
             .collect(),
+        sends,
     )
 }
 
@@ -220,6 +244,69 @@ async fn has_all(cache: &VectorCache, range: std::ops::Range<u8>) -> bool {
         .unwrap()
         .iter()
         .all(|h| *h)
+}
+
+/// Pattern D. The user saves another deny list while the texts of a project are on their way. The next request, a lookup of
+/// keys too, goes to no source, and no source is at fault; after the project has followed the list, all the texts go.
+/// Catches: a request under a list that the texts were not judged under, in each place that sends one.
+#[test]
+fn a_request_goes_out_only_under_the_list_that_its_texts_were_judged_under() {
+    #[derive(Clone, Copy, Debug)]
+    enum Moves {
+        BeforeAll,
+        InTheLookup,
+        InTheFirstOfTwoRequests,
+        InARequestThatIsThenSplit,
+    }
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (moves, lookups, embeds) in [
+                (Moves::BeforeAll, 0, 0),
+                (Moves::InTheLookup, 1, 0),
+                (Moves::InTheFirstOfTwoRequests, 1, 1),
+                (Moves::InARequestThatIsThenSplit, 1, 1),
+            ] {
+                let state = tempfile::tempdir().unwrap();
+                let id = ident("list");
+                let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+                let look = Arc::new(Fake::new("look", SourceKind::Lookup, None));
+                let mut e = Fake::new("e", SourceKind::Embed, Some(id.clone()));
+                e.batch = 2;
+                if matches!(moves, Moves::InARequestThatIsThenSplit) {
+                    e.poison = Some("text1".into());
+                }
+                let e = Arc::new(e);
+                let deny = SharedDeny::empty();
+                let sends = Arc::new(Sends::new(deny.clone(), deny.held().now()));
+                let other = norn::deny::DenyList::load(b, state.path(), state.path());
+                let saves: Box<dyn FnOnce() + Send> = {
+                    let deny = deny.clone();
+                    Box::new(move || deny.set(Arc::new(other)))
+                };
+                match moves {
+                    Moves::BeforeAll => saves(),
+                    Moves::InTheLookup => *saman::lock(&look.meanwhile) = Some(saves),
+                    Moves::InTheFirstOfTwoRequests | Moves::InARequestThatIsThenSplit => {
+                        *saman::lock(&e.meanwhile) = Some(saves);
+                    }
+                }
+                let mut c = chain_under(&id, &[&look, &e], sends.clone());
+                let out = c.fill(&cache, &items(0..4), t0()).await;
+                assert_eq!(out, FillOutcome::ListMoved, "{moves:?}");
+                let asked = (look.lookups().len(), e.embeds().len());
+                assert_eq!(asked, (lookups, embeds), "{moves:?}");
+                let down = c.status().into_iter().find(|s| s.state == "down");
+                assert_eq!(down, None, "{moves:?}");
+
+                assert!(sends.follow(deny.held().now()), "it is another list");
+                let out = c.fill(&cache, &items(0..4), t0()).await;
+                assert!(matches!(out, FillOutcome::Filled { .. }), "{out:?}");
+                let sent = e.embeds()[embeds..].concat();
+                assert!(sent.contains(&"text3".to_owned()), "{moves:?}: {sent:?}");
+            }
+        })
+    })
+    .unwrap();
 }
 
 /// Pattern D. A key the cache has is neither looked up nor embedded: no source is asked.
@@ -283,7 +370,7 @@ fn lookup_before_embed() {
             look.remote = Some(remote);
             let look = Arc::new(look);
             let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
-            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
+            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider], sends());
             let out = c.fill(&cache, &items(0..3), t0()).await;
             assert_eq!(
                 out,
@@ -1001,7 +1088,7 @@ fn remote_down_falls_through_to_local_engine() {
             SourceKind::LocalEngine,
             Some(id.clone()),
         ));
-        let mut c = SourceChain::new(id.fp, vec![remote.clone(), engine.clone()]);
+        let mut c = SourceChain::new(id.fp, vec![remote.clone(), engine.clone()], sends());
         let out = c.fill(&cache, &items(0..3), t0()).await;
         assert_eq!(
             out,
@@ -1059,7 +1146,7 @@ fn a_wide_embedder_gets_wide_requests() {
         assert_eq!(source.max_batch(), 32);
         let state = tempfile::tempdir().unwrap();
         let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        let mut c = SourceChain::new(id.fp, vec![source as Arc<dyn Source>]);
+        let mut c = SourceChain::new(id.fp, vec![source as Arc<dyn Source>], sends());
         assert_eq!(c.batch(), 32);
         let out = c.fill(&cache, &items(0..40), t0()).await;
         assert_eq!(

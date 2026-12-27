@@ -99,7 +99,7 @@ pub async fn actor_for(
         scope,
         root,
         may_approve,
-        deny: super::deny_of(f)?.now(),
+        deny: super::deny_of(f)?.look().await.now(),
     })
 }
 

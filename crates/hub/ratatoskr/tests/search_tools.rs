@@ -1463,8 +1463,8 @@ fn a_path_with_only_docs_answers_with_no_scope() {
             eitri::fs::create_dir_all(b, proj.join("docs/develop")).unwrap();
             eitri::fs::write(
                 b,
-                proj.join("docs/develop/widget.md"),
-                "# Widgets\n\nHow to make a widget and give it its size.\n",
+                proj.join("docs/develop/sizes.md"),
+                "# Sizes\n\nHow to give a widget its size.\n",
             )
             .unwrap();
             // docs outside the path that rank above the one inside it
@@ -1504,7 +1504,22 @@ fn a_path_with_only_docs_answers_with_no_scope() {
                 .unwrap();
             let text = text_of(&r);
             assert!(
-                text.contains("docs/develop/widget.md") && text.contains("[docs]"),
+                text.contains("docs/develop/sizes.md") && text.contains("[docs]"),
+                "{text}"
+            );
+            // the premise: with no path, the one best docs file is another one
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "widget", "limit": 1}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            // (its exact lines name every file with the word, this one too)
+            let ranked: Vec<&str> = text.lines().filter(|l| l.contains("[docs]")).collect();
+            assert!(
+                !ranked.is_empty() && !ranked.iter().any(|l| l.starts_with("docs/develop/")),
                 "{text}"
             );
             client.cancel().await.unwrap();

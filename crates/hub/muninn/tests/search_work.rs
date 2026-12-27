@@ -8,7 +8,7 @@
 //! test-pattern: pure (D): no permits and no clock; the time a step sees is an argument.
 #![cfg(feature = "test-hooks")]
 
-use crate::search_history::{Repo, filter, quiet_cache};
+use crate::search_history::{Repo, chain_over, filter, quiet_cache};
 use hrafn::work::{Cursor, End, Files, Needs, end};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
@@ -116,7 +116,7 @@ struct Run {
 }
 
 fn chain(source: &Arc<Stops>) -> (SourceChain, Cursor) {
-    let chain = SourceChain::new(source.ident.fp, vec![source.clone() as Arc<dyn Source>]);
+    let chain = chain_over(&source.ident, source.clone());
     (chain, Cursor::default())
 }
 

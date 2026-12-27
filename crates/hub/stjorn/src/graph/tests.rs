@@ -1,4 +1,5 @@
 use super::*;
+use norn::deny::DenyList;
 use norn::project;
 use norn::store::CoordDb;
 use norn::write::cards::NewCard;
@@ -144,7 +145,7 @@ impl Race {
         let db = spawn_db(file.clone()).await;
         db.write(system(), |_| Ok(())).await.unwrap();
         let writer = db.graph_writer().unwrap().clone();
-        let deny = norn::deny::SharedDeny::new(DenyList::load(b, &home, &config));
+        let deny = norn::deny::SharedDeny::load(b, &home, &config);
         let coord = Coord::new(db.clone(), Arc::new(Quiet)).with_graph(GraphStore {
             writer,
             pool: urdr::graph::ReadPool::open(&file, 2),
@@ -183,7 +184,7 @@ impl Race {
         .unwrap();
     }
 
-    /// What `privacy::tick` does on a change: the list reloaded, in force at once, then applied.
+    /// What a change of the files does: the list loaded, in force at once, then applied.
     async fn reload(&self, b: &saman::Blocking) -> norn::privacy::PrivacyReport {
         let list = Arc::new(DenyList::load(b, &self.home, &self.config));
         self.deny.set(list.clone());
@@ -207,7 +208,7 @@ impl Race {
 
     /// The user lets the search go on past the problem.
     fn bypass(&self) {
-        let broken = self.deny.search().unwrap_err();
+        let broken = self.deny.held().search().unwrap_err();
         assert!(self.deny.bypass(broken.mark()));
     }
 
@@ -302,27 +303,16 @@ fn backups_held_after_a_no_are_offered_again() {
             eitri::fs::write_async(&backup, format!("row {CANARY} end"))
                 .await
                 .unwrap();
-            let dirs = StoreDirs {
-                home: race.home.clone(),
-                config: race.config.clone(),
-                hub: race.dir.path().join("hub"),
-            };
             let ask = |delete: Value| {
-                let (w, coord, dirs) = (race.w.clone(), race.coord.clone(), dirs.clone());
+                let (w, coord) = (race.w.clone(), race.coord.clone());
                 async move {
                     let mut p = json!({"reload": true});
                     if !delete.is_null() {
                         p["delete_copies"] = delete;
                     }
-                    privacy(
-                        &w,
-                        &coord,
-                        None,
-                        Some(&dirs),
-                        serde_json::from_value(p).unwrap(),
-                    )
-                    .await
-                    .unwrap()
+                    privacy(&w, &coord, None, serde_json::from_value(p).unwrap())
+                        .await
+                        .unwrap()
                 }
             };
             race.allow(&[]).await;
@@ -365,16 +355,9 @@ fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
             eitri::fs::write_async(&deny, entry.to_string())
                 .await
                 .unwrap();
-            let dirs = StoreDirs {
-                home: race.home.clone(),
-                config: race.config.clone(),
-                hub: race.dir.path().join("hub"),
-            };
             let reload = async || {
                 let p = serde_json::from_value(json!({"reload": true})).unwrap();
-                privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
-                    .await
-                    .unwrap()
+                privacy(&race.w, &race.coord, Some(&lane), p).await.unwrap()
             };
             let a = reload().await;
             assert_eq!(a["excised"], 2, "{a}");
@@ -412,16 +395,9 @@ fn a_reload_of_a_broken_deny_file_deletes_nothing() {
             ]}))
             .unwrap();
             put_parsed(&race.w, &race.coord, p).await.unwrap();
-            let dirs = StoreDirs {
-                home: race.home.clone(),
-                config: race.config.clone(),
-                hub: race.dir.path().join("hub"),
-            };
             let reload = || async {
                 let p = serde_json::from_value(json!({"reload": true})).unwrap();
-                privacy(&race.w, &race.coord, None, Some(&dirs), p)
-                    .await
-                    .unwrap()
+                privacy(&race.w, &race.coord, None, p).await.unwrap()
             };
             let file = race.config.join(norn::deny::DENY_FILE);
             eitri::fs::write_async(&file, "{not json").await.unwrap();
@@ -539,7 +515,7 @@ fn an_import_holds_the_paths_back_until_the_deny_file_is_right() {
                 race.stop(b, away).await;
                 let bring = || async {
                     let p = serde_json::from_value(json!({"dir": dir})).unwrap();
-                    import(&race.w, &race.coord, p).await.unwrap()
+                    import(&race.w, &race.coord, None, p).await.unwrap()
                 };
                 let a = bring().await;
                 let why = a["error"].as_str().unwrap_or_default();
@@ -577,16 +553,9 @@ fn held_copies_survive_a_restart() {
             eitri::fs::write_async(&backup, format!("row {CANARY} end"))
                 .await
                 .unwrap();
-            let dirs = StoreDirs {
-                home: race.home.clone(),
-                config: race.config.clone(),
-                hub: race.dir.path().join("hub"),
-            };
             race.allow(&[]).await;
             let p = serde_json::from_value(json!({"reload": true})).unwrap();
-            privacy(&race.w, &race.coord, None, Some(&dirs), p)
-                .await
-                .unwrap();
+            privacy(&race.w, &race.coord, None, p).await.unwrap();
             // a new process: only the store remembers (the old writer ends first, joined: its lease is free)
             let old = race.w.db.clone();
             crate::clock::blocking(move |b| old.end(b)).await.unwrap();
@@ -1975,4 +1944,148 @@ fn a_browser_card_takes_only_its_choices_and_records_a_refusal() {
             .unwrap();
         assert_eq!((choice.as_str(), refused), ("refuse", true));
     })
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next question at each door of the graph has the
+/// list of that save.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_question_of_each_door() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            race.task().await;
+            race.task_of_a_file().await;
+            let (_, text) = race.export("open").await;
+            assert!(text.contains(CANARY), "{text}");
+            let file = race.config.join(norn::deny::DENY_FILE);
+            let save = async |entries: Value| {
+                let text = json!({"version": 1, "entries": entries}).to_string();
+                eitri::fs::write_async(&file, text).await.unwrap();
+            };
+            let folder = race.dir.path().join("w");
+            eitri::fs::create_dir_all_async(&folder).await.unwrap();
+            let kept = json!([{"kind": "folder", "path": folder}]);
+
+            save(kept.clone()).await;
+            let (_, text) = race.export("kept").await;
+            assert!(text.contains("task:t1") && !text.contains(CANARY), "{text}");
+            save(json!([])).await;
+            let (_, text) = race.export("again").await;
+            assert!(text.contains(CANARY), "{text}");
+            let was = race.canaries().await;
+
+            save(kept.clone()).await;
+            race.put_plain().await;
+            assert_eq!(race.canaries().await, was, "graph/put-parsed");
+            let commits = json!([{"sha": "abcdef0123456789", "date": 1.0, "subject": CANARY}]);
+            let p = json!({"task": "task:t1", "repo": folder, "commits": commits});
+            let p = serde_json::from_value(p).unwrap();
+            // refused, or left out: the subject is not stored
+            let answer = record(&race.w, &race.coord, &user(), p).await;
+            assert_eq!(race.canaries().await, was, "graph/record: {answer:?}");
+
+            // another store brings the same record in
+            let into = Race::new(b).await;
+            let text = json!({"version": 1, "entries": kept}).to_string();
+            let file = into.config.join(norn::deny::DENY_FILE);
+            eitri::fs::write_async(&file, text).await.unwrap();
+            let p = json!({"dir": race.dir.path().join("again")});
+            let p = serde_json::from_value(p).unwrap();
+            import(&into.w, &into.coord, None, p).await.unwrap();
+            assert_eq!(into.canaries().await, 0, "graph/import");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saves the deny file while an export is written: the folder does not stay, whether the new list keeps a
+/// record of it out or nobody knows what it says. The next export has none of what is kept out.
+#[test]
+fn an_export_written_under_an_older_list_does_not_stay() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for broken in [false, true] {
+                let race = Race::new(b).await;
+                race.task().await;
+                race.task_of_a_file().await;
+                let out = race.dir.path().join("out");
+                let entry = json!({"kind": "folder", "path": race.dir.path().join("w")});
+                let kept = json!({"version": 1, "entries": [entry]}).to_string();
+                let text = if broken { "{".to_owned() } else { kept };
+                let file = race.config.join(norn::deny::DENY_FILE);
+                let written = out.join("entities.jsonl");
+                race.deny.at_each_step(move |b, step| {
+                    // the look after the export is the first one that finds the folder
+                    if step == norn::deny::Step::Stamps && eitri::fs::present(b, &written) {
+                        eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                    }
+                });
+                let p = serde_json::from_value(json!({"out": out})).unwrap();
+                let e = export_of(&race.w, &race.coord, p).await.unwrap_err();
+                assert!(e.message.contains("nothing is exported"), "{e:?}");
+                assert!(!eitri::fs::present(b, &out), "broken: {broken}");
+                let (_, text) = race.export("out").await;
+                assert!(!text.contains(CANARY), "{text}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saves the deny file while an import writes: what the new list keeps out goes again at once.
+#[test]
+fn what_an_import_wrote_under_an_older_list_goes_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let from = Race::new(b).await;
+            from.task().await;
+            from.task_of_a_file().await;
+            from.export("all").await;
+            let race = Race::new(b).await;
+            let entry = json!({"kind": "folder", "path": from.dir.path().join("w")});
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            let file = race.config.join(norn::deny::DENY_FILE);
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            race.deny.at_each_step(move |b, step| {
+                // the first look is the one before the import
+                if step == norn::deny::Step::Stamps
+                    && looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                {
+                    eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                }
+            });
+            let p = json!({"dir": from.dir.path().join("all")});
+            let p = serde_json::from_value(p).unwrap();
+            import(&race.w, &race.coord, None, p).await.unwrap();
+            assert_eq!(race.canaries().await, 0);
+            assert!(status_of(&race.w, "task:t1").await.is_some());
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The hub has the newer list and has applied it already, and then the disk gives no answer: what an import wrote
+/// under the older list goes all the same, because the hub does not apply that list a second time.
+#[test]
+fn what_a_known_list_denies_goes_also_when_the_next_look_fails() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let was = race.deny.look().await.now();
+            let entry = json!({"kind": "folder", "path": race.dir.path().join("w")});
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            let file = race.config.join(norn::deny::DENY_FILE);
+            eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+            race.deny.look().await;
+            race.task_of_a_file().await;
+            assert_eq!(race.canaries().await, 1);
+            race.deny
+                .at_each_step(|_, _| panic!("the disk gives nothing"));
+            crate::records::if_moved(None, &race.w.db, &race.deny, &was)
+                .await
+                .unwrap();
+            assert_eq!(race.canaries().await, 0);
+        })
+    })
+    .unwrap();
 }

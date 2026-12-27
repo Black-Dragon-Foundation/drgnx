@@ -289,9 +289,7 @@ fn a_frozen_job_moves_by_a_requeue() {
 fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_list() {
     let lost = transition(
         &frozen_on(runner(), 900),
-        &Event::LinkLost {
-            grace_until: Some(1000),
-        },
+        &Event::LinkLost { runs_on: true },
         &ctx(400),
     );
     assert!(lost.is_ok(), "{lost:?}");

@@ -597,12 +597,11 @@ fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
         };
         assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
         rebuilt_and_restored(&rt, &q, &mut out, &[]);
-        assert!(
+        // no process: the job is queued again by the restore, and it is placed once its last log is put aside
+        assert!(reached("the job runs again after the restart", || {
             q.job_on_owner("x1")
-                .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2),
-            "no process: the job runs again after the restart: {:?}",
-            q.job_on_owner("x1").map(|j| j.phase)
-        );
+                .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2)
+        }));
         let slots = q.local_slots_on_owner();
         drop(slot);
         assert!(

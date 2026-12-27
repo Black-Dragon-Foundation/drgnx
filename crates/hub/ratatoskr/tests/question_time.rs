@@ -1,5 +1,5 @@
 //! How long a question to the search takes for its client: from the request on the hub's socket to the answer, on the warm
-//! index of one project that is the same in each run. Five kinds of question are asked in turns, so a load of the machine
+//! index of one project that is the same in each run. Six kinds of question are asked in turns, so a load of the machine
 //! falls on all of them. The row prints the median and the 95th percentile of each kind and judges neither. Two builds are
 //! compared in one run: `DRGNX_TIME_HUBS=OLD:NEW` names their hub binaries, and each question goes to both in turns.
 //!
@@ -66,7 +66,7 @@ fn project(b: &saman::Blocking, root: &Root) -> PathBuf {
     dir
 }
 
-/// The five kinds of question: the method, and the N-th question's parameters.
+/// The six kinds of question: the method, and the N-th question's parameters.
 type Kind = (
     &'static str,
     &'static str,
@@ -74,7 +74,7 @@ type Kind = (
     fn(&Value) -> bool,
 );
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     (
         "exact text",
         "search/query",
@@ -111,6 +111,16 @@ const KINDS: [Kind; 5] = [
         },
         |r| r["exact"][0]["source"] == "overlay",
     ),
+    (
+        "a read of a file",
+        "search/read",
+        |root, n| json!({"root": root, "path": format!("src/part{}.rs", n * 19 % FILES)}),
+        |r| {
+            r["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("pub fn gather_"))
+        },
+    ),
 ];
 
 /// The hub binaries to compare, as a list of paths (`OLD:NEW`): each question goes to all of them in turns, each with its
@@ -131,7 +141,7 @@ struct Side {
     c: Client,
     id: u64,
     proj: PathBuf,
-    times: [Vec<Duration>; 5],
+    times: [Vec<Duration>; 6],
     _tei: Server,
     _root: Root,
 }

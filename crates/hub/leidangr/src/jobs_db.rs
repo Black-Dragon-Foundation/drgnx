@@ -176,6 +176,12 @@ fn step_17(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()>
     Ok(())
 }
 
+/// 17 to 18 (2026-12-26, one owner of a lost runner's grace): a detached job waits for no time of its own row any more; its
+/// attempt holds the grace (`attempt.body`). The body's `grace_until` stays in the older rows, where nothing reads it.
+/// From this step on a row can also hold what the build before cannot read: the reasons `LastAttempt`, `LogAside` and
+/// `OverCeiling` of a job that waits.
+const STEP_18: &str = "update job set due_at = null where phase = 'detached';";
+
 /// The columns of `job` beside its body ([`crate::runners::job::columns`]): a fresh file has them from its start, an older one
 /// from [`step_17`].
 const RECORD_COLUMNS: &str = "\
@@ -459,6 +465,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Rust(step_17),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 18,
+            up: urdr::schema::Up::Sql(STEP_18),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: Some(urdr::schema::Commit::Durable),
@@ -720,6 +731,46 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(left, vec!["xl".to_string()]);
+        })
+    }
+
+    /// [D] a jobs.db at 17 opens with no time of its own for a detached job: its attempt's grace is the one that ends it. The
+    /// times of the other jobs stay.
+    #[test]
+    fn a_jobs_db_at_17_opens_with_no_due_time_for_a_detached_job() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/17.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '17')", [])
+                    .unwrap();
+                c.execute_batch(
+                    "insert into job(id, phase, due_at, body) values \
+                     ('xd', 'detached', 900, '{}'), ('xr', 'ready', 800, '{}');",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let due: Vec<(String, Option<i64>)> = c
+                .prepare("select id, due_at from job order by id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                due,
+                vec![("xd".to_string(), None), ("xr".to_string(), Some(800))]
+            );
         })
     }
 

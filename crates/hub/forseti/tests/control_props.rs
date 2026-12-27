@@ -1028,7 +1028,11 @@ fn check(
         c.state,
         State::Fill
             | State::Hold(
-                Reason::Over { .. } | Reason::NoFit { .. } | Reason::Settle | Reason::Drain { .. }
+                Reason::Over { .. }
+                    | Reason::NoFit { .. }
+                    | Reason::OverCeiling { .. }
+                    | Reason::Settle
+                    | Reason::Drain { .. }
             )
     );
     let cand = match &f.head {

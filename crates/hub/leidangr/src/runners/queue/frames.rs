@@ -536,12 +536,12 @@ impl Queue {
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
     /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
-    /// room for the memory when FREE_MIB covers its need, the disk need when the disk covers it with its reserve above
-    /// the stop floor, the stop floor when the disk is back at it (the floor that the refusal names: a job over a result has
-    /// half of the disk's). A rise that stays below a held job's need keeps it
-    /// held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each refused
-    /// again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a new
-    /// link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    /// room for the memory when FREE_MIB covers its need, the machine's ceiling when what it leaves covers the need, the
+    /// disk need when the disk covers it with its reserve above the stop floor, the stop floor when the disk is back at it
+    /// (the floor that the refusal names: a job over a result has half of the disk's). A rise that stays below a held job's
+    /// need keeps it held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each
+    /// refused again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a
+    /// new link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
     fn room_may_end(
         st: &mut Core,
         name: &str,
@@ -549,9 +549,14 @@ impl Queue {
         disk: Option<forseti::attempt::DiskRoom>,
     ) {
         if let Some(r) = st.runners.get_mut(name) {
+            let left = r.ready.as_ref().map(|x| x.state.ceiling_left_mib());
             r.busy_held.retain(|_, why| match why {
                 WaitReason::NoRoom { need_mib, .. } => {
                     free_mib < i64::try_from(*need_mib).unwrap_or(i64::MAX)
+                }
+                // a runner that said no state covers nothing yet; one with no ceiling holds nothing for it
+                WaitReason::OverCeiling { need_mib, .. } => {
+                    left.is_none_or(|l| l.is_some_and(|l| l < *need_mib))
                 }
                 WaitReason::DiskNeed {
                     need_mib,
@@ -894,6 +899,7 @@ impl Queue {
                         (
                             frame.free_for_jobs_mib > was.state.free_for_jobs_mib
                                 || opens
+                                || frame.ceiling_left_mib() > was.state.ceiling_left_mib()
                                 || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
                             opens,
                             was.on_battery != on_battery,
@@ -1233,6 +1239,14 @@ impl Queue {
                         tracing::warn!("runners: {runner}: {} returned {what}: {e}", r.job);
                     }
                 }
+                // whatever became of the piece, it is off the queue: its bytes go back to the runner's credit
+                if !bytes.is_empty()
+                    && let Some(rr) = st.runners.get(runner)
+                {
+                    rr.session.send(Frame::ReturnedTaken {
+                        bytes: bytes.len() as u64,
+                    });
+                }
                 AEvent::FrameFrom {
                     runner: runner.into(),
                     r,
@@ -1242,7 +1256,7 @@ impl Queue {
                 // a row counts for an attempt the hub placed there with that nonce, its job's current one or a late
                 // one, until the job's verdict is recorded
                 if st.attempts.frame_ok(runner, &r).is_some() && st.job(&r.job).is_some() {
-                    self.record_row(st, &r, &name, &verdict, runner);
+                    self.record_row(st, (&r.job, r.attempt), &name, &verdict, runner);
                 }
                 AEvent::FrameFrom {
                     runner: runner.into(),
@@ -1288,12 +1302,18 @@ impl Queue {
             }
             // the machine's ceiling changed there (a new `machine` frame): the runner's word, as at its hello
             Frame::Ceiling { mib } => {
+                let mut room = None;
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.ceiling_mib = (mib > 0).then_some(mib);
                     // the last state's copy follows in the same write (audit D8): one ceiling for every test
                     if let Some(ready) = r.ready.as_mut() {
                         ready.state.ceiling_mib = mib;
+                        room = Some((ready.state.free_for_jobs_mib, ready.disk));
                     }
+                }
+                // a higher ceiling may let in what the old one refused, and no state after it says that the room grew
+                if let Some((free, disk)) = room {
+                    Self::room_may_end(st, runner, free, disk);
                 }
                 return;
             }
@@ -1483,21 +1503,23 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first read the attempt's
-    /// LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
-    /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
-    /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
+    /// The second transition of a requeue of JOB whose suite reads rows (READ, the first, read the attempt's LOG on the
+    /// queue's file thread: [`Queue::requeue_after_read`]): the rows it shows are recorded, so the next attempt runs only the
+    /// rest; with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue.
+    /// A job that was stopped meanwhile ends cancelled here: its attempt is over already, so its runner sends no end of it.
+    /// A job that moved on meanwhile (ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
     /// later tick.
-    fn requeued_with_rows(
+    pub(super) fn requeued_with_rows(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        r: RowsRequeue<'_>,
+        job: &str,
+        read: &super::row_reads::RowRead,
         log: &[u8],
+        now: u64,
     ) -> Vec<Outcome> {
-        let RowsRequeue { job, n, suite, why } = r;
-        let now = crate::clock::wall_secs() as u64;
+        let (n, suite) = (read.attempt, &read.suite);
         let Some(j) = st
             .job(job)
             .filter(|j| j.attempt == n && j.phase.ended().is_none() && !j.phase.queued())
@@ -1505,7 +1527,15 @@ impl Queue {
             return vec![];
         };
         let mut out = vec![];
-        self.rows_from_log(st, job, n, &suite.parser, log);
+        if matches!(j.phase, Phase::Stopping { .. }) {
+            let effects = vec![Effect::Lost { job: job.into() }];
+            self.apply(b, st, effects, now, &mut out);
+            return out;
+        }
+        // the store names the runner of the attempt, also when the hub stopped before the attempt's own row was written
+        if let Some(runner) = j.phase.runner() {
+            self.rows_from_log(st, (job, n), runner, &suite.parser, log);
+        }
         if selects_rows(&j.spec, Some(suite)) {
             let done = st.rows.get(job).map(Rows::done).unwrap_or_default();
             if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
@@ -1540,7 +1570,7 @@ impl Queue {
                 return out;
             }
         }
-        let fx = st.apply(job, jb::Event::Requeued(why), now);
+        let fx = st.apply(job, jb::Event::Requeued(read.why.clone()), now);
         self.carry(b, st, fx, None, now, &mut out);
         // the requeued job is placed again at the next tick
         self.tick_soon();
@@ -1571,9 +1601,10 @@ impl Queue {
     /// (never a change to the log) go to the user, read off the queue's lock.
     pub(super) fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
-        let Some(late) = st.attempts.frame_ok(runner, r) else {
+        if st.attempts.frame_ok(runner, r).is_none() {
             return;
-        };
+        }
+        let late = st.attempts.late_log(&r.job, r.attempt);
         let path = log_file(&self.exec_root, r, late);
         let tail = self
             .redactors()
@@ -2378,10 +2409,8 @@ impl Queue {
                     site: Site::Runner(_),
                     ..
                 },
-                attempts::AttemptState::Detached { grace_until, .. },
-            ) => jb::Event::LinkLost {
-                grace_until: Some(grace_until),
-            },
+                attempts::AttemptState::Detached { .. },
+            ) => jb::Event::LinkLost { runs_on: true },
             // the runner's own list says whether it holds the attempt frozen (a hello is the only time it says it)
             (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached {
                 frozen: reported.get(id).cloned(),
@@ -2607,40 +2636,18 @@ impl Queue {
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
                     // transitions, the log read on the file thread, the rows and the requeue decided on the owner
-                    let log = self.exec_root.join(&job).join("log");
-                    Self::file_effect(
-                        st,
-                        "a requeued attempt's rows",
-                        move |b| {
-                            let mut log = eitri::fs::read(b, &log).unwrap_or_default();
-                            log.truncate(
-                                log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
-                            );
-                            log
-                        },
-                        Some(Box::new(
-                            move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
-                                let r = RowsRequeue {
-                                    job: &job,
-                                    n,
-                                    suite: &suite,
-                                    why,
-                                };
-                                q.requeued_with_rows(b, st, r, &log)
-                            },
-                        )),
-                    );
+                    self.requeue_after_read(st, job, n, suite, why, now);
                 }
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                    self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
+                    self.canary_event(b2, st, &job, jb::Event::LinkLost { runs_on: false }, now);
                     Self::canary_ended(st, &job, Some(lost), None, "");
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {
                         Some(Phase::Detached { .. }) => jb::Event::GraceEnded,
-                        _ => jb::Event::LinkLost { grace_until: None },
+                        _ => jb::Event::LinkLost { runs_on: false },
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
@@ -2674,13 +2681,18 @@ impl Queue {
                         nonce: a.nonce,
                     };
                     let runner = a.runner.clone();
-                    // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
-                    // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // a late attempt whose job has not ended is stopped, its log and result kept: the job runs again, and
+                    // never beside it on one machine. After the job's end only one whose rows another attempt ran is
+                    // stopped. The attempt's own record says it is late: its number alone does not, as the offer after a
+                    // refused one has the same number. The job may have ended by now, so its late facts are read, not the
                     // live job; with the job pruned nothing can use the attempt, and it is stopped too
                     let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && facts.as_ref().is_none_or(|j| j.selects_rows);
+                        && (a.stop.is_some()
+                            || facts.as_ref().is_none_or(|j| !j.ended || j.selects_rows));
+                    if stop && st.runners.contains_key(&runner) {
+                        st.attempts.stop_sent(&r, now);
+                    }
                     let Some(facts) = facts else {
                         // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
                         // sends no end of it: the hub forgets it here, and its next list lets the folder there go
@@ -2763,14 +2775,6 @@ struct SyncAsk<'a> {
     blobs: &'a [Sha256],
     commit: bool,
     refs: &'a [String],
-}
-
-/// A requeue of JOB's attempt N, whose SUITE reads rows, for WHY: what [`Queue::requeued_with_rows`] records.
-struct RowsRequeue<'a> {
-    job: &'a str,
-    n: u32,
-    suite: &'a Suite,
-    why: jb::Requeue,
 }
 
 /// How an attempt on a runner ended: its number, its verdict and the job's ([`verdicts_of`]), the result, the runner when

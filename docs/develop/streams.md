@@ -214,6 +214,38 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
 - `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
   trunk's text of the file; the git side is `git_actions::views::Checkout`.
 
+### What an agent gets of a file that the user keeps out
+
+A stream holds the text of files, so the stream methods that an agent may call ask the deny list
+([store.md](store.md), "The deny-list"). The user's own editor is not asked about and has its whole view.
+`streams/door.rs` is the one place:
+
+- The documents and what the call gives of them are read first. Then one look judges every path that each document ever
+  had (a rename does not free a text), and what is kept out is left out.
+- `streams/text` and `streams/edit` refuse a document or a path that is kept out (`not-allowed`). `streams/events` and
+  `streams/status` leave it out and count what is missing in `kept_out`, without a name. `streams/list`, `streams/fork` and
+  the settings give no text and no path.
+- While nobody knows what the list says, all four are an error.
+- A stream has paths below a project and the name of a branch, no folder, and two projects on one branch name share a
+  trunk. So each writer of a document's text must prove its folder, and the document is judged in each of these folders:
+
+  | Writer | Its folder |
+  |---|---|
+  | An overlay's own event, whoever wrote it | the overlay's worktree |
+  | A tool (`outside:disk`, `outside:git`, `outside:runner:<name>`) | the one in its spec (`door::tool_writer`) |
+  | An agent session | the one in its spec: where it wrote, not where it works now. It has one writer for each folder |
+  | The user's editor | the projects that have a journal position for the document, while an editor has them open |
+  | Any other: the user in the hub (a revert, a taken hunk), a commit, the texts that a new branch starts with, the tools and sessions of a store older than this rule, and the text in a worktree that the hub made from a stream | none |
+
+  With one writer that proves no folder, the document is kept from the agent, also in a fork that inherits it, and the
+  error says so. The agent reads the file in its checkout instead.
+
+  So a document that a tool or an agent session wrote before its writer named a folder is kept from agents, and no time ends
+  that: a writer in the log is not changed later, and a snapshot does not say who wrote its text. It ends for a file when the
+  stream that holds it does (a new branch that starts from a trunk has it too). The user's editor shows the document as before.
+- A path with no document yet (`streams/edit`) is judged in the folders that are known for the stream: its worktrees, the
+  projects that an editor opened on the branch since the hub started, and the agent's own checkout on that branch.
+
 ## Worktrees and the disk
 
 A stream's worktree is its text as files under `<streams folder>/worktrees/<stream id>`, made on need (a build, a test, an

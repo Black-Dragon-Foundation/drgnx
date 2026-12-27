@@ -15,7 +15,7 @@
 //!   personal-notes deny-list denies (an unknown source form too) is never sent, even when the scan's door let it in
 //!   (door 4), and is recorded as skipped for the model at its version (`entity_vec_skip`, F6): no round lists it
 //!   again until it changes. An entity gone between the reads is neither sent nor counted as denied. While the user's
-//!   deny file has a problem, bypassed or not, no entity is sent ([`SharedDeny::vectors`]): the round stays owed.
+//!   deny file has a problem, bypassed or not, no entity is sent ([`norn::deny::Looked::vectors`]): the round stays owed.
 //! - **The write checks again.** The provider is awaited outside the writer, so the write stores a vector only for an
 //!   entity that, in the writer's tx, is live at the version and with the text that was read: one excised, revoked,
 //!   retired or changed meanwhile keeps no vector of the old text, and the next batch sends its text of now.
@@ -672,11 +672,6 @@ fn allowed(b: &saman::Blocking, deny: &DenyList, r: &Row) -> bool {
     })
 }
 
-/// Whether LIST is still the one that a text may get a vector under ([`SharedDeny::vectors`]).
-fn still(deny: &SharedDeny, list: &Arc<DenyList>) -> bool {
-    deny.vectors().is_some_and(|now| Arc::ptr_eq(&now, list))
-}
-
 /// The entities ROWS (each with its version) are skipped for MODEL, because LIST denies them; false, and nothing is written,
 /// when DENY has another list by now: `privacy::apply` took the old list's skips away, and none may come after.
 fn skip_denied(
@@ -686,7 +681,7 @@ fn skip_denied(
     model: &str,
     rows: &[(i64, i64)],
 ) -> Result<bool, CoordError> {
-    if !still(deny, list) {
+    if !deny.still(list) {
         return Ok(false);
     }
     for (n, ver) in rows {
@@ -733,8 +728,8 @@ pub use crate::chain::{BACKOFF, Chain, Change, Health, backoff};
 /// answers (each model's vectors are its own, so a fallback fills its own and the preferred one takes over when it
 /// answers again).  CHAIN says which answer; a failure marks one down at NOW and is told in CHANGES.  READS counts the
 /// store reads, the record work.  While no embedder answers, nothing is read.  Each batch is judged by the list that DENY
-/// has for vectors then ([`SharedDeny::vectors`]), and judged again when another one comes before it is sent; without one the
-/// round ends.
+/// has for vectors then ([`norn::deny::Looked::vectors`]), and judged again when another one comes before it is sent;
+/// without one the round ends.
 pub async fn fill_chain(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
@@ -795,11 +790,13 @@ async fn fill_scoped(
             return Outcome::Filled { embedded, denied };
         }
         // the list of this batch
-        let Some(list) = deny.vectors() else {
-            return Outcome::Stopped {
-                embedded,
-                why: "the user's deny-list has a problem".to_owned(),
+        let looked = deny.look().await;
+        let Some(list) = looked.vectors() else {
+            let why = match looked.failed() {
+                Some(why) => format!("the user's deny-list is not known: {why}"),
+                None => "the user's deny-list has a problem".to_owned(),
             };
+            return Outcome::Stopped { embedded, why };
         };
         let Some(first) = embedders.iter().position(|e| chain.answering(&e.model())) else {
             return Outcome::Stopped {
@@ -951,8 +948,9 @@ async fn fill_scoped(
             if !chain.answering(&model) {
                 continue;
             }
-            // another list came since the batch was judged: it is read and judged again
-            if !still(deny, &list) {
+            // another list came since the batch was judged: it is read and judged again. Its own look, because the text goes
+            // out here and cannot be taken back, and the reads of the store before it can take long
+            if deny.stands(&list).await.is_err() {
                 continue 'batch;
             }
             let why = match e.embed(&texts).await {
@@ -1179,7 +1177,7 @@ impl Driver {
         if !self.stepped {
             return Some(Duration::ZERO);
         }
-        let may = self.owed && self.chain.any_answering() && deny.vectors().is_some();
+        let may = self.owed && self.chain.any_answering() && deny.is_whole();
         let round = may.then(|| self.timer.left(now));
         round.into_iter().chain(self.chain.next_probe(now)).min()
     }
@@ -1224,7 +1222,7 @@ impl Driver {
             }
         }
         self.owed |= step.changes.iter().any(|c| matches!(c, Change::Up { .. }));
-        if !self.owed || !self.chain.any_answering() || deny.vectors().is_none() {
+        if !self.owed || !self.chain.any_answering() || !deny.is_whole() {
             return step;
         }
         if !self.timer.due(texts, now) {
@@ -1681,7 +1679,9 @@ pub(crate) mod tests {
                 .unwrap();
                 let list = allow_all(b, dir.path());
                 let writer = db.graph_writer().unwrap().clone();
-                norn::privacy::apply(&writer, list.now()).await.unwrap();
+                norn::privacy::apply(&writer, list.held().now())
+                    .await
+                    .unwrap();
                 assert!(counts(&db).1 > texts, "the embedder is told");
                 fill(&db, &e, &list).await;
                 assert!(bits_of(&db, "task:reading.org").await.is_some());
@@ -2734,7 +2734,7 @@ pub(crate) mod tests {
                 let writer = db.graph_writer().unwrap().clone();
                 let mut watch = norn::privacy::Watch::default();
                 let apply = |list| norn::privacy::apply(&writer, list);
-                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
+                norn::privacy::tick(&mut watch, &deny, apply).await;
 
                 put(&db, "task:open", None, "in the open", json!({})).await;
                 let source = format!("spec {}", home.join("den/burrow.md").display());
@@ -2751,7 +2751,7 @@ pub(crate) mod tests {
                     }
                     Trouble::Goes => eitri::fs::remove_file(b, &file).unwrap(),
                 }
-                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
+                norn::privacy::tick(&mut watch, &deny, apply).await;
                 let norn::deny::DenyState::Stopped(broken, _) = deny.state() else {
                     panic!("{trouble:?}: the list has no problem: {:?}", deny.state());
                 };
@@ -2770,7 +2770,7 @@ pub(crate) mod tests {
                 assert_eq!(d.next_in(until, &deny), None, "it waits for the list");
 
                 eitri::replace_file(b, &file, right.as_bytes()).unwrap();
-                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
+                norn::privacy::tick(&mut watch, &deny, apply).await;
                 ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, until, until + MIN * 2).await;
                 assert_eq!(
                     toy.texts(),
@@ -2800,8 +2800,7 @@ pub(crate) mod tests {
 
     /// An embedder during whose first answer (its vectors, or a failure) the user's deny file breaks.
     struct Breaks {
-        deny: SharedDeny,
-        bad: Arc<DenyList>,
+        file: std::path::PathBuf,
         answers: bool,
         sent: std::sync::atomic::AtomicUsize,
     }
@@ -2814,7 +2813,9 @@ pub(crate) mod tests {
             Box::pin(async move {
                 self.sent
                     .fetch_add(texts.len(), std::sync::atomic::Ordering::SeqCst);
-                self.deny.set(self.bad.clone());
+                eitri::fs::write_async(&self.file, "{not json")
+                    .await
+                    .unwrap();
                 if self.answers {
                     Ok(texts.iter().map(|t| Fake::vector(t)).collect())
                 } else {
@@ -2828,8 +2829,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The deny file breaks while a round runs: the next batch is not sent, and a batch that failed does not go to the next
-    /// embedder of the chain.
+    /// The deny file breaks while a round runs, and nothing tells the hub: the next batch is not sent, and a batch that failed
+    /// does not go to the next embedder of the chain.
     #[test]
     fn a_round_ends_when_the_deny_file_breaks_in_it() {
         saman::entry(|b| {
@@ -2840,14 +2841,11 @@ pub(crate) mod tests {
                     let deny = allow_all(b, dir.path());
                     let config = dir.path().join("config");
                     eitri::fs::create_dir_all(b, &config).unwrap();
-                    let file = config.join(norn::deny::DENY_FILE);
-                    eitri::replace_file(b, &file, b"{not json").unwrap();
                     for n in 0..=BATCH {
                         put(&db, &format!("task:{n}"), None, "one of many", json!({})).await;
                     }
                     let first = Breaks {
-                        deny: deny.clone(),
-                        bad: allow_all(b, dir.path()).now(),
+                        file: config.join(norn::deny::DENY_FILE),
                         answers,
                         sent: Default::default(),
                     };
@@ -2886,7 +2884,7 @@ pub(crate) mod tests {
                 let db = coord_db(b, dir.path());
                 put(&db, "task:a", None, "one", json!({})).await;
                 let deny = allow_all(b, dir.path());
-                let old = deny.vectors().unwrap();
+                let old = deny.held().vectors().unwrap();
                 let skip = async |list: Arc<DenyList>| {
                     let deny = deny.clone();
                     db.write(meta(), move |tx| {
@@ -2917,11 +2915,11 @@ pub(crate) mod tests {
                     other.to_string().as_bytes(),
                 )
                 .unwrap();
-                deny.set(allow_all(b, dir.path()).now());
+                deny.set(allow_all(b, dir.path()).held().now());
                 assert!(!skip(old).await, "the list that judged is not in force");
                 assert_eq!(skips().await, 0);
 
-                assert!(skip(deny.vectors().unwrap()).await);
+                assert!(skip(deny.held().vectors().unwrap()).await);
                 assert_eq!(skips().await, 1);
             })
         })

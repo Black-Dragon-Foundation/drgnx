@@ -1642,12 +1642,13 @@ impl Runner {
     }
 
     /// The user's, or an agent's, `jobs pause` of job ID (BY says who): a queued job is held, a running one is frozen
-    /// ([`queue::Queue::pause`]). The job's phase after, in words. A job that can't be paused is refused, saying why.
+    /// ([`queue::Queue::pause`]). The job's phase after, in words; one that a runner must freeze still runs, and the answer
+    /// says that its runner was asked. A job that can't be paused is refused, saying why.
     pub async fn pause_job(&self, id: &str, by: &str) -> villa::Result<String> {
         let i = self.opened()?;
         let phase = i.queue.pause(id, by, now() as u64).await?;
         i.pump();
-        Ok(crate::runners::job::render::phase(&phase))
+        Ok(crate::runners::job::render::pause_answer(&phase))
     }
 
     /// `jobs resume` of paused job ID: queued again, or thawed. The job's phase after, in words.
@@ -2603,6 +2604,7 @@ fn stopped_row(id: &str) -> ExecRow {
         unreachable: None,
         tests: None,
         quiet_since: None,
+        paused: None,
         cache: None,
     }
 }

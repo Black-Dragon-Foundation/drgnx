@@ -1738,7 +1738,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
 #[test]
 fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
     use muninn::search::DocEmbedder;
-    use muninn::search::sources::{DocSource, Source, SourceChain};
+    use muninn::search::sources::{DocSource, Sends, Source, SourceChain};
     use std::sync::Arc;
     saman::entry(|b| {
         on_hub_runtime(async {
@@ -1750,9 +1750,12 @@ fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
             }));
             let e = Arc::new(LocalEngine::new(spec));
             let fp = DocEmbedder::identity(&*e).unwrap().fp;
+            let deny = norn::deny::SharedDeny::empty();
+            let judged = deny.held().now();
             let chain = SourceChain::new(
                 fp,
                 vec![Arc::new(DocSource::new(e.clone())) as Arc<dyn Source>],
+                Arc::new(Sends::new(deny, judged)),
             );
             let engine_entry =
                 |c: &SourceChain| c.status().into_iter().find(|s| s.kind != "cache").unwrap();

@@ -819,12 +819,14 @@ impl Lane {
         std::mem::take(&mut *saman::lock(&self.kept)).len()
     }
 
-    /// The list that a move asks ([`SharedDeny::door`]), as it is now.
-    pub(super) fn list(&self) -> villa::Result<Arc<DenyList>> {
-        let shared = self.deny.get();
-        shared
-            .map(SharedDeny::door)
-            .ok_or_else(|| villa::Error::internal("the record mirrors have not started"))
+    /// The list that a move asks ([`norn::deny::Looked::door`]), of a look that this move makes.
+    pub(super) async fn list(&self) -> villa::Result<Arc<DenyList>> {
+        let Some(shared) = self.deny.get() else {
+            return Err(villa::Error::internal(
+                "the record mirrors have not started",
+            ));
+        };
+        Ok(shared.look().await.door())
     }
 
     /// Why no move may read or write the file at PATH now, in words that do not name it; none when a move may.  The one
@@ -836,7 +838,7 @@ impl Lane {
     /// - The file waits ([`FileDoor::Waits`]).  When another list is in force, the mirrors' task looks at every mirror
     ///   again (`ratatoskr::records::watch`).
     pub async fn refusal(&self, path: &Path) -> villa::Result<Option<String>> {
-        let (list, path) = (self.list()?, path.to_path_buf());
+        let (list, path) = (self.list().await?, path.to_path_buf());
         crate::clock::blocking(move |b| list.refusal(b, &path)).await
     }
 
@@ -2522,7 +2524,7 @@ async fn claimed(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let (list, ps) = (lane.list()?, paths.to_vec());
+    let (list, ps) = (lane.list().await?, paths.to_vec());
     let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move |b| {
         ps.into_iter()
             // a claim compares the file before and after the command: no claim on a file that is not read

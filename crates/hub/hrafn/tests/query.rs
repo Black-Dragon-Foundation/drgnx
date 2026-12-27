@@ -1575,77 +1575,82 @@ async fn groups() -> (
 #[test]
 fn the_code_hits_of_auto_are_those_of_code() {
     saman::block_on_current(async {
-        let (d, store, texts) = indexed().await;
-        let now = unchanged(texts);
-        let c = cache(d.path()).await;
-        let spread = |t: &str| {
-            let mut v = vec![0.0_f32; DIMS];
-            for (i, b) in t.bytes().enumerate() {
-                v[i % DIMS] += f32::from(b % 7) - 3.0;
-            }
-            v
-        };
-        embed_with(&store, &c, &spread, &spread).await;
-        let rows = |hits: &[hrafn::query::Hit], docs: bool| -> Vec<(String, u32, u32, f64)> {
-            hits.iter()
-                .filter(|h| h.docs == docs)
-                .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
-                .collect()
-        };
-        let mut seen_docs = 0;
-        for text in [
-            "timer",
-            "timer fires",
-            "drgnx-timer-fire",
-            "drgnx-with-timer",
-            "drgnx-timer-table",
-            "drgnx-hub-call",
-            "drgnx-ai-embed",
-            "when is the timer due",
-            "send a method to the hub",
-            "embed texts",
-            "live timers table",
-            "run the timer",
-            "fires when due",
-            "provider of the embed role",
-            "macros",
-            "tests",
-            "the function runs it",
-            "params and answer",
-            "body with a timer",
-            "due",
-        ] {
-            let v = spread(text);
-            for vectors in [false, true] {
-                let qvec = vectors.then_some((&c, v.as_slice()));
-                let ask = async |scope, rr: Option<&dyn hrafn::rerank::Reranker>| {
-                    hrafn::rerank::search_reranked(
-                        &store,
-                        &q(text, scope),
-                        hrafn::View::Base,
-                        qvec,
-                        &now,
-                        rr,
-                    )
-                    .await
-                    .unwrap()
-                    .hits
-                };
-                let mut docs = Vec::new();
-                for rr in [None, Some(&Backwards as &dyn hrafn::rerank::Reranker)] {
-                    let code = ask(Scope::Code, rr).await;
-                    let auto = ask(Scope::Auto, rr).await;
-                    assert_eq!(rows(&auto, false), rows(&code, false), "{text} {vectors}");
-                    seen_docs += auto.iter().filter(|h| h.docs).count();
-                    docs.push(rows(&auto, true));
+        // the second store has more code hits than the limit, and docs beside them: a docs hit that took part in the
+        // order would push code out of the limit
+        for (d, store, texts) in [indexed().await, groups().await] {
+            let now = unchanged(texts);
+            let c = cache(d.path()).await;
+            let spread = |t: &str| {
+                let mut v = vec![0.0_f32; DIMS];
+                for (i, b) in t.bytes().enumerate() {
+                    v[i % DIMS] += f32::from(b % 7) - 3.0;
                 }
-                assert_eq!(
-                    docs[0], docs[1],
-                    "{text} {vectors}: the reranker moved the docs"
-                );
+                v
+            };
+            embed_with(&store, &c, &spread, &spread).await;
+            let rows = |hits: &[hrafn::query::Hit], docs: bool| -> Vec<(String, u32, u32, f64)> {
+                hits.iter()
+                    .filter(|h| h.docs == docs)
+                    .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
+                    .collect()
+            };
+            let mut seen_docs = 0;
+            for text in [
+                "timer",
+                "timer fires",
+                "drgnx-timer-fire",
+                "drgnx-with-timer",
+                "drgnx-timer-table",
+                "drgnx-hub-call",
+                "drgnx-ai-embed",
+                "when is the timer due",
+                "send a method to the hub",
+                "embed texts",
+                "live timers table",
+                "run the timer",
+                "fires when due",
+                "provider of the embed role",
+                "macros",
+                "tests",
+                "the function runs it",
+                "params and answer",
+                "body with a timer",
+                "due",
+                "zulualpha",
+                "yankeebeta",
+            ] {
+                let v = spread(text);
+                for vectors in [false, true] {
+                    let qvec = vectors.then_some((&c, v.as_slice()));
+                    let ask = async |scope, rr: Option<&dyn hrafn::rerank::Reranker>| {
+                        hrafn::rerank::search_reranked(
+                            &store,
+                            &q(text, scope),
+                            hrafn::View::Base,
+                            qvec,
+                            &now,
+                            rr,
+                        )
+                        .await
+                        .unwrap()
+                        .hits
+                    };
+                    let mut docs = Vec::new();
+                    for rr in [None, Some(&Backwards as &dyn hrafn::rerank::Reranker)] {
+                        let code = ask(Scope::Code, rr).await;
+                        let auto = ask(Scope::Auto, rr).await;
+                        assert_eq!(rows(&auto, false), rows(&code, false), "{text} {vectors}");
+                        seen_docs += auto.iter().filter(|h| h.docs).count();
+                        docs.push(rows(&auto, true));
+                    }
+                    assert_eq!(
+                        docs[0], docs[1],
+                        "{text} {vectors}: the reranker moved the docs"
+                    );
+                }
             }
+            assert!(seen_docs > 0, "no question had a docs hit");
         }
-        assert!(seen_docs > 0, "no question had a docs hit");
     });
 }
 

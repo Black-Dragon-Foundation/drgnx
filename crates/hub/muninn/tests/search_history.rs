@@ -41,7 +41,7 @@ use muninn::search::history::{
 };
 use muninn::search::manage::{PauseWhy, RootState};
 use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
-use muninn::search::sources::{Failed, FillOutcome, Item, Source, SourceChain, SourceKind};
+use muninn::search::sources::{Failed, FillOutcome, Item, Sends, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
@@ -199,6 +199,10 @@ struct Gated {
     texts: Mutex<Vec<String>>,
     /// A batch with a text that holds this is refused as over the model's tokens.
     refuses: Option<&'static str>,
+    /// A batch with a text that holds this waits for a permit of the gate, and says that it waits.
+    holds: Mutex<Option<&'static str>>,
+    held: tokio::sync::Notify,
+    gate: Semaphore,
 }
 
 impl Gated {
@@ -214,6 +218,9 @@ impl Gated {
             ident: ident.clone(),
             texts: Mutex::new(Vec::new()),
             refuses,
+            holds: Mutex::default(),
+            held: tokio::sync::Notify::new(),
+            gate: Semaphore::new(0),
         })
     }
     fn texts(&self) -> Vec<String> {
@@ -251,6 +258,14 @@ impl Source for Gated {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
+            let marker = *saman::lock(&self.holds);
+            if marker.is_some_and(|m| items.iter().any(|(_, _, t)| t.contains(m))) {
+                self.held.notify_one();
+                // the gate is never closed
+                if let Ok(permit) = self.gate.acquire().await {
+                    permit.forget();
+                }
+            }
             if let Some(marker) = self.refuses
                 && items.iter().any(|(_, _, t)| t.contains(marker))
             {
@@ -1641,7 +1656,14 @@ async fn fill_history(
 }
 
 fn chain_of(id: &Identity, src: &Arc<Gated>) -> SourceChain {
-    SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>])
+    chain_over(id, src.clone())
+}
+
+/// A chain for ID's model over SOURCE, under a deny-list that keeps nothing out.
+pub(crate) fn chain_over(id: &Identity, source: Arc<dyn Source>) -> SourceChain {
+    let deny = SharedDeny::empty();
+    let judged = deny.held().now();
+    SourceChain::new(id.fp, vec![source], Arc::new(Sends::new(deny, judged)))
 }
 
 /// Whether CACHE has the vector of the message TEXT.
@@ -1911,6 +1933,70 @@ fn a_commit_read_after_the_fill_is_sent() {
                 .await
                 .expect("the new message is not sent");
             assert!(tei.texts().iter().any(|t| t == message));
+        })
+    })
+    .unwrap()
+}
+
+/// A commit that is read while older messages still wait goes before them: the newest first.
+#[test]
+fn a_commit_read_during_the_fill_goes_before_the_older_messages() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            // more than three requests of messages (8 keys each), older than every other commit and a minute apart
+            for i in 0..30 {
+                let message = format!("older message {i:02}");
+                let date = format!("@{} +0000", 1_600_000_000 + 60 * i);
+                git_plain(
+                    b,
+                    &root,
+                    &[
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "--date",
+                        &date,
+                        "-m",
+                        &message,
+                    ],
+                );
+            }
+            p.history_sync().await.unwrap();
+            p.close().await;
+            drop(p);
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            *saman::lock(&tei.holds) = Some("older message");
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            // opens the history (no commit is new)
+            p.history_sync().await.unwrap();
+            p.start_tier2();
+            stund::real::timeout(LIMIT, tei.held.notified())
+                .await
+                .expect("no message is sent");
+            let message = "read during the fill";
+            git_plain(b, &root, &["commit", "-q", "--allow-empty", "-m", message]);
+            p.history_sync().await.unwrap();
+            *saman::lock(&tei.holds) = None;
+            tei.gate.add_permits(1);
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let texts = tei.texts();
+            let at = |want: &str| texts.iter().position(|t| t.trim() == want);
+            let (new, oldest) = (at(message), at("older message 00"));
+            assert!(new.is_some() && new < oldest, "{texts:?}");
         })
     })
     .unwrap()
@@ -2196,11 +2282,16 @@ enum Fault {
     Down,
 }
 
+/// What a test does in the middle of a request.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 struct Faulty {
     ident: Identity,
     fault: Fault,
     requests: Mutex<Vec<usize>>,
     answered: AtomicUsize,
+    /// What happens while the request with this number (from 1) is answered.
+    meanwhile: Mutex<Option<(usize, Meanwhile)>>,
 }
 
 impl Faulty {
@@ -2210,10 +2301,19 @@ impl Faulty {
             fault,
             requests: Mutex::default(),
             answered: AtomicUsize::new(0),
+            meanwhile: Mutex::default(),
         })
     }
     fn answer(&self, items: &[Item]) -> Result<Vec<Vec<f32>>, EmbedError> {
-        saman::lock(&self.requests).push(items.len());
+        let n = {
+            let mut requests = saman::lock(&self.requests);
+            requests.push(items.len());
+            requests.len()
+        };
+        let happens = saman::lock(&self.meanwhile).take_if(|(at, _)| *at == n);
+        if let Some((_, happens)) = happens {
+            happens();
+        }
         let bad = items.iter().any(|(_, _, t)| t.contains("bad"));
         let control = items.iter().all(|(_, _, t)| t == "control");
         let fails = match self.fault {
@@ -2291,7 +2391,7 @@ async fn faulty_fill(
         .iter()
         .map(|t| (KeyKind::Chunk, hrafn::chunk_key(t), t.clone()))
         .collect();
-    let mut chain = SourceChain::new(source.ident.fp, vec![source.clone() as Arc<dyn Source>]);
+    let mut chain = chain_over(&source.ident, source.clone());
     let out = chain.fill(&cache, &items, eykt::clock::now()).await;
     let skipped = chain
         .take_skipped()
@@ -2361,6 +2461,39 @@ fn a_lone_text_at_a_down_source_costs_one_control() {
         assert!(skipped.is_empty() && !ready, "{skipped:?}");
         assert_eq!(requests, [1, 1]);
     });
+}
+
+/// The control text and the text that is sent once more are requests too: a list that moves before one of them stops it.
+/// Nothing is recorded then.
+#[test]
+fn a_list_that_moves_stops_the_control_text_and_the_text_sent_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            // the list moves during the first request (the text), then during the second (the control)
+            for during in [1, 2] {
+                let state = tempfile::tempdir().unwrap();
+                let source = Faulty::new(Fault::AtBad);
+                let cache = quiet_cache(&Caches::shared(state.path()), &source.ident).await;
+                let deny = SharedDeny::empty();
+                let sends = Arc::new(Sends::new(deny.clone(), deny.held().now()));
+                let other = norn::deny::DenyList::load(b, state.path(), state.path());
+                let saves = move || deny.set(Arc::new(other));
+                *saman::lock(&source.meanwhile) = Some((during, Box::new(saves)));
+                let mut chain = SourceChain::new(
+                    source.ident.fp,
+                    vec![source.clone() as Arc<dyn Source>],
+                    sends,
+                );
+                let text = "bad text".to_owned();
+                let items = [(KeyKind::Chunk, hrafn::chunk_key(&text), text)];
+                let out = chain.fill(&cache, &items, eykt::clock::now()).await;
+                assert_eq!(out, FillOutcome::ListMoved, "request {during}");
+                assert_eq!(saman::lock(&source.requests).len(), during);
+                assert!(chain.take_skipped().is_empty());
+            }
+        })
+    })
+    .unwrap()
 }
 
 /// A source that ends after it answered a part records no text as bad, and keeps what it answered.

@@ -3,6 +3,7 @@
 //! `froze`), and `resume` undoes each; nothing but the store's one writer changes the phase.
 
 use super::phase::{FrozenWhy, Held, Job, Phase, Site, Why};
+use super::render;
 use super::testkit::*;
 use super::transition::{Effect, Event, Reported, transition};
 
@@ -65,6 +66,30 @@ fn no_clock_ends_an_attempt_that_the_user_paused() {
         let (p, fx) = transition(&j, &Event::Clock, &ctx(90_000)).unwrap();
         assert_eq!((p, fx), (j.phase, vec![]));
     }
+}
+
+// [D] pure: the answer of `jobs pause` and the row name a job paused only from the freeze on
+#[test]
+fn a_pause_of_a_running_job_says_paused_only_when_its_machine_froze_it() {
+    let on_runner = running_on(runner()).phase;
+    assert_eq!(
+        render::pause_answer(&on_runner),
+        "r1 is asked to pause it; it runs until r1 says that it is paused"
+    );
+    assert_eq!(render::paused(&on_runner), None);
+    let frozen = Phase::Frozen {
+        site: runner(),
+        attempt: 1,
+        since: 200,
+        deadline: 900,
+        why: user(),
+    };
+    assert_eq!(render::pause_answer(&frozen), "frozen on r1: paused by you");
+    assert_eq!(render::paused(&frozen).as_deref(), Some("paused by you"));
+    assert_eq!(
+        render::pause_answer(&paused_job().phase),
+        "paused by you: `jobs resume` lets it go on"
+    );
 }
 
 // [D] pure: a queued job paused is held with who and when
@@ -311,13 +336,7 @@ fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
         j.phase = transition(j, &ev, &ctx(now)).unwrap().0;
     };
     step(&mut j, Event::HubRestarted { found: ALIVE }, 500);
-    step(
-        &mut j,
-        Event::LinkLost {
-            grace_until: Some(800),
-        },
-        501,
-    );
+    step(&mut j, Event::LinkLost { runs_on: true }, 501);
     assert!(
         matches!(&j.phase, Phase::Detached { kept: Some(k), .. } if k.since == 200 && k.deadline == 900),
         "{:?}",
@@ -358,15 +377,9 @@ fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
 #[test]
 fn a_reported_freeze_the_hub_did_not_know_is_taken_with_the_runners_time_box() {
     let mut j = running_on(runner());
-    j.phase = transition(
-        &j,
-        &Event::LinkLost {
-            grace_until: Some(800),
-        },
-        &ctx(500),
-    )
-    .unwrap()
-    .0;
+    j.phase = transition(&j, &Event::LinkLost { runs_on: true }, &ctx(500))
+        .unwrap()
+        .0;
     let ev = Event::Reattached {
         frozen: Some(Reported {
             why: user(),

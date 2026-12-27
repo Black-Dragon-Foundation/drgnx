@@ -1,5 +1,16 @@
 use super::*;
 
+/// What a job refused for REASON needs of the machine's room, MiB: its free memory, or its ceiling for jobs. None: the
+/// refusal is not for room.
+fn room_need(reason: &WaitReason) -> Option<u64> {
+    match reason {
+        WaitReason::NoRoom { need_mib, .. } | WaitReason::OverCeiling { need_mib, .. } => {
+            Some(*need_mib)
+        }
+        _ => None,
+    }
+}
+
 impl Queue {
     /// The machine queued job ID waits for: the machine of its room refusal (it waits for room there), else of its
     /// first refusal, else this machine.
@@ -13,7 +24,7 @@ impl Queue {
         };
         refusals
             .iter()
-            .find(|r| matches!(r.reason, WaitReason::NoRoom { .. }))
+            .find(|r| room_need(&r.reason).is_some())
             .or(refusals.first())
             .map_or_else(|| LOCAL.to_string(), |r| r.machine.clone())
     }
@@ -25,10 +36,7 @@ impl Queue {
             Some(Phase::Ready {
                 why: Why::Machines(v),
                 ..
-            }) => v.iter().find_map(|r| match r.reason {
-                WaitReason::NoRoom { need_mib, .. } => Some(need_mib),
-                _ => None,
-            }),
+            }) => v.iter().find_map(|r| room_need(&r.reason)),
             _ => None,
         }
     }
@@ -93,7 +101,7 @@ impl Queue {
         }
         // a running attempt silent past its wall maximum is asked once, then ended: the hub's own bound
         let effects = st.attempts.step(now, AEvent::Tick);
-        let jobs: std::collections::BTreeSet<String> = effects
+        let mut jobs: std::collections::BTreeSet<String> = effects
             .iter()
             .filter_map(|e| match e {
                 Effect::ResumeLog { job, .. }
@@ -103,6 +111,10 @@ impl Queue {
                 _ => None,
             })
             .collect();
+        // a runner that did not say in time that a stopped attempt ended may get its job again: placement reads that
+        let over = st.attempts.stops_over(now);
+        place |= !over.is_empty();
+        jobs.extend(over);
         self.apply(b, st, effects, now, &mut t.outcomes);
         for job in jobs {
             Self::put_attempts(st, &job);
@@ -129,8 +141,10 @@ impl Queue {
         for name in names {
             self.health(b, st, &name, now);
         }
-        // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
-        // come are looked at ([`jb::Store::run_due`])
+        // the logs that were not read in time: their jobs go back with no rows
+        self.give_up_reads(b, st, now, &mut t.outcomes);
+        // the clock: deadlines of waits, time boxes of frozen jobs, the stop waits: only the jobs whose time has come are
+        // looked at ([`jb::Store::run_due`]). A grace is not among them: the attempt protocol ended it above
         let ctx = st.ctx_local(now);
         match st.store.run_due(&ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
@@ -514,6 +528,10 @@ impl Queue {
                 {
                     continue;
                 }
+                // its last attempt there has not ended: nothing that ends there now lets the job in
+                if st.attempts.stopping_on(&job.id.0, &c.name).is_some() {
+                    continue;
+                }
                 can.insert(c.name.clone());
                 let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
                 if let Some(d) = ready.and_then(|r| r.disk)
@@ -654,10 +672,7 @@ impl Queue {
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
         let fit = forseti::control::fits(&est, min, &rd.state, free);
         match (fit, r.pull) {
-            (Err(need_mib), _) => Some(WaitReason::NoRoom {
-                need_mib,
-                free_mib: free,
-            }),
+            (Err(why), _) => Some(why),
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
             // MiB; 18969 MiB is free")
             (Ok(()), None) => Some(WaitReason::NoPull),
@@ -841,6 +856,14 @@ impl Queue {
             // the jobs that start from its result run on its machine: it goes where they can run
             if let Some(Err(why)) = users.get(name) {
                 off.push(refusal(name, why.clone(), Class::Never, None));
+                continue;
+            }
+            // its last attempt there was told to stop and has not ended: one machine never has two attempts of a job
+            if at.is_some()
+                && let Some((attempt, until)) = st.attempts.stopping_on(&job.id.0, name)
+            {
+                let why = WaitReason::LastAttempt { attempt, until };
+                off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
             // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or
@@ -1305,6 +1328,9 @@ impl Queue {
         if let Some(why) = Self::whole_machine_waits(st, job) {
             let fx = st.apply(&id, jb::Event::Waits(why), now);
             self.carry(b, st, fx, None, now, &mut t.outcomes);
+            return;
+        }
+        if self.log_not_aside(b, st, &id, now, &mut t.outcomes) {
             return;
         }
         let Some(q) = st.job(&id) else {

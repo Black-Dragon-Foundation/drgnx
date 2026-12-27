@@ -245,6 +245,8 @@ pub struct Backfill {
     pub held: bool,
     /// A cache's disk was saturated, and its chain was not asked ([`super::sources::Slot::saturated`]).
     pub slow: bool,
+    /// The deny-list moved under a chain with work ([`super::sources::FillOutcome::ListMoved`]): the round ended there.
+    pub list_moved: bool,
 }
 
 /// What a project's history index says of itself.
