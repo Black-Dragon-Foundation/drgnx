@@ -13,7 +13,7 @@ use norn::write::jobs::{NewJob, NewTask, job_create};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::process as proc_;
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
-use norn::write::tasks::claim;
+use norn::write::tasks::{ClaimResult, claim};
 use norn::write::work::{CommentNew, new_comment, new_reply};
 use runstav::registry::Class;
 use stjorn::host::Host as _;
@@ -477,22 +477,24 @@ async fn seed(w: &World) -> Ids {
     let p = serde_json::from_value(json!({"project": w.mine, "title": format!("{MARK} plan"),
         "path": plan_file, "tasks": [{"number": "1", "title": format!("{MARK} task"),
         "body": format!("{MARK} task body")}]}))
-    .unwrap();
+    .expect("seed: the params of plans/write");
     let plan = crate::runner::effects::plans_write(&*w.f, &user(), p)
         .await
-        .unwrap()
+        .expect("seed: plans/write of the plan")
         .plan;
     let spec_file = "docs/specs/org/canary.md";
     let p = serde_json::from_value(json!({"kind": "spec", "project": w.mine, "path": spec_file,
         "title": format!("{MARK} spec"),
         "sections": [{"heading": "Why", "body": format!("{MARK} because.\n")}], "base_version": 0}))
-    .unwrap();
+    .expect("seed: the params of records/write");
     let spec = crate::records::write::records_write(&*w.f, &user(), p)
         .await
-        .unwrap()
+        .expect("seed: records/write of the spec")
         .record;
     let secret = w.root.join("secret.md");
-    eitri::fs::write_async(&secret, "kept out\n").await.unwrap();
+    eitri::fs::write_async(&secret, "kept out\n")
+        .await
+        .expect("seed: the secret file");
     let task: String =
         w.f.writer
             .db
@@ -505,7 +507,7 @@ async fn seed(w: &World) -> Ids {
                 )?)
             })
             .await
-            .unwrap();
+            .expect("seed: the plan's task");
     let tied = secret.clone();
     let (finding, lane, memory) =
         w.f.writer
@@ -589,7 +591,7 @@ async fn seed(w: &World) -> Ids {
                 }
             })
             .await
-            .unwrap();
+            .expect("seed: the memory, the finding, the decision, their ties and the lane");
     let (others, held, conflict) = seed_others(w, &secret, &spec, &task).await;
     let open_task = seed_open_task(w, &secret).await;
     let mut every = vec![
@@ -629,73 +631,75 @@ async fn seed(w: &World) -> Ids {
 async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
     let plan = w.root.join("docs/plans/org/job.md");
     let text = format!("# {MARK} job\n\n### Task 1: {MARK} job task\n");
-    eitri::fs::write_async(&plan, &text).await.unwrap();
+    eitri::fs::write_async(&plan, &text)
+        .await
+        .expect("seed: the job's plan file");
     let id = w.mine.clone();
     let project: i64 =
         w.f.writer
             .db
             .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
             .await
-            .unwrap();
+            .expect("seed: the project of the job");
     let (file, repo) = (
         plan.to_string_lossy().into_owned(),
         w.root.to_string_lossy().into_owned(),
     );
-    let mut meta = TxMeta::new("user", urdr::graph::Class::User, "canary");
-    meta.project = Some(project);
-    let made =
+    let meta = move || {
+        let mut meta = TxMeta::new("user", urdr::graph::Class::User, "canary");
+        meta.project = Some(project);
+        meta
+    };
+    w.f.writer
+        .db
+        .write(meta(), move |tx| {
+            let task = |n| NewTask {
+                n,
+                title: format!("{MARK} job task {n}"),
+                role: None,
+                deps: Vec::new(),
+            };
+            job_create(
+                tx,
+                NewJob {
+                    id: JOB.to_owned(),
+                    title: format!("{MARK} job"),
+                    plan: Some(file),
+                    repo: Some(repo),
+                    tasks: vec![task(1), task(2)],
+                    data: None,
+                },
+                1.0,
+            )?;
+            decide(
+                tx,
+                Decide {
+                    kind: "build".into(),
+                    subject: format!("{MARK} job decision"),
+                    reason: Some(format!("{MARK} reason")),
+                    task: Some(format!("{JOB}#1")),
+                    job: Some(JOB.to_owned()),
+                    author: "user".into(),
+                    ..Decide::default()
+                },
+                1.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed: the job, its tasks and its decision");
+    // the finding first: it starts the task's stage, and a ruling is refused on a task with none
+    let task = format!("task:{JOB}#1");
+    let of_task = task.clone();
+    let found =
         w.f.writer
             .db
-            .write(meta, move |tx| {
-                let task = |n| NewTask {
-                    n,
-                    title: format!("{MARK} job task {n}"),
-                    role: None,
-                    deps: Vec::new(),
-                };
-                job_create(
-                    tx,
-                    NewJob {
-                        id: JOB.to_owned(),
-                        title: format!("{MARK} job"),
-                        plan: Some(file),
-                        repo: Some(repo),
-                        tasks: vec![task(1), task(2)],
-                        data: None,
-                    },
-                    1.0,
-                )?;
+            .write(meta(), move |tx| {
                 let caller = norn::lifecycle::caller_of(tx);
-                decide(
-                    tx,
-                    Decide {
-                        kind: "build".into(),
-                        subject: format!("{MARK} job decision"),
-                        reason: Some(format!("{MARK} reason")),
-                        task: Some(format!("{JOB}#1")),
-                        job: Some(JOB.to_owned()),
-                        author: "user".into(),
-                        ..Decide::default()
-                    },
-                    1.0,
-                )?;
-                let task = format!("task:{JOB}#1");
-                let (ruling, _) = proc_::ruling(
-                    tx,
-                    proc_::RulingIn {
-                        plan: None,
-                        task: Some(task.clone()),
-                        what: format!("{MARK} job ruling"),
-                        why: format!("{MARK} why"),
-                        cost_if_wrong: format!("{MARK} cost"),
-                    },
-                    &caller,
-                    1.0,
-                )?;
                 let (found, _) = proc_::finding_added(
                     tx,
                     finding::New {
-                        task,
+                        task: of_task,
                         severity: finding::Severity::Important,
                         at: "a.rs:1".into(),
                         verdict: finding::Verdict::Confirmed,
@@ -705,10 +709,32 @@ async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
                     &caller,
                     1.0,
                 )?;
-                Ok(vec![ruling, found])
+                Ok(found)
             })
             .await
-            .unwrap();
+            .expect("seed: the job's review finding");
+    let of_task = task.clone();
+    let ruling =
+        w.f.writer
+            .db
+            .write(meta(), move |tx| {
+                let caller = norn::lifecycle::caller_of(tx);
+                let (ruling, _) = proc_::ruling(
+                    tx,
+                    proc_::RulingIn {
+                        plan: None,
+                        task: Some(of_task),
+                        what: format!("{MARK} job ruling"),
+                        why: format!("{MARK} why"),
+                        cost_if_wrong: format!("{MARK} cost"),
+                    },
+                    &caller,
+                    1.0,
+                )?;
+                Ok(ruling)
+            })
+            .await
+            .expect("seed: the job's ruling");
     let decision: String =
         w.f.writer
             .db
@@ -720,26 +746,28 @@ async fn seed_job(w: &World) -> (PathBuf, Vec<String>) {
                 )?)
             })
             .await
-            .unwrap();
-    let mut ids = vec![format!("task:{JOB}#1"), decision];
-    ids.extend(made);
+            .expect("seed: the id of the job's decision");
+    let ids = vec![task, decision, ruling, found];
     (plan, ids)
 }
 
 /// The job's second task is claimed by WHO: its ready task is the first, its own the second.
 async fn claim_second(w: &World, who: &Identity) {
     let agent = who.id().expect("an identity").to_owned();
-    w.f.writer
-        .db
-        .write(
-            TxMeta::new("hub", urdr::graph::Class::System, "canary"),
-            move |tx| {
-                claim(tx, &format!("{JOB}#2"), &agent, None, 1.0)?;
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
+    let claimed =
+        w.f.writer
+            .db
+            .write(
+                TxMeta::new("hub", urdr::graph::Class::System, "canary"),
+                move |tx| claim(tx, &format!("{JOB}#2"), &agent, None, 1.0),
+            )
+            .await
+            .expect("seed: the claim of the job's second task");
+    assert_eq!(
+        claimed,
+        ClaimResult::Ok,
+        "seed: the claim of the job's second task"
+    );
 }
 
 /// A task with no tie, and under it a ruling and an open review finding of the denied file.
@@ -796,7 +824,7 @@ async fn seed_open_task(w: &World, secret: &Path) -> String {
             },
         )
         .await
-        .unwrap();
+        .expect("seed: the open task with its ruling and finding");
     id
 }
 
@@ -824,7 +852,7 @@ async fn notice(w: &World, who: &Identity, ids: &Ids) {
             },
         )
         .await
-        .unwrap();
+        .expect("seed: a notice of the tracker");
 }
 
 /// What each write of [`WRITES_CALLED`] answers WHO.
@@ -924,7 +952,7 @@ async fn seed_others(
             .db
             .read(move |c| Ok(entity::by_id(c, &id)?.expect("the project").n))
             .await
-            .unwrap()
+            .expect("seed: the project of the other records")
     };
     let (tied, on, about) = (secret.to_path_buf(), spec.to_owned(), task.to_owned());
     let others =
@@ -981,7 +1009,7 @@ async fn seed_others(
                 },
             )
             .await
-            .unwrap();
+            .expect("seed: the comment, the reply, the note, the report and the bare records");
     let mut others = others;
     let tied = secret.to_path_buf();
     let stream =
@@ -992,17 +1020,19 @@ async fn seed_others(
                 move |tx| bare(tx, "stream", project, &tied),
             )
             .await
-            .unwrap();
+            .expect("seed: the stream's record");
     others.push(stream);
 
     let held = w.root.join("docs/plans/org/held.md");
     let text = format!("# {MARK} held\n\n### Task 1: {MARK} held task\n\n- [ ] x\n");
-    eitri::fs::write_async(&held, &text).await.unwrap();
+    eitri::fs::write_async(&held, &text)
+        .await
+        .expect("seed: the held plan file");
     let (db, records) = (w.f.writer.db.clone(), w.f.records().clone());
     let one = std::slice::from_ref(&held);
     let report = stjorn::records::adopt::adopt(records.lane(), &db, &w.root, one, false, false)
         .await
-        .unwrap();
+        .expect("seed: its adoption");
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     let worker = Worker::start(
         records.clone(),
@@ -1012,12 +1042,16 @@ async fn seed_others(
     );
     // a text that does not parse is held
     let unknown = text.replace("- [ ] x", "**Status:** wibble\n\n- [ ] x");
-    eitri::fs::write_async(&held, &unknown).await.unwrap();
-    let author = mirror::author_of(&db, &held).await.unwrap();
+    eitri::fs::write_async(&held, &unknown)
+        .await
+        .expect("seed: the text that does not parse");
+    let author = mirror::author_of(&db, &held)
+        .await
+        .expect("seed: the file's author");
     let state = worker
         .send(&held, mirror::Event::FileSeen { author })
         .await
-        .unwrap();
+        .expect("seed: the mirror holds the file");
     assert_eq!(state.reason(), Some("parse"), "{state:?}");
     let file = held.to_string_lossy().into_owned();
     let conflict: String = db
@@ -1030,7 +1064,7 @@ async fn seed_others(
             )?)
         })
         .await
-        .unwrap();
+        .expect("seed: the id of the held plan");
     (others, held, conflict)
 }
 
