@@ -11,6 +11,8 @@
 //! checkout of the record's own project, so a removed worktree changes nothing. A record with a relative path and no
 //! project root is kept out, and so is a `~` path.
 //!
+//! A job's task also takes the ties of the job's plan: its title and brief are the plan's text.
+//!
 //! **A tie through another record goes one step**: a comment takes the judgement of the record it is on
 //! (`comments_on`), a note of what it is `about`, a memory or a finding of what it `anchors`, a finding of what it
 //! `cites`, and what quotes its task (a review package, an implementer's report, a recap, a dead end, a report) of
@@ -240,7 +242,7 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
     ))?;
     let mut out = Vec::with_capacity(asked.len());
     for r in asked {
-        let mut tied = ties(&r);
+        let mut tied = all_ties(c, &r)?;
         if r.id.starts_with("huddle:") {
             tied.extend(clash_ties(c, &r.data)?);
         }
@@ -248,17 +250,46 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
             .query_map((r.n, SENTINEL), row)?
             .collect::<Result<Vec<_>, _>>()?;
         for t in targets {
-            tied.extend(ties(&t));
+            tied.extend(all_ties(c, &t)?);
             // the second step of a reply: the record its thread's first comment is on
             if t.id.starts_with("comment:") {
                 for on in thread.query_map((t.n, SENTINEL), row)? {
-                    tied.extend(ties(&on?));
+                    tied.extend(all_ties(c, &on?)?);
                 }
             }
         }
         out.push((r.id, tied));
     }
     Ok(out)
+}
+
+/// The ties of R: its own, and for a job's task those of the job's plan, whose text the task's title and brief are.
+fn all_ties(c: &Tx, r: &Row) -> Result<Vec<Tied>, CoordError> {
+    let mut tied = ties(r);
+    let job = r.data.get("job").and_then(Value::as_str);
+    let Some(job) = job.filter(|_| r.id.starts_with("task:")) else {
+        return Ok(tied);
+    };
+    let mut st = c.prepare("select plan, repo from job where id = ?1")?;
+    let found = st
+        .query_map([job], |j| {
+            Ok((
+                j.get::<_, Option<String>>(0)?,
+                j.get::<_, Option<String>>(1)?,
+            ))
+        })?
+        .next()
+        .transpose()?;
+    let Some((Some(plan), repo)) = found else {
+        return Ok(tied);
+    };
+    // the plan of a job is a file, or a plan of the graph by its id
+    let mut graph = c.prepare(&format!("{ROW} where e.id = ?1"))?;
+    match graph.query_map([&plan], row)?.next().transpose()? {
+        Some(record) => tied.extend(ties(&record)),
+        None => tied.push(under(Path::new(&plan), repo.as_deref())),
+    }
+    Ok(tied)
 }
 
 /// The files of the clash card that the huddle with DATA is about; none for a huddle that the user started on two

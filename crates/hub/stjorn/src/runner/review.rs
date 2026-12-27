@@ -1661,10 +1661,10 @@ async fn start_clash_reviewer(
         .filter_map(|f| f.as_str().map(str::to_owned))
         .collect();
     let task_held = match c.task.as_deref() {
-        Some(t) => crate::brief::task_held(front.as_ref(), t).await.is_some(),
+        Some(t) => crate::brief::task_held(front, t).await.is_some(),
         None => false,
     };
-    if task_held || crate::brief::held_files(front.as_ref(), l.job.repo.clone(), files).await {
+    if task_held || crate::brief::held_files(front, l.job.repo.clone(), files).await {
         let why =
             "no clash reviewer: the deny list keeps this clash from agents, or it cannot be asked";
         raise_card(
