@@ -184,7 +184,7 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
         for (tool, args, says) in [
             (
                 "send_message",
-                json!({"to": "s2", "text": "x", "seen_version": 0}),
+                json!({"to": "user", "text": "x", "seen_version": 0}),
                 "kept out by your deny list",
             ),
             ("read_inbox", json!({}), "kept out by your deny list"),
