@@ -27,6 +27,8 @@ pub struct Told {
 /// What one request was made for.
 struct Asked {
     ask: u64,
+    /// The number of the connection that it was asked on ([`erindi::Hub::connection`]).
+    connection: u64,
     card: u64,
     root: PathBuf,
     query: String,
