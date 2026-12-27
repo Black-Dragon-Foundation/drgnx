@@ -631,7 +631,10 @@ fn no_real_time_in_test_code() {
 ///
 /// Back to 38, 2026-11-29: Hrafn's two exact-search speed rows (`exact_speed_tree`, `exact_speed_chromium`) are
 /// benchmarks, opt-in ignored tests run only on request (docs/develop/runtime.md, "The speed benchmarks"), not rows of the timing lane.
-const TIMING_ROWS_AT_MOST: usize = 38;
+///
+/// 37, 2026-12-27: the rows `large_file_blame_times` and `a_lone_write_waits_max_wait_for_company` named tests that are
+/// gone, and `judge_one_answer_over_5000_tied_records`, a performance budget, came.
+const TIMING_ROWS_AT_MOST: usize = 37;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {
