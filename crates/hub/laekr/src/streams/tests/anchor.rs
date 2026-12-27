@@ -225,6 +225,10 @@ impl Proj {
             .await
             .unwrap();
     }
+
+    async fn crash_off(&self) {
+        self.svc.call(|_b, st| st.inject_crash(None)).await.unwrap();
+    }
 }
 
 fn after(e: &Event) -> Version {
@@ -2069,6 +2073,8 @@ async fn model(steps: &[Step], b: &saman::Blocking) -> Result<(), String> {
                 if crash {
                     both[0].p.crash_next(spor::Crash::AfterDiskTake).await;
                     let _stopped = both[0].p.svc.intake_once().await;
+                    // the process that stopped is gone: a stop that this pass did not come to does not wait for a later one
+                    both[0].p.crash_off().await;
                 }
                 // one service: one intake takes the journals of both
                 let failed = both[0]
@@ -2124,7 +2130,10 @@ fn any_order_of_work_gives_a_right_text_or_none() {
     getrandom::fill(&mut seed).unwrap();
     let mut runner = TestRunner::new_with_rng(
         Config {
-            cases: 48,
+            // more orders for one run: `PROPTEST_CASES=5000`
+            cases: stig::var("PROPTEST_CASES")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(48),
             failure_persistence: None,
             ..Config::default()
         },
@@ -2139,6 +2148,28 @@ fn any_order_of_work_gives_a_right_text_or_none() {
         })
         .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
 }
+
+// orders that the random test found, held here so that they do not depend on the seed
+case!(the_orders_that_failed_give_a_right_text, b, {
+    for steps in [
+        // the intake that was to stop had no disk take to stop after
+        [
+            Step::Intake(false),
+            Step::On(0, Act::Outside),
+            Step::Intake(true),
+        ],
+        // a file made again with the same text, with a window that the hub was not told of yet
+        [
+            Step::On(1, Act::Outside),
+            Step::On(1, Act::RemadeSame),
+            Step::On(0, Act::Type(0)),
+        ],
+    ] {
+        if let Err(e) = model(&steps, b).await {
+            panic!("{steps:?}: {e}");
+        }
+    }
+});
 
 // a shell call names no file, so what changed while it ran can be the user's too; a call that names one file is sure of
 // that file only
