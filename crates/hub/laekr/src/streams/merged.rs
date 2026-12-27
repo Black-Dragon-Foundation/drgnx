@@ -83,7 +83,8 @@ pub(crate) fn record_merge(
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    Ok(bru::take_disk_dir(b, st, s, root, &paths, writer, &cause)?.events)
+    let top = bru::Top::of(b, root);
+    Ok(bru::take_disk_dir(b, st, s, &top, &paths, writer, &cause)?.events)
 }
 
 #[cfg(test)]

@@ -12,7 +12,8 @@
 //!   pass reads the event again; only the first time an event was seen is kept, in memory, for the time limit. When the
 //!   document has more waiting events than the bound, or one waited past the limit, it is quarantined as a missing parent.
 
-use super::sessions::{repo_branch, top_of};
+use super::sessions::repo_branch;
+use bru::Top;
 use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -625,7 +626,8 @@ pub(super) fn intake_round(
     let mut caused = Vec::new();
     for (root, name, dir) in projects {
         // a stream's paths are from the top of the checkout, and its trunk is of the repository's branch
-        let (branch, dir) = (&repo_branch(b, dir, name), &top_of(b, dir));
+        let top = Top::of(b, dir);
+        let (branch, dir) = (&repo_branch(b, dir, name), top.dir());
         let cause = causes.get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
@@ -839,7 +841,8 @@ impl Service {
             let mut unknown = BTreeMap::new();
             for (journals, project, docs) in &unsaved {
                 // where the typing of this journal's files is: from the top of the checkout
-                let project = &top_of(b, project);
+                let top = Top::of(b, project);
+                let project = top.dir();
                 for &doc in docs {
                     // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
                     // the document that the intake placed the journal's typing on

@@ -493,6 +493,80 @@ case!(a_claim_leaves_out_a_file_whose_text_is_not_known, b, {
     assert_eq!(p.events().await.len(), before);
 });
 
+fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let ran = crate::proc::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status(b)
+        .unwrap();
+    assert!(ran.success(), "git {args:?}");
+}
+
+// a session in a subfolder names files from its folder; the stream and git name them from the top, which has a file of
+// the same name
+case!(
+    a_session_in_a_subfolder_writes_the_files_of_its_folder,
+    b,
+    {
+        let p = proj("top\n", b).await;
+        let sub = p.dir.join("sub");
+        eitri::fs::create_dir_all(b, &sub).unwrap();
+        eitri::fs::write(b, sub.join("a.txt"), "sub\n").unwrap();
+        eitri::fs::write(b, sub.join("c.txt"), "see\n").unwrap();
+        git_in(b, &p.dir, &["init", "-q", "-b", "main"]);
+        git_in(b, &p.dir, &["add", "."]);
+        git_in(b, &p.dir, &["commit", "-q", "-m", "base"]);
+        let (svc, at) = (p.svc.clone(), sub.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &at)
+                .expect("a session in a subfolder has a history");
+            eitri::fs::write(b, at.join("a.txt"), "sub, named\n").unwrap();
+            let named = ["a.txt".to_string()];
+            tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+                .unwrap();
+            // a shell step names none: git's paths are from the top
+            eitri::fs::write(b, at.join("c.txt"), "see, by the shell\n").unwrap();
+            tree.claim(b, &[], true, "a1", Cause::default(), 0.0)
+                .unwrap();
+            let file = at.join("a.txt");
+            let landing = Landing::new(move |b| {
+                eitri::fs::write(b, file, "sub, written\n")
+                    .map_err(|e| villa::Error::io(e.to_string()))
+            });
+            tree.on_agent_write(
+                b,
+                "a.txt",
+                b"sub, written\n",
+                "a1",
+                Cause::default(),
+                &landing,
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        let text = |path: &'static str| {
+            let (svc, s) = (p.svc.clone(), p.trunk);
+            async move {
+                let t = read_of(&svc, s, path).await.unwrap();
+                t.map(|t| String::from_utf8(t).unwrap())
+            }
+        };
+        assert_eq!(text("sub/a.txt").await, Some("sub, written\n".to_owned()));
+        assert_eq!(
+            text("sub/c.txt").await,
+            Some("see, by the shell\n".to_owned())
+        );
+        assert!(!p.has("a.txt").await, "the file at the top is not touched");
+        assert!(!p.has("sub/sub/c.txt").await);
+    }
+);
+
 case!(the_next_save_ends_the_mark, b, {
     let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
     let got = p.read().await;

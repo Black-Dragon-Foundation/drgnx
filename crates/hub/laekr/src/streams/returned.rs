@@ -25,17 +25,23 @@ pub fn record_returned(
     runner: &str,
 ) -> villa::Result<u32> {
     let s = st.trunk(branch)?;
-    for (rel, _) in writes {
-        let p = Path::new(rel);
+    // the patch's paths are from `root`, the stream's from the top of its checkout
+    let top = bru::Top::of(b, root);
+    let prefix = top.prefix_of(root);
+    let writes: Vec<(PathBuf, Option<Vec<u8>>)> = writes
+        .iter()
+        .map(|(rel, bytes)| (prefix.join(rel), bytes.clone()))
+        .collect();
+    for (p, _) in &writes {
         if st.paths(b, s)?.contains_key(p) {
             continue;
         }
-        let old = eitri::fs::read(b, root.join(p)).unwrap_or_default();
+        let old = eitri::fs::read(b, top.join(p)).unwrap_or_default();
         if old.is_empty() {
             continue;
         }
         let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
-        let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
+        let files = BTreeMap::from([(p.clone(), Some(old))]);
         bru::take_disk_files(b, st, s, files, disk, &Cause::default())?;
     }
     let writer = match session {
@@ -48,10 +54,7 @@ pub fn record_returned(
         )?,
         None => tool_writer(st, &format!("runner:{runner}"), root)?,
     };
-    let files: BTreeMap<PathBuf, Option<Vec<u8>>> = writes
-        .iter()
-        .map(|(rel, bytes)| (PathBuf::from(rel), bytes.clone()))
-        .collect();
+    let files: BTreeMap<PathBuf, Option<Vec<u8>>> = writes.into_iter().collect();
     let cause = Cause {
         session: session.map(str::to_owned),
         step: Some(STEP.to_owned()),
