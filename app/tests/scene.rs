@@ -1,5 +1,5 @@
 //! `drgnx scene`: every look scene renders at scale 1 and 2, as a PNG of the right size and a facts file with the
-//! cards' rectangles. test-pattern: one table row per scene and scale.
+//! cards' rectangles. test-pattern: one table row per scene and scale, the rows shared by [`PARTS`] tests.
 
 use drgnx::Args;
 use drgnx::scene::{SCENES, SceneArgs, render};
@@ -16,11 +16,52 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
     (be(16), be(20))
 }
 
+/// How many tests share the scenes: nextest runs them side by side.
+const PARTS: usize = 8;
+
+/// The scenes that part N draws: every [`PARTS`]th one, so the families, whose costs differ, are spread over the parts.
+fn part(n: usize) -> impl Iterator<Item = &'static str> {
+    SCENES.iter().skip(n).step_by(PARTS).map(|(name, _)| *name)
+}
+
+/// One test for each part number, and [`DRAWN`], the numbers that have a test.
+macro_rules! parts {
+    ($($test:ident: $n:literal),* $(,)?) => {
+        const DRAWN: &[usize] = &[$($n),*];
+        $(
+            #[test]
+            fn $test() {
+                renders_at_s1_and_s2($n);
+            }
+        )*
+    };
+}
+
+parts! {
+    every_scene_renders_at_s1_and_s2_part_0: 0,
+    every_scene_renders_at_s1_and_s2_part_1: 1,
+    every_scene_renders_at_s1_and_s2_part_2: 2,
+    every_scene_renders_at_s1_and_s2_part_3: 3,
+    every_scene_renders_at_s1_and_s2_part_4: 4,
+    every_scene_renders_at_s1_and_s2_part_5: 5,
+    every_scene_renders_at_s1_and_s2_part_6: 6,
+    every_scene_renders_at_s1_and_s2_part_7: 7,
+}
+
+// Proves: the parts that have a test draw each scene of `SCENES` one time, so a new scene cannot be missed.
 #[test]
-fn every_scene_renders_at_s1_and_s2() {
+fn the_parts_draw_every_scene_one_time() {
+    let mut drawn: Vec<&str> = DRAWN.iter().flat_map(|&n| part(n)).collect();
+    let mut all: Vec<&str> = SCENES.iter().map(|(name, _)| *name).collect();
+    drawn.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(drawn, all);
+}
+
+fn renders_at_s1_and_s2(n: usize) {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        for (name, _) in SCENES {
+        for name in part(n) {
             // m: the output's multiplier (the scene's own scale option)
             for m in [1u32, 2] {
                 let out = dir.path().join(format!("s{m}"));
