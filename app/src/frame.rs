@@ -689,6 +689,7 @@ impl App {
                         shown |= self.hub_state.set(&mut self.engine, state);
                     }
                     shown |= self.explorer_away();
+                    shown |= self.explorer_hub();
                     self.quick_hub();
                 }
                 Msg::Embedder(read) => {

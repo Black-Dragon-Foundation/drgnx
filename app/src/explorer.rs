@@ -478,6 +478,8 @@ pub struct Explorer {
     /// The number of the last listing asked for each folder, and the last number given: an older answer is not the
     /// folder's state any more.
     asked: BTreeMap<PathBuf, u64>,
+    /// The connection that the listings and their watches belong to, by its number (`erindi::Hub::connection`).
+    connection: u64,
     asks: u64,
     outbox: Rc<RefCell<Vec<Raised>>>,
     list: List<File>,
@@ -555,6 +557,7 @@ impl Explorer {
             listed: BTreeMap::new(),
             wants: Vec::new(),
             asked: BTreeMap::new(),
+            connection: 0,
             asks: 0,
             outbox: Rc::default(),
             list,
@@ -1294,6 +1297,9 @@ impl App {
             return;
         };
         self.explorer = Some(Explorer::new(&mut self.engine, root));
+        if let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) {
+            x.connection = link.connection_of_a_call();
+        }
         self.install_explorer();
         // the left dock embeds the `explorer` document: it builds it again over the new objects
         self.views.bump_left();
@@ -1311,6 +1317,22 @@ impl App {
         if let Some(x) = &self.explorer {
             x.install(self.docs.documents());
         }
+    }
+
+    /// The hub's link changed. The watches end with their connection, and an answer of it is none: on another
+    /// connection every listed folder is listed again, also when the link was lost and ready again before this thread
+    /// looked. True when the rows changed.
+    pub(crate) fn explorer_hub(&mut self) -> bool {
+        let Some(now) = self.link.as_ref().and_then(Link::connection) else {
+            return false;
+        };
+        let Some(x) = self.explorer.as_mut() else {
+            return false;
+        };
+        if std::mem::replace(&mut x.connection, now) == now {
+            return false;
+        }
+        self.explorer_told(&Msg::FoldersResync)
     }
 
     /// What the link told the Explorer. True when its rows changed.

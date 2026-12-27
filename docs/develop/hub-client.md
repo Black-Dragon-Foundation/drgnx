@@ -36,6 +36,12 @@ Calls queue in order and are sent after the proven `hello`. Each call ends exact
 timed out, or lost with the connection (`route.rs`, with the property test). A late answer is dropped. The answer is
 decoded into the wire's type from `runstav`; an unknown key or a wrong kind is `Kind::Internal`.
 
+**A question belongs to one connection.** The link may be lost and ready again before a reader looks at its state. A
+reader that keeps a question, an answer or a watch keeps the number of its connection with it (`Hub::connection`, one more
+with each proven connection) and compares that number: on another one the question is asked again. The state says that a
+connection is gone before a caller learns that its call is lost with it. In the editor quick open, the Explorer's listings
+and watches and the index's state do this.
+
 ## The bus
 
 `Hub::follow(&["settings"])` subscribes. On each connection (the first and every redial) `bus/subscribe` goes before any

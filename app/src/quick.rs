@@ -102,7 +102,7 @@ impl App {
             self.quick_held("No project is open.".to_owned());
             return;
         };
-        let Some(link) = self.link.clone().filter(|l| l.hub().state().is_ready()) else {
+        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
             self.quick_held(
                 "The hub is not connected: these are only the files that the Explorer holds."
                     .to_owned(),
@@ -136,6 +136,7 @@ impl App {
                 let ask = self.quick.asks;
                 self.quick.running = Some(Asked {
                     ask,
+                    connection: link.hub().connection(),
                     card: self.quick.card,
                     root: root.clone(),
                     query: query.clone(),
@@ -178,13 +179,27 @@ impl App {
         self.dirty(os);
     }
 
-    /// The hub's link changed: a request of a link that is down has no answer, and nothing it said before is kept (an
-    /// error is of that link).
+    /// Whether ASKED is of another connection than the one that answers now, or none answers.
+    fn quick_lost(&self, asked: &Asked) -> bool {
+        self.link.as_ref().and_then(crate::link::Link::connection) != Some(asked.connection)
+    }
+
+    /// The hub's link changed: a question and an answer belong to one connection. When it is gone, the question has no
+    /// answer, and nothing it said is kept (an error is of that connection). The link may be ready again by now: the
+    /// connection's number says so, not the state.
     pub(crate) fn quick_hub(&mut self) {
-        if !self
+        let kept = self.quick.answer.as_ref().map(|(asked, _)| asked);
+        if self
             .link
             .as_ref()
-            .is_some_and(|l| l.hub().state().is_ready())
+            .and_then(crate::link::Link::connection)
+            .is_none()
+            || self
+                .quick
+                .running
+                .iter()
+                .chain(kept)
+                .any(|asked| self.quick_lost(asked))
         {
             self.quick.running = None;
             self.quick.forget();
@@ -198,6 +213,12 @@ impl App {
         let Some(asked) = self.quick.running.take_if(|r| r.ask == told.ask) else {
             return Changed::Nothing;
         };
+        // the end of a question whose connection is gone is no answer: the Enter that waited for it ends too
+        if self.quick_lost(&asked) {
+            self.quick.forget();
+            self.quick_sync();
+            return Changed::Nothing;
+        }
         self.quick.answer = Some((asked, told.result.clone()));
         self.quick_sync();
         let Some(os) = self.palette.at.filter(|_| self.quick.enter) else {

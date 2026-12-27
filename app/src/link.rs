@@ -69,6 +69,18 @@ impl Link {
         &self.pool
     }
 
+    /// The connection that answers now, by its number; none while the link is not ready.
+    pub fn connection(&self) -> Option<u64> {
+        let hub = self.hub();
+        hub.state().is_ready().then(|| hub.connection())
+    }
+
+    /// The number of the connection that a call queued now goes on: this one when the link is ready, else the next.
+    pub fn connection_of_a_call(&self) -> u64 {
+        let hub = self.hub();
+        hub.connection() + u64::from(!hub.state().is_ready())
+    }
+
     /// Tells the UI thread.
     pub fn tell(&self, m: Msg) {
         self.post.send(m);
