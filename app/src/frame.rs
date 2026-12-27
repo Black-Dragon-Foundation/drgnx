@@ -8,7 +8,7 @@ use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
-use crate::keys::Input;
+use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::models;
 use crate::project::{Open, Project, Recent, Wanted};
@@ -29,7 +29,7 @@ const BTN_LEFT: u32 = 0x110;
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -194,8 +194,9 @@ pub struct App {
     pub(crate) keymap: lykill::Keymap,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
-    /// The windows in which an input method may compose, as the desktop was last told ([`App::sync_text_input`]).
-    pub(crate) text_inputs: BTreeSet<u64>,
+    /// Per window where an input method may compose: the field, and what the desktop was last told about it
+    /// ([`App::sync_text_input`]).
+    pub(crate) text_inputs: BTreeMap<u64, Composing>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -382,7 +383,7 @@ impl App {
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
-            text_inputs: BTreeSet::new(),
+            text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -898,7 +899,7 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
-        self.text_inputs.remove(&id);
+        self.end_composition(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -1011,6 +1012,11 @@ impl App {
                         commit: true,
                     },
                 ));
+                return Ok(scaled);
+            }
+            ShellEvent::DeleteSurrounding(t) => {
+                let delete = Input::Delete { before: t.before };
+                self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
             }
             ShellEvent::Scroll(s) => {

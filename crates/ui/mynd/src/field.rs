@@ -2,6 +2,7 @@
 //! is committed. Positions are chars, as `skel::ime::Surrounding` counts them; the cursor is at the field's end. A
 //! focused view takes the same events through the one writer (`crate::view`'s IME).
 
+use glitnir::geom::Rect;
 use lykill::Named;
 use tafl::{Engine, Origin, State};
 
@@ -13,6 +14,27 @@ impl Documents {
     /// Field B's composition in progress (shown underlined, not in its state).
     pub fn preedit(&self, b: BlockId) -> Option<&str> {
         self.inp.preedit.get(&b).map(String::as_str)
+    }
+
+    /// Window WINDOW's focused field and its value; none while the focus is on no field.
+    pub fn focused_field(&self, e: &Engine, window: u64) -> Option<(BlockId, String)> {
+        let b = self.focused(window)?;
+        let state = self.field_state(b)?;
+        Some((b, e.peek(state)))
+    }
+
+    /// Where the last frame of window WINDOW drew the caret of FIELD (window device px).
+    pub fn field_caret(&self, window: u64, field: BlockId) -> Option<Rect> {
+        self.lay
+            .carets
+            .get(&window)
+            .filter(|(b, _)| *b == field)
+            .map(|(_, r)| *r)
+    }
+
+    /// Field B's composition is over: nothing of it stays.
+    pub fn drop_preedit(&mut self, b: BlockId) {
+        self.inp.preedit.remove(&b);
     }
 
     /// How many fields hold a composition (a test reads it).
@@ -57,7 +79,7 @@ impl Documents {
                 e.write(Origin::User, |w| state.set(w, s));
             }
             TextEv::DeleteSurrounding { before, .. } => {
-                // the cursor is at the end: nothing lies after it
+                // the cursor is at the field's end: nothing lies after it, so there is nothing to delete for AFTER
                 let s = e.peek(state);
                 let keep = s.chars().count().saturating_sub(before);
                 let s: String = s.chars().take(keep).collect();

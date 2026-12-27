@@ -12,10 +12,11 @@
 //! The step only queues a key ([`App::queue_key`]), as it does no I/O; the run loop does the work ([`App::run_keys`]) with the
 //! blocking token, as it does the start page's opens. An input method's preedit and commit wait in the same queue, so
 //! they keep their order with the keys; the turn reads their text from the shell ([`App::read_composed`]) and they go to
-//! the field that has the focus, as a typed character does.
+//! the field that has the focus, as a typed character does. What an input method sends for a field that no longer has
+//! the focus is dropped, so a composition never ends in another field.
 
 use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
-use mynd::{Handled, TextEv};
+use mynd::{BlockId, Handled, TextEv};
 use serde_json::Value;
 use tidindi::{DedupTag, Level, Notice};
 
@@ -38,6 +39,17 @@ pub(crate) enum Input {
     },
     /// The same, read.
     Text(TextEv),
+    /// An input method deletes BEFORE bytes of UTF-8 before the cursor (a field has nothing after it).
+    Delete {
+        before: u32,
+    },
+}
+
+/// The field of a window that an input method composes in, and what the desktop was told about it.
+pub(crate) struct Composing {
+    field: BlockId,
+    text: String,
+    caret: Option<[i32; 4]>,
 }
 
 impl App {
@@ -69,20 +81,81 @@ impl App {
         }
     }
 
-    /// An input method may compose in a window exactly while a text field of it has the focus: DESK is told each change.
+    /// An input method may compose in a window exactly while a text field of it has the focus. DESK is told: the end of
+    /// the old field's composition when the focus leaves it; for a new field its text and caret, then that it may
+    /// compose; after that each change of the text and the caret, and only a change. The caret is where the last frame
+    /// drew it.
     pub(crate) fn sync_text_input(&mut self, desk: &mut dyn Desktop) {
         let windows: Vec<u64> = self.windows.keys().copied().collect();
         for os in windows {
-            let on = self.docs.docs().text_focused(os);
-            let changed = if on {
-                self.text_inputs.insert(os)
-            } else {
-                self.text_inputs.remove(&os)
+            let field = self.docs.documents().focused_field(&self.engine, os);
+            let held = self.text_inputs.get(&os).map(|c| c.field);
+            if held != field.as_ref().map(|f| f.0) && self.end_composition(os) {
+                desk.text_input(os, false);
+            }
+            let Some((field, text)) = field else {
+                continue;
             };
-            if changed {
-                desk.text_input(os, on);
+            // the surface's pixels are the device's over the compositor's scale
+            let scale = self.displays.scale(os).map_or(1.0, |s| s.output);
+            let px = |v: i32| (v as f32 / scale).round() as i32;
+            let caret = self
+                .docs
+                .documents()
+                .field_caret(os, field)
+                .map(|r| [px(r.x), px(r.y), px(r.w).max(1), px(r.h)]);
+            let new = !self.text_inputs.contains_key(&os);
+            let told = self.text_inputs.entry(os).or_insert_with(|| Composing {
+                field,
+                text: String::new(),
+                caret: None,
+            });
+            if new || told.text != text {
+                desk.text_surrounding(os, &text);
+                told.text = text;
+            }
+            if let Some(caret) = caret
+                && told.caret != Some(caret)
+            {
+                desk.text_cursor(os, caret);
+                told.caret = Some(caret);
+            }
+            if new {
+                desk.text_input(os, true);
             }
         }
+    }
+
+    /// Window OS's input method has no field any more: the field's preedit goes. Whether it had one.
+    pub(crate) fn end_composition(&mut self, os: u64) -> bool {
+        let Some(old) = self.text_inputs.remove(&os) else {
+            return false;
+        };
+        self.docs.documents().drop_preedit(old.field);
+        true
+    }
+
+    /// Whether what window OS's input method sends now is for the field that has the focus.
+    fn composes_in_focus(&mut self, os: u64) -> bool {
+        let focused = self.docs.docs().focused(os);
+        self.text_inputs
+            .get(&os)
+            .is_some_and(|c| Some(c.field) == focused)
+    }
+
+    /// The input method of window OS deletes BEFORE bytes before the cursor. It may name bytes after the cursor too; a
+    /// field's cursor is at its end, so there are none. A character that the bytes cut stays.
+    fn delete_around(&mut self, b: &saman::Blocking, os: u64, before: u32) -> Changed {
+        let Some((_, text)) = self.docs.documents().focused_field(&self.engine, os) else {
+            return Changed::Nothing;
+        };
+        let bytes = before as usize;
+        let before = text
+            .char_indices()
+            .rev()
+            .take_while(|(i, _)| text.len() - i <= bytes)
+            .count();
+        self.field_input(b, os, TextEv::DeleteSurrounding { before, after: 0 })
     }
 
     /// How many fields hold an input method's composition (a test reads it).
@@ -96,7 +169,11 @@ impl App {
         for (os, input) in std::mem::take(&mut self.keys_in) {
             let did = match input {
                 Input::Key(ev) => self.key(b, os, ev),
+                Input::Text(_) | Input::Delete { .. } if !self.composes_in_focus(os) => {
+                    Changed::Nothing
+                }
                 Input::Text(text) => self.field_input(b, os, text),
+                Input::Delete { before } => self.delete_around(b, os, before),
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };

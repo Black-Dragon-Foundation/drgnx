@@ -48,6 +48,8 @@ pub(crate) struct Emit<'a> {
     /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
     /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
     pub focus: Option<BlockId>,
+    /// The caret this walk drew for the focused field.
+    pub caret: Option<(BlockId, Rect)>,
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
@@ -567,14 +569,16 @@ impl Emit<'_> {
                         .line_height
                         .0;
                     let x = (r.x + pad + wide).min(r.x + r.w - hairline(s) as i32);
+                    let caret = Rect::new(
+                        Px(x),
+                        Px(r.y + (r.h - line) / 2),
+                        Px(hairline(s) as i32),
+                        Px(line),
+                    );
+                    self.caret = Some((b, caret));
                     self.push(Prim::Quad {
                         id: name.item(13),
-                        rect: Rect::new(
-                            Px(x),
-                            Px(r.y + (r.h - line) / 2),
-                            Px(hairline(s) as i32),
-                            Px(line),
-                        ),
+                        rect: caret,
                         radius: 0.0,
                         fill: t.colour(Token::Fg).to_argb(),
                     });
