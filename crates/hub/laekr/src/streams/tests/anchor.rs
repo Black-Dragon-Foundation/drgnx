@@ -1855,9 +1855,13 @@ impl Model {
                 .call(move |_, st| st.writer_of(writer))
                 .await
                 .unwrap();
+            // the hub's writer for what it finds on the disk is no agent: it is the author of what came from outside
+            let disk = by
+                .as_ref()
+                .is_some_and(crate::streams::sessions::is_disk_base);
             let agent =
                 by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
-            let theirs = |c: char| self.typed.contains(c) || self.outside.contains(c);
+            let theirs = |c: char| self.typed.contains(c) || (!disk && self.outside.contains(c));
             if agent && text.chars().any(theirs) {
                 return Err(format!(
                     "an agent is the author of {text:?}, which it did not make"
