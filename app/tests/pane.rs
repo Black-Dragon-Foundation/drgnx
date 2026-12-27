@@ -1080,6 +1080,28 @@ fn a_file_that_is_still_read_says_so_and_can_be_tried_again_or_cancelled(b) {
     (stub, app, rt)
 }
 
+
+// Proves: "Try again" on a file whose read hangs starts one more read at most: more clicks join it.
+fn try_again_keeps_two_reads_of_a_path_at_most(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let reads = app.pane_reads();
+    for _ in 0..3 {
+        click_word(&mut app, b, 1, "Try again");
+    }
+    assert_eq!(app.pane_reads(), reads + 1, "a third read of one path");
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    assert_eq!(app.pane_state(&file), Some("ready"));
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.
