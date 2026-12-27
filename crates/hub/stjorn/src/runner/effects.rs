@@ -1138,7 +1138,9 @@ pub async fn reports_get_in(
         REPORTS_MAX_LIMIT,
         &scope_key,
     )?;
-    let all = f
+    // an agent's answer is judged; the user's own lacks nothing
+    let judged = !matches!(scope, Scope::Anyone);
+    let mut all = f
         .writer()
         .db
         .read(move |c| {
@@ -1167,6 +1169,11 @@ pub async fn reports_get_in(
         })
         .await
         .map_err(fail)?;
+    if judged {
+        // a report goes with its task: the deny list judges each before the page is cut
+        let held = crate::brief::held(f, all.iter().map(|r| r.id.clone()).collect()).await;
+        all.retain(|r| !held.contains(&r.id));
+    }
     // a report is named by its id, which is unique
     let (reports, info) = page_vec(all, &page, &scope_key, |r: &Report| r.id.clone())?;
     Ok(Reports {
