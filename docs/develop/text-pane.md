@@ -59,6 +59,11 @@ The text of a view with line numbers ends 12 px before the edge of its card, als
 thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and
 the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`).
 
+While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
+(`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before counts no more.
+"Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. There is no delay before the
+line shows, so a fast read shows it for one frame at most.
+
 ## Colours
 
 The language of a file is what the packs' manifests say of its name (`skald::builtin::language_of`), asked on the thread

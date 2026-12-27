@@ -564,6 +564,20 @@ impl App {
                 }
             }
             "open.cancel" => self.cancel_open(os),
+            // the two words of a file that is still read
+            "file.read-again" | "file.stop-wait" => {
+                let Some(tab) = arg.and_then(|a| self.tab_of_place(a)) else {
+                    return Changed::Nothing;
+                };
+                if id == "file.read-again" {
+                    self.read_again(tab);
+                } else if let Err(r) =
+                    self.intent(os, |d, _| d.close(tab, Origin::User).map(|_| ()))
+                {
+                    tracing::debug!("`{id}` was refused: {r}");
+                }
+                self.all_dirty()
+            }
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(os, id, arg),
             // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it

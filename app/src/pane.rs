@@ -6,7 +6,7 @@
 //! its tab closes as any other.
 //!
 //! A tab's place is the document `source:<tab>`, which the window's card embeds. It shows the file's text in a view
-//! block, nothing while the file is read, or the reason why there is no text.
+//! block, "Waiting for PATH" with "Try again" and "Cancel" while the file is read, or the reason why there is no text.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use kvardi::Lp;
 use mynd::view::ViewModel;
 use runstav::path_text;
 use skald::registry::Grammars;
@@ -359,8 +360,26 @@ fn drop_on_a_thread(what: Box<dyn std::any::Any + Send>) {
     }
 }
 
-/// The document of a tab's place: the view of its file; nothing while the file is read; else the kit's empty state
-/// with the reason.
+bod::command! {
+    id: "file.read-again",
+    title: "Try again",
+    doc: "Start a new read of the file that a tab waits for. A click on the words under \"Waiting for\" runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(serde_json::json!({})),
+}
+
+bod::command! {
+    id: "file.stop-wait",
+    title: "Cancel",
+    doc: "Close the tab that waits for its file. A click on the words under \"Waiting for\" runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(serde_json::json!({})),
+}
+
+/// The document of a tab's place: the view of its file; what it waits for while the file is read, with "Try again" and
+/// "Cancel" (the look's `opening.html`); else the kit's empty state with the reason.
 fn install(
     docs: &mut mynd::Documents,
     tab: u64,
@@ -383,6 +402,7 @@ fn install(
                             .width(mynd::Size::Fill(1.0))
                             .height(mynd::Size::Fill(1.0));
                     }
+                    (LOADING, _) => waiting(ui, model),
                     (FAILED, _) => {
                         ui.centred_state("file", move |r| model.get(r).sentence)
                             .width(mynd::Size::Fill(1.0))
@@ -405,7 +425,63 @@ fn install(
     });
 }
 
+/// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
+fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
+    ui.when(
+        move |r| !model.get(r).sentence.is_empty(),
+        move |ui| {
+            ui.column(move |ui| {
+                ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
+                    .colour(mot::Token::Muted)
+                    .cut();
+                ui.row(move |ui| {
+                    for (words, command) in [
+                        ("Try again", "file.read-again"),
+                        ("Cancel", "file.stop-wait"),
+                    ] {
+                        ui.text(move |_| words.to_owned())
+                            .press(command, Some(model.erase()));
+                    }
+                })
+                .gap(Lp(14.0));
+            })
+            .pad(mynd::Pad {
+                left: 53.0,
+                top: 0.0,
+                right: 16.0,
+                bottom: 0.0,
+            });
+        },
+    );
+}
+
 impl App {
+    /// The tab whose place is PLACE.
+    pub(crate) fn tab_of_place(&self, place: tafl::AnyObj) -> Option<TabId> {
+        self.panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.model.erase() == place)
+            .map(|(id, _)| TabId(*id))
+    }
+
+    /// Read the file of tab TAB again, when it still waits for it: the read that runs counts no more.
+    pub(crate) fn read_again(&mut self, tab: TabId) {
+        let Some(path) = self.panes.tabs.get(&tab.0).and_then(|t| t.path.clone()) else {
+            return;
+        };
+        let Some(file) = self.panes.files.get_mut(&path) else {
+            return;
+        };
+        if !matches!(file.shows, Shows::Nothing) {
+            return;
+        }
+        file.stop.cancel();
+        file.stop = saman::Cancel::new();
+        file.not_before = None;
+        self.start_read(path);
+    }
+
     /// Load the grammars that ENV's folders name, on a thread of their own: the views have their colours from the frame
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
@@ -900,7 +976,12 @@ impl App {
                     shows: Shows::Nothing,
                     ..
                 }),
-            ) => (LOADING, String::new()),
+            ) => (
+                LOADING,
+                t.path
+                    .as_ref()
+                    .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+            ),
             Some(Some(File {
                 shows: Shows::Why(why),
                 ..
