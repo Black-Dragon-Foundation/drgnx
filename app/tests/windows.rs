@@ -326,3 +326,104 @@ fn at_the_limit_of_abandoned_looks_an_ask_waits_and_says_it() {
     })
     .unwrap();
 }
+
+/// Proves: the notice of a wait is there exactly while the window has a look that waits for a place: an open that ends
+/// does not take away a file read's notice, and a read that goes away takes its own.
+#[test]
+fn the_notice_of_a_wait_is_there_while_the_window_waits() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (p, q, r) = (
+            folder(b, &d.path().join("p")),
+            folder(b, &d.path().join("q")),
+            folder(b, &d.path().join("r")),
+        );
+        let (one, two) = (q.join("one.txt"), q.join("two.txt"));
+        eitri::fs::write(b, &one, "1\n").unwrap();
+        eitri::fs::write(b, &two, "2\n").unwrap();
+        let (held, soon) = (
+            Arc::new(eitri::fs::disk::slow(&p)),
+            Arc::new(eitri::fs::disk::slow(&r)),
+        );
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(held.clone());
+        let release_soon = Release(soon.clone());
+        for path in std::iter::once(&r).chain(std::iter::repeat_n(&p, 31)) {
+            open(&mut app, A, path);
+            app.press(A, "open.cancel", None);
+        }
+        reached(&soon);
+        assert_eq!(app.looks_now(), (32, 32, 0));
+
+        // a held read that goes away with its tab takes its notice
+        app.pin_file_tab(A, &one).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (1, 1));
+        app.close_file_tab(A, &one).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (0, 0));
+        // an open that is cancelled leaves the notice of the window's held read
+        app.pin_file_tab(A, &one).unwrap();
+        open(&mut app, A, &q);
+        app.press(A, "open.cancel", None);
+        assert_eq!((app.looks_now().2, waiting(&app)), (1, 1));
+        // two held tabs, and one starts
+        app.pin_file_tab(B, &two).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (2, 2));
+        drop(release_soon);
+        let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+        while app.looks_now().2 != 1 {
+            assert!(stund::Instant::now() < bound, "no held read started");
+            app.poll_hub(b).unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(waiting(&app), 1);
+        drop(release);
+        settle(&mut app, b);
+    })
+    .unwrap();
+}
+
+/// Proves: a window that closes abandons the reads of its files, and a new ask of a file reads it again.
+#[test]
+fn a_closed_window_abandons_its_reads() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let dir = folder(b, &d.path().join("dir"));
+        let hung = dir.join("hung.txt");
+        eitri::fs::write(b, &hung, "x\n").unwrap();
+        let gate = Arc::new(eitri::fs::disk::slow(&hung));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        app.pin_file_tab(B, &hung).unwrap();
+        reached(&gate);
+        assert_eq!(app.looks_now(), (1, 0, 0));
+        app.window_closed(B);
+        assert_eq!(app.looks_now(), (1, 1, 0));
+        app.pin_file_tab(A, &hung).unwrap();
+        assert_eq!(app.looks_now(), (2, 1, 0), "the new tab has no read");
+        drop(release);
+        settle(&mut app, b);
+    })
+    .unwrap();
+}
+
+/// Proves: the editor ends while the look of an open still hangs.
+#[test]
+fn the_app_ends_while_an_open_hangs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let p = folder(b, &d.path().join("p"));
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        // made before the app: dropped after it, so the app ends while the look hangs
+        let _release = Release(gate.clone());
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, A, &p);
+        reached(&gate);
+        app.window_closed(A);
+        app.window_closed(B);
+        drop(app);
+    })
+    .unwrap();
+}

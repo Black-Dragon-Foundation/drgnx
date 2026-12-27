@@ -1429,6 +1429,64 @@ fn a_drag_and_the_markup_beside_leave_the_keys_on_their_text(b) {
     )
     .unwrap();
     assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after the markup");
+
+    // a file that the user opens has the keys
+    app.run_id(
+        b,
+        1,
+        "file.open",
+        serde_json::json!({ "path": bee.to_str().unwrap() }),
+    );
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after an open");
+    // another tab that comes to the front by no command of the user takes no keys
+    app.intent(1, |d, w| {
+        let Some(g) = d.active_group(w) else {
+            return Ok(());
+        };
+        let front = d.active_tab(w);
+        let Some(other) = d.tabs_of(g).into_iter().find(|t| Some(*t) != front) else {
+            return Ok(());
+        };
+        d.focus(w, smidja::FocusTarget::Tab(other), smidja::Origin::User)
+            .map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(keys(&mut app, b), None, "the keys went to another file");
+    (stub, app, rt)
+}
+
+// Proves: with two tabs on one huge file, the read that answered first is the file's: the tab that asked it may close,
+// and the other tab still gets the whole file.
+fn the_whole_of_a_huge_file_comes_when_the_first_tab_closes(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.set_mapped_above(16);
+    let release = app.hold_next_whole();
+    let big = small.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.poll_hub(b).unwrap();
+    app.pin_file_tab(1, &big).unwrap();
+    // the start of the first read is on its way before the second read is asked
+    rt.drive(stund::timeout(
+        std::time::Duration::from_secs(10),
+        woken(&app),
+    ))
+    .expect("no start of the file");
+    app.pin_file_tab(2, &big).unwrap();
+    app.poll_hub(b).unwrap();
+    app.close_file_tab(1, &big).unwrap();
+    release.wait();
+    until_app(b, &rt, &mut app, |app| !app.is_reading(&big));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "view.bottom", serde_json::json!({}));
+    common::draw(&mut app, b, 2);
+    let rows = app.window_rows(2);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
     (stub, app, rt)
 }
 }
