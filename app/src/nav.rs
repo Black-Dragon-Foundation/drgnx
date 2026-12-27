@@ -5,7 +5,7 @@
 use mynd::view::ViewModel;
 use mynd::{Obj, ScrollBy};
 use serde_json::{Value, json};
-use smidja::{Focus, Origin, Parts, TabId, WinId};
+use smidja::{GroupId, Origin, Parts, TabId, WinId};
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
@@ -57,15 +57,14 @@ fn eol_of(buf: &vefr::Buffer) -> &'static str {
     }
 }
 
-/// The tab that shows in window WIN of PARTS: the active tab of the centre group that has the focus, else (the focus is
-/// in a dock) of the window's first group in layout order. Never a tab of another window.
+/// The tab that shows in window WIN of PARTS: the active tab of the centre group the user worked in last (it stays when
+/// the focus goes to a dock), else, when that group is gone or has no tab, of the window's first group in layout order.
+/// Never a tab of another window.
 pub(crate) fn shown_tab(parts: &Parts, win: WinId) -> Option<TabId> {
     let window = parts.windows.iter().find(|w| w.id == win)?;
-    let group = match window.focus.base() {
-        Focus::Center(g) => *g,
-        _ => *window.center.tree.leaves().first()?,
-    };
-    parts.groups.get(&group)?.active
+    let tab_of = |g: &GroupId| parts.groups.get(g)?.active;
+    tab_of(&window.center.active_group)
+        .or_else(|| window.center.tree.leaves().first().and_then(tab_of))
 }
 
 impl App {

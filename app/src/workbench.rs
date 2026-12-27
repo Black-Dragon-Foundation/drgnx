@@ -377,15 +377,9 @@ impl App {
         }
     }
 
-    /// The breadcrumb of the active tab of window WIN's focused group: its file's path under the project.
+    /// The breadcrumb of the file that shows in window WIN ([`crate::nav::shown_tab`]): its path under the project.
     fn crumbs(&self, parts: &Parts, win: WinId) -> Crumbs {
-        let tab = parts.windows.iter().find(|w| w.id == win).and_then(|win| {
-            let smidja::Focus::Center(g) = win.focus.base() else {
-                return None;
-            };
-            let active = parts.groups.get(g)?.active?;
-            parts.tabs.get(&active)
-        });
+        let tab = crate::nav::shown_tab(parts, win).and_then(|t| parts.tabs.get(&t));
         let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
             return Crumbs::default();
         };
