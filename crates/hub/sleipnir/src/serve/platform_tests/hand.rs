@@ -363,9 +363,15 @@ fn a_closed_attempt_is_not_the_runners_last_write() {
         assert!(h.run_call(b, done.id));
         assert!(matches!(phase_on_disk(b, d.path()), Phase::Closed { .. }));
         assert_eq!(register(), before, "the closed record comes first");
-        let mut writes = 0;
-        while let Some(c) = h.pending_calls().into_iter().next() {
-            assert!(!h.at_rest(), "{:?}", h.pending_calls());
+        let (mut writes, mut turns) = (0, 0);
+        // a call's end can owe a look, which the loop's next turn starts
+        while !h.at_rest() {
+            turns += 1;
+            assert!(turns < 100, "it never rests: {:?}", h.pending_calls());
+            let Some(c) = h.pending_calls().into_iter().next() else {
+                assert!(h.tick(b));
+                continue;
+            };
             let was = register();
             assert!(h.run_call(b, c.id));
             writes += usize::from(register() != was);
@@ -374,7 +380,6 @@ fn a_closed_attempt_is_not_the_runners_last_write() {
             writes > 0,
             "the register is written after the record is closed"
         );
-        assert!(h.at_rest());
         let last = register();
         for _ in 0..4 {
             assert!(h.tick(b));

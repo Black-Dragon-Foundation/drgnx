@@ -647,5 +647,7 @@ fn the_start_pass_leaves_a_session_that_is_starting() {
             (1, 0),
             "the start pass made a second session of the one that was starting"
         );
+        agents.shutdown().await;
+        fx.front.end_now().await;
     });
 }
