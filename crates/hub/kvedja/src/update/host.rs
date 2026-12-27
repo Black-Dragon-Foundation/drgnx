@@ -22,6 +22,8 @@ use crate::lock::HoldError;
 const CALL: Duration = Duration::from_secs(10);
 /// How long `ensure` may take for the new hub.
 const START: Duration = Duration::from_secs(60);
+/// A start of the new hub that took this long says what it waited for.
+const SLOW_START: Duration = Duration::from_secs(5);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
 /// How long one `agents setup --check` may take: it reads a few files of the user's.
@@ -39,6 +41,14 @@ pub struct RealHost<'a> {
     json: bool,
     /// The hub's lock, from [`Host::hold_lock`] to the `start` of a hub: the update is the files' one writer until then.
     held: std::sync::Mutex<Option<crate::lock::Lock>>,
+}
+
+/// What an `ensure` SAID on stderr, apart: its lines on what it waited for, and the rest.
+fn waits_of(said: &str) -> (Vec<&str>, String) {
+    let (waits, rest): (Vec<&str>, Vec<&str>) = said
+        .lines()
+        .partition(|l| l.starts_with(crate::supervise::WAITED));
+    (waits, rest.join("\n").trim().to_owned())
 }
 
 impl<'a> RealHost<'a> {
@@ -341,6 +351,7 @@ impl Host for RealHost<'_> {
         // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
         // every other `ensure` waits for the update to end (`supervise::wait_update`)
         let bin = program;
+        let begun = eykt::clock::real_now();
         let out = stofn::proc::Command::new(bin)
             .args(["ensure", "--timeout", &START.as_secs().to_string()])
             .env(
@@ -350,13 +361,18 @@ impl Host for RealHost<'_> {
             .deadline(START + Duration::from_secs(10))
             .output(b)
             .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
-        if out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let (waits, rest) = waits_of(&said);
+        let ok = out.status.success();
+        if !ok || begun.elapsed() >= SLOW_START {
+            for line in waits {
+                self.say(line);
+            }
+        }
+        if ok {
             Ok(())
         } else {
-            Err(villa::Error::invalid(format!(
-                "ensure: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(villa::Error::invalid(format!("ensure: {rest}")))
         }
     }
 
