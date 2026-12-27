@@ -7,7 +7,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use skjal::{
-    Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore, scratch_stream,
+    Conflict, DocState, Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore,
+    scratch_stream,
 };
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
 use vefr::Edit;
@@ -141,6 +142,57 @@ fn save_writes_the_file_and_the_save_point_together() {
         d.sync_journal(b).expect("sync");
         // each edit counts once: the first is in the file, the second comes from the journal
         let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
+        assert_eq!(text(&back), "hello world!");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_document_changed_outside_since_its_save_restores_conflicted() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(root.clone());
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.save(b).expect("saves");
+            d.edit(b, ME, ins(11, "!")).expect("typing after the save");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        eitri::replace_file(b, &path, b"another text").expect("another program writes the file");
+        let changed = skra::content_hash(b"another text");
+        // twice: the answer does not use up what it is made from
+        for _ in 0..2 {
+            let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+            assert_eq!(
+                text(&back),
+                "another text",
+                "no edit is replayed on a text it was not made on"
+            );
+            assert!(
+                matches!(
+                    back.state(),
+                    DocState::Conflicted {
+                        why: Conflict::OutsideChange { hash: Some(h) },
+                        since: Some(_),
+                    } if *h == changed
+                ),
+                "{:?}",
+                back.state()
+            );
+        }
+        assert_eq!(
+            journal_events(b, &root, id).len(),
+            2,
+            "the journal keeps the edits"
+        );
+        // the save that did not reach the file leaves the hash of the one before it
+        eitri::replace_file(b, &path, b"hello world").expect("the text of the save is back");
+        let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
         assert_eq!(text(&back), "hello world!");
     })
     .unwrap();
