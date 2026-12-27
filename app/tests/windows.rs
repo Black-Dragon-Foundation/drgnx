@@ -277,10 +277,13 @@ fn opens_that_hang_are_said_and_not_asked_twice() {
         let gate = Arc::new(eitri::fs::disk::slow(&dir.join(".git")));
         let mut app = two_windows(b, &ex, d.path());
         let release = Release(gate.clone());
-        for f in &files[..4] {
-            open(&mut app, A, f);
+        // four windows, so that none takes the look of another one out
+        for (window, f) in (10..).zip(&files[..4]) {
+            app.add_window(window, (1024, 768), 120);
+            open(&mut app, window, f);
         }
         reached(&gate);
+        all_threads_taken();
         open(&mut app, B, &files[3]);
         assert_eq!(
             app.notices().len(),
