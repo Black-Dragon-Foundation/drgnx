@@ -2192,6 +2192,8 @@ enum Fault {
     Ends,
     /// Each request fails, and the source knows that no text is the cause (no connection, a spent quota).
     Certain,
+    /// Each request fails, with no word of why.
+    Down,
 }
 
 struct Faulty {
@@ -2218,7 +2220,7 @@ impl Faulty {
             Fault::AtBad => bad,
             Fault::AllReal => !control,
             Fault::Ends => bad || self.answered.load(Ordering::SeqCst) > 0,
-            Fault::Certain => true,
+            Fault::Certain | Fault::Down => true,
         };
         if fails {
             return Err(EmbedError("the engine died twice in one request".into()));
@@ -2346,6 +2348,18 @@ fn a_source_that_answers_no_real_text_records_nothing() {
         assert_eq!(out, FillOutcome::AllDown, "{requests:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
         assert!(!ready, "the source is down");
+    });
+}
+
+/// A lone text at a source that is down, with no word of why: one control, nothing recorded.
+#[test]
+fn a_lone_text_at_a_down_source_costs_one_control() {
+    saman::block_on_current(async {
+        let text = vec!["good one".to_string()];
+        let (out, skipped, ready, requests) = faulty_fill(Fault::Down, &text).await;
+        assert_eq!(out, FillOutcome::AllDown);
+        assert!(skipped.is_empty() && !ready, "{skipped:?}");
+        assert_eq!(requests, [1, 1]);
     });
 }
 
