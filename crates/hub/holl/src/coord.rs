@@ -732,9 +732,18 @@ impl Hub for ToolHub {
                         }
                         handles = Some(checkout);
                     }
-                    Err(why) => {
-                        crate::workbench::tree::untag_code(&mut args);
-                        unknown = Some(why);
+                    Err(no) => {
+                        if let Err(why) = crate::workbench::tree::untag_code(
+                            &f,
+                            session.as_deref(),
+                            &mut args,
+                            &asked,
+                        )
+                        .await
+                        {
+                            return mimir::ToolResult::Err(mimir::Fail::refused(why));
+                        }
+                        unknown = Some(no.why);
                     }
                 }
             }

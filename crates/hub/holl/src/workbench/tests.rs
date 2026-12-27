@@ -570,7 +570,8 @@ fn a_tag_is_taken_off_a_handle_and_not_off_what_is_none() {
         {"handle": format!("{handle}~0123456789ab")},
         {"handle": "nothing~0123456789ab"},
     ]});
-    super::tree::take_handles(&mut args, Some("0123456789ab")).unwrap();
+    let by = laekr::overlay::serve::By::Agent;
+    super::tree::take_handles(&mut args, Some("0123456789ab"), by).unwrap();
     assert_eq!(args["changes"][0]["handle"], handle);
     assert_eq!(args["changes"][1]["handle"], "nothing~0123456789ab");
 }

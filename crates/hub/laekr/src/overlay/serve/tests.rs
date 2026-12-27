@@ -80,11 +80,26 @@ fn every_refused_commit_says_the_step_that_goes_on() {
         ),
     ];
     for (why, kept, words) in rows {
-        let said = refusal_words(&why, kept, "THE WAY");
+        let said = refusal_words(&why, kept, "THE WAY", &[]);
         for word in words {
             assert!(said.contains(word), "{why:?} {kept}: no {word}: {said}");
         }
         let checks = said.contains(AGAIN);
         assert_eq!(checks, words.contains(&AGAIN), "{why:?} {kept}: {said}");
     }
+}
+
+/// Written files that the store could not take off the overlay are named, with the step that takes them off.
+#[test]
+fn written_files_that_stay_in_the_overlay_are_said_to_stay() {
+    let why = Refusal::NotWritten {
+        files: vec!["b.rs".to_owned()],
+        written: files(),
+    };
+    let said = refusal_words(&why, true, "", &files());
+    assert!(
+        said.contains("`tx discard` with `paths` [\"a.rs\"]"),
+        "{said}"
+    );
+    assert!(!said.contains("left the overlay"), "{said}");
 }

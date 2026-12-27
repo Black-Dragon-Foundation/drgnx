@@ -211,7 +211,8 @@ that drgnx runs): commit or discard first.
   - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
     the answer names the files that were not written and the files that were written and not committed. The written
     files leave the overlay: they are on the disk, and no later commit writes them again. Commit them with git. Then
-    repair the cause, and check and commit the files that stayed.
+    repair the cause, and check and commit the files that stayed. If the hub cannot take a written file off the
+    overlay, the answer says so and names the `tx discard` that does it.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
     disk and NOT committed, and gives git's words; these files leave the overlay then. Commit them with git: a
     `tx check` sees only a file that stayed in the overlay.
@@ -248,7 +249,9 @@ its key. So use one writing agent for each worktree: give each agent that edits 
   handle from an agent's answer.
 - In a folder where git cannot say which checkout it is (a broken or pruned `.git`, a bare repository named by `.git`,
   a repository of another owner, no `git` on the PATH), `code` answers with no handles and ends with one line
-  `no handles:` and git's words; `code read` by path works. `change` and `tx` refuse with git's words.
+  `no handles:` and git's words; `code read` by path works, and by a handle whose proof names the text of its lines.
+  `change`, `tx check`, `tx commit` and `tx rebase` refuse with git's words; `tx status` and `tx discard` work, so you
+  see and drop an overlay that was made before.
 
 ### Binding
 

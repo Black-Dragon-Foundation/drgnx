@@ -77,8 +77,11 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         Some(top) => PathBuf::from(top),
         None => root,
     };
-    let Some(branch) = svc.branch_at(&root).await else {
-        return refused(format!("{} is on no branch the hub knows", root.display()));
+    let branch = match svc.branch_at(&root).await {
+        Some(branch) => branch,
+        // these two read no branch, and must reach an overlay in a folder whose `.git` broke since it was made
+        None if tool == "tx" && matches!(op, "status" | "discard") => String::new(),
+        None => return refused(format!("{} is on no branch the hub knows", root.display())),
     };
     let seat = Seat {
         key,
@@ -229,7 +232,6 @@ pub async fn wire(
             Error::new(ErrorCode::InvalidParams, "root: an absolute folder").with_path("root"),
         );
     }
-    // the user's own method has no door that takes a tag off, so its answers give none
     let call = Call {
         root,
         checkout,
@@ -676,14 +678,14 @@ async fn commit(
                 if let Refusal::GitFailed { files, .. } = &why {
                     report_edit(f, seat, files).await;
                 }
-                refused(refusal_words(&why, true, ""))
+                refused(refusal_words(&why, true, "", &[]))
             }
             // the files are or can be on the disk: they are reported as an edit, and the answer names them
             Err(why @ (Refusal::Unsure { .. } | Refusal::NotRecorded { .. })) => {
                 if let Refusal::Unsure { files, .. } | Refusal::NotRecorded { files, .. } = &why {
                     report_edit(f, seat, files).await;
                 }
-                refused(refusal_words(&why, true, ""))
+                refused(refusal_words(&why, true, "", &[]))
             }
             Err(why) => {
                 // the files that were written before another one failed are edits all the same
@@ -698,18 +700,28 @@ async fn commit(
 
 /// The answer to a commit that wrote nothing, or not all.
 async fn not_committed(svc: &Service, seat: &Seat, why: Refusal) -> villa::Result<WorkbenchAnswer> {
-    let kept = !svc.overlay_files(seat).await?.is_empty();
+    let held = svc.overlay_files(seat).await?;
+    let kept = !held.is_empty();
+    // files that are written and that the store could not take off the overlay
+    let still: Vec<String> = match &why {
+        Refusal::NotWritten { written, .. } => held
+            .iter()
+            .map(|c| c.path.clone())
+            .filter(|p| written.contains(p))
+            .collect(),
+        _ => Vec::new(),
+    };
     // the same words as `check`: a rebase helps only where the changes merge
     let way = match &why {
         Refusal::DiskDiffers { files } if kept => svc.overlay_way_on(seat, files).await?.join(". "),
         _ => String::new(),
     };
-    Ok(refused(refusal_words(&why, kept, &way)))
+    Ok(refused(refusal_words(&why, kept, &way, &still)))
 }
 
 /// What the answer says for WHY: what is on the disk, what the overlay holds (KEPT: it still holds files) and the step
-/// that goes on. DISK_WAY is that step for a disk that differs.
-fn refusal_words(why: &Refusal, kept: bool, disk_way: &str) -> String {
+/// that goes on. DISK_WAY is that step for a disk that differs, STILL the written files that the overlay still holds.
+fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) -> String {
     let way = match why {
         Refusal::Denied(why) => return format!("nothing is written: {why}. Your overlay is kept."),
         // these files are written: they left the overlay, so no `tx check` sees them
@@ -725,6 +737,13 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str) -> String {
         Refusal::Unsure { .. } | Refusal::NotRecorded { .. } => {
             return format!(
                 "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
+            );
+        }
+        Refusal::NotWritten { .. } if !still.is_empty() => {
+            return format!(
+                "nothing is committed: {why}. The hub could not take the written files off your overlay: commit them \
+                 with git, then `tx discard` with `paths` {} so that no later commit writes over them.",
+                serde_json::json!(still)
             );
         }
         Refusal::NotWritten { written, .. } if !written.is_empty() => {

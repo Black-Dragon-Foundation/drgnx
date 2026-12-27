@@ -64,30 +64,58 @@ async fn real(p: &Path) -> PathBuf {
 
 /// The checkout that a call for PATH is of, for the handles of its answer. Refused, with why, when git cannot say: a
 /// linked worktree is never taken for a main checkout.
-pub(crate) async fn checkout_of(path: &Path) -> Result<Checkout, String> {
+pub(crate) async fn checkout_of(path: &Path) -> Result<Checkout, Unknown> {
     let found = crate::search_mcp::code_root_found(path.to_path_buf()).await;
     checkout_from(path, &found).await
 }
 
-/// [`checkout_of`] PATH, when git answered FOUND about it already.
-pub(crate) async fn checkout_from(path: &Path, found: &Found) -> Result<Checkout, String> {
+/// [`checkout_of`] PATH, when git answered FOUND about it already. The tag is of the top of the checkout that git names,
+/// so that each folder of one checkout gives the same handles.
+pub(crate) async fn checkout_from(path: &Path, found: &Found) -> Result<Checkout, Unknown> {
     match found {
-        Ok((_, Some(_))) => {
-            let real = real(path).await;
+        Ok((_, Some(top))) => {
+            let top = real(Path::new(top)).await;
             Ok(Checkout::linked(hefill::handle::checkout_tag(
-                &real.to_string_lossy(),
+                &top.to_string_lossy(),
             )))
         }
         Ok((_, None)) => Ok(Checkout::main()),
         Err(no) if in_git(path).await => {
             let again = if no.lasting { "" } else { ": call again" };
-            Err(format!(
-                "{}: git cannot say which checkout this is, so no handle of it is taken or given: {}{again}",
-                path.display(),
-                no.why
-            ))
+            Err(Unknown {
+                why: format!(
+                    "{}: git cannot say which checkout this is, so no handle of it is taken or given: {}{again}",
+                    path.display(),
+                    no.why
+                ),
+                lasting: no.lasting,
+            })
         }
         Err(_) => Ok(Checkout::main()),
+    }
+}
+
+/// Why the checkout of a call is not known.
+#[derive(Debug)]
+pub(crate) struct Unknown {
+    pub why: String,
+    /// The same call gets the same answer until the user changes something.
+    pub lasting: bool,
+}
+
+/// The checkout of TOOL's OP when git answered CHECKOUT. Where git fails for a lasting reason, `tx status` and
+/// `tx discard` still go through, so that an overlay made before is seen and dropped: they take no handle and give none,
+/// so the checkout that they get is in no answer.
+fn checkout_for_op(
+    checkout: Result<Checkout, Unknown>,
+    tool: &str,
+    op: &str,
+) -> Result<Checkout, String> {
+    match checkout {
+        Err(no) if no.lasting && tool == "tx" && matches!(op, "status" | "discard") => {
+            Ok(Checkout::main())
+        }
+        other => other.map_err(|no| no.why),
     }
 }
 
@@ -122,8 +150,9 @@ async fn in_git(path: &Path) -> bool {
 /// (`workbench::tests`).
 pub(super) const PLACE_KEYS: [&str; 5] = ["handle", "handles", "def", "include", "skip"];
 
-/// HANDLE, which a call for the checkout tagged CALL names, without its tag: refused when it is of another checkout.
-fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
+/// HANDLE, which a call by BY for the checkout tagged CALL names, without its tag: refused when it is of another
+/// checkout, with the step that BY takes.
+fn take_handle(handle: &mut Value, call: Option<&str>, by: By) -> Result<(), String> {
     let Some(text) = handle.as_str() else {
         return Ok(());
     };
@@ -131,15 +160,23 @@ fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
     match (tag, call) {
         (Some(tag), Some(call)) if tag == call => {}
         (Some(_), _) => {
-            return Err(format!(
-                "{text}: a handle of another worktree: pass the `worktree` that the `code` call which gave it had"
-            ));
+            let way = match by {
+                By::Agent => "pass the `worktree` that the `code` call which gave it had",
+                By::User => "give its folder as `--root`",
+            };
+            return Err(format!("{text}: a handle of another worktree: {way}"));
         }
         (None, Some(_)) if hefill::handle::is_proven(plain) => {
-            return Err(format!(
-                "{text}: a handle of the base checkout, and this call is for a worktree: read the file with that \
-                 `worktree` first"
-            ));
+            return Err(match by {
+                By::Agent => format!(
+                    "{text}: a handle of the base checkout, and this call is for a worktree: read the file with that \
+                     `worktree` first"
+                ),
+                By::User => format!(
+                    "{text}: a handle of the main checkout, and `--root` is a linked worktree: give the `--root` that \
+                     the handle came from, or name the place by its path and lines"
+                ),
+            });
         }
         (None, _) => {}
     }
@@ -148,7 +185,7 @@ fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
 }
 
 /// Takes the tag off every handle and place of ARGS, for a call for the checkout tagged CALL.
-pub(super) fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
+pub(super) fn take_handles(args: &mut Value, call: Option<&str>, by: By) -> Result<(), String> {
     if let Some(changes) = args.get_mut("changes").and_then(Value::as_array_mut) {
         for change in changes {
             if let Some(handle) = change.get_mut("handle")
@@ -157,7 +194,7 @@ pub(super) fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), S
                     hefill::handle::Handle::parse(hefill::handle::untagged(text).0).is_some()
                 })
             {
-                take_handle(handle, call)?;
+                take_handle(handle, call, by)?;
             }
         }
     }
@@ -165,10 +202,10 @@ pub(super) fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), S
         match args.get_mut(key) {
             Some(Value::Array(list)) => {
                 for handle in list {
-                    take_handle(handle, call)?;
+                    take_handle(handle, call, by)?;
                 }
             }
-            Some(handle) => take_handle(handle, call)?,
+            Some(handle) => take_handle(handle, call, by)?,
             None => {}
         }
     }
@@ -191,7 +228,7 @@ pub(crate) async fn code_args(
         let Some(handle) = args.get_mut(key) else {
             continue;
         };
-        if let Err(why) = take_handle(handle, at.tag()) {
+        if let Err(why) = take_handle(handle, at.tag(), By::Agent) {
             let fits = match handle.as_str() {
                 Some(text) => crate::front::index::fits(f, session, asked, text).await,
                 None => false,
@@ -204,16 +241,34 @@ pub(crate) async fn code_args(
     Ok(())
 }
 
-/// Takes the tag off the handle of a `code` call whose checkout git cannot name: a read shows only text that the
-/// handle's proof names.
-pub(crate) fn untag_code(args: &mut Value) {
+/// Takes the tag off the handle of a `code` call of SESSION at the path ASKED whose checkout git cannot name, and
+/// refuses one whose proof does not name the text of its lines there: a read shows only text that the handle's proof
+/// names.
+pub(crate) async fn untag_code(
+    f: &Front,
+    session: Option<&str>,
+    args: &mut Value,
+    asked: &Path,
+) -> Result<(), String> {
     for key in CODE_PLACE_KEYS {
-        if let Some(handle) = args.get_mut(key)
-            && let Some(text) = handle.as_str()
+        let Some(handle) = args.get_mut(key) else {
+            continue;
+        };
+        let Some(text) = handle.as_str() else {
+            continue;
+        };
+        let plain = hefill::handle::untagged(text).0.to_owned();
+        // what is no handle is refused by the read, in its own words
+        if hefill::handle::Handle::parse(&plain).is_some()
+            && !crate::front::index::fits(f, session, asked, &plain).await
         {
-            *handle = Value::String(hefill::handle::untagged(text).0.to_owned());
+            return Err(format!(
+                "{text}: this handle does not name the text of these lines now: read the file by `path` again"
+            ));
         }
+        *handle = Value::String(plain);
     }
+    Ok(())
 }
 
 /// The user's call of `change/*` or `tx/*` (FAMILY, OP): the tags of its handles are compared with the checkout of its
@@ -229,14 +284,19 @@ pub(crate) async fn user_call(
         refused: true,
     };
     let root = PathBuf::from(&p.root);
-    let top = top_of(f, &root).await.unwrap_or(root);
-    let checkout = match checkout_of(&top).await {
+    let top = match top_of(f, &root).await {
+        Some(top) => top,
+        // a relative `root` stays as it is, for the refusal that follows
+        None if root.is_absolute() => real(&root).await,
+        None => root,
+    };
+    let checkout = match checkout_for_op(checkout_of(&top).await, family, op) {
         Ok(checkout) => checkout,
         Err(why) => return Ok(refused(why)),
     };
     let unread = |e: serde_json::Error| Error::new(ErrorCode::Internal, e.to_string());
     let mut args = serde_json::to_value(p).map_err(unread)?;
-    if let Err(why) = take_handles(&mut args, checkout.tag()) {
+    if let Err(why) = take_handles(&mut args, checkout.tag(), By::User) {
         return Ok(refused(why));
     }
     let p = serde_json::from_value(args).map_err(unread)?;
@@ -356,7 +416,10 @@ pub(crate) async fn agent_call(
     }
     no_null_worktree(&mut args);
     let worktree = args.as_object_mut().and_then(|o| o.remove("worktree"));
-    let agent = top_of(f, &home).await.unwrap_or_else(|| home.clone());
+    let agent = match top_of(f, &home).await {
+        Some(top) => top,
+        None => real(&home).await,
+    };
     let root = match worktree {
         None => agent.clone(),
         Some(Value::String(w)) => {
@@ -368,7 +431,7 @@ pub(crate) async fn agent_call(
         }
         Some(_) => return refused("args.worktree: a text".to_owned()),
     };
-    let checkout = match checkout_of(&root).await {
+    let checkout = match checkout_for_op(checkout_of(&root).await, tool, op) {
         Ok(checkout) => checkout,
         Err(why) => return refused(why),
     };
@@ -376,7 +439,7 @@ pub(crate) async fn agent_call(
         if let Err(why) = one_checkout(f, &root, &agent, &args).await {
             return refused(why);
         }
-        if let Err(why) = take_handles(&mut args, checkout.tag()) {
+        if let Err(why) = take_handles(&mut args, checkout.tag(), By::Agent) {
             return refused(why);
         }
     }
