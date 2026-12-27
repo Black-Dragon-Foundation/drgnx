@@ -31,15 +31,16 @@ pub struct ScaleChange {
     pub scale: Scale,
 }
 
-/// The real clock, through `stund`, for the engine's clock cells (the app has none yet).
+/// The real time, for those that only ask `now()` (the frame plan, the GPU). Its sleep never ends: a direct sleep on
+/// the UI thread, which has no runtime, ends the editor. An engine whose clock cells must tick takes [`UiClock`].
 pub(crate) struct Clock;
 
 impl stund::Provider for Clock {
     fn sleep(
         &self,
-        d: Duration,
+        _: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(stund::sleep(d))
+        Box::pin(std::future::pending())
     }
 
     fn now(&self) -> Duration {
@@ -106,9 +107,10 @@ fn scale_of(screens: &Screens, win: &Window, preferred120: u32) -> Scale {
 impl Displays {
     pub fn new() -> villa::Result<Displays> {
         let pool = Arc::new(saman::Executor::new(1)?);
+        let clock = Arc::new(UiClock(pool.handle()));
         Ok(Displays {
             screens: Screens::new(),
-            engine: Engine::new(pool, Arc::new(Clock)),
+            engine: Engine::new(pool, clock),
             slots: BTreeMap::new(),
         })
     }
