@@ -168,6 +168,9 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   streams have, and two events under one id (streams that an older drgnx wrote) refuse the merge, as does an event that
   only an old floor covers. A stream with folded events of its own is not merged: the merge would leave them behind.
   Nothing changes on a refusal, and both texts stay readable.
+- **The user's undo** (`streams/undo`) takes back the last change of any of the editor's writers in the stream's order,
+  also of an earlier run or a second window; `undo_by` writes the inverse as a writer of kind `Hub` named `user`, which
+  writes no text that the document did not have. The history shows it as the user.
 - **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
   delete is inserted again from the event's `text`, from the end of the text to its start.
 - **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,

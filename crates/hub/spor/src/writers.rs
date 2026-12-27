@@ -32,6 +32,27 @@ pub(crate) fn register(c: &Connection, spec: &WriterSpec) -> villa::Result<Write
     Ok(id)
 }
 
+/// The ids of the writers of `kind` on `machine`.
+pub(crate) fn all_of(
+    c: &Connection,
+    kind: WriterKind,
+    machine: &str,
+) -> villa::Result<Vec<WriterId>> {
+    let mut st = c
+        .prepare("select id from writers where kind = ?1 and machine = ?2")
+        .map_err(db)?;
+    let rows = st
+        .query_map((kind.word(), machine), |r| r.get::<_, Vec<u8>>(0))
+        .map_err(db)?;
+    let mut out = Vec::new();
+    for id in rows {
+        let id = <[u8; 16]>::try_from(id.map_err(db)?.as_slice())
+            .map_err(|_| villa::Error::invalid("a writer's id in streams.db does not read"))?;
+        out.push(WriterId(id));
+    }
+    Ok(out)
+}
+
 /// The spec of a registered writer.
 pub(crate) fn lookup(c: &Connection, id: WriterId) -> villa::Result<Option<WriterSpec>> {
     let mut st = c

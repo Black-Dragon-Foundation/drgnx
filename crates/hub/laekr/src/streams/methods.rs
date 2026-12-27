@@ -307,7 +307,7 @@ impl Service {
                 |st| {
                     let s = StreamId(p.stream);
                     st.stream(s)?;
-                    let w = writer_of_actor(st, &actor)?;
+                    let (of, by) = writers_of_actor(st, &actor)?;
                     let scope = match &p.scope.group {
                         Some(ids) => UndoScope::Group(
                             ids.iter()
@@ -320,7 +320,7 @@ impl Service {
                         ),
                         None => UndoScope::Last,
                     };
-                    let evs = st.undo_writer(b, s, w, scope)?;
+                    let evs = st.undo_by(b, s, &of, by, scope)?;
                     Ok(Undone {
                         events: u32::try_from(evs.len()).unwrap_or(u32::MAX),
                     })
@@ -512,22 +512,31 @@ pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
     f.streams().get().ok_or_else(unavailable)
 }
 
-/// The writer whose events an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
-/// agent session's is its own. The caller names no writer: it cannot undo another's events.
-fn writer_of_actor(st: &mut Store, actor: &str) -> villa::Result<WriterId> {
+/// The writers whose events an actor's undo takes back, and the writer of the inverse events. The user's are every
+/// editor's writer (one for each editor run) and the hub's undo writer, whose events a group can take back (a redo); the
+/// inverse is the hub's, of kind `Hub`: it writes no text that the document did not have. An agent session's is its own.
+/// The caller names no writer: it cannot undo another's events.
+fn writers_of_actor(
+    st: &mut Store,
+    actor: &str,
+) -> villa::Result<(Vec<skra::WriterId>, skra::WriterId)> {
     if actor == "user" {
-        return st.writer(WriterSpec {
-            kind: WriterKind::Person,
+        let undo = st.writer(WriterSpec {
+            kind: WriterKind::Hub,
             name: "user".into(),
-            machine: "editor".into(),
-        });
+            machine: "hub".into(),
+        })?;
+        let mut of = st.writers_of(WriterKind::Person, "editor")?;
+        of.push(undo);
+        return Ok((of, undo));
     }
-    super::edit::agent_writer(
+    let w = super::edit::agent_writer(
         st,
         &super::edit::Agent {
             sid: actor.to_owned(),
         },
-    )
+    )?;
+    Ok((vec![w], w))
 }
 
 /// The key's actor: the agent's session, or the user.

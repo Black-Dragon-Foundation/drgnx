@@ -505,6 +505,11 @@ impl Store {
         writers::lookup(self.owned.conn(), id).ok().flatten()
     }
 
+    /// The writers of kind `kind` whose spec names `machine`.
+    pub fn writers_of(&self, kind: WriterKind, machine: &str) -> villa::Result<Vec<WriterId>> {
+        writers::all_of(self.owned.conn(), kind, machine)
+    }
+
     /// The hub's own writer (conflicts, replacements and redactions are its events).
     pub fn hub_writer(&self) -> WriterId {
         self.hub

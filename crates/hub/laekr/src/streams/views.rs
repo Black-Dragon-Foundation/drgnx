@@ -132,6 +132,8 @@ fn author(st: &Store, w: WriterId) -> Option<Value> {
     let spec = st.writer_of(w)?;
     Some(match spec.kind {
         WriterKind::Person => json!({"kind": "user"}),
+        // what the hub writes for the user's undo
+        WriterKind::Hub if spec.name == "user" => json!({"kind": "user"}),
         WriterKind::Agent => json!({"kind": "agent", "session": spec.name}),
         WriterKind::Outside if spec.name.starts_with("ext:") => {
             json!({"kind": "agent", "session": spec.name})
