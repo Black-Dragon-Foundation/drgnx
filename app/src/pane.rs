@@ -218,13 +218,14 @@ fn read_file(
 }
 
 /// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
-/// and not the file, so that a file a program writes beside and renames over is heard too.
+/// and not the file, so that a file a program writes beside and renames over is heard too. When the folder is not there,
+/// the nearest one above it is watched for the next part of the path, so that a folder that is made again is heard. A
+/// watch ends with its folder, so each read makes them again.
 fn watches(
     b: &saman::Blocking,
     path: &Path,
     changed: &(impl Fn() + Clone + Send + Sync + 'static),
 ) -> Vec<eitri::watch::Watch> {
-    use eitri::watch::{Kinds, Spec};
     let mut files = vec![path.to_path_buf()];
     if let Ok(real) = eitri::fs::canonicalize(b, path)
         && real != path
@@ -232,28 +233,57 @@ fn watches(
         files.push(real);
     }
     files
-        .into_iter()
-        .filter_map(|file| {
-            let spec = Spec {
-                path: file.parent()?.to_path_buf(),
-                kinds: Kinds::CHANGES,
-                recursive: false,
-            };
-            let changed = changed.clone();
-            let watched = eitri::watch::watch_with(spec, move |e| {
-                if e.path == file || e.kinds.intersects(Kinds::OVERFLOW) {
-                    changed();
-                }
-            });
-            match watched {
-                Ok(w) => Some(w),
-                Err(err) => {
-                    tracing::warn!("a file is not watched: {err}");
-                    None
-                }
-            }
-        })
+        .iter()
+        .filter_map(|file| watch_one(b, file, changed))
         .collect()
+}
+
+/// The watch of FILE's folder, or of the nearest folder above it that is there.
+fn watch_one(
+    b: &saman::Blocking,
+    file: &Path,
+    changed: &(impl Fn() + Clone + Send + Sync + 'static),
+) -> Option<eitri::watch::Watch> {
+    use eitri::watch::{Kinds, Spec};
+    loop {
+        // CHILD is the part of the path that the folder DIR holds: the file, or a folder that is still to be made
+        let mut child = file;
+        let mut dir = child.parent()?;
+        while !eitri::fs::is_dir(b, dir) {
+            child = dir;
+            dir = child.parent()?;
+        }
+        let spec = Spec {
+            path: dir.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive: false,
+        };
+        let (heard, folder, changed) = (child.to_path_buf(), dir.to_path_buf(), changed.clone());
+        let watched = eitri::watch::watch_with(spec, move |e| {
+            let gone = e.path == folder && e.kinds.intersects(Kinds::REMOVE_SELF);
+            if e.path == heard || gone || e.kinds.intersects(Kinds::OVERFLOW) {
+                changed();
+            }
+        });
+        match watched {
+            // made while the watch was put on the folder above: that one is watched instead
+            Ok(_) if child != file && eitri::fs::is_dir(b, child) => {}
+            Ok(w) => return Some(w),
+            Err(err) => {
+                tracing::warn!("a file is not watched: {err}");
+                return None;
+            }
+        }
+    }
+}
+
+/// Drops WHAT on a thread of its own: the end of a watch or of a mapping of a folder that does not answer must not
+/// stop the thread that draws.
+fn drop_away<T: Send + 'static>(what: T) {
+    match saman::spawn_thread("app:close-file", move |_| drop(what)) {
+        Ok(thread) => drop(thread),
+        Err(e) => tracing::warn!("a closed file is let go here: {e}"),
+    }
 }
 
 /// The document of a tab's place: the view of its file; nothing while the file is read; else the kit's empty state
@@ -575,7 +605,6 @@ impl App {
             });
         file.reading = Some(ticket);
         file.again = false;
-        let watched = !file.watches.is_empty();
         let first = matches!(file.shows, Shows::Nothing);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         let started = saman::spawn_thread("app:open-file", move |b| {
@@ -586,12 +615,8 @@ impl App {
                     post.send(Msg::Pane);
                 }
             };
-            // the watch is made before the read, so that no change falls between them
-            let mut made = if watched {
-                Vec::new()
-            } else {
-                watches(b, &at, &tell)
-            };
+            // the watches are made before the read, so that no change falls between them
+            let mut made = watches(b, &at, &tell);
             let answer = |doc: villa::Result<skjal::Document>, head, watches| {
                 let read = Read::File {
                     path: at.clone(),
@@ -699,9 +724,13 @@ impl App {
             .get_mut(&path)
             .filter(|f| f.reading == Some(ticket))
         else {
+            drop_away((watches, doc.ok()));
             return;
         };
-        file.watches.extend(watches);
+        // the start of a large file carries the watches, its whole none
+        if !watches.is_empty() {
+            drop_away(std::mem::replace(&mut file.watches, watches));
+        }
         if !head {
             file.reading = None;
         }
