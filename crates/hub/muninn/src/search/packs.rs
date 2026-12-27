@@ -129,6 +129,26 @@ impl Pending {
     }
 }
 
+fn warn_stays(b: &saman::Blocking, at: &Path) {
+    if let Err(e) = Pending::gone(b, at) {
+        tracing::warn!("search: the pack {} stays: {e}", at.display());
+    }
+}
+
+impl Drop for Pending {
+    /// Nobody is left who could give the pack out, so it goes.
+    fn drop(&mut self) {
+        if !self.done.load(Ordering::Acquire) {
+            let at = std::mem::take(&mut self.path);
+            crate::clock::spawn("search:pack-goes", async move {
+                if let Err(e) = crate::clock::blocking(move |b| warn_stays(b, &at)).await {
+                    tracing::warn!("search: a pack was not removed: {e}");
+                }
+            });
+        }
+    }
+}
+
 /// WRITE on a blocking thread, which holds HELD until WRITE has ended, also when the caller is gone by then: a removal
 /// that came first would leave behind what WRITE wrote after it. When the thread is the last holder, it removes the pack
 /// itself. THEN runs after that.
@@ -138,8 +158,13 @@ pub(crate) async fn held_write<T: Send + 'static>(
     then: impl FnOnce() + Send + 'static,
 ) -> villa::Result<T> {
     crate::clock::blocking(move |b| {
-        drop(held);
         let written = write(b);
+        if let Some(last) = held.and_then(Arc::into_inner)
+            && !last.done.load(Ordering::Acquire)
+        {
+            warn_stays(b, &last.path);
+            last.kept();
+        }
         then();
         written
     })

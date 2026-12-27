@@ -40,7 +40,7 @@ impl Written {
         &self,
         remove: impl FnOnce(&saman::Blocking, &Path) -> std::io::Result<()> + Send + 'static,
     ) -> Result<(), Error> {
-        let Some(pack) = saman::lock(&self.0).take() else {
+        let Some(pack) = self.pack() else {
             return Ok(());
         };
         let at = pack.path().to_path_buf();
@@ -53,6 +53,7 @@ impl Written {
             ))
         })?;
         pack.kept();
+        saman::lock(&self.0).take();
         Ok(())
     }
 }
@@ -133,16 +134,17 @@ impl Hub {
         let given = p.out.as_ref().map(|o| PathBuf::from(o.as_str()));
         let dir = project.base_root().join(".drgnx/packs");
         let pending = match &given {
-            Some(o) => Pending::at(o.clone()),
+            Some(o) => Pending::beside(o),
             None => {
                 let d = dir.clone();
                 clock::blocking(move |b| eitri::fs::create_dir_all(b, d))
                     .await
                     .map_err(internal)?
                     .map_err(internal)?;
-                Pending::at(dir.join("pack.vpack"))
+                Pending::beside(&dir.join("pack.vpack"))
             }
         };
+        written.holds(pending.clone());
         let created = clock::wall_secs() as i64;
         let history = if p.wants_history() {
             project.history_sync().await.map_err(project_error)?;
@@ -154,14 +156,13 @@ impl Hub {
             project.caches(),
             project.store(),
             scope,
-            (pending.path(), None),
+            (pending.path(), Some(pending.clone())),
             created,
             (None, None),
             history.as_deref(),
         )
         .await
         .map_err(pack_error)?;
-        written.holds(pending.clone());
         // not the look of this question, which is as old as the question: a long history can be in the pack, and it stays on
         // the disk
         let stands = self.dirs()?.deny.stands(&list).await;
