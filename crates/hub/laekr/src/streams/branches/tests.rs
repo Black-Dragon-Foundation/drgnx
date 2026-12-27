@@ -268,3 +268,75 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         assert_eq!(last.cause.step.as_deref(), Some("take:fork"));
     })
 }
+
+/// The row the intake writes when an editor's journal contradicts the store's text of a document.
+fn mark(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    path: &str,
+    root: &Path,
+) -> villa::Result<()> {
+    let doc = st.paths(b, s)?[Path::new(path)];
+    st.take(
+        b,
+        s,
+        &[],
+        &Cause::default(),
+        spor::TakeFrom::JournalChecked {
+            root: root.to_path_buf(),
+            doc,
+            upto: skra::JournalPos::default(),
+            bad: vec![skra::BadRecord {
+                segment: 0,
+                offset: 0,
+                why: skra::BadWhy::Diverged,
+            }],
+        },
+    )?;
+    Ok(())
+}
+
+/// A file whose text the hub does not know is named, never left out without a word and never given: compare answers for
+/// the other files, a take of them goes on, a take of that file is refused, and the files of the branch are written without
+/// it.
+#[test]
+fn a_file_whose_text_is_not_known_is_named_by_the_branch_operations() {
+    run(async {
+        let f = fx().await;
+        f.two().await;
+        f.write(&f.main, "s1", "a.txt", "alpha\n", "3").await;
+        let root = f.main.clone();
+        f.on(move |b, st| {
+            let s = st.trunk("main")?;
+            mark(b, st, s, "b.txt", &root)
+        })
+        .await;
+        let c = f
+            .on(|b, st| compare(b, st, "main", "fork"))
+            .await
+            .expect("both branches have a stream");
+        assert_eq!(c.unknown, ["b.txt"]);
+        let files: Vec<&str> = c.files.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(files, ["a.txt"]);
+        let to = f.fork.clone();
+        let refused = f
+            .svc
+            .call(move |b, st| take(b, st, &to, "main", "fork", &[hunk(4, 8)], "take:main"))
+            .await
+            .unwrap()
+            .err()
+            .expect("the take needs that very file");
+        assert!(refused.to_string().contains("b.txt"), "{refused}");
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().to_path_buf();
+        let written = f
+            .on(move |b, st| {
+                let s = st.trunk("main")?;
+                bru::materialise(b, st, s, &to)
+            })
+            .await;
+        assert_eq!(written.unknown, [PathBuf::from("b.txt")]);
+        assert_eq!(written.files, 1);
+    });
+}

@@ -17,6 +17,8 @@ pub struct Written {
     pub removed: u32,
     /// The stream's version the folder holds now.
     pub at: Version,
+    /// The files that were left as they were on disk: the store does not know their text.
+    pub unknown: Vec<PathBuf>,
 }
 
 /// The file at `abs`, or none when there is none.
@@ -78,5 +80,10 @@ pub fn materialise(
             removed += 1;
         }
     }
-    Ok(Written { files, removed, at })
+    Ok(Written {
+        files,
+        removed,
+        at,
+        unknown: Vec::new(),
+    })
 }
