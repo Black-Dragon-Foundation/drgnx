@@ -505,5 +505,25 @@ impl Handle {
     }
 }
 
+/// The tag of the handles of the checkout at PATH (its real path).
+pub fn checkout_tag(path: &str) -> String {
+    hash_of(path)
+}
+
+/// TEXT with `~TAG` after each handle and place that has none.
+pub fn tagged(text: &str, _tag: &str) -> String {
+    text.to_owned()
+}
+
+/// S without its tag, and the tag.
+pub fn untagged(s: &str) -> (&str, Option<&str>) {
+    (s, None)
+}
+
+/// Whether S is a handle or a place with the proof of its text.
+pub fn is_proven(_s: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests;

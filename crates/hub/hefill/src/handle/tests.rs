@@ -62,3 +62,85 @@ fn a_text_that_is_no_handle_is_none() {
 
 mod cost;
 mod place;
+
+/// The proofs that a handle (12 hex) or a place (6 hex) can end in: the text's hash alone, with the window of its place,
+/// and with no window that tells its place.
+fn proofs(hex: &str) -> [String; 3] {
+    [
+        hex.to_owned(),
+        format!("{hex}.3.c0553094c0553094"),
+        format!("{hex}.0"),
+    ]
+}
+
+#[test]
+fn a_tag_goes_after_the_whole_proof_of_each_handle_and_place() {
+    const TAG: &str = "4cae7738a7c2";
+    let heads = [
+        ("H:docs/guide/projects.md:1-4@", "3189a804665c"),
+        (
+            "H:src/a.rs#impl Tool<Ctx> for Change:10-20@",
+            "3189a804665c",
+        ),
+        ("H:my docs/a.md:1-1@", "3189a804665c"),
+        ("crates/hub/vor/src/frame.rs:170@", "f7d8db"),
+        ("src/a.rs:3-9@", "f7d8db"),
+    ];
+    // what stands directly after a handle in an answer: nothing, a sentence end, a quote, a colon before the line
+    let tails = [
+        "",
+        ".",
+        ". Read it again",
+        "\"",
+        "'",
+        "`",
+        ": fn x()",
+        ", and",
+        ")",
+        "\\n",
+    ];
+    for (head, hex) in heads {
+        for proof in proofs(hex) {
+            let plain = format!("{head}{proof}");
+            let tagged_form = format!("{plain}~{TAG}");
+            assert!(is_proven(&plain), "{plain}");
+            assert_eq!(
+                untagged(&tagged_form),
+                (plain.as_str(), Some(TAG)),
+                "{plain}"
+            );
+            assert_eq!(untagged(&plain), (plain.as_str(), None));
+            for tail in tails {
+                let text = format!("in {plain}{tail}");
+                let want = format!("in {tagged_form}{tail}");
+                assert_eq!(tagged(&text, TAG), want, "{text:?}");
+                // a second pass adds nothing
+                assert_eq!(tagged(&want, TAG), want);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_no_handle_or_place_takes_no_tag() {
+    for text in [
+        "a@b.example",
+        "src/a.rs:3@f7d8dbf7",
+        "src/a.rs@f7d8db",
+        "src/a.rs:x@f7d8db",
+        "src/a.rs:1-4@3189a804665c",
+        "git@github.com:org/repo",
+        "@3189a804665c",
+    ] {
+        assert_eq!(tagged(text, "4cae7738a7c2"), text);
+        assert!(!is_proven(text), "{text}");
+    }
+    assert_eq!(untagged("a~4cae7738a7c2"), ("a~4cae7738a7c2", None));
+}
+
+#[test]
+fn a_checkouts_tag_has_the_length_that_untagged_takes() {
+    let tag = checkout_tag("/work/p/.claude/worktrees/w");
+    let tagged_form = format!("src/a.rs:1@f7d8db~{tag}");
+    assert_eq!(untagged(&tagged_form).1, Some(tag.as_str()));
+}
