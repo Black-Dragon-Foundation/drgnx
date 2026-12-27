@@ -123,7 +123,7 @@ impl Hub {
     }
 
     /// How long the machine's work waits now, and what each thread of this hub and of its services does.
-    #[cfg(feature = "test-hooks")]
+    #[cfg(all(feature = "test-hooks", target_os = "linux"))]
     pub fn machine_evidence(&self, b: &saman::Blocking) -> Vec<String> {
         hub::machine_evidence(b, self.pid())
     }
