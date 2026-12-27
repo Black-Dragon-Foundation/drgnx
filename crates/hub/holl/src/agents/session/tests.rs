@@ -407,3 +407,153 @@ fn a_give_holds_nothing_of_a_denied_file() {
         f.end_now().await;
     })
 }
+
+/// One pass of the plan run JOB, and the work it started done.
+async fn pass(
+    front: &std::sync::Arc<dyn stjorn::host::Host>,
+    hooks: &crate::runner::review::PlanHooks,
+    job: &str,
+) {
+    use crate::runner::Hooks;
+    hooks.tick(front, job).await;
+    skuld::wait_until_async("the pass's work", 60, || async {
+        hooks.idle().then_some(())
+    })
+    .await;
+}
+
+/// A clash whose reviewer cannot be asked for: the task goes on, the reason and the user's question are written once,
+/// and when the list is right again a reviewer gets the question.
+#[test]
+fn a_held_clash_waits_on_its_card_until_the_list_is_right() {
+    const JOB: &str = "job-20261103-100000";
+    saman::block_on_current(async move {
+        let fx = super::attach_tests::Fx::open_with_graph(
+            r#"agents.routes = { review = "mock-claude" }"#,
+        )
+        .await;
+        fx.front.refresh_settings().await;
+        let (repo, list) = (
+            fx.work(),
+            fx.dir.path().join("config/personal-notes-deny.json"),
+        );
+        let (r, l) = (repo.clone(), list.clone());
+        let head = crate::clock::blocking(move |b| {
+            let git = |args: &[&str]| {
+                let out = crate::proc::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&r)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .output(b)
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}");
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+            git(&["branch", &format!("job/{JOB}")]);
+            eitri::replace_file(b, &l, b"{ broken").unwrap();
+            git(&["rev-parse", "HEAD"])
+        })
+        .await
+        .unwrap();
+        let (r, task) = (repo.to_string_lossy().into_owned(), format!("{JOB}#1"));
+        let card = fx
+            .front
+            .writer
+            .write(&crate::runner::user(), "coord/job-create", move |tx| {
+                norn::write::jobs::job_create(
+                    tx,
+                    norn::write::jobs::NewJob {
+                        id: JOB.into(),
+                        title: "t".into(),
+                        plan: None,
+                        repo: Some(r.clone()),
+                        tasks: vec![norn::write::jobs::NewTask {
+                            n: 1,
+                            title: "one".into(),
+                            role: None,
+                            deps: Vec::new(),
+                        }],
+                        data: None,
+                    },
+                    1.0,
+                )?;
+                let data = serde_json::json!({"bases": {task.clone(): head.clone()}});
+                norn::write::jobs::job_set(tx, JOB, Some("running"), Some(&data), 2.0)?;
+                norn::write::cards::card_create(
+                    tx,
+                    norn::write::cards::NewCard {
+                        job: Some(JOB.into()),
+                        task: None,
+                        kind: Some("clash".into()),
+                        title: Some("two tasks change one file".into()),
+                        data: Some(serde_json::json!({"key": "k", "files": ["a.rs"], "sides": []})),
+                    },
+                    3.0,
+                )
+            })
+            .await
+            .unwrap();
+        // the card's columns and the task's status
+        let read = || {
+            fx.front.writer.db.read(move |c| {
+                Ok(c.query_row(
+                    "select json_extract(data, '$.held'), json_extract(data, '$.asks'), tx, \
+                     (select status from jtask where job = card.job), \
+                     (select count(*) from card where title like '%has no clash reviewer%') \
+                     from card where id = ?1",
+                    [card],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )?)
+            })
+        };
+        let host: std::sync::Arc<dyn stjorn::host::Host> = fx.front.clone();
+        let hooks = crate::runner::review::PlanHooks::default();
+        let status = read().await.unwrap().3;
+        for _ in 0..3 {
+            pass(&host, &hooks, JOB).await;
+        }
+        let (held, asks, _, after, cards) = read().await.unwrap();
+        assert!(held.is_some(), "the reason is on the clash's card");
+        assert_eq!((asks, after, cards), (None, status, 1));
+        let discuss = serde_json::from_value(
+            serde_json::json!({"card": card, "action": "discuss", "arg": "WHYBOTH"}),
+        )
+        .unwrap();
+        crate::runner::review::card_act(&*host, &crate::runner::user(), discuss)
+            .await
+            .unwrap();
+        let (_, asks, tx, ..) = read().await.unwrap();
+        assert_eq!(asks.as_deref(), Some("WHYBOTH"));
+        for _ in 0..2 {
+            pass(&host, &hooks, JOB).await;
+        }
+        let (_, asks, later, ..) = read().await.unwrap();
+        assert_eq!(
+            (asks.as_deref(), later),
+            (Some("WHYBOTH"), tx),
+            "written once"
+        );
+        crate::clock::blocking(move |b| {
+            eitri::replace_file(b, &list, br#"{"version":1,"entries":[]}"#).unwrap()
+        })
+        .await
+        .unwrap();
+        pass(&host, &hooks, JOB).await;
+        super::life_tests::until_said(&fx, "WHYBOTH").await;
+        let (held, asks, ..) = read().await.unwrap();
+        assert_eq!((held, asks), (None, None));
+        fx.front.end_now().await;
+    })
+}

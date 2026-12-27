@@ -92,6 +92,12 @@ impl PlanHooks {
         }
     }
 
+    /// Whether no work that a pass started is under way.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn idle(&self) -> bool {
+        self.st().working.is_empty()
+    }
+
     fn busy(&self, key: &str) -> bool {
         self.st().working.contains(key)
     }
