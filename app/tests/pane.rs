@@ -482,11 +482,66 @@ fn two_tabs_of_one_file_show_the_new_text_after_a_reload(b) {
     (stub, app, rt)
 }
 
+fn a_jump_past_the_start_of_a_large_file_lands_when_the_whole_is_there(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file, release) = half_read(b, &rt, dir.path());
+    goto(b, &mut app, 5000);
+    assert!(!app.window_text(1).contains("Ln 5000,"), "the whole is held back");
+    release.wait();
+    until_app(b, &rt, &mut app, |app| !app.is_reading(&file));
+    common::draw(&mut app, b, 1);
+    let rows = app.window_rows(1);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    assert!(app.window_text(1).contains("Ln 5000, Col 1"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_view_that_was_scrolled_after_a_jump_stays_when_the_whole_is_there(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file, release) = half_read(b, &rt, dir.path());
+    goto(b, &mut app, 5000);
+    app.run_id(b, 1, "view.scroll-up", serde_json::json!({}));
+    common::draw(&mut app, b, 1);
+    let before = app.window_rows(1);
+    release.wait();
+    until_app(b, &rt, &mut app, |app| !app.is_reading(&file));
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.window_rows(1), before);
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.
 fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
     until_app(b, rt, app, |app| app.window_rows(1) == want);
+}
+
+/// An editor that shows the start of a file of 5,000 lines; its whole comes when the test waits on the barrier too.
+fn half_read(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+) -> (Wire, App, PathBuf, std::sync::Arc<std::sync::Barrier>) {
+    let (stub, mut app, small) = started(b, rt, dir, ("a.txt", b"a\n", false));
+    read_done(b, rt, &mut app, &small);
+    app.set_mapped_above(16);
+    let release = app.hold_next_whole();
+    let big = small.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.pin_file_tab(1, &big).unwrap();
+    read_done(b, rt, &mut app, &big);
+    common::draw(&mut app, b, 1);
+    (stub, app, big, release)
+}
+
+/// The command "go to line" LINE, and the frame it brings.
+fn goto(b: &saman::Blocking, app: &mut App, line: u64) {
+    app.run_id(b, 1, "view.goto-line", serde_json::json!({ "line": line }));
+    common::draw(app, b, 1);
 }
 
 /// Turn the app until its window or one of its notices says TEXT.

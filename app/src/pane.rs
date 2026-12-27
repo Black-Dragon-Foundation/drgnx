@@ -154,6 +154,9 @@ pub(crate) struct Panes {
     ticket: u64,
     /// A file above this size is mapped, not read into memory ([`HUGE`]; a test makes it small).
     huge: u64,
+    /// The next read of a huge file meets the other side of it between the start and the whole: a test holds the whole
+    /// back.
+    hold: Option<Arc<std::sync::Barrier>>,
     /// The pool the parses run on: made with the grammars.
     parsers: Option<Arc<saman::Executor>>,
     /// What colours the views, once the grammars are loaded.
@@ -176,6 +179,7 @@ impl Panes {
             rx,
             ticket: 0,
             huge: HUGE,
+            hold: None,
             parsers: None,
             highlighting: None,
             spare: Vec::new(),
@@ -724,6 +728,14 @@ impl App {
         self.panes.huge = bytes;
     }
 
+    /// The next read of a huge file stops after its start until the one that is answered here waits too: for a test.
+    #[doc(hidden)]
+    pub fn hold_next_whole(&mut self) -> Arc<std::sync::Barrier> {
+        let hold = Arc::new(std::sync::Barrier::new(2));
+        self.panes.hold = Some(Arc::clone(&hold));
+        hold
+    }
+
     /// The token that ends the read of the file PATH: for a test.
     #[doc(hidden)]
     pub fn pane_stop(&self, path: &Path) -> Option<saman::Cancel> {
@@ -806,6 +818,7 @@ impl App {
         file.again = false;
         let first = matches!(file.shows, Shows::Nothing);
         let (stop, huge) = (file.stop.clone(), self.panes.huge);
+        let hold = self.panes.hold.take();
         let now = stund::Instant::now();
         let wait = file
             .not_before
@@ -843,6 +856,9 @@ impl App {
             };
             let doc = read_file(b, &at, huge, first, &stop, |start| {
                 answer(Ok(start), true, std::mem::take(&mut made));
+                if let Some(hold) = hold {
+                    hold.wait();
+                }
             });
             if !stop.is_cancelled() {
                 answer(doc, false, made);
@@ -1031,7 +1047,8 @@ impl App {
         for tab in self.tabs_of_file(&path) {
             self.show_tab(tab);
         }
-        if deleted_before != self.is_gone(&path) {
+        // a text that was read again may have moved the cursor, which the status bar says
+        if old.is_some() || deleted_before != self.is_gone(&path) {
             self.sync_chrome();
             self.all_dirty();
         }

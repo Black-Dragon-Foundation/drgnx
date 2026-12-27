@@ -66,6 +66,9 @@ pub(crate) struct Pane {
     pub wheel_rest: f32,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
+    /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
+    /// is read. A scroll, a click or another jump ends it.
+    pub target: Option<(usize, usize)>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -336,6 +339,7 @@ impl Documents {
                 seen: None,
                 wheel_rest: 0.0,
                 kept: None,
+                target: None,
             },
         );
         Ok(obj)

@@ -107,6 +107,14 @@ impl Documents {
                 Some((v, n, top, lines_from(buf, top).unwrap_or_default(), cursor))
             })
             .collect();
+        // a jump that waits for this text: it is made after the views are on it
+        let targets: Vec<_> = kept
+            .iter()
+            .filter_map(|(v, ..)| {
+                let target = self.text.panes.get_mut(&v.key())?.target.take()?;
+                Some((*v, target))
+            })
+            .collect();
         let old = self.text.store.replace(d);
         if let Some(h) = self.text.highlights.get_mut(&doc)
             && let Ok(d) = self.text.store.state().docs.get(doc)
@@ -122,7 +130,9 @@ impl Documents {
                         let range = buf.line_chars(line.min(buf.lines().saturating_sub(1)))?;
                         Some(range.start + col.min(range.len()))
                     });
-                    Some((find_again(buf, &block, top)?, at, buf.lines() as u64))
+                    // the lines that are drawn, as a frame counts them
+                    let total = buf.lines() - usize::from(skuggsja::ends_with_newline(buf));
+                    Some((find_again(buf, &block, top)?, at, total.max(1) as u64))
                 })
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
@@ -138,6 +148,9 @@ impl Documents {
                 }
             }
             e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
+        }
+        for (v, (line, col)) in targets {
+            self.goto_line(e, v, line, col);
         }
         old
     }
@@ -188,6 +201,8 @@ impl Documents {
 
     /// Scroll view V by BY; whether it moved.
     pub fn scroll_view(&mut self, v: Obj<ViewModel>, by: ScrollBy) -> bool {
+        // the user looks elsewhere now: the view must not jump away later
+        self.end_target(v);
         let Some((_, seen)) = self.seen(v.key()) else {
             return false;
         };
@@ -203,6 +218,13 @@ impl Documents {
             ScrollBy::Bottom => i64::MAX,
         };
         self.scroll_top(v, to)
+    }
+
+    /// The jump of view V that waits for its text ends.
+    fn end_target(&mut self, v: Obj<ViewModel>) {
+        if let Some(p) = self.text.panes.get_mut(&v.key()) {
+            p.target = None;
+        }
     }
 
     /// The wheel over view V: PX logical px, or LINES rows; whether it moved. A touchpad's part of a line is kept for
@@ -245,12 +267,20 @@ impl Documents {
     }
 
     /// The user's cursor of view V goes to line LINE and column COL (from 0; past the end is the end), and the line
-    /// comes into the middle of the view when it is not in it.
+    /// comes into the middle of the view when it is not in it. A line that a text which is still read does not have yet
+    /// is kept: the cursor goes to the last line now, and to LINE when the text has it ([`Documents::reload_text`]).
     pub fn goto_line(&mut self, e: &mut Engine, v: Obj<ViewModel>, line: usize, col: usize) {
+        self.end_target(v);
         let Some(at) = self.view_line_char(v, line, col) else {
             return;
         };
         self.put_cursor(e, v, at.0);
+        if at.1 < line
+            && self.is_partial(v)
+            && let Some(p) = self.text.panes.get_mut(&v.key())
+        {
+            p.target = Some((line, col));
+        }
         let Some((_, seen)) = self.seen(v.key()) else {
             return;
         };
@@ -262,6 +292,18 @@ impl Documents {
                 i64::try_from(line.saturating_sub(seen.rows / 2)).unwrap_or(0),
             );
         }
+    }
+
+    /// Whether view V's text is the start of a file whose whole is not there yet.
+    fn is_partial(&self, v: Obj<ViewModel>) -> bool {
+        let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
+            return false;
+        };
+        let st = self.text.store.state();
+        st.view(n)
+            .ok()
+            .and_then(|view| st.docs.get(view.doc).ok())
+            .is_some_and(|d| d.buffer().rope().is_pending())
     }
 
     /// The char of line LINE and column COL of view V's text, and the line it really is.
@@ -302,6 +344,7 @@ impl Documents {
         let Some((_, seen)) = self.seen(v.key()) else {
             return false;
         };
+        self.end_target(v);
         if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
             // the thumb's middle goes where the pointer is
             let height = seen.rows as f32 * seen.line_h;
