@@ -307,14 +307,17 @@ rebase, a deleted branch) stays 14 days, then goes.
 Only commit messages get new vectors. The changed lines are found by their words and paths, and a vector that they got
 earlier still answers. The messages are embedded by the same engine, under the same pauses (battery, load, the disk
 floor, your pause) as the files', after them; until then the words and paths still answer, and the last line says how
-many messages wait and why. A message that is too long for the model is not sent again; a message that broke the model
-is sent again after a wait that grows. Once a project's history was asked about, its messages are filled after a restart
+many messages wait and why. A message that is too long for the model is not sent again. When a request fails and the
+source still answers a short fixed text, the message that fails again alone is the fault: it is sent again after a wait
+that grows. A source that answers no message is down, and no message is held against it. A commit with no message gets
+no vector. Once a project's history was asked about, its messages are filled after a restart
 too, with no new question.
 
 `search.history-vectors = false` sends no commit message to the model (default: true; you or the repository's settings
 file can set it). A vector that exists stays and still answers, and the search of the history by words, names and paths
-needs no vector. Set it to true again and the messages that are left are filled. `drgnx search status` and the status that
-agents get say how far the messages are: `history: N of M messages have vectors`.
+needs no vector. A change counts at once, also in a fill that runs (the request that is out ends). Set it to true again and the
+messages that are left are filled. `drgnx search status` and the status that
+agents get say how far the messages are: `history: N of M message vectors` (a message counts once for each model).
 
 A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
 import, rows of commits your clone does not have are dropped with their vectors.

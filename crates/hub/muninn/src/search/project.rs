@@ -1182,6 +1182,12 @@ impl Project {
         Ok(())
     }
 
+    /// Whether an `index now` still runs.
+    #[cfg(feature = "test-hooks")]
+    pub fn index_now_runs(&self) -> bool {
+        self.inner.user_set().now
+    }
+
     /// More sources for tier 2 (a lookup source, an engine): before [`start_tier2`](Self::start_tier2).
     pub fn add_sources(&self, more: Vec<Arc<dyn Source>>) {
         {

@@ -133,6 +133,10 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
         s.embedded
     );
     match &s.history {
+        Some(h) if h.error.is_some() => {
+            let why = h.error.as_deref().unwrap_or_default();
+            out.push_str(&format!("history: cannot be read: {why}\n"));
+        }
         Some(h) if !h.on => {
             out.push_str("history: words only (search.history-vectors is off)\n");
         }
@@ -142,7 +146,7 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
                 n => format!(", {n} refused"),
             };
             out.push_str(&format!(
-                "history: {} of {} messages have vectors{refused}\n",
+                "history: {} of {} message vectors{refused}\n",
                 h.done, h.needed
             ));
         }

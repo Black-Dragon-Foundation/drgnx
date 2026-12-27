@@ -410,12 +410,15 @@ pub struct WorkerStatus {
 pub struct HistoryVectors {
     /// Whether messages get vectors (`search.history-vectors`).
     pub on: bool,
-    /// Messages that have one.
+    /// Vectors made.
     pub done: u64,
-    /// Distinct messages.
+    /// Vectors wanted: one for each distinct message with a text, for each model.
     pub needed: u64,
     /// Messages a source refused.
     pub refused: u64,
+    /// Why the history cannot be read; the counts are then 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

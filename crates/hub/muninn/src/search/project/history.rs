@@ -42,6 +42,13 @@ impl Project {
         Ok(report)
     }
 
+    /// What [`Project::set_history_vectors`] was told last.
+    pub fn history_vectors(&self) -> bool {
+        self.inner
+            .history_vectors
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether the messages get vectors (`search.history-vectors`); on until it is told otherwise. Off: the vectors that
     /// exist stay and still rank.
     pub fn set_history_vectors(&self, on: bool) {
@@ -67,7 +74,7 @@ impl Project {
     /// (all of them when no model is proved), those a source refused, and why they wait, in the file index's words.
     pub async fn history_status(&self) -> Result<HistoryStatus, ProjectError> {
         let h = self.inner.history().await?;
-        let commits = h.counts().await?.commits;
+        let commits = h.commit_count().await?;
         let models = self.inner.models().await?;
         let (mut needed, mut missing, mut refused) = (0, 0, 0);
         if models.is_empty() {

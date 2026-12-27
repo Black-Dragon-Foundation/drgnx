@@ -2212,16 +2212,23 @@ impl Hub {
             limit,
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
-        let history = p
-            .history_status_if_any()
-            .await
-            .map_err(project_error)?
-            .map(|h| w::HistoryVectors {
+        // a history that cannot be read is said in its own part: the rest of the status does not depend on it
+        let history = match p.history_status_if_any().await {
+            Ok(found) => found.map(|h| w::HistoryVectors {
                 on: h.on,
                 done: h.needed.saturating_sub(h.missing + h.refused),
                 needed: h.needed,
                 refused: h.refused,
-            });
+                error: None,
+            }),
+            Err(e) => Some(w::HistoryVectors {
+                on: p.history_vectors(),
+                done: 0,
+                needed: 0,
+                refused: 0,
+                error: Some(e.to_string()),
+            }),
+        };
         Ok(w::StatusAnswer {
             history,
             id: p.id().to_owned(),
