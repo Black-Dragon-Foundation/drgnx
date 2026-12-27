@@ -202,10 +202,9 @@ pub async fn op(
             let title = match &task {
                 Some(t) => {
                     let t = t.clone();
-                    let k = kept.clone();
-                    db.read(move |c| {
+                    kept.read(&db, move |c, kept| {
                         Ok(urdr::graph::entity::by_id(c, &t)?
-                            .filter(|e| !k.keeps(&e.id))
+                            .filter(|e| !kept.keeps(&e.id))
                             .and_then(|e| e.title))
                     })
                     .await

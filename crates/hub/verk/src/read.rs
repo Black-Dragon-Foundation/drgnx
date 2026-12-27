@@ -250,6 +250,9 @@ async fn read_decisions(
             .map_err(err)?;
     }
     let kept = super::kept::of_answer(coord).await?;
+    kept.judge(found.iter().map(|d| format!("decision:{}", d.n)).collect())
+        .await
+        .map_err(err)?;
     let found: Vec<_> = found
         .into_iter()
         .filter(|d| !kept.keeps(&format!("decision:{}", d.n)))
@@ -309,9 +312,13 @@ async fn task_status(coord: &Coord, who: &Identity, args: TaskStatusArgs) -> Res
         .await
         .map_err(err)?;
     let kept = super::kept::of_answer(coord).await?;
+    let id_of = |id: &str| format!("task:{}", id.trim_start_matches("task:"));
+    kept.judge(list.iter().map(|t| id_of(&t.row.id)).collect())
+        .await
+        .map_err(err)?;
     Ok(list_text(
         list.into_iter()
-            .filter(|t| !kept.keeps(&format!("task:{}", t.row.id.trim_start_matches("task:"))))
+            .filter(|t| !kept.keeps(&id_of(&t.row.id)))
             .map(|t| TaskOut {
                 id: t.row.id,
                 n: t.row.n,
@@ -596,9 +603,10 @@ impl CoordTool for WorkStatus {
             let now = coord.now();
             let caller = super::tracker::caller_of(coord, who, false).await?;
             let kept = super::kept::of_answer(coord).await?;
-            let (rows, next) = coord
-                .db()
-                .read(move |tx| status_rows(tx, &caller, &args, offset, limit as usize, now, &kept))
+            let (rows, next) = kept
+                .read(coord.db(), move |tx, kept| {
+                    status_rows(tx, &caller, &args, offset, limit as usize, now, &kept)
+                })
                 .await
                 .map_err(err)?;
             let mut out = serde_json::json!({ "plans": rows });

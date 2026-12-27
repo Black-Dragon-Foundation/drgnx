@@ -549,12 +549,15 @@ pub async fn build(
         None
     };
     let kept = Arc::new(match &list {
-        Some(l) => norn::kept::kept_by(&db, l.clone())
-            .await
-            .map_err(store_err)?,
+        Some(l) => norn::kept::kept_by(&db, l.clone()),
         None => KeptOut::nothing(),
     });
     let hit = db.read(move |c| edited(c, &t)).await.map_err(store_err)?;
+    if hit.is_some() {
+        kept.judge(vec![format!("task:{task}")])
+            .await
+            .map_err(store_err)?;
+    }
     if let Some(text) = hit
         && !kept.keeps(&format!("task:{task}"))
     {
@@ -595,10 +598,9 @@ pub async fn build(
         .await
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     let (gate, t) = (front.matrix().clone(), task.clone());
-    let (parts, pointer) = db
-        .read({
-            let kept = kept.clone();
-            move |c| gather(c, &gate, &t, sight, now(), files, &kept)
+    let (parts, pointer) = kept
+        .read(&db, move |c, kept| {
+            gather(c, &gate, &t, sight.clone(), now(), files.clone(), kept)
         })
         .await
         .map_err(|e| match e {

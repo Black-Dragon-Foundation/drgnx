@@ -149,11 +149,9 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 }
             };
             let kinds = a.kinds.unwrap_or_default();
-            let judged = kept.clone();
-            let (n, scope) = coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now, &judged)?;
+            let (n, scope) = kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, &kept)?;
                     Ok((entity_n(&look, &id)?, look.scope))
                 })
                 .await
@@ -185,11 +183,9 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 return Err(Fail::args("max_depth is 1 to 6"));
             }
             let kinds = a.kinds.unwrap_or_default();
-            let judged = kept.clone();
-            let (ends, scope) = coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now, &judged)?;
+            let (ends, scope) = kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, &kept)?;
                     Ok(((entity_n(&look, &from)?, entity_n(&look, &to)?), look.scope))
                 })
                 .await
@@ -217,9 +213,8 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
         "history" => {
             let id = need(a.id, "id", "history")?;
             let since = a.since;
-            coord
-                .db()
-                .read(move |c| {
+            kept
+                .read(coord.db(), move |c, kept| {
                     let look = Look::new(c, &caller, now, &kept)?;
                     let n = entity_n(&look, &id)?;
                     let e = entity::by_n(c, n)?.ok_or_else(|| CoordError::Missing(format!("no such entity: {id}")))?;
@@ -239,11 +234,11 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
         "who_touched" => {
             let path = need(a.path, "path", "who_touched")?;
             let since = a.since;
-            coord
-                .db()
-                .read(move |c| who_touched(c, &caller, now, &kept, &path, since))
-                .await
-                .map_err(err)
+            kept.read(coord.db(), move |c, kept| {
+                who_touched(c, &caller, now, &kept, &path, since)
+            })
+            .await
+            .map_err(err)
         }
         "overlap" => {
             let (a_side, b_side) = (
@@ -274,9 +269,8 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
 
 /// A walk's nodes (titles with their authors) and links (by id), with `truncated` and `hidden`.
 async fn walk_answer(coord: &Coord, out: WalkOut, kept: Arc<KeptOut>) -> Result<Answer, Fail> {
-    coord
-        .db()
-        .read(move |c| {
+    kept
+        .read(coord.db(), move |c, kept| {
             let mut ids: HashMap<i64, String> = HashMap::new();
             let (mut nodes, mut links) = (Vec::new(), Vec::new());
             // a node that is kept out is in no link either: its number gets no id

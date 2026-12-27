@@ -335,6 +335,10 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
             .read(move |c| Ok(mem::dead_ends(c, &t)?))
             .await
             .map_err(vil)?;
+        q.kept
+            .judge(ends.iter().map(|(id, _)| id.clone()).collect())
+            .await
+            .map_err(vil)?;
         for (id, text) in ends {
             if q.kept.keeps(&id) {
                 continue;
@@ -368,9 +372,9 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
     let meant_ids = meant.ids.clone();
     let scope = q.scope.clone();
     let qtext = query.clone();
-    let kept = q.kept.clone();
-    let (ranked, neighbour_lines) = db
-        .read(move |c| {
+    let (ranked, neighbour_lines) = q
+        .kept
+        .read(db, move |c, kept| {
             let ws = words(&qtext);
             let all = mem::list(c, None, Some("active"))?;
             let mut keyword: Vec<(usize, &Memory)> = all
@@ -530,9 +534,9 @@ pub struct BriefQuery {
 /// index cap. An episodic hit is never in it.
 pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::Result<String> {
     let scope = b.scope.clone();
-    let kept = b.kept.clone();
-    let (rules, users) = db
-        .read(move |c| {
+    let (rules, users) = b
+        .kept
+        .read(db, move |c, kept| {
             let all = mem::list(c, None, Some("active"))?;
             let pick = |want: &dyn Fn(&Memory) -> bool| -> Vec<String> {
                 let mut v: Vec<&Memory> = all
@@ -595,9 +599,9 @@ pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::R
         ),
     );
     if let Some(task) = b.task.clone() {
-        let kept = b.kept.clone();
-        let (recap, ends) = db
-            .read(move |c| {
+        let (recap, ends) = b
+            .kept
+            .read(db, move |c, kept| {
                 let recap = mem::latest_recap(c, &task)?
                     .filter(|(id, _)| !kept.keeps(id))
                     .and_then(|(id, _)| {
@@ -690,7 +694,7 @@ pub async fn research_recall(
         }
     }
     let q = query.to_owned();
-    db.read(move |c| {
+    kept.read(db, move |c, kept| {
         let ws = words(&q);
         let all: Vec<FindingRec> = res::finding_list(c)?
             .into_iter()

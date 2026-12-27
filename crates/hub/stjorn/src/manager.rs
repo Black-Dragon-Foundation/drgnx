@@ -372,10 +372,8 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
             return String::new();
         }
     };
-    let read = f
-        .writer()
-        .db
-        .read(move |c| {
+    let read = kept
+        .read(&f.writer().db, move |c, kept| {
             let top: i64 = c.query_row("select coalesce(max(id), 0) from tx", [], |r| r.get(0))?;
             // a manager seen for the first time looks back a little (BACK) or nowhere
             let since = if since >= 0 {
@@ -383,7 +381,7 @@ async fn digest_for(f: &dyn Host, sid: &str, skip: &str, back: Option<i64>) -> S
             } else {
                 back.map_or(top, |b| (top - b).max(0))
             };
-            let (text, upto) = digest(c, since, &skip, &ends, &kept)?;
+            let (text, upto) = digest(c, since, &skip, &ends, kept)?;
             Ok((kept.noted(text), upto))
         })
         .await;

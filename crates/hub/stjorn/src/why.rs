@@ -110,7 +110,7 @@ fn node(
 /// The tree under the record ID, without what KEPT keeps out; none when there is no such live record or it is kept out.
 pub async fn why(db: &CoordDb, id: &str, kept: Arc<KeptOut>) -> villa::Result<Option<WhyNode>> {
     let id = id.to_owned();
-    db.read(move |c| node(c, &id, 0, &mut Vec::new(), &kept))
+    kept.read(db, move |c, kept| node(c, &id, 0, &mut Vec::new(), kept))
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))
 }

@@ -353,11 +353,10 @@ impl CoordTool for WorkNext {
             who.me()?;
             let asked = a.task.or_else(|| who.task().map(str::to_owned));
             let kept = super::kept::of_answer(coord).await?;
-            let answer = coord
-                .db()
-                .read(move |c| {
-                    let id = match asked {
-                        Some(id) => id,
+            let answer = kept
+                .read(coord.db(), move |c, kept| {
+                    let id = match &asked {
+                        Some(id) => id.clone(),
                         None => c
                             .query_row(
                                 "select id from entity where kind = 'task' and retired_tx is null \

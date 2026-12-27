@@ -252,43 +252,41 @@ impl CoordTool for MemoryRead {
             }
             let all_scopes = a.scope.is_none();
             let kept = super::kept::of_answer(coord).await?;
-            coord
-                .db()
-                .read(move |c| {
-                    let one = match (&a.id, &a.name) {
-                        (Some(id), _) => Some(mem::read(c, id)?),
-                        (None, Some(n)) => Some(mem::find(c, &scope, n)?),
-                        _ => None,
-                    };
-                    if let Some(m) = one {
-                        let m = m.ok_or_else(|| {
-                            let what = match (&a.id, &a.name) {
-                                (Some(id), _) => format!("with id `{id}`"),
-                                (None, n) => format!(
-                                    "named `{}` in scope {}",
-                                    n.as_deref().unwrap_or_default(),
-                                    a.scope.as_deref().unwrap_or("org")
-                                ),
-                            };
-                            norn::store::CoordError::Missing(format!(
-                                "no memory {what}: `memory` op `read` with no id or name lists them"
-                            ))
-                        })?;
-                        let shown = (!kept.keeps(&m.id)).then(|| m.to_json());
-                        return Ok(json!({"memory": shown}));
-                    }
-                    let state = a.candidates.unwrap_or(false).then_some("candidate");
-                    let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
-                    let rows: Vec<Value> = list
-                        .iter()
-                        .filter(|m| !kept.keeps(&m.id))
-                        .map(line_of)
-                        .collect();
-                    Ok(json!({"memories": rows}))
-                })
-                .await
-                .map(|v| v.to_string())
-                .map_err(crate::fail::of_coord)
+            kept.read(coord.db(), move |c, kept| {
+                let one = match (&a.id, &a.name) {
+                    (Some(id), _) => Some(mem::read(c, id)?),
+                    (None, Some(n)) => Some(mem::find(c, &scope, n)?),
+                    _ => None,
+                };
+                if let Some(m) = one {
+                    let m = m.ok_or_else(|| {
+                        let what = match (&a.id, &a.name) {
+                            (Some(id), _) => format!("with id `{id}`"),
+                            (None, n) => format!(
+                                "named `{}` in scope {}",
+                                n.as_deref().unwrap_or_default(),
+                                a.scope.as_deref().unwrap_or("org")
+                            ),
+                        };
+                        norn::store::CoordError::Missing(format!(
+                            "no memory {what}: `memory` op `read` with no id or name lists them"
+                        ))
+                    })?;
+                    let shown = (!kept.keeps(&m.id)).then(|| m.to_json());
+                    return Ok(json!({"memory": shown}));
+                }
+                let state = a.candidates.unwrap_or(false).then_some("candidate");
+                let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
+                let rows: Vec<Value> = list
+                    .iter()
+                    .filter(|m| !kept.keeps(&m.id))
+                    .map(line_of)
+                    .collect();
+                Ok(json!({"memories": rows}))
+            })
+            .await
+            .map(|v| v.to_string())
+            .map_err(crate::fail::of_coord)
         })
     }
 }

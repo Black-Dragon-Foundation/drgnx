@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use urdr::graph::TxMeta;
 use urdr::graph::entity::{self, EntityNew, Home, Origin};
+use urdr::graph::link;
 
 use super::*;
 use crate::deny::DENY_FILE;
@@ -18,15 +19,22 @@ struct Fx {
 }
 
 impl Fx {
-    async fn put(&self, id: &'static str, data: Value) {
+    /// The entity ID of KIND with DATA, in the project whose entity is PROJECT; its number.
+    async fn add(&self, kind: &str, id: &str, data: Value, project: Option<i64>) -> i64 {
+        let (kind, id) = (kind.to_owned(), id.to_owned());
         self.db
             .write(TxMeta::new("user", Class::User, "t"), move |tx| {
-                entity::create(
+                let home = match project {
+                    Some(n) => Home::project(n),
+                    None if kind == "project" => Home::ITSELF,
+                    None => Home::found(None, "a fixture"),
+                };
+                Ok(entity::create(
                     tx,
                     EntityNew {
-                        id: id.into(),
-                        kind: "note".into(),
-                        home: Home::found(None, "a fixture"),
+                        id,
+                        kind,
+                        home,
                         title: Some("a title".into()),
                         status: None,
                         body: None,
@@ -36,11 +44,33 @@ impl Fx {
                         origin: Origin::Recorded,
                         source: None,
                     },
-                )?;
+                )?
+                .n)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn put(&self, id: &str, data: Value) -> i64 {
+        self.add("note", id, data, None).await
+    }
+
+    async fn link(&self, src: i64, kind: &'static str, dst: i64) {
+        self.db
+            .write(TxMeta::new("user", Class::User, "t"), move |tx| {
+                link::add(tx, src, kind, dst, None, Origin::Recorded, None)?;
                 Ok(())
             })
             .await
             .unwrap();
+    }
+
+    /// Which of IDS the list keeps out.
+    async fn kept(&self, b: &saman::Blocking, ids: &[&str]) -> Vec<String> {
+        let kept = kept_by(&self.db, self.list(b));
+        let ids: Vec<String> = ids.iter().map(|i| (*i).to_owned()).collect();
+        kept.judge(ids.clone()).await.unwrap();
+        ids.into_iter().filter(|i| kept.keeps(i)).collect()
     }
 
     fn list(&self, b: &saman::Blocking) -> Arc<DenyList> {
@@ -82,13 +112,16 @@ async fn fx() -> (Fx, PathBuf) {
     (fx, secret)
 }
 
+const THREE: [&str; 3] = ["note:n-secret", "note:n-open", "note:n-free"];
+
 #[test]
 fn a_record_tied_to_a_denied_file_is_kept_out_and_counted() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let (fx, secret) = fx().await;
             fx.deny(b, &secret);
-            let kept = kept_by(&fx.db, fx.list(b)).await.unwrap();
+            let kept = kept_by(&fx.db, fx.list(b));
+            kept.judge(THREE.map(str::to_owned).to_vec()).await.unwrap();
             assert!(kept.keeps("note:n-secret"));
             assert!(kept.keeps("note:n-secret"));
             assert!(!kept.keeps("note:n-open"));
@@ -104,27 +137,187 @@ fn a_record_tied_to_a_denied_file_is_kept_out_and_counted() {
 }
 
 #[test]
-fn a_broken_list_keeps_out_every_record_with_a_tie() {
+fn a_record_that_was_not_judged_is_kept_out() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let (fx, _) = fx().await;
-            fx.entries(b, "{ not json");
-            let kept = kept_out(&fx.db, &SharedDeny::new(fx.list(b)))
-                .await
-                .unwrap();
-            assert!(kept.keeps("note:n-secret"));
+            let kept = kept_by(&fx.db, fx.list(b));
             assert!(kept.keeps("note:n-open"));
-            assert!(!kept.keeps("note:n-free"));
+            assert_eq!(kept.left_out(), 0, "nothing is counted that was not judged");
         })
     })
     .unwrap();
 }
 
-/// The cost of one judgement: 5,000 records tied to 500 files. It is paid by every agent call that reads records. The
-/// budget is a first guess: the figure of a quiet desktop sets it.
 #[test]
-#[ignore = "timing: kept_by_5000_tied_records"]
-fn kept_by_5000_tied_records() {
+fn a_read_judges_what_it_asks_about_and_counts_only_its_answer() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let kept = kept_by(&fx.db, fx.list(b));
+            let shown = kept
+                .read(&fx.db, |_, kept| {
+                    Ok(THREE
+                        .into_iter()
+                        .filter(|id| !kept.keeps(id))
+                        .collect::<Vec<_>>())
+                })
+                .await
+                .unwrap();
+            assert_eq!(shown, ["note:n-open", "note:n-free"]);
+            assert_eq!(kept.left_out(), 1);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_broken_list_keeps_out_every_record_with_a_tie() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, _) = fx().await;
+            fx.entries(b, "{ not json");
+            assert_eq!(fx.kept(b, &THREE).await, ["note:n-secret", "note:n-open"]);
+        })
+    })
+    .unwrap();
+}
+
+/// A project whose main checkout holds the denied `secret.md`: its number.
+async fn project(fx: &Fx, secret: &Path) -> i64 {
+    let root = secret.parent().unwrap();
+    fx.add("project", "project:p", json!({"path": root}), None)
+        .await
+}
+
+#[test]
+fn a_comment_and_a_reply_take_the_judgement_of_their_record() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let spec = fx
+                .add("spec", "spec:s", json!({"path": secret}), None)
+                .await;
+            let on = fx.add("comment", "comment:1", json!({}), None).await;
+            fx.link(on, "comments_on", spec).await;
+            let reply = fx.add("comment", "comment:2", json!({}), None).await;
+            fx.link(reply, "replies_to", on).await;
+            fx.add("comment", "comment:3", json!({}), None).await;
+            assert_eq!(
+                fx.kept(b, &["comment:1", "comment:2", "comment:3"]).await,
+                ["comment:1", "comment:2"]
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_findings_source_lies_under_its_projects_root() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let p = project(&fx, &secret).await;
+            let data = |path: &str| json!({"sources": [{"path": path, "lines": "1-2"}]});
+            fx.add("finding", "finding:in", data("secret.md"), Some(p))
+                .await;
+            fx.add("finding", "finding:other", data("open.md"), Some(p))
+                .await;
+            assert_eq!(
+                fx.kept(b, &["finding:in", "finding:other"]).await,
+                ["finding:in"]
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_note_takes_the_judgement_of_the_file_and_the_task_it_is_about() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let p = project(&fx, &secret).await;
+            let file = fx.add("file", "file:secret.md", json!({}), Some(p)).await;
+            let task = fx
+                .add("task", "task:t", json!({"path": secret}), Some(p))
+                .await;
+            for (id, target) in [("note:of-file", file), ("note:of-task", task)] {
+                let note = fx.add("note", id, json!({}), Some(p)).await;
+                fx.link(note, "about", target).await;
+            }
+            assert_eq!(
+                fx.kept(b, &["note:of-file", "note:of-task", "file:secret.md"])
+                    .await,
+                ["note:of-file", "note:of-task", "file:secret.md"]
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_packages_test_edits_tie_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let p = project(&fx, &secret).await;
+            let data = json!({"test_edits": [{"path": "secret.md"}]});
+            fx.add("review_package", "review_package:p", data, Some(p))
+                .await;
+            assert_eq!(
+                fx.kept(b, &["review_package:p"]).await,
+                ["review_package:p"]
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_lanes_owned_paths_tie_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            let folder = secret.parent().unwrap().join("closed");
+            eitri::fs::create_dir_all(b, &folder).unwrap();
+            let text = json!({"version": 1, "entries": [{"kind": "folder", "path": folder}]});
+            fx.entries(b, &text.to_string());
+            let p = project(&fx, &secret).await;
+            fx.add("lane", "lane:in", json!({"owns": ["closed/**"]}), Some(p))
+                .await;
+            fx.add("lane", "lane:out", json!({"owns": ["src/**"]}), Some(p))
+                .await;
+            assert_eq!(fx.kept(b, &["lane:in", "lane:out"]).await, ["lane:in"]);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_relative_path_with_no_project_root_is_kept_out() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            fx.put("note:rel", json!({"sources": [{"path": "open.md"}]}))
+                .await;
+            assert_eq!(fx.kept(b, &["note:rel"]).await, ["note:rel"]);
+        })
+    })
+    .unwrap();
+}
+
+/// The cost of the judgement of one answer of the usual size (50 records) over a store with 5,000 tied records. No limit
+/// yet: the figure of a quiet desktop sets it.
+#[test]
+#[ignore = "timing: judge_one_answer_over_5000_tied_records"]
+fn judge_one_answer_over_5000_tied_records() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let (fx, secret) = fx().await;
@@ -159,16 +352,18 @@ fn kept_by_5000_tied_records() {
                 .await
                 .unwrap();
             let list = fx.list(b);
+            let answer: Vec<String> = (0..50).map(|i| format!("note:n-{}", i * 97)).collect();
             let mut times = Vec::new();
-            for _ in 0..20 {
+            for _ in 0..100 {
                 let t = stund::real::instant();
-                std::hint::black_box(kept_by(&fx.db, list.clone()).await.unwrap());
+                let kept = kept_by(&fx.db, list.clone());
+                kept.judge(answer.clone()).await.unwrap();
+                std::hint::black_box(kept.left_out());
                 times.push(t.elapsed().as_micros());
             }
             times.sort_unstable();
             let p95 = times[times.len() * 95 / 100];
-            annall::err_line(&format!("kept_by 5000 tied records: p95 {p95} us"));
-            assert!(p95 <= 200_000, "kept_by p95 {p95} us");
+            annall::err_line(&format!("judge 50 records over 5000 tied: p95 {p95} us"));
         })
     })
     .unwrap();

@@ -36,16 +36,21 @@ impl CoordTool for LaneRead {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let kept = super::kept::of_answer(coord).await?;
-            // a lane of a plan that is kept out, or on a task that is, is not in the answer: its row and its brief
-            // quote both
-            let shown = |l: &lanes::Lane| {
-                !(kept.keeps(&l.plan) || l.current.as_deref().is_some_and(|t| kept.keeps(t)))
+            // a lane that is kept out, or whose plan or task is, is not in the answer: its row and its brief quote them
+            let ids = |l: &lanes::Lane| {
+                [Some(l.id.clone()), Some(l.plan.clone()), l.current.clone()]
+                    .into_iter()
+                    .flatten()
             };
+            let shown = |l: &lanes::Lane| ids(l).filter(|id| kept.keeps(id)).count() == 0;
             if let Some(id) = args.lane {
                 let text = coord.hub().lane_brief(id.clone()).await?;
                 let lane = coord
                     .db()
                     .read(move |c| Ok(lanes::get(c, &id)?))
+                    .await
+                    .map_err(crate::fail::of_coord)?;
+                kept.judge(lane.iter().flat_map(ids).collect())
                     .await
                     .map_err(crate::fail::of_coord)?;
                 let out = lane.as_ref().is_some_and(|l| !shown(l));
@@ -57,6 +62,9 @@ impl CoordTool for LaneRead {
             let all = coord
                 .db()
                 .read(move |c| Ok(lanes::list(c, plan.as_deref())?))
+                .await
+                .map_err(crate::fail::of_coord)?;
+            kept.judge(all.iter().flat_map(ids).collect())
                 .await
                 .map_err(crate::fail::of_coord)?;
             let all: Vec<serde_json::Value> = all

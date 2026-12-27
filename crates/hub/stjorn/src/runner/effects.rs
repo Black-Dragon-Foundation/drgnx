@@ -326,6 +326,7 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         let kept = norn::kept::kept_out(&f.writer().db, &deny)
             .await
             .map_err(fail)?;
+        kept.judge(vec![id.clone()]).await.map_err(fail)?;
         if kept.keeps(&id) {
             return Err(invalid(kept.note().unwrap_or_default()));
         }

@@ -635,9 +635,8 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
             if let Some(bad) = include.iter().find(|i| !["links", "notes", "history"].contains(&i.as_str())) {
                 return Err(Fail::args(format!("include is links, notes or history, not {bad:?}")));
             }
-            coord
-                .db()
-                .read(move |c| get(c, &caller, now, &kept, &id, &include, detail))
+            kept
+                .read(coord.db(), move |c, kept| get(c, &caller, now, &kept, &id, &include, detail))
                 .await
                 .map_err(err)?
         }
@@ -649,18 +648,16 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 assignee: a.assignee,
                 labels: a.labels.unwrap_or_default(),
             };
-            coord
-                .db()
-                .read(move |c| find(c, &caller, now, &kept, q, offset, detail))
+            kept
+                .read(coord.db(), move |c, kept| find(c, &caller, now, &kept, &q, offset, detail))
                 .await
                 .map_err(err)
         }
         "ready" => {
             let limit = a.limit.map_or(LIST_MAX, |l| (l.max(1) as usize).min(LIST_MAX));
             let labels = a.labels.unwrap_or_default();
-            coord
-                .db()
-                .read(move |c| {
+            kept
+                .read(coord.db(), move |c, kept| {
                     let look = Look::new(c, &caller, now, &kept)?;
                     let want = (offset + limit + 1) as u32;
                     let ents = tracker::ready(c, &look.scope, &labels, want)?;
@@ -673,9 +670,8 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 .await
                 .map_err(err)
         }
-        "mine" => coord
-            .db()
-            .read(move |c| {
+        "mine" => kept
+            .read(coord.db(), move |c, kept| {
                 let look = Look::new(c, &caller, now, &kept)?;
                 let mut stmt = c.prepare(
                     "select n from entity where kind = 'task' and retired_tx is null \
@@ -908,7 +904,7 @@ fn find(
     caller: &Caller,
     now: f64,
     kept: &Arc<KeptOut>,
-    q: FindQ,
+    q: &FindQ,
     offset: usize,
     detail: bool,
 ) -> Result<Answer, CoordError> {
@@ -1263,10 +1259,12 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
         return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
     // a task that is kept out is not worked on: the answer of a change quotes it
-    if let Some(id) = &a.id
-        && super::kept::of_answer(coord).await?.keeps(id)
-    {
-        return Err(Fail::refused("this task is not open to an agent"));
+    if let Some(id) = &a.id {
+        let kept = super::kept::of_answer(coord).await?;
+        kept.judge(vec![id.clone()]).await.map_err(err)?;
+        if kept.keeps(id) {
+            return Err(Fail::refused("this task is not open to an agent"));
+        }
     }
     let op = task_op(a)?;
     let name = op.name();
@@ -1508,9 +1506,8 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     let kept = super::kept::of_answer(coord).await?;
-    coord
-        .db()
-        .read(move |c| {
+    kept
+        .read(coord.db(), move |c, kept| {
             let look = Look::new(c, &caller, now, &kept)?;
             let mut lines = Vec::new();
             let project = match caller.project {

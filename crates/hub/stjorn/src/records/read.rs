@@ -116,7 +116,8 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
     )?;
     // a link names the record at its other end: none to a record that is kept out
     let links = if actor.agent {
-        let kept = norn::kept::kept_by(db, actor.deny.clone())
+        let kept = norn::kept::kept_by(db, actor.deny.clone());
+        kept.judge(links.iter().map(|l| l.to.clone()).collect())
             .await
             .map_err(fail)?;
         links.into_iter().filter(|l| !kept.keeps(&l.to)).collect()

@@ -404,12 +404,12 @@ fn a_brief_for_an_agent_takes_nothing_from_a_denied_plan() {
             .run("test-brief-files", move |b| Files::read(b, &at, Some(&l)))
             .await
             .unwrap();
-        let kept = norn::kept::kept_by(&db, list).await.unwrap();
+        let kept = norn::kept::kept_by(&db, list);
         let gate = MatrixGate::default();
-        let (parts, _) = db
-            .read(move |c| {
+        let (parts, _) = kept
+            .read(&db, move |c, kept| {
                 let ctx = ActionCtx::default();
-                gather(c, &gate, "J#1", (worker(), ctx), 1.0, files, &kept)
+                gather(c, &gate, "J#1", (worker(), ctx), 1.0, files.clone(), kept)
             })
             .await
             .unwrap();

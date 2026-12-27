@@ -167,21 +167,14 @@ pub async fn gather(
     let kept = match front.tools().graph() {
         Some(g) => norn::kept::kept_out(&front.writer().db, &g.deny)
             .await
-            .map(std::sync::Arc::new)
             .map_err(|e| tracing::warn!(sid, "handoff: the deny list could not be asked: {e}"))
             .ok(),
         None => None,
     };
-    let judged = kept.clone();
-    let read = front
-        .writer()
-        .db
-        .read(move |c| {
-            let Some(kept) = judged else {
-                return Err(norn::store::CoordError::Refused(
-                    "the deny list could not be asked".into(),
-                ));
-            };
+    let no_list = || norn::store::CoordError::Refused("the deny list could not be asked".into());
+    let read = match &kept {
+        None => Err(no_list()),
+        Some(judged) => judged.read(&front.writer().db, move |c, deny| {
             // a step names its session by entity id
             let steps = norn::read::steps::for_session(c, &format!("session:{s}"), 0)?;
             let ids: std::collections::HashSet<i64> = steps.iter().map(|x| x.id).collect();
@@ -215,7 +208,7 @@ pub async fn gather(
             })?;
             for row in rows {
                 let (id, title, status, body, stamp, ver) = row?;
-                if !in_cut(stamp, ver) || kept.keeps(&id) {
+                if !in_cut(stamp, ver) || deny.keeps(&id) {
                     continue;
                 }
                 let mut line = format!("{id}: {}", title.unwrap_or_default());
@@ -234,10 +227,10 @@ pub async fn gather(
                     } else {
                         norn::write::tasks::entity_id(t)
                     };
-                    match urdr::graph::entity::by_id(c, &id)?.filter(|te| !kept.keeps(&te.id)) {
+                    match urdr::graph::entity::by_id(c, &id)?.filter(|te| !deny.keeps(&te.id)) {
                         Some(te) => crate::runner::effects::reports_of(c, te.n)?
                             .iter()
-                            .find(|e| !kept.keeps(&e.id))
+                            .find(|e| !deny.keeps(&e.id))
                             .map(|e| crate::runner::effects::report_of(c, e))
                             .transpose()?
                             .map(|r| report_text(&r)),
@@ -248,7 +241,8 @@ pub async fn gather(
             };
             Ok((decisions, report, step_facts(&steps, up_to)))
         })
-        .await;
+        .await,
+    };
     let (decisions, report, (steps, snapshot, at_cut)) = match read {
         Ok(x) => x,
         Err(e) => {
@@ -256,7 +250,7 @@ pub async fn gather(
             (Vec::new(), None, (None, None, None))
         }
     };
-    let report = match kept.as_deref().and_then(norn::kept::KeptOut::note) {
+    let report = match kept.as_ref().and_then(norn::kept::KeptOut::note) {
         Some(note) => Some(match report {
             Some(r) => format!("{r}\n{note}"),
             None => note,
