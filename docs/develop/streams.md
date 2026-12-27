@@ -239,6 +239,10 @@ A stream holds the text of files, so the stream methods that an agent may call a
 
   With one writer that proves no folder, the document is kept from the agent, also in a fork that inherits it, and the
   error says so. The agent reads the file in its checkout instead.
+
+  So a document that a tool or an agent session wrote before its writer named a folder is kept from agents, and no time ends
+  that: a writer in the log is not changed later, and a snapshot does not say who wrote its text. It ends for a file when the
+  stream that holds it does (a new branch that starts from a trunk has it too). The user's editor shows the document as before.
 - A path with no document yet (`streams/edit`) is judged in the folders that are known for the stream: its worktrees, the
   projects that an editor opened on the branch since the hub started, and the agent's own checkout on that branch.
 

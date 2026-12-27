@@ -111,6 +111,18 @@ fn a_document_with_no_begin_has_no_source() {
     assert_eq!(docs[&A].paths, BTreeSet::from(["a.txt".into()]));
 }
 
+/// Pattern D. The first events of a document can be folded in a snapshot, whose text has no writer. Catches: a document that is
+/// shown because the writer of its last change is known.
+#[test]
+fn a_document_whose_first_events_are_folded_has_an_unknown_source() {
+    let evs = events(vec![insert(A), create(B, "b.txt"), insert(B)]);
+    let known = Source::Folder("/p".into());
+    let (docs, _) = named(&evs, BTreeMap::new(), |_, _| vec![known.clone()]);
+    let folded = BTreeSet::from([known.clone(), Source::Unknown]);
+    assert_eq!(docs[&A].from, folded);
+    assert_eq!(docs[&B].from, BTreeSet::from([known]));
+}
+
 /// Pattern D. What each kind of writer says of its folder. Catches: a writer with no folder that passes as one with a folder.
 #[test]
 fn only_a_writer_that_names_a_folder_has_a_source() {

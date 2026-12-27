@@ -197,7 +197,11 @@ fn named(
     for ev in events {
         if let Op::Create { doc, .. } | Op::Insert { doc, .. } = &ev.op {
             let wrote = from(ev, *doc);
-            docs.entry(*doc).or_default().from.extend(wrote);
+            // its first events are in a snapshot (a compaction), which does not say who wrote them
+            let folded = matches!(ev.op, Op::Insert { .. }) && !docs.contains_key(doc);
+            let from = &mut docs.entry(*doc).or_default().from;
+            from.extend(wrote);
+            from.extend(folded.then_some(Source::Unknown));
         }
         let mine = match &ev.op {
             Op::Create { doc, path, .. } => {
