@@ -869,7 +869,9 @@ impl<W: Write + 'static> Serve<W> {
         let launched = meta.started().filter(|at| *at > 0);
         let end = serde_json::from_value::<DiskEnd>(c.result["disk_end"].clone()).ok();
         let held = l.control.frozen_total_ms(super::now_ms());
-        let minutes = launched.and_then(|at| {
+        // a machine that measures no minutes says none: the end's counters alone would look like a gap
+        let measures = self.platform.pressure_trigger();
+        let minutes = launched.filter(|_| measures).and_then(|at| {
             let of = &self.link.disk_minutes;
             of.ended(&meta.r.run_id(), at, held, end.as_ref())
         });

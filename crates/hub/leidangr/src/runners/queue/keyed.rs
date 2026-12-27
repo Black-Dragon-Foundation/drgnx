@@ -243,7 +243,6 @@ impl Queue {
         if let Some(rr) = st.runners.get(runner) {
             rr.session.send(Frame::Cancel { r: r.clone() });
         }
-        Self::disk_run_ended(st, &r.job, now);
         // the hub ends the attempt itself: no fault of its runner, so no strike
         let verdict = forseti::Verdict::Infra(class.into());
         st.attempts.step(

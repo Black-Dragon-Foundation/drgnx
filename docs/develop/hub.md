@@ -6026,7 +6026,7 @@ placement is what it was; with no history it is the static rule's.
 **The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
 a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
 and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
-row, the result fills it (a late one too), and every other end closes it: `Queue::apply`, `keyless`, and the job's own end in
+row, the result fills it (a late one too), and every other end closes it: `Queue::apply` and the job's own end in
 the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
 
 - **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
@@ -6037,9 +6037,12 @@ the store (`Effect::Ended`), which comes also when the runner of a stopped job s
   the count. It never ends the job store, except when SQLite rolled the whole transaction back (a full disk), which is the
   store's own error.
 - **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it.
-- **Facts missing.** An attempt that is lost, killed with its runner, or run by an older runner has a row with its times
-  and `facts` 0. The report counts these rows, and a minute beside such a job teaches nothing. So is a run whose minutes do not
-  cover its time (its runner started again).
+- **Facts missing.** Such a run has a row with its times, and a minute beside it teaches nothing. The report counts the
+  reasons as far as the row says them (`forseti::disk_learn::Missing`; test: `the_report_says_why_facts_are_missing`): no
+  figures came (lost, or killed with its runner); its result has no minutes (the pressure triggers of the machine are not
+  armed, or an older runner); its minutes have a gap (a new link starts the measuring again, or a read came late).
+- **A restart of the hub, or a sleep of the hub's machine, breaks the links and so takes the facts of the jobs that run at
+  that time.** Such a day may not count as one with enough load.
 - **Paused by hand.** The phase history marks the row (`by_hand`), also when the job was paused while it waited. The time
   in the queue is in no figure.
 - **Versions.** `disk_minutes` is a key of the runner's `result`, which is an open JSON value. A new hub with an older

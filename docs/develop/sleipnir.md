@@ -1866,7 +1866,8 @@ the hold ended before the read.
   the place of a read that decides.
 - **The two ends.** An attempt's counters begin at 0 with its slice, so the first minute begins with the job. Its job-exec
   reads them once more when the command has ended, before the slice goes (`disk_end` of `result.json`), and `serve` closes
-  the last minute with them. The hub does not get `disk_end`; it gets `launched_at`, the time of the launch.
+  the last minute with them. On a machine whose triggers are not armed the result has no minutes at all (test:
+  `a_machine_with_no_armed_trigger_says_no_minutes`). The hub does not get `disk_end`; it gets `launched_at`, the time of the launch.
 - **Gaps.** A read that came late makes a longer minute. When it is over 90 s, minutes were not measured: the hub's rule
   learns nothing from it.
 

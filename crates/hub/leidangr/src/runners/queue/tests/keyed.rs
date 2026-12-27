@@ -199,8 +199,12 @@ fn a_job_whose_key_is_refused_ends_with_the_reason() {
             let log = log_of(b, dir.path());
             assert!(log.contains(GONE), "the log does not say why: {log:?}");
             // no result comes for it, and its row in the disk's recording ends all the same
+            // (a row that was still open is marked, as the report gives an end to such a row too)
+            let mark = "update rq_disk set by_hand = 1 where ended is null";
+            super::disk_runs::change(&l.q, mark).await;
             let runs = l.q.disk_runs(0).await.unwrap().of;
-            assert_eq!(runs["r1"][0].ended, Some(110));
+            let run = &runs["r1"][0];
+            assert_eq!((run.ended, run.by_hand), (Some(110), false));
         })
     })
     .unwrap();

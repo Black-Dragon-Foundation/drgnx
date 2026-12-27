@@ -237,7 +237,8 @@ fn read_runs(
             disk_job: r.get(5)?,
             by_hand: r.get(6)?,
             late: r.get(12)?,
-            io_mib: if facts { Some((n(8)?, n(9)?)) } else { None },
+            // a result with no minutes says what the job moved; a row that no result filled has 0
+            io_mib: Some((n(8)?, n(9)?)).filter(|(r, w)| facts || r + w > 0),
             minutes: facts.then(|| serde_json::from_str(&minutes).ok()).flatten(),
         };
         Ok((r.get::<_, String>(0)?, r.get::<_, u32>(11)?, run))
