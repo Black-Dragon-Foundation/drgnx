@@ -18,4 +18,4 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"class": "think", "turn_id": "t2"}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "history/fork", "params": {"session": "$sid", "seq": "$s1", "message": "say forked"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"source_branch": "$capture:sbranch"}}, "within_ms": 30000}
-{"do": "poll", "conn": "c", "json": {"id": 5, "method": "history/hunks", "params": {"branch": "$sbranch", "since": 1}}, "expect": {"id": 5, "result": {"files": [{"path": "b.txt", "hunks": [{"old_start": 1, "old_count": 0, "new_start": 2, "new_count": 1}]}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "history/hunks", "params": {"worktree": "$ROOT/work", "branch": "$sbranch", "since": 1}}, "expect": {"id": 5, "result": {"files": [{"path": "b.txt", "hunks": [{"old_start": 1, "old_count": 0, "new_start": 2, "new_count": 1}]}]}}, "within_ms": 30000, "every_ms": 200}
