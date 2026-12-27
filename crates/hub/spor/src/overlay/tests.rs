@@ -549,3 +549,71 @@ proptest! {
         }
     }
 }
+
+/// Where a new state stops the build, until it has a row in [`every_refusal_of_a_state_says_what_to_do`].
+fn state_row(s: &OverlayState) -> usize {
+    match s {
+        OverlayState::Empty => 0,
+        OverlayState::Open { .. } => 1,
+        OverlayState::Checked { .. } => 2,
+        OverlayState::Committing { .. } => 3,
+        OverlayState::Diverged { .. } => 4,
+        OverlayState::Ended { .. } => 5,
+    }
+}
+
+/// An agent's call can meet each of these when the overlay changed while the call ran: each refusal is in words that say
+/// what to do, never the names of a state and an event.
+#[test]
+fn every_refusal_of_a_state_says_what_to_do() {
+    let open = run(&[changed("a.rs", "h1")]);
+    let done = step(&open, &checked("t", &["a.rs"])).unwrap();
+    let states = [
+        OverlayState::Empty,
+        open.clone(),
+        done.clone(),
+        step(&done, &start("t")).unwrap(),
+        step(&open, &differs("a.rs")).unwrap(),
+        step(&open, &OverlayEvent::Discarded).unwrap(),
+    ];
+    let events = [
+        changed("a.rs", "h"),
+        checked("u", &["a.rs"]),
+        checked("u", &["gone.rs"]),
+        differs("a.rs"),
+        OverlayEvent::Rebased {
+            base: base(&[("a.rs", "h2")]),
+        },
+        start("other"),
+        OverlayEvent::CommitFailed,
+        wrote(&[]),
+        released(&[]),
+        OverlayEvent::Discarded,
+        OverlayEvent::SessionGone,
+        OverlayEvent::Restart,
+    ];
+    for (row, s) in states.iter().enumerate() {
+        assert_eq!(state_row(s), row);
+        for ev in &events {
+            let Err(refused) = step(s, ev) else {
+                continue;
+            };
+            let said = refused.to_string();
+            let words = match s {
+                OverlayState::Committing { .. } => "call again",
+                OverlayState::Ended { .. } | OverlayState::Empty => "`change`",
+                OverlayState::Diverged { .. }
+                    if matches!(
+                        ev,
+                        OverlayEvent::Checked { .. } | OverlayEvent::CommitStarted { .. }
+                    ) =>
+                {
+                    "`tx check`"
+                }
+                _ => "call it again",
+            };
+            assert!(said.contains(words), "{s:?} x {ev:?}: {said}");
+            assert!(!said.contains("does not take"), "{said}");
+        }
+    }
+}
