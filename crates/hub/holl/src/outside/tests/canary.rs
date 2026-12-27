@@ -10,6 +10,7 @@ use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope a
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
 use norn::write::work::{CommentNew, new_comment, new_reply};
 use runstav::registry::Class;
+use stjorn::host::Host as _;
 use stjorn::records::mirror;
 use stjorn::records::worker::Worker;
 use urdr::graph::TxMeta;
@@ -235,7 +236,7 @@ async fn seed(w: &World) -> Ids {
         "path": plan_file, "tasks": [{"number": "1", "title": format!("{MARK} task"),
         "body": format!("{MARK} task body")}]}))
     .unwrap();
-    let plan = crate::runner::effects::plans_write(&w.f, &user(), p)
+    let plan = crate::runner::effects::plans_write(&*w.f, &user(), p)
         .await
         .unwrap()
         .plan;
@@ -244,7 +245,7 @@ async fn seed(w: &World) -> Ids {
         "title": format!("{MARK} spec"),
         "sections": [{"heading": "Why", "body": format!("{MARK} because.\n")}], "base_version": 0}))
     .unwrap();
-    let spec = crate::records::write::records_write(&w.f, &user(), p)
+    let spec = crate::records::write::records_write(&*w.f, &user(), p)
         .await
         .unwrap()
         .record;
@@ -712,5 +713,6 @@ fn no_agent_reads_a_past_session() {
             }
             assert!(texts.iter().all(|t| !t.contains("apples")), "{texts:?}");
         })
-    });
+    })
+    .unwrap();
 }

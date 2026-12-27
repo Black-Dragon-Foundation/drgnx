@@ -636,7 +636,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 return Err(Fail::args(format!("include is links, notes or history, not {bad:?}")));
             }
             kept
-                .read(coord.db(), move |c, kept| get(c, &caller, now, &kept, &id, &include, detail))
+                .read(coord.db(), move |c, kept| get(c, &caller, now, kept, &id, &include, detail))
                 .await
                 .map_err(err)?
         }
@@ -649,7 +649,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 labels: a.labels.unwrap_or_default(),
             };
             kept
-                .read(coord.db(), move |c, kept| find(c, &caller, now, &kept, &q, offset, detail))
+                .read(coord.db(), move |c, kept| find(c, &caller, now, kept, &q, offset, detail))
                 .await
                 .map_err(err)
         }
@@ -658,7 +658,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
             let labels = a.labels.unwrap_or_default();
             kept
                 .read(coord.db(), move |c, kept| {
-                    let look = Look::new(c, &caller, now, &kept)?;
+                    let look = Look::new(c, &caller, now, kept)?;
                     let want = (offset + limit + 1) as u32;
                     let ents = tracker::ready(c, &look.scope, &labels, want)?;
                     let mut rows = Vec::new();
@@ -672,7 +672,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
         }
         "mine" => kept
             .read(coord.db(), move |c, kept| {
-                let look = Look::new(c, &caller, now, &kept)?;
+                let look = Look::new(c, &caller, now, kept)?;
                 let mut stmt = c.prepare(
                     "select n from entity where kind = 'task' and retired_tx is null \
                      and (assignee = ?1 or lease_holder = ?1) and coalesce(status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
@@ -1508,7 +1508,7 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
     let kept = super::kept::of_answer(coord).await?;
     kept
         .read(coord.db(), move |c, kept| {
-            let look = Look::new(c, &caller, now, &kept)?;
+            let look = Look::new(c, &caller, now, kept)?;
             let mut lines = Vec::new();
             let project = match caller.project {
                 Some(n) => entity::by_n(c, n)?.map(|e| e.id),

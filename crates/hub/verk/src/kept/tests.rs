@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::{DENY_FILE, DenyList, SharedDeny};
-use norn::store::CoordDb;
 use serde_json::{Value, json};
 use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::{Class, ReadPool, TxMeta};

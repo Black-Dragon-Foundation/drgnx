@@ -605,7 +605,7 @@ impl CoordTool for WorkStatus {
             let kept = super::kept::of_answer(coord).await?;
             let (rows, next) = kept
                 .read(coord.db(), move |tx, kept| {
-                    status_rows(tx, &caller, &args, offset, limit as usize, now, &kept)
+                    status_rows(tx, &caller, &args, offset, limit as usize, now, kept)
                 })
                 .await
                 .map_err(err)?;

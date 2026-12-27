@@ -151,7 +151,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             let kinds = a.kinds.unwrap_or_default();
             let (n, scope) = kept
                 .read(coord.db(), move |c, kept| {
-                    let look = Look::new(c, &caller, now, &kept)?;
+                    let look = Look::new(c, &caller, now, kept)?;
                     Ok((entity_n(&look, &id)?, look.scope))
                 })
                 .await
@@ -185,7 +185,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             let kinds = a.kinds.unwrap_or_default();
             let (ends, scope) = kept
                 .read(coord.db(), move |c, kept| {
-                    let look = Look::new(c, &caller, now, &kept)?;
+                    let look = Look::new(c, &caller, now, kept)?;
                     Ok(((entity_n(&look, &from)?, entity_n(&look, &to)?), look.scope))
                 })
                 .await
@@ -215,7 +215,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             let since = a.since;
             kept
                 .read(coord.db(), move |c, kept| {
-                    let look = Look::new(c, &caller, now, &kept)?;
+                    let look = Look::new(c, &caller, now, kept)?;
                     let n = entity_n(&look, &id)?;
                     let e = entity::by_n(c, n)?.ok_or_else(|| CoordError::Missing(format!("no such entity: {id}")))?;
                     if look.seen(&e) != Seen::Full {
@@ -235,7 +235,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             let path = need(a.path, "path", "who_touched")?;
             let since = a.since;
             kept.read(coord.db(), move |c, kept| {
-                who_touched(c, &caller, now, &kept, &path, since)
+                who_touched(c, &caller, now, kept, &path, since)
             })
             .await
             .map_err(err)

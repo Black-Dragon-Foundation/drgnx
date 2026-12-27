@@ -3,13 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use urdr::graph::TxMeta;
 use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::link;
+use urdr::graph::{Class, TxMeta};
 
 use super::*;
 use crate::deny::DENY_FILE;
-use runstav::registry::Class;
 
 struct Fx {
     _dir: tempfile::TempDir,
