@@ -12,8 +12,10 @@ use crate::db;
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
-use crate::stream_state::DIVERGED;
 use crate::types::Cause;
+
+/// The start of the reason of a `Base` that waits for a deny list that reads: no mark, the next pass looks at it again.
+pub const NO_LIST: &str = "the deny list has a problem, so no file is read";
 
 /// Why a text is not known, when the file changed outside the editor.
 pub const CHANGED_OUTSIDE: &str =
@@ -314,56 +316,41 @@ impl Store {
         Ok(self.why_not_known(doc)?.is_some())
     }
 
-    /// Why the text of `doc` is not known, or none. Two things say so: a quarantine row of a text that the store holds and
-    /// the file does not (`skra::BadWhy::Diverged`), and the newest `Base` of an editor's journal of it with a reason
-    /// (the hub has no version with the text that the typing stands on).
+    /// Why the text of `doc` is not known, or none: an editor's journal of it has a mark (`unknown`,
+    /// [`Store::mark_unknown`]), or its newest `Base` still waits for the deny list.
     pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
-        let marked: bool = self
-            .owned
-            .conn()
-            .query_row(
-                // the quarantine is by the journal's document, which its `Base` row ties to the stream's
-                "select exists(select 1 from quarantine q where q.why = ?2 and (q.doc = ?1 or exists(\
-                 select 1 from journal_base j where j.root = q.root and j.doc = q.doc and j.stream_doc = ?1)))",
-                (doc.0 as i64, DIVERGED),
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if marked {
-            return Ok(Some(CHANGED_OUTSIDE.to_owned()));
-        }
-        let mut st = self
-            .owned
-            .conn()
-            .prepare(
-                "select why from journal_base j where stream_doc = ?1 and why is not null and not exists(\
-                 select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
-                 and (k.segment, k.offset) > (j.segment, j.offset))",
-            )
-            .map_err(db)?;
-        let why = st
-            .query_map([doc.0 as i64], |r| r.get::<_, String>(0))
-            .map_err(db)?
-            .next()
-            .transpose()
-            .map_err(db)?;
-        Ok(why)
+        // the mark is keyed by the journal's document, which its `Base` rows tie to the stream's
+        self.first_why(
+            "select why from unknown u where u.doc = ?1 or exists(\
+             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
+             union all select why from journal_base j where stream_doc = ?1 and why like ?2 and not exists(\
+             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+             and (k.segment, k.offset) > (j.segment, j.offset))",
+            (doc.0 as i64, format!("{NO_LIST}%")),
+        )
     }
 
-    /// Why the text of the file at `rel`, which no document of the store has, is not known: an editor's journal of it has
-    /// a `Base` that the hub has no text for.
+    /// Why the text of the file at `rel`, which no document of the store has, is not known: a journal of it has a mark,
+    /// or its newest `Base` waits for the deny list.
     fn why_not_known_at(&self, rel: &Path) -> villa::Result<Option<String>> {
-        let mut st = self
-            .owned
-            .conn()
-            .prepare(
-                "select why from journal_base j where rel = ?1 and why is not null and not exists(\
-                 select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
-                 and (k.segment, k.offset) > (j.segment, j.offset))",
-            )
-            .map_err(db)?;
+        self.first_why(
+            "select why from unknown u where exists(\
+             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1) \
+             union all select why from journal_base j where rel = ?1 and why like ?2 and not exists(\
+             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+             and (k.segment, k.offset) > (j.segment, j.offset))",
+            (rel.to_string_lossy().into_owned(), format!("{NO_LIST}%")),
+        )
+    }
+
+    fn first_why(
+        &self,
+        sql: &str,
+        params: impl urdr::sql::Params,
+    ) -> villa::Result<Option<String>> {
+        let mut st = self.owned.conn().prepare(sql).map_err(db)?;
         let why = st
-            .query_map([rel.to_string_lossy().as_ref()], |r| r.get::<_, String>(0))
+            .query_map(params, |r| r.get::<_, String>(0))
             .map_err(db)?
             .next()
             .transpose()

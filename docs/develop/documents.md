@@ -96,8 +96,10 @@ The hub takes a document's typing from the editor's journal and puts it on the v
   the text, the last version that was on disk (a change outside comes in as one change of the disk writer); else an older
   version that was on disk with the text; else the file without the events of a later save.
 - With no such version, the typed events stay out of the stream, each whole in a quarantine row, and the document's text
-  is not known. A reader gets an error, never another text. The next `Base` or save whose text the hub finds ends this.
-- Typing that the stream has and a newer `Base` does not hold marks the text as not known until the user chooses.
+  is not known. A reader gets an error, never another text.
+- Typing that the stream has and a newer `Base` does not hold marks the text as not known too.
+- The mark is of the journal and its document (`unknown`). A save of that journal whose text the hub gets ends it; a
+  later `Base` alone does not. A claim, a git merge and a runner's patch leave a marked file out and name it in a notice.
 - A file above the limit, or on the deny list, is not read: the hub asks its one deny list before it reads. While the
   list has a problem no file is read, the document says why it is not known, the journal stays where it is, and the
   change that ends the problem runs the intake again.

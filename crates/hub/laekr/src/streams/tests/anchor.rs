@@ -475,6 +475,24 @@ case!(
     }
 );
 
+case!(a_later_open_of_the_file_does_not_end_the_mark, b, {
+    let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    p.open(b, 8);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
+});
+
+case!(a_claim_leaves_out_a_file_whose_text_is_not_known, b, {
+    let (p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    let before = p.events().await.len();
+    p.session("by the agent\n", true).await.unwrap();
+    assert_eq!(p.events().await.len(), before);
+});
+
 case!(the_next_save_ends_the_mark, b, {
     let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
     let got = p.read().await;

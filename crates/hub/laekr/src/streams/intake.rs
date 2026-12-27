@@ -341,6 +341,7 @@ fn intake_doc(
                     .any(|k| matches!(k.why, BadWhy::Unanchored { .. }))
             {
                 row.why = Some(spor::CHANGED_OUTSIDE.to_owned());
+                st.mark_unknown(root, doc, spor::CHANGED_OUTSIDE)?;
                 st.put_journal_base(root, doc, row)?;
             }
             let place: HashMap<EventId, (u32, u64)> = part
@@ -528,6 +529,10 @@ fn intake_doc(
                         record,
                     });
                 }
+                // before the row: a pass that finds the row does not look at this record again
+                if let Some(why) = &row.why {
+                    st.mark_unknown(root, doc, why)?;
+                }
                 st.put_journal_base(root, doc, &row)?;
                 st.crash_point(Crash::AfterBase)?;
                 base = Some(row);
@@ -558,6 +563,11 @@ fn intake_doc(
                     };
                     match anchor::saved(b2, st, &of, row, &save)? {
                         Saved::Placed => st.put_journal_base(root, doc, row)?,
+                        Saved::Confirmed => {
+                            // before the row, as the mark is set: a pass that finds the row does not end it again
+                            st.known_again(root, doc)?;
+                            st.put_journal_base(root, doc, row)?;
+                        }
                         // only the last record of the journal can still be under way
                         Saved::NotYet => {
                             held_save = mark.at == events.len() && i + 1 == marks.len();
