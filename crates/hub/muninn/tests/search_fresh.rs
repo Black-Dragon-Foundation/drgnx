@@ -2751,6 +2751,7 @@ fn a_refused_text_is_asked_again_at_its_time() {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             *saman::lock(&m.refuses) = Some("beta-run");
             let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            fx.p.start_tier2();
             fx.p.start_driver();
             let has = |word: &str| m.texts().iter().any(|t| t.contains(word));
             let settled = real_bound(BOUND, async {

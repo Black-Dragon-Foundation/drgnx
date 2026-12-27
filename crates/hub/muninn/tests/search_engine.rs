@@ -2491,6 +2491,9 @@ fn a_request_that_waited_asks_before_it_sends() {
             let batch = texts(&["a secret chunk"]);
             let embed = e.embed_docs(&batch, &project);
             let count = e.count_tokens("a secret line", &project);
+            // a list that says something else: one that says the same is no move
+            let home = tempfile::tempdir().unwrap();
+            let other = Arc::new(norn::deny::DenyList::load(b, home.path(), home.path()));
             tokio::pin!(embed, count);
             // both are asked for, and the engine has not started yet
             tokio::select! {
@@ -2499,7 +2502,7 @@ fn a_request_that_waited_asks_before_it_sends() {
                 got = &mut count => panic!("counted with no engine: {got:?}"),
                 () = async {} => {}
             }
-            deny.set(SharedDeny::empty().held().now());
+            deny.set(other);
             let (embedded, counted) = tokio::join!(embed, count);
             assert!(embedded.is_err(), "{embedded:?}");
             assert!(counted.is_err(), "{counted:?}");
@@ -2587,7 +2590,10 @@ fn a_held_pass_runs_again_when_the_hold_ends() {
                 git(&["commit", "-q", "-m", "one long file"]);
                 let first = deny.held().now();
                 if !bypassed {
-                    deny.set(SharedDeny::empty().held().now());
+                    // another list, which allows the project: `SharedDeny::empty` denies every path
+                    let other = tempfile::tempdir().unwrap();
+                    let list = norn::deny::DenyList::load(b, other.path(), other.path());
+                    deny.set(Arc::new(list));
                 }
                 let held = p.refresh_now().await;
                 assert!(held.is_err(), "bypassed {bypassed}: {held:?}");
