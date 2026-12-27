@@ -238,3 +238,79 @@ fn a_take_writes_its_cause_and_journal_position_in_one_transaction() {
     })
     .unwrap();
 }
+
+fn hex(w: skra::WriterId) -> String {
+    w.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn another_event_under_a_known_number_is_an_error() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let (_, evs) = Author::new(w).create("a.txt", "hello");
+        let first = take(b, &mut st, s, &evs);
+        // the same writer numbers again from 0, with another text
+        let (_, other) = Author::new(w).create("a.txt", "HELLO");
+        let err = st
+            .take(b, s, &other, &Cause::default(), TakeFrom::Tool)
+            .expect_err("another content")
+            .to_string();
+        assert!(err.contains(&hex(w)), "names the writer: {err}");
+        assert!(err.contains("number 1"), "names the number: {err}");
+        assert_eq!(st.version().expect("a version"), first.version);
+        let all = st.events(b, s, None, &Version::default()).expect("events");
+        assert_eq!(all, evs, "nothing of the refused batch is in the stream");
+        // and two contents under one id in one batch
+        let (_, mut twice) = Author::new(writer(&mut st, "b")).create("b.txt", "one");
+        let mut changed = twice[1].clone();
+        changed.time_ms += 1;
+        twice.push(changed);
+        st.take(b, s, &twice, &Cause::default(), TakeFrom::Tool)
+            .expect_err("two contents in one batch");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_journal_that_clashes_keeps_its_place_and_the_user_is_told() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let (doc, evs) = Author::new(w).create("a.txt", "hello");
+        take(b, &mut st, s, &evs);
+        let (_, other) = Author::new(w).create("a.txt", "HELLO");
+        let journal = d.path().join("journal");
+        for _ in 0..2 {
+            let from = TakeFrom::JournalChecked {
+                root: journal.clone(),
+                doc,
+                upto: JournalPos {
+                    segment: 0,
+                    offset: 99,
+                },
+                bad: Vec::new(),
+            };
+            st.take(b, s, &other, &Cause::default(), from)
+                .expect_err("another content");
+        }
+        assert_eq!(
+            st.journal_pos(&journal, doc).expect("a position"),
+            None,
+            "the text is not behind the store's position"
+        );
+        let told: Vec<String> = st
+            .effects()
+            .expect("effects")
+            .into_iter()
+            .filter(|e| e.kind == "notice" && e.payload.contains(&hex(w)))
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(told.len(), 1, "one notice for the document: {told:?}");
+    })
+    .unwrap();
+}
