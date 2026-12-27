@@ -380,6 +380,8 @@ impl Inner {
                         .collect();
                 }
                 let order = self.order().await;
+                // a refused key whose time came before this is taken by the steps below
+                let looked = wall_ms();
                 let mut reads = 0;
                 let running = || self.publish(Tier2::Running);
                 match run_pass_with(
@@ -466,7 +468,8 @@ impl Inner {
                 // the instant, worked out before the state is said: a time left that is read before the clock moves and
                 // turned into a deadline after it ends that much too late
                 let due = settled.due.map(|d| now + d);
-                let due = [due, ask_again].into_iter().flatten().min();
+                let refused = self.refused_due(&slots, looked).await;
+                let due = [due, ask_again, refused].into_iter().flatten().min();
                 self.publish(settled.state);
                 #[cfg(feature = "test-hooks")]
                 {
@@ -652,6 +655,35 @@ impl Inner {
         }
     }
 
+    /// When a key that a source refused alone is asked again, the first of each slot's files and history, when that is
+    /// after LOOKED (milliseconds): its time comes with no event.
+    async fn refused_due(&self, slots: &[Slot], looked: i64) -> Option<stund::Instant> {
+        let history = self.history_opened().filter(|_| self.history_vectors());
+        let files = Files {
+            store: &self.store,
+            order: &[],
+        };
+        let mut next: Option<i64> = None;
+        for slot in slots {
+            let of_history = history.as_deref().map(|h| h as &dyn Needs);
+            for of in [Some(&files as &dyn Needs), of_history]
+                .into_iter()
+                .flatten()
+            {
+                match of.count(&slot.cache).await {
+                    Ok(count) => {
+                        let due = count.next_try.filter(|at| *at > looked);
+                        next = next.into_iter().chain(due).min();
+                    }
+                    Err(e) => tracing::warn!("search: when refused keys are asked again: {e}"),
+                }
+            }
+        }
+        let left = u64::try_from(next? - wall_ms()).unwrap_or(0);
+        // timer: deadline — the retry time of a refused text ([`hrafn::state::POISON_RETRY`]) sends no event
+        Some(clock::now() + Duration::from_millis(left))
+    }
+
     /// The end of a pass that sent nothing: `index now` ends when a look finds the index complete. What it could not see
     /// or do keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
     ///
@@ -710,6 +742,11 @@ async fn complete(of: &dyn Needs, cache: &VectorCache) -> bool {
             Ok(End::Work) | Err(_) => return false,
         }
     }
+}
+
+/// The wall time now, in milliseconds.
+fn wall_ms() -> i64 {
+    (clock::wall_secs() * 1000.0) as i64
 }
 
 /// Sleeps until AT on the hub's clock; never, with none.
