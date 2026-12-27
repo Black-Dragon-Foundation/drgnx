@@ -102,6 +102,30 @@ fn the_chord_ctrl_o_asks_for_a_folder(b) {
     (app, rt)
 }
 
+// Proves: a second ask for a folder while a dialog is open asks the desktop for nothing and says one notice that a
+// dialog is open already; once the first is answered, the next ask opens a dialog again.
+fn a_second_ask_while_a_dialog_is_open_is_one_notice(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(b, &rt, dir.path(), &[]);
+    crate::common::key(&mut app, b, W, KeyEvent::ctrl('o'));
+    let first = crate::common::chooser().expect("the chooser is asked");
+    let before = app.notices().len();
+    crate::common::key(&mut app, b, W, KeyEvent::ctrl('o'));
+    assert!(crate::common::chooser().is_none(), "a second dialog was asked for");
+    assert_eq!(app.notices().len(), before + 1, "nothing says that a dialog is open");
+    let said = app.notices().window(0, 10).entries;
+    assert!(
+        said.iter().any(|n| n.notice.text.contains("open already")),
+        "{said:?}"
+    );
+    first.answer(skel::dialog::Answer::Cancelled);
+    app.poll_hub(b).unwrap();
+    crate::common::key(&mut app, b, W, KeyEvent::ctrl('o'));
+    assert!(crate::common::chooser().is_some());
+    (app, rt)
+}
+
 fn enter_runs_the_row_that_has_the_focus_and_the_first_action_has_it_at_the_first_frame(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
