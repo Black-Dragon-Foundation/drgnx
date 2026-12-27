@@ -107,6 +107,7 @@ button (`notices.dismiss`).
 A jump to a line that the start of a file does not have yet is kept by the view (`Documents::goto_line`): the cursor goes
 to the last line that is there, and to the wanted line when the whole text comes. A scroll, a click or another jump ends it.
 
-A file above 64 MB is mapped and shows its first 2,000 lines while the whole file is indexed. The index gives back the
+A file above 64 MB is mapped and shows its first 2,000 lines while the whole file is indexed. The first part ends with a whole line (`vefr::Buffer::open_mapped_head`), so its last row
+does not change when the whole is there; a part with no line end at all stays as it is. The index gives back the
 memory of each part it has read (`vefr::Original::release`). A command that goes to the end goes to the end of what is
 indexed.

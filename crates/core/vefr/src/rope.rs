@@ -119,6 +119,46 @@ impl Rope {
         Ok(Rope::of(Tree::from_items(items), Some(orig), pending))
     }
 
+    /// Ends the indexed part of a first paint before its last line end, so that its last row is a whole line and no
+    /// empty row follows it. The bytes from there on are pending. A part with no line end stays as it is (one very long
+    /// line). Only before an edit: the entries are then ranges of the original.
+    pub(crate) fn end_at_a_line(&mut self) -> villa::Result<()> {
+        let (Some(_), Some(orig)) = (self.pending, self.orig.clone()) else {
+            return Ok(());
+        };
+        let mut items = self.tree.items();
+        let Some(i) = items.iter().rposition(|item| item.sum.lines > 0) else {
+            return Ok(());
+        };
+        let Some(Item {
+            sum,
+            entry: Entry::Mapped(at),
+        }) = items.get(i)
+        else {
+            return Ok(());
+        };
+        let at = *at as usize;
+        let (end, sum) = orig.read(at..at + sum.bytes, |b| {
+            let end = memchr::memrchr(b'\n', b).unwrap_or(b.len());
+            (at + end, Sum::of(&b[..end]))
+        })?;
+        // nothing before the line end: the part stays, as an empty text says less than the start of the long line
+        if end == 0 {
+            return Ok(());
+        }
+        items.truncate(i);
+        if sum.bytes > 0 {
+            items.push(Item {
+                sum,
+                entry: Entry::Mapped(at as u64),
+            });
+        }
+        self.tree = Tree::from_items(items);
+        self.pending = Some(end);
+        self.sum_up();
+        orig.check()
+    }
+
     /// Whether a part of the original is not indexed yet: the lengths and the number of lines are then not final.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()

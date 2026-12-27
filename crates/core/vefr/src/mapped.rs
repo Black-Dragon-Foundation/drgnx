@@ -28,11 +28,14 @@ impl Buffer {
     }
 
     /// Opens the file at the absolute path `path` as a mapped base of which only the start is indexed: enough for
-    /// `rows` lines. Its number of lines is that of the indexed part. For a view that only reads, as
+    /// `rows` lines. It ends with a whole line when it has a line end. Its number of lines is that of the indexed part.
+    /// For a view that only reads, as
     /// [`Buffer::open_mapped_view`].
     pub fn open_mapped_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Buffer> {
         let orig = Arc::new(Original::open_growing(b, path)?);
-        Ok(Buffer::from_rope(Rope::first_paint(orig, rows)?))
+        let mut rope = Rope::first_paint(orig, rows)?;
+        rope.end_at_a_line()?;
+        Ok(Buffer::from_rope(rope))
     }
 
     /// Whether the file under the base was changed on disk since it was mapped.

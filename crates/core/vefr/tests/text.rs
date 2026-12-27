@@ -266,6 +266,41 @@ fn an_edit_near_the_screen_does_not_wait_for_the_index() {
     .unwrap();
 }
 
+/// The start of a mapped file ends with a whole line; one very long line stays as it is.
+#[test]
+fn the_head_of_a_file_ends_with_a_whole_line() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("lines.txt");
+        let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        eitri::fs::write(b, &path, &text).expect("write");
+        let mut head = vefr::Buffer::open_mapped_head(b, &path, 200).expect("head");
+        let start = String::from_utf8(head.rope().to_vec().expect("bytes")).expect("text");
+        assert!(head.rope().is_pending());
+        assert!(!start.ends_with('\n'), "no empty row follows the last line");
+        assert_eq!(
+            text.get(start.len()..start.len() + 1),
+            Some("\n"),
+            "the last line is whole: {:?}",
+            start.lines().next_back()
+        );
+        assert!(start.lines().count() >= 200);
+        let mut rope = head.rope().clone();
+        rope.index_rest().expect("indexed");
+        assert!(
+            rope.to_vec().expect("bytes") == text.as_bytes(),
+            "the whole"
+        );
+        assert_eq!(rope.summary().lines.row, 5_000);
+
+        let long = sb.home().join("long.txt");
+        eitri::fs::write(b, &long, "x".repeat(100_000)).expect("write");
+        head = vefr::Buffer::open_mapped_head(b, &long, 200).expect("head");
+        assert!(!head.rope().to_vec().expect("bytes").is_empty());
+    })
+    .unwrap();
+}
+
 /// A view of a file that only reads accepts what is added to it; a shorter file is a changed one.
 #[test]
 fn a_view_of_a_file_that_grows_is_not_stale() {

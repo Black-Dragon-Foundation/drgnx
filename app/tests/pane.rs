@@ -208,9 +208,10 @@ fn a_deleted_file_is_crossed_out_in_its_tab_until_it_is_back(b) {
     let entries = app.notices().window(0, 50).entries;
     let about = entries.iter().find(|e| e.notice.title == "a.txt was deleted").expect("a notice");
     assert_eq!(about.notice.level, tidindi::Level::Warning);
-    eitri::fs::write(b, &file, "two\n").unwrap();
+    eitri::replace_file(b, &file, b"two\n").unwrap();
     rows_are(b, &rt, &mut app, &["two"]);
     assert!(app.crossed_out_tabs().is_empty(), "the file is back");
+    assert!(notices(&app).is_empty(), "the file is back: nothing is left to say");
     (stub, app, rt)
 }
 
@@ -270,6 +271,10 @@ fn a_file_cut_short_under_the_view_is_read_again_with_a_notice(b) {
     eitri::fs::write_in_place(b, &file, b"short\n").unwrap();
     rows_are(b, &rt, &mut app, &["short"]);
     said(b, &rt, &mut app, "The file is shorter now.");
+    assert_eq!(
+        notices(&app),
+        one_notice("a.txt", "The file is shorter now. It was read again.")
+    );
     (stub, app, rt)
 }
 
@@ -327,12 +332,20 @@ fn a_reload_that_fails_keeps_the_last_text(b) {
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"good\n", false));
     read_done(b, &rt, &mut app, &file);
-    eitri::fs::write(b, &file, b"a\0b".as_slice()).unwrap();
+    eitri::replace_file(b, &file, b"a\0b").unwrap();
     said(b, &rt, &mut app, "This file is not text. The editor shows the last text that it read.");
+    assert_eq!(
+        notices(&app),
+        one_notice(
+            "a.txt could not be read",
+            "This file is not text. The editor shows the last text that it read."
+        )
+    );
     assert_eq!(app.window_rows(1), ["good"]);
     assert_eq!(app.pane_state(&file), Some("ready"));
-    eitri::fs::write(b, &file, "better\n").unwrap();
+    eitri::replace_file(b, &file, b"better\n").unwrap();
     rows_are(b, &rt, &mut app, &["better"]);
+    assert!(notices(&app).is_empty(), "the read went well: nothing is left to say");
     (stub, app, rt)
 }
 
@@ -369,6 +382,38 @@ fn a_read_that_the_file_keeps_changing_under_ends_with_a_reason(b) {
         "{}",
         app.window_text(1)
     );
+    // the view says why: no notice says it too
+    assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+    (stub, app, rt)
+}
+
+fn a_text_that_cannot_be_read_again_says_so_in_one_notice(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    // a change that is heard starts a read; its answer may come in the same turn, then the file is changed again
+    for i in 0..20 {
+        eitri::replace_file(b, &file, format!("{i}\n").as_bytes()).unwrap();
+        rt.drive(stund::timeout(std::time::Duration::from_secs(10), woken(&app)))
+            .expect("the write was not heard");
+        app.poll_hub_told(b).unwrap();
+        if app.is_reading(&file) {
+            break;
+        }
+    }
+    assert!(app.is_reading(&file), "no read runs");
+    for _ in 0..10 {
+        app.conflict_a_read(&file);
+    }
+    assert_eq!(app.pane_state(&file), Some("ready"), "the text stays");
+    assert_eq!(
+        notices(&app),
+        one_notice(
+            "a.txt could not be read",
+            "The file changes too fast to be read. The editor shows the last text that it read."
+        )
+    );
     (stub, app, rt)
 }
 
@@ -387,6 +432,7 @@ fn a_file_that_changes_all_the_time_is_read_a_few_times_only(b) {
     }
     assert!(app.pane_reads() - before <= 6, "{} reads", app.pane_reads() - before);
     rows_are(b, &rt, &mut app, &["20"]);
+    assert!(notices(&app).is_empty(), "the last read went well: nothing is left to say");
     (stub, app, rt)
 }
 
@@ -461,6 +507,10 @@ fn a_file_read_before_the_grammars_came_is_told_why_it_has_no_colour(b) {
     app.colour_now(skald::registry::Grammars::default(), 1).unwrap();
     common::draw(&mut app, b, 1);
     assert_eq!(too_large(&app), 1);
+    assert_eq!(
+        notices(&app),
+        one_notice("a.rs", "This file is too large for syntax colours.")
+    );
     (stub, app, rt)
 }
 
@@ -517,14 +567,27 @@ fn a_view_that_was_scrolled_after_a_jump_stays_when_the_whole_is_there(b) {
     release.wait();
     until_app(b, &rt, &mut app, |app| !app.is_reading(&file));
     common::draw(&mut app, b, 1);
-    // the start of a file ends in the middle of a line, so its last row may grow; the view itself does not move
+    // the start of a file ends with a whole line: no row of it changes, and the view does not move
     let after = app.window_rows(1);
-    let whole = before.len().saturating_sub(1);
-    assert!(whole > 30, "{before:?}");
-    assert_eq!(after.get(..whole), before.get(..whole), "{after:?}");
+    assert!(before.len() > 30, "{before:?}");
+    assert_eq!(after.get(..before.len()), Some(before.as_slice()), "{after:?}");
     (stub, app, rt)
 }
 
+}
+
+/// The notices on the list, newest first: each one's title and text.
+fn notices(app: &App) -> Vec<(String, String)> {
+    app.notices()
+        .window(0, 50)
+        .entries
+        .into_iter()
+        .map(|e| (e.notice.title, e.notice.text))
+        .collect()
+}
+
+fn one_notice(title: &str, text: &str) -> Vec<(String, String)> {
+    vec![(title.to_owned(), text.to_owned())]
 }
 
 /// Turn the app until its window's rows are WANT.
