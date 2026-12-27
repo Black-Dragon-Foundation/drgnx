@@ -167,6 +167,12 @@ impl<W: Write + 'static> Calls<W> {
         self.deferred.get_or_insert_with(BTreeMap::new);
     }
 
+    /// How many calls are in flight.
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn count(&self) -> usize {
+        self.flight.len()
+    }
+
     /// The deferred calls that wait, oldest first: number, label and the attempt each holds.
     #[cfg(any(test, feature = "fake-platform"))]
     pub(super) fn pending(&self) -> Vec<(u64, &'static str, Option<AttemptKey>)> {

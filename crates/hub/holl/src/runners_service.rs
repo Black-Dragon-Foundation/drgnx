@@ -44,6 +44,10 @@ pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
 #[cfg(feature = "test-hooks")]
 pub(crate) const TEST_RUNNER_LINE: &str = "test/runner-line";
 
+/// The hub's `__test_runner_rest` as its call into this service, answered when the local runner's loop rests.
+#[cfg(feature = "test-hooks")]
+pub(crate) const TEST_RUNNER_REST: &str = "test/runner-rest";
+
 /// The registry's store over the link: the records are in the hub's `work.db`.
 #[cfg(all(unix, not(target_os = "android")))]
 pub struct Records(pub Arc<Link>);

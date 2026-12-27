@@ -2,7 +2,7 @@
 //! 1 MiB codec to [`Front::line`], and lines out through a writer task
 //! of its own with a queue that drops a client that stopped reading (16 MiB queued, or 10 s without the write making
 //! progress), so one stopped client never stalls another.  With the `test-hooks` feature a line calling
-//! `__test_flood`, `__test_owner_gone`, `__test_advance`, `__test_runner_line`, `__test_matrix_ask`,
+//! `__test_flood`, `__test_owner_gone`, `__test_advance`, `__test_runner_line`, `__test_runner_rest`, `__test_matrix_ask`,
 //! `__test_browser_endpoint`, `__test_sql` (among others below) is served
 //! here, before the dispatcher (none is a method of the registry), and under `serve --test-sequencer` lines are read and
 //! served in the order the `sequencer` gives (`__test_barrier` is its own).
@@ -713,6 +713,9 @@ mod advance {
 /// `__test_runner_line {text}` (test-hooks): TEXT written as a line by a thread that the `serve` of the local runner
 /// started in the jobs service's process, answered once it is written: true, or false where no `serve` runs on a double
 /// of the OS or the service does not answer. The idle-minute test reads where such a line goes.
+///
+/// `__test_runner_rest` (test-hooks): answered in the same way when the loop of that `serve` rests, so what a job's end sets
+/// off there (removals, sizes, the register) is written.
 #[cfg(feature = "test-hooks")]
 mod runner_line {
     use super::Outbox;
@@ -720,22 +723,22 @@ mod runner_line {
     use runstav::wire::Request;
     use serde_json::json;
 
-    /// Serve LINE when it is a `__test_runner_line` request (true), else leave it to the dispatcher.
+    /// Serve LINE when it is a request of the two (true), else leave it to the dispatcher.
     pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
-        if req.method != "__test_runner_line" {
-            return false;
-        }
-        let said = front
-            .services
-            .call(
-                runstav::service::Service::Runners,
+        let (method, params) = match req.method.as_str() {
+            "__test_runner_line" => (
                 crate::runners_service::TEST_RUNNER_LINE,
                 req.params["text"].clone(),
-                None,
-            )
+            ),
+            "__test_runner_rest" => (crate::runners_service::TEST_RUNNER_REST, json!(null)),
+            _ => return false,
+        };
+        let said = front
+            .services
+            .call(runstav::service::Service::Runners, method, params, None)
             .await;
         if let Some(id) = req.id {
             let said = said.is_ok_and(|a| a.result == json!(true));

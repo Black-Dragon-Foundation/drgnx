@@ -96,6 +96,11 @@ impl<W: Write + 'static> Hand<W> {
             .collect()
     }
 
+    /// Whether the loop rests ([`super::RestAsk`]).
+    pub fn at_rest(&self) -> bool {
+        self.s.at_rest()
+    }
+
     /// Call ID runs now, on the driver's thread (off the control plane, as a class's thread), and its end is applied as
     /// the loop applies it. A call that does not wait does nothing. False: `serve` stops.
     pub fn run_call(&mut self, b: &saman::Blocking, id: u64) -> bool {
