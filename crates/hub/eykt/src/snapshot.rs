@@ -1477,6 +1477,7 @@ mod tests {
             assert!(aged.success());
             write_tree_before(b, &root, &wt, "s1").unwrap();
         })
+        .unwrap();
     }
 
     #[test]
