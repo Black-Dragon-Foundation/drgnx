@@ -1302,7 +1302,6 @@ fn the_users_undo_covers_every_editor_writer_and_is_written_by_the_hub() {
                 .call(move |_b, st| st.writer_of(last.id.writer))
                 .await
                 .unwrap()
-                .unwrap()
                 .expect("a registered writer");
             assert_eq!(spec.kind, WriterKind::Hub, "{spec:?}");
         })
