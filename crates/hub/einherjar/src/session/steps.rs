@@ -552,6 +552,14 @@ impl super::Session {
         snap: &crate::timeline::Snap,
         hubs: Arc<dyn crate::history::EditHistory>,
     ) -> Option<crate::history::Start> {
+        // `RATATOSKR_TEST_CALL_TREE_DELAY_MS` (test-hooks): the tree before a call comes that late, as from a slow git,
+        // for a scenario that stops the turn meanwhile
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_CALL_TREE_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         // the history's place first: what comes after it is newer than the tree
         let mark = self.mark_of(hubs).await?;
         let (checkpoints, tree) = snap.call_tree(&self.id, &self.cwd).await?;
