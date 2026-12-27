@@ -364,6 +364,9 @@ fn nested_worktree(b: &saman::Blocking, home: &Path, given: &Path) -> Option<(Pa
 /// Whether the hub indexes the project whose main checkout is MAIN (`search/list` names it): asked at each call, never
 /// kept.
 async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, Fail> {
+    if let Some(known) = ctx.backend.indexed(&main).await {
+        return Ok(known);
+    }
     let list = ctx.backend.call("search/list", json!({})).await?;
     let roots: Vec<PathBuf> = list["roots"]
         .as_array()

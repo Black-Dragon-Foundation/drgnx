@@ -224,8 +224,8 @@ impl Index for Here {
         })
     }
 
-    fn indexed<'a>(&'a self, _main: &'a Path) -> Boxed<'a, Option<bool>> {
-        Box::pin(async { None })
+    fn indexed<'a>(&'a self, main: &'a Path) -> Boxed<'a, Option<bool>> {
+        Box::pin(async move { Some(self.0.open_of_main(main).is_some()) })
     }
 
     fn state(&self) -> Boxed<'_, IndexState> {

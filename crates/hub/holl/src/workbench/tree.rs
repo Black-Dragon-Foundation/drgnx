@@ -21,8 +21,32 @@ use stjorn::host::Host as _;
 
 use crate::front::Front;
 
-/// The checkout that holds AT, from git's own files: a question before a tool call runs no git.
-async fn top_of(at: &Path) -> Option<PathBuf> {
+/// The checkout that holds AT, for a call that goes on: git says it where its files do not show it (a `.git` that is a
+/// link, a `core.worktree`).
+async fn top_of(f: &Front, at: &Path) -> Option<PathBuf> {
+    if let Some(top) = known_top(at).await {
+        return Some(top);
+    }
+    let mut dir = at.to_path_buf();
+    loop {
+        let asked = dir.clone();
+        let is_dir = crate::clock::blocking(move |b| eitri::fs::is_dir(b, &asked))
+            .await
+            .unwrap_or(false);
+        if is_dir {
+            break;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+    let top = f.tools.git().get(&dir).await.top?;
+    Some(real(Path::new(&top)).await)
+}
+
+/// The checkout that holds AT, from git's own files alone: a question before a tool call runs no git, and what the files
+/// do not show is not known, so the hook allows.
+async fn known_top(at: &Path) -> Option<PathBuf> {
     let at = at.to_path_buf();
     crate::clock::blocking(move |b| muninn::search::checkout::place(b, &at).map(|p| p.top))
         .await
@@ -274,7 +298,7 @@ pub(crate) async fn user_call(
         refused: true,
     };
     let root = PathBuf::from(&p.root);
-    let top = match top_of(&root).await {
+    let top = match top_of(f, &root).await {
         Some(top) => top,
         // a relative `root` stays as it is, for the refusal that follows
         None if root.is_absolute() => real(&root).await,
@@ -316,14 +340,19 @@ fn paths_of(args: &Value) -> Vec<String> {
 
 /// Refuses a path of ARGS that lies in a checkout other than OWN, the one the call writes: AGENT is the checkout that a
 /// call without `worktree` writes.
-async fn one_checkout(own: &Path, agent: &Path, args: &Value) -> Result<(), String> {
+async fn one_checkout(
+    f: &Arc<Front>,
+    own: &Path,
+    agent: &Path,
+    args: &Value,
+) -> Result<(), String> {
     for path in paths_of(args) {
         let asked = Path::new(&path);
         if asked.components().any(|c| c == Component::ParentDir) {
             continue;
         }
         let full = real(&own.join(asked)).await;
-        let Some(top) = top_of(&full).await else {
+        let Some(top) = top_of(f, &full).await else {
             continue;
         };
         if top == own {
@@ -407,7 +436,7 @@ pub(crate) async fn agent_call(
     }
     no_null_worktree(&mut args);
     let worktree = args.as_object_mut().and_then(|o| o.remove("worktree"));
-    let agent = match top_of(&home).await {
+    let agent = match top_of(f, &home).await {
         Some(top) => top,
         None => real(&home).await,
     };
@@ -427,7 +456,7 @@ pub(crate) async fn agent_call(
         Err(why) => return refused(why),
     };
     if tool == "change" {
-        if let Err(why) = one_checkout(&root, &agent, &args).await {
+        if let Err(why) = one_checkout(f, &root, &agent, &args).await {
             return refused(why);
         }
         if let Err(why) = take_handles(&mut args, checkout.tag(), By::Agent) {
@@ -451,7 +480,7 @@ async fn in_checkout(paths: &[String]) -> Result<(PathBuf, Vec<String>), String>
     let mut rels = Vec::new();
     for path in paths {
         let full = real(Path::new(path)).await;
-        let top = top_of(&full).await.ok_or("the file is in no checkout")?;
+        let top = known_top(&full).await.ok_or("the file is in no checkout")?;
         if root.as_ref().is_some_and(|r| *r != top) {
             return Err("the files are in two checkouts".to_owned());
         }
@@ -500,14 +529,16 @@ async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, Stri
     stjorn::outside::actor_for(&**f, &agent.id)
         .await
         .map_err(|e| e.message)?;
-    let home = top_of(&agent.home)
+    let home = known_top(&agent.home)
         .await
         .ok_or("the agent works in no checkout")?;
     let (root, paths) = in_checkout(&p.paths).await?;
     let worktree = if root == home {
         None
     } else {
-        let ctx = context_of(f, agent.home.clone()).await;
+        let mut ctx = context_of(f, agent.home.clone()).await;
+        let hub = crate::search_mcp::HubBackend(Arc::downgrade(f));
+        ctx.backend = Arc::new(crate::search_mcp::OpenOnly(hub));
         let named = root.to_string_lossy().into_owned();
         crate::search_mcp::checkout_of_worktree(&ctx, &named)
             .await

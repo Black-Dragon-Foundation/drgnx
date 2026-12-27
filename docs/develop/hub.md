@@ -134,7 +134,9 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 - **A question before a tool call runs no git** (`agents/can-answer`; the hook waits 100 ms). The checkout of a path,
   the main checkout of a worktree and whether the repository points back to it come from git's own files
   (`muninn::search::checkout`), read at each question, so nothing is kept that could go stale. An open project is found
-  by its main checkout, with no identify.
+  by its main checkout, with no identify. Whether a project inside the agent's folder is indexed comes from the open
+  projects (`Index::indexed`), with no store read; a search that cannot say it, and a checkout that the files do not show
+  (a `.git` that is a link, a `core.worktree`), give "no", and the hook allows.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held

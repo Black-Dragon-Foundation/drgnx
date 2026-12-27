@@ -45,6 +45,9 @@ pub fn place(b: &saman::Blocking, at: &Path) -> Option<Place> {
 fn linked(b: &saman::Blocking, top: &Path, own: &Path, common: PathBuf) -> Option<Place> {
     let own = eitri::fs::canonicalize(b, own).ok()?;
     let main = if own == common {
+        if redirected(b, top, &own) {
+            return None;
+        }
         top.to_path_buf()
     } else {
         if own.parent() != Some(common.join("worktrees").as_path()) {
@@ -65,6 +68,27 @@ fn linked(b: &saman::Blocking, top: &Path, own: &Path, common: PathBuf) -> Optio
         main,
         common,
     })
+}
+
+/// Whether the git folder OWN says in `core.worktree` that its tree is not TOP. A submodule says it too, and names its
+/// own folder.
+fn redirected(b: &saman::Blocking, top: &Path, own: &Path) -> bool {
+    let Ok(config) = eitri::fs::read_to_string(b, own.join("config")) else {
+        return false;
+    };
+    let mut core = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            core = line.eq_ignore_ascii_case("[core]");
+        } else if core
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("worktree")
+        {
+            let tree = own.join(value.trim().trim_matches('"'));
+            return eitri::fs::canonicalize(b, tree).ok().as_deref() != Some(top);
+        }
+    }
+    false
 }
 
 #[cfg(test)]

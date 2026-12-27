@@ -48,6 +48,11 @@ impl Hub {
         let main = crate::clock::blocking(move |b| checkout::place(b, &at).map(|p| p.main))
             .await
             .ok()??;
+        self.open_of_main(&main)
+    }
+
+    /// The open project whose main checkout is MAIN, by its real path: from the open projects, no store is read.
+    pub(crate) fn open_of_main(&self, main: &Path) -> Option<Arc<Project>> {
         self.projects
             .all()
             .iter()
