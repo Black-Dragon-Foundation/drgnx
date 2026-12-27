@@ -42,6 +42,8 @@ struct Run {
     stale: bool,
     /// Stale by changes from outside only: its user can type and save over them.
     outside: bool,
+    /// The branch of the model's checkout when it opened.
+    branch: u32,
 }
 
 fn hash(t: &str) -> [u8; 32] {
@@ -113,6 +115,7 @@ impl Proj {
             dirty: false,
             stale: false,
             outside: false,
+            branch: 0,
             text,
         }
     }
@@ -1349,6 +1352,7 @@ fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {
         dirty: false,
         stale: false,
         outside: false,
+        branch: 0,
     };
     p.type_text(b, &mut r, "u")
 }
@@ -1552,8 +1556,13 @@ struct Model {
     saved: Vec<String>,
     /// Each trunk the project had.
     trunks: Vec<StreamId>,
-    /// Nothing was typed or told since the checkout went to this branch: its trunk may have no document.
+    /// Nothing was told since the checkout went to this branch: its trunk may have no document.
     fresh_branch: bool,
+    /// The branch that the checkout is on; a run holds the one of its `Base`.
+    branch: u32,
+    /// Typed pieces that are in the text of this branch or of an earlier one: a journal's typing goes to the branch of
+    /// its `Base`, and a `Base` that the hub reads after a switch is of the new branch.
+    either: String,
     /// Something was done in the project since the last check.
     touched: bool,
     /// A save that no intake has seen: a change from outside now can leave the hub unsure.
@@ -1596,6 +1605,8 @@ impl Model {
             saved: vec![String::new()],
             trunks: vec![trunk],
             fresh_branch: false,
+            branch: 0,
+            either: String::new(),
             touched: true,
             pending: false,
             outside: String::new(),
@@ -1640,28 +1651,37 @@ impl Model {
         }
         self.known = file;
         n.writer += 1;
-        self.p.open(b, n.writer)
+        let mut run = self.p.open(b, n.writer);
+        run.branch = self.branch;
+        run
     }
 
     fn type_in(&mut self, b: &saman::Blocking, i: usize, n: &mut Numbers) -> String {
         let c = n.piece();
         let mut r = self.runs[i].clone();
         self.p.type_text(b, &mut r, &c);
+        match r.branch == self.branch {
+            true => self.unsaved.push_str(&c),
+            false => self.either.push_str(&c),
+        }
         self.runs[i] = r;
-        self.unsaved.push_str(&c);
         self.typed.push_str(&c);
-        self.fresh_branch = false;
         c
     }
 
     /// The file holds `text`, which run `i` wrote: what another run typed and did not save is in the stream no more.
     fn wrote(&mut self, i: usize, text: &str) {
-        self.unsaved.clear();
         self.pending = true;
-        self.known = text.to_owned();
         self.saved.push(text.to_owned());
+        // a run of an earlier branch tells the hub of that branch: this one is not told, and keeps its typing
+        if self.runs[i].branch == self.branch {
+            self.unsaved.clear();
+            self.known = text.to_owned();
+            self.fresh_branch = false;
+        } else {
+            self.either.push_str(&std::mem::take(&mut self.unsaved));
+        }
         self.stale_others(Some(i));
-        self.fresh_branch = false;
     }
 
     /// A session writes the file and tells the hub: at the write, or (`claim`) later.
@@ -1721,7 +1741,9 @@ impl Model {
                     j.sync(b).unwrap();
                     self.wrote(i, &text);
                     // typed after the intent: it is in no file yet
-                    self.unsaved = late;
+                    if self.runs[i].branch == self.branch {
+                        self.unsaved = late;
+                    }
                 } else {
                     self.p.write(b, &text);
                     self.wrote(i, &text);
@@ -1809,6 +1831,8 @@ impl Model {
                 let opened = self.p.svc.open_project(&self.p.dir, &name).await;
                 self.p.trunk = opened.unwrap().0;
                 self.trunks.push(self.p.trunk);
+                self.branch = n.branch;
+                self.either.push_str(&std::mem::take(&mut self.unsaved));
                 self.agent.clear();
                 self.known = self.p.disk(b);
                 self.fresh_branch = true;
@@ -1841,7 +1865,10 @@ impl Model {
                 }
                 // a file that the hub was not told of yet may be behind the disk
                 let want = set_of(&[&self.known, &self.unsaved, &self.agent]);
-                if file == self.known && have != want {
+                let either = set_of(&[&self.either]);
+                if file == self.known
+                    && !have.symmetric_difference(&want).all(|c| either.contains(c))
+                {
                     return Err(format!(
                         "a text with no mark that no window has: {text:?}, file {file:?}, unsaved {:?}, agent {:?}",
                         self.unsaved, self.agent
@@ -1887,8 +1914,11 @@ impl Model {
             let disk = by
                 .as_ref()
                 .is_some_and(crate::streams::sessions::is_disk_base);
-            let agent =
-                by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
+            // the tool of the model's `Remade` acts writes what the file holds, whoever made that text: the new document
+            // is that tool's, as a file that git makes again is git's
+            let tool = by.as_ref().is_some_and(|w| w.name == "outside:test");
+            let agent = !tool
+                && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
             let theirs = |c: char| self.typed.contains(c) || (!disk && self.outside.contains(c));
             if agent && text.chars().any(theirs) {
                 return Err(format!(
@@ -2163,26 +2193,44 @@ case!(
     }
 );
 
-// orders that the random test found, held here so that they do not depend on the seed
+// orders that the random test found, or that reading found, held here so that they do not depend on the seed
 case!(the_orders_that_failed_give_a_right_text, b, {
-    for steps in [
+    use Act::{Branch, NewRun, Outside, RemadeSame, Save, SessionWrite, Type};
+    use Step::{Intake, On};
+    let orders: [&[Step]; 5] = [
         // the intake that was to stop had no disk take to stop after
-        [
-            Step::Intake(false),
-            Step::On(0, Act::Outside),
-            Step::Intake(true),
-        ],
+        &[Intake(false), On(0, Outside), Intake(true)],
         // a file made again with the same text, with a window that the hub was not told of yet
-        [
-            Step::On(1, Act::Outside),
-            Step::On(1, Act::RemadeSame),
-            Step::On(0, Act::Type(0)),
-        ],
-    ] {
-        if let Err(e) = model(&steps, b).await {
+        &[On(1, Outside), On(1, RemadeSame), On(0, Type(0))],
+        // a tool makes a file again that holds saved typing
+        &[On(0, Type(0)), On(0, Save(0)), On(0, RemadeSame)],
+        // typing in a window from before the checkout went to another branch
+        &[On(1, SessionWrite), On(0, Branch), On(0, Type(0))],
+        // a window with no typing before a later one
+        &[On(0, Outside), On(0, NewRun)],
+    ];
+    for steps in orders {
+        if let Err(e) = model(steps, b).await {
             panic!("{steps:?}: {e}");
         }
     }
+});
+
+// a `Base` of a text that the hub never saw, with no typing on it: the file's text comes in as the disk's, and nothing is
+// marked
+case!(a_window_of_an_unknown_text_marks_nothing_until_typing, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.write(b, "w\n");
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("w\n".to_owned())));
+    p.type_text(b, &mut r, "1");
+    p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
 });
 
 // a shell call names no file, so what changed while it ran can be the user's too; a call that names one file is sure of

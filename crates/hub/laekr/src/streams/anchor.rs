@@ -3,8 +3,11 @@
 //! An editor's journal says what text its events stand on: a `Base` record holds the hash of the file as the editor had it,
 //! and a typed event with no parent stands on the last `Base` before it. The intake finds the version of the document
 //! that has that text and gives it to the event as its parent. It never guesses: with no such version the events stay out
-//! of the stream (each in a quarantine row, whole), and the document's text is not known until a `Base` or a save of the
-//! journal has a text that the hub finds. That text comes in as one change of the disk writer.
+//! of the stream (each in a quarantine row, whole), and the document's text is not known until a save of the journal has
+//! a text that the hub finds. That text comes in as one change of the disk writer.
+//!
+//! A `Base` alone marks nothing for a text that the hub does not have: nothing is lost until typing stands on it. The
+//! file's text, which the hub has, comes in as the disk's change at once.
 //!
 //! A journal with no `Base` (an installed version wrote it) is taken as it is.
 //!
@@ -133,21 +136,6 @@ fn newest(
         Version::of(at.parents),
         at.text.iter().collect::<String>(),
     )))
-}
-
-/// Whether the stream's newest text of `doc` is the text that the file at `path` has now. A window that holds another
-/// text of it, with no typing on it, holds nothing that the stream lacks.
-pub(super) fn holds_file(
-    b: &saman::Blocking,
-    st: &mut Store,
-    s: StreamId,
-    doc: &Doc<'_>,
-    path: &Path,
-) -> villa::Result<bool> {
-    let Some((_, text)) = newest(b, st, s, doc.id)? else {
-        return Ok(false);
-    };
-    Ok(matches!(doc.files.get(path), Some(Read::Text(file)) if *file == text))
 }
 
 /// The versions that had their text on disk, the oldest first: a fork with none of its own has the trunk's.
@@ -365,7 +353,14 @@ pub(super) fn resolve(
                         row.anchor =
                             Some(disk_take(b, st, s, doc.id, &rel, &text, last, doc.project)?);
                     }
-                    None => row.why = Some(CHANGED_OUTSIDE.to_owned()),
+                    // typing on this `Base` has no place. The file's text is known all the same, so the stream does
+                    // not stay behind the file
+                    None => {
+                        if now.as_ref().is_none_or(|(_, text)| text != file) {
+                            disk_take(b, st, s, doc.id, &rel, file, last, doc.project)?;
+                        }
+                        row.why = Some(CHANGED_OUTSIDE.to_owned());
+                    }
                 }
             }
         }
