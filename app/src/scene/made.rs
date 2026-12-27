@@ -59,7 +59,8 @@ fn opening(name: &str) -> Option<&'static str> {
     } else if name.starts_with("start-opening-folder") {
         Some("/projects/notes")
     } else if name.starts_with("start-opening") {
-        Some("/projects/harbour-tools")
+        // the first row, as the approved picture has it: the waiting row has the focus
+        Some("/projects/aurora")
     } else {
         None
     }
