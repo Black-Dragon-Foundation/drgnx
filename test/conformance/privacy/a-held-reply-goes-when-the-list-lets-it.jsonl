@@ -1,4 +1,4 @@
-{"scenario": "privacy/a-held-reply-goes-when-the-list-lets-it", "requires": ["v1", "test-hooks"], "doc": "The user replies to a comment while the deny list cannot be asked: the reply does not reach the session, a card says that it waits, and the reply says that it was not sent. With the list repaired, the reply goes out."}
+{"scenario": "privacy/a-held-reply-goes-when-the-list-lets-it", "requires": ["v1", "test-hooks"], "doc": "The user replies to a comment while the deny list cannot be asked: the reply does not reach the session, a card says that it waits, and the reply says that it was not sent. With the list repaired, the reply goes out, with no other event."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/docs/specs && cd $ROOT/work && git init -q && printf '# S\\n\\nDraft.\\n' > docs/specs/s.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
@@ -24,8 +24,5 @@
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'comment' and json_extract(data, '$.not_sent') = 1", "rows": [[1]], "within_ms": 30000}
 {"do": "file_grep", "paths": ["$STATE/hub/transcripts/$a.jsonl"], "absent": "HELDREPLY"}
 {"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": []}, "mode": "0600"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "sleep 6"], "expect_code": 0}
-{"do": "send", "conn": "c", "json": {"id": 21, "method": "agents/send", "params": {"id": "$a", "text": "say again"}}}
-{"do": "expect", "conn": "c", "json": {"id": 21, "result": true}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q HELDREPLY $STATE/hub/transcripts/$a.jsonl"], "expect_code": 0, "retry_ms": 30000}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'comment' and json_extract(data, '$.not_sent') = 1", "rows": [[0]], "within_ms": 30000}

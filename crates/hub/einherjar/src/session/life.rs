@@ -342,6 +342,8 @@ pub struct Row {
     /// says, the same after a restart that keeps the state.
     pub since: Stamp,
     pub turn: TurnMark,
+    /// A prompt of the session reached an agent ([`TurnCore::told`]); it never goes back to false.
+    pub told: bool,
     pub holds: Holds,
     /// The waiting prompts, behind an unsent turn's ([`TurnCore::kept`]).
     pub queue: Queue,
@@ -358,6 +360,7 @@ impl Row {
             life: Life::Starting { epoch: 1 },
             since: 0,
             turn: TurnMark::Idle,
+            told: false,
             holds: Holds::new(),
             queue: Queue::default(),
             relaunches: Vec::new(),
@@ -735,6 +738,7 @@ impl Row {
         if process(&self.life).is_some() {
             self.turn = core.mark();
         }
+        self.told |= core.told();
         self.holds = core.holds();
         self.queue = core.kept();
     }
@@ -1228,7 +1232,11 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
 /// the hub's start): its queue and holds.  The core then lives as long as the cell, across launches
 /// ([`TurnCore::launched`]).
 pub fn core_of(row: &Row) -> TurnCore {
-    TurnCore::restored(row.queue.clone(), row.holds.clone())
+    let mut core = TurnCore::restored(row.queue.clone(), row.holds.clone());
+    if row.told {
+        core.was_told();
+    }
+    core
 }
 
 /// What ROW (with CORE) waits on, derived, never stored; none while a turn runs and asks nothing.  JOBS: a job the

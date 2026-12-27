@@ -8,7 +8,16 @@ use urdr::graph::entity::Home;
 fn summary_up_to_names_nothing_of_an_abandoned_line() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        // with the graph store and the user's lists, as the hub has it: with no list to ask, the summary has nothing
+        // of the graph
+        let at = d.path().to_owned();
+        let f = crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, at.join("hub")).unwrap();
+            crate::runner::effects::tests::graph_front_in(b, &at)
+        })
+        .await
+        .unwrap();
+        f.start_owners();
         f.writer
             .db
             .write(
@@ -57,7 +66,7 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
             )
             .await
             .unwrap();
-        let (s, _records) = summary(&f, "s1", d.path(), None, Some(4)).await;
+        let (s, records) = summary(&f, "s1", d.path(), None, Some(4)).await;
         for want in [
             "2 steps; last tools (newest first): Edit new.txt, Read kept.txt",
             "refs/kept/4",
@@ -69,6 +78,8 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
         for gone in ["gone", "bbbb222", "cccc333", "after", "eeee555"] {
             assert!(!s.contains(gone), "{gone:?} named in {s}");
         }
+        // the question at the send trusts this list: what the text shows, and nothing that it leaves out
+        assert_eq!(records, ["decision:1"]);
         f.end_now().await;
     })
 }

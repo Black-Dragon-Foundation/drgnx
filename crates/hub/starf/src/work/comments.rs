@@ -823,11 +823,15 @@ pub async fn reply_from(
 }
 
 /// The waiting threads (steered to no one, not resolved) each look for their record's writer again, and the replies that
-/// were not sent go out, at most every [`RETRY_SECS`].
+/// were not sent go out, at most every [`RETRY_SECS`], and at once under another deny list.
 pub async fn deliver_waiting(f: &dyn Host) {
     static LAST: AtomicU64 = AtomicU64::new(0);
+    static LIST: AtomicU64 = AtomicU64::new(0);
     let now = crate::clock::wall_secs() as u64;
-    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < RETRY_SECS {
+    // another deny list may let go what the last one kept: it is not held back by the limit
+    let list = f.tools().graph().map_or(0, |g| g.deny.number());
+    let moved = LIST.swap(list, Ordering::Relaxed) != list;
+    if !moved && now.saturating_sub(LAST.load(Ordering::Relaxed)) < RETRY_SECS {
         return;
     }
     LAST.store(now, Ordering::Relaxed);

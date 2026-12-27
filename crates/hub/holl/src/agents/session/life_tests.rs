@@ -616,3 +616,82 @@ fn the_always_grants_read_back_from_their_records() {
         fx.front.end_now().await;
     })
 }
+
+/// A session of job J1, as the plan runner starts one.
+async fn start_in_job(fx: &Fx) -> String {
+    let p: StartParams = serde_json::from_value(
+        json!({"profile": "mock-claude", "cwd": fx.work(), "job": "J1", "role": "worker"}),
+    )
+    .unwrap();
+    fx.front
+        .core
+        .agents
+        .start(&fx.front, p, &crate::runner::user())
+        .await
+        .expect("a session")
+        .id
+}
+
+/// A text of the hub that is held at the send, whatever the deny list says: its facts cannot be read.
+fn held_text(text: &str) -> norn::cleared::Out {
+    norn::cleared::Out::with_facts(text.into(), serde_json::Value::Null)
+}
+
+async fn held_cards(fx: &Fx) -> i64 {
+    fx.front
+        .writer
+        .db
+        .read(|c| {
+            Ok(c.query_row(
+                "select count(*) from card where title like '%was not sent%'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// A runner's session whose first prompt is held would wait for ever: it ends, and the user gets one card.
+#[test]
+fn a_new_session_of_a_job_whose_first_prompt_is_held_ends() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start_in_job(&fx).await;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        s.prompt(held_text("HELDFIRST"), crate::agents::queue::Origin::Hub)
+            .unwrap();
+        until_row(&fx, &sid, |l| matches!(l, life::Life::Ended { .. })).await;
+        assert_eq!(held_cards(&fx).await, 1);
+        fx.front.end_now().await;
+    })
+}
+
+/// A session that has a conversation keeps it when a later text of the hub is held: the text is dropped with a card, and
+/// what the user wrote behind it goes.
+#[test]
+fn a_held_text_does_not_end_a_session_that_has_a_conversation() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start_in_job(&fx).await;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        let go = fx.dir.path().join("go");
+        fx.front
+            .core
+            .agents
+            .send(&sid, format!("hold {}", go.display()))
+            .unwrap();
+        until_said(&fx, "hold ").await;
+        s.steer_in(held_text("HELDSTEER"));
+        fx.front.core.agents.send(&sid, "say AFTER".into()).unwrap();
+        eitri::fs::write_async(&go, "").await.unwrap();
+        until_said(&fx, "say AFTER").await;
+        until_status(&fx, &sid, SessionStatus::Idle).await;
+        assert!(
+            fx.front.core.agents.find_process(&sid).is_ok(),
+            "the session lives"
+        );
+        assert_eq!(held_cards(&fx).await, 1);
+        fx.front.end_now().await;
+    })
+}

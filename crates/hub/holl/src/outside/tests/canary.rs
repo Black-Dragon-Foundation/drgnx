@@ -1122,6 +1122,12 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
         "reports of the task".into(),
         reports.map_or_else(|e| e.message, |r| json!(r).to_string()),
     ));
+    let asked = json!({"task": ids.task});
+    let told = stjorn::manager::tool(&*w.f, &sid, "reports_get", asked).await;
+    out.push((
+        "reports, as the manager tool answers".into(),
+        told.unwrap_or_else(|e| e.to_string()),
+    ));
     let (summary, _) =
         einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
     out.push(("prompt: hand-over summary".into(), summary));
@@ -1190,6 +1196,16 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
                     of_open.is_some_and(|(_, t)| t.contains("open task")),
                     "with {state}: {of_open:?}"
                 );
+                // a report that the list keeps out is counted in the manager's answer
+                if state == "a list that denies" {
+                    let told = said
+                        .iter()
+                        .find(|(n, _)| n == "reports, as the manager tool answers");
+                    assert!(
+                        told.is_some_and(|(_, t)| t.contains("report(s) are kept out")),
+                        "{told:?}"
+                    );
+                }
                 let held: Vec<String> = said
                     .into_iter()
                     .filter(|(_, text)| text.contains(MARK))

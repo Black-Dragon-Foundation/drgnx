@@ -10,7 +10,7 @@
 
 use super::super::queue::Queue;
 use super::life::{EndReason, Holds, Life, Row, Stamp, TurnMark};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// V as the JSON a column keeps.
@@ -29,6 +29,30 @@ type Cols = (
     Option<i64>,
 );
 
+/// The `turn` column: the mark alone, or, where the mark does not say it, with [`Row::told`].
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Turn {
+    Mark(TurnMark),
+    Told { mark: TurnMark, told: bool },
+}
+
+/// The mark and `told` of the column's value.
+fn turn_of(column: &str) -> Result<(TurnMark, bool), serde_json::Error> {
+    Ok(match serde_json::from_str::<Turn>(column)? {
+        Turn::Mark(mark) => (mark, says_told(mark)),
+        Turn::Told { mark, told } => (mark, told || says_told(mark)),
+    })
+}
+
+/// Whether MARK alone says that a prompt reached the agent.
+fn says_told(mark: TurnMark) -> bool {
+    matches!(
+        mark,
+        TurnMark::Sent | TurnMark::Cancelling | TurnMark::Interrupted
+    )
+}
+
 /// A row from its columns: one that does not parse is `Ended(Unreadable)`, with the version it had.
 fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
     let rev = rev.map_or(0, |r| r.max(0) as u64);
@@ -37,13 +61,15 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
         return Row { rev, ..Row::new() };
     };
     let parsed = (|| -> Result<Row, serde_json::Error> {
+        let (turn, told) = match turn {
+            Some(t) => turn_of(&t)?,
+            None => (TurnMark::Idle, false),
+        };
         Ok(Row {
             life: serde_json::from_str::<Life>(&life)?,
             since,
-            turn: match turn {
-                Some(t) => serde_json::from_str::<TurnMark>(&t)?,
-                None => TurnMark::Idle,
-            },
+            turn,
+            told,
             holds: match holds {
                 Some(h) => serde_json::from_str::<Holds>(&h)?,
                 None => Holds::new(),
@@ -111,7 +137,13 @@ pub async fn write(
     let cols = (
         json(&row.life)?,
         row.since as i64,
-        json(&row.turn)?,
+        match row.told && !says_told(row.turn) {
+            true => json(&Turn::Told {
+                mark: row.turn,
+                told: true,
+            })?,
+            false => json(&row.turn)?,
+        },
         json(&row.holds)?,
         json(&row.queue)?,
         json(&row.relaunches)?,
