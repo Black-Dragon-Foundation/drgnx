@@ -4,7 +4,7 @@
 use crate::explorer::Item;
 use crate::frame::App;
 use crate::index::View;
-use crate::project::Project;
+use crate::project::{Project, Wanted};
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
 use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
@@ -41,11 +41,28 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if let Some(state) = file_state(name) {
         show_state(app, state)?;
     }
+    if let Some(path) = opening(name) {
+        app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
+    }
     if name.starts_with("file-counts") {
         app.made_counts(3, 12);
     }
     app.sync_chrome();
     Ok(())
+}
+
+/// What the window of the scene NAME opens now: another project from a project's window (`file-opening-*`), a recent
+/// project (`start-opening-*`) or a folder that is no recent one (`start-opening-folder-*`) from the start page.
+fn opening(name: &str) -> Option<&'static str> {
+    if name.starts_with("file-opening") {
+        Some("/projects/billing")
+    } else if name.starts_with("start-opening-folder") {
+        Some("/projects/notes")
+    } else if name.starts_with("start-opening") {
+        Some("/projects/harbour-tools")
+    } else {
+        None
+    }
 }
 
 /// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).
@@ -184,7 +201,9 @@ fn start(app: &mut App, name: &str) {
     ];
     app.welcome
         .set_recent(roots.to_vec(), vec![false, false, true]);
-    let embedder = match name {
+    // the scenes of an open on its way show the page of a ready desktop
+    let ready = name.starts_with("start-opening");
+    let embedder = match if ready { "start-ready" } else { name } {
         "start-ready" | "start-light" | "start-hc" | "start-long" => EmbedderStatus {
             state: EmbedderState::Running,
             device: Some(Device {

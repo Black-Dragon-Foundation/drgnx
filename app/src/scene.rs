@@ -28,7 +28,7 @@ use std::process::ExitCode;
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
 /// the Explorer's list. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 58] = [
+pub const SCENES: [(&str, &str); 67] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -39,6 +39,12 @@ pub const SCENES: [(&str, &str); 58] = [
     ("start-light", "light"),
     ("start-hc", "high-contrast"),
     ("start-long", "dark"),
+    ("start-opening-dark", "dark"),
+    ("start-opening-light", "light"),
+    ("start-opening-hc", "high-contrast"),
+    ("start-opening-folder-dark", "dark"),
+    ("start-opening-folder-light", "light"),
+    ("start-opening-folder-hc", "high-contrast"),
     ("start-waiting", "dark"),
     ("start-no-gpu", "dark"),
     ("explorer-ready", "dark"),
@@ -65,6 +71,9 @@ pub const SCENES: [(&str, &str); 58] = [
     ("file-dock-focus-light", "light"),
     ("file-dock-focus-hc", "high-contrast"),
     ("file-counts-dark", "dark"),
+    ("file-opening-dark", "dark"),
+    ("file-opening-light", "light"),
+    ("file-opening-hc", "high-contrast"),
     ("file-closed-dark", "dark"),
     ("file-closed-light", "light"),
     ("file-closed-hc", "high-contrast"),

@@ -130,6 +130,23 @@ impl App {
         self.opens_changed()
     }
 
+    /// Window WINDOW waits for WANTED and no answer comes: a made scene ([`crate::scene`]).
+    pub(crate) fn hold_made_open(&mut self, window: u64, wanted: Wanted) {
+        self.opens.last += 1;
+        let number = self.opens.last;
+        self.opens.newest.insert(window, number);
+        self.opens.flights.push(Flight {
+            number,
+            wanted,
+            waiters: vec![Waiter {
+                window,
+                number,
+                command: "project.open".into(),
+            }],
+            task: None,
+        });
+    }
+
     /// The chrome says what each window waits for.
     fn opens_changed(&mut self) -> Changed {
         self.sync_chrome();

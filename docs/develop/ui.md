@@ -85,6 +85,8 @@ draws a line 2 px high on the upper edge of a block, 10 px in from each side.
 A window with two groups or more draws that line, in the accent colour, on the current tab of the group worked in last,
 also when the focus is in a dock. No group has a ring. The group's model says it (`marked`, derived from the window's
 `active_group` by the one writer of the models, `app/src/models/workbench.rs`).
+The scenes `file-opening-<theme>` show a project's window that opens another one; `start-opening-<theme>` and
+`start-opening-folder-<theme>` show the start page with a recent project, or a folder, on its way.
 A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
 errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
