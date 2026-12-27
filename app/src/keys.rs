@@ -10,7 +10,9 @@
 //! 6. A character with no control key is text for the field that has the focus.
 //!
 //! The step only queues a key ([`App::queue_key`]), as it does no I/O; the run loop does the work ([`App::run_keys`]) with the
-//! blocking token, as it does the start page's opens.
+//! blocking token, as it does the start page's opens. An input method's preedit and commit wait in the same queue, so
+//! they keep their order with the keys; the turn reads their text from the shell ([`App::read_composed`]) and they go to
+//! the field that has the focus, as a typed character does.
 
 use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
 use mynd::{Handled, TextEv};
@@ -19,10 +21,23 @@ use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
+use crate::turn::Desktop;
 
 /// The keymap the app starts with: the rows of the profile `vscode`.
 pub fn default_keymap() -> Keymap {
     Profile::builtin("vscode").map_or_else(Keymap::new, |p| Keymap::from_profile(&p))
+}
+
+/// One thing the user typed, waiting for the turn.
+pub(crate) enum Input {
+    Key(KeyEvent),
+    /// An input method's text, still named by the shell's id.
+    Composed {
+        id: u32,
+        commit: bool,
+    },
+    /// The same, read.
+    Text(TextEv),
 }
 
 impl App {
@@ -37,14 +52,49 @@ impl App {
 
     /// A key of window OS waits for the run loop ([`App::run_keys`]).
     pub fn queue_key(&mut self, os: u64, ev: KeyEvent) {
-        self.keys_in.push((os, ev));
+        self.keys_in.push((os, Input::Key(ev)));
     }
 
-    /// The keys that came since the last call are done, in order.
+    /// The texts of the input method that wait are read from DESK. A text the shell no longer has is empty.
+    pub(crate) fn read_composed(&mut self, desk: &mut dyn Desktop) {
+        for (_, input) in &mut self.keys_in {
+            if let Input::Composed { id, commit } = *input {
+                let text = desk.text(id).unwrap_or_default();
+                *input = Input::Text(if commit {
+                    TextEv::Commit(text)
+                } else {
+                    TextEv::Preedit(text)
+                });
+            }
+        }
+    }
+
+    /// An input method may compose in a window exactly while a text field of it has the focus: DESK is told each change.
+    pub(crate) fn sync_text_input(&mut self, desk: &mut dyn Desktop) {
+        let windows: Vec<u64> = self.windows.keys().copied().collect();
+        for os in windows {
+            let on = self.docs.docs().text_focused(os);
+            let changed = if on {
+                self.text_inputs.insert(os)
+            } else {
+                self.text_inputs.remove(&os)
+            };
+            if changed {
+                desk.text_input(os, on);
+            }
+        }
+    }
+
+    /// The keys and the texts that came since the last call are done, in order.
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
-        for (os, ev) in std::mem::take(&mut self.keys_in) {
-            let did = self.key(b, os, ev);
+        for (os, input) in std::mem::take(&mut self.keys_in) {
+            let did = match input {
+                Input::Key(ev) => self.key(b, os, ev),
+                Input::Text(text) => self.field_input(b, os, text),
+                // the turn reads them before this ([`App::read_composed`])
+                Input::Composed { .. } => Changed::Nothing,
+            };
             if did.redraws() {
                 out = did;
             }
@@ -113,17 +163,29 @@ impl App {
             return Changed::Nothing;
         }
         // 6. a character is the text of the field that has the focus
-        if let Some(t) = typed(&ev)
-            && text_focus
-        {
-            self.docs
-                .documents()
-                .text_input(b, &mut self.engine, os, TextEv::Commit(t));
-            self.explorer_filtered(os, &typed_before);
-            self.palette_typed(&palette_before);
-            return self.all_dirty();
+        match typed(&ev) {
+            Some(t) => self.field_input(b, os, TextEv::Commit(t)),
+            None => Changed::Nothing,
         }
-        Changed::Nothing
+    }
+
+    /// TEXT (a typed character, or an input method's preedit or commit) for the field that has the focus in window OS.
+    /// A preedit shows nowhere in the field's value.
+    fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
+        if !self.docs.docs().text_focused(os) {
+            return Changed::Nothing;
+        }
+        // quick open's wait for an answer ends when the text changes
+        if matches!(text, TextEv::Commit(_)) {
+            self.quick.enter = false;
+        }
+        let (typed_before, palette_before) = (self.explorer_query(), self.palette_query());
+        self.docs
+            .documents()
+            .text_input(b, &mut self.engine, os, text);
+        self.explorer_filtered(os, &typed_before);
+        self.palette_typed(&palette_before);
+        self.all_dirty()
     }
 
     /// The one door of a user's command (the palette's choice, a chord, a click), run in window OS with ARGS. A command

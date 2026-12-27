@@ -465,6 +465,10 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   pool; the answer is a message. `window_export` never waits: while the compositor has not answered, the run loop keeps
   the request and asks again after the next events (the answer wakes it; the `sync` sent after the export says when no
   handle will come). A window that closes ends its request.
+- **Input methods.** `App::step` queues `Preedit` and `CommitText` with the keys; `App::turn` reads their text through
+  `Desktop::text` (`ShellBackend::take_text`) and gives it to the focused field. The turn tells the shell where an input
+  method may compose (`Desktop::text_input`): in a window while a text field of it has the focus. A field keeps the
+  preedit out of its value; `mynd` does not draw a field's preedit yet.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   task of its own on the `open` blocking class (`Background::latest`): the newest one counts, and its answer is
   `Msg::Opened`. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time. The looks

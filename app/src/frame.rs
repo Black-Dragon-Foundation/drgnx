@@ -8,6 +8,7 @@ use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
+use crate::keys::Input;
 use crate::link::{Link, Msg};
 use crate::models;
 use crate::project::{Open, Project, Recent, Wanted};
@@ -28,7 +29,7 @@ const BTN_LEFT: u32 = 0x110;
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -191,8 +192,10 @@ pub struct App {
     pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
     /// The keymap the chords resolve through (the profile `vscode`).
     pub(crate) keymap: lykill::Keymap,
-    /// The keys the step took and the run loop has not done yet.
-    pub(crate) keys_in: Vec<(u64, lykill::KeyEvent)>,
+    /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
+    pub(crate) keys_in: Vec<(u64, Input)>,
+    /// The windows in which an input method may compose, as the desktop was last told ([`App::sync_text_input`]).
+    pub(crate) text_inputs: BTreeSet<u64>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -379,6 +382,7 @@ impl App {
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
+            text_inputs: BTreeSet::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -894,6 +898,7 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
+        self.text_inputs.remove(&id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -985,6 +990,27 @@ impl App {
                 if let Some(key) = lykill::KeyEvent::from_skel(&k) {
                     self.queue_key(ev.window, key);
                 }
+                return Ok(scaled);
+            }
+            // an input method's text waits for the turn as a key does: the turn reads it from the shell
+            ShellEvent::Preedit(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: false,
+                    },
+                ));
+                return Ok(scaled);
+            }
+            ShellEvent::CommitText(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: true,
+                    },
+                ));
                 return Ok(scaled);
             }
             ShellEvent::Scroll(s) => {

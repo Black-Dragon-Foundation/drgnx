@@ -20,6 +20,7 @@ pub trait Desktop {
 impl App {
     /// The turn after the events: [`Changed::Quit`] when the last window closed.
     pub fn turn(&mut self, b: &saman::Blocking, desk: &mut dyn Desktop) -> villa::Result<Changed> {
+        self.read_composed(desk);
         let mut out = self.run_keys(b)?;
         for more in [self.run_palette(b), self.run_start()?] {
             if more != Changed::Nothing {
@@ -43,6 +44,8 @@ impl App {
         if let Some(request) = self.take_chooser() {
             desk.choose(request);
         }
+        // last: the turn may have moved the focus
+        self.sync_text_input(desk);
         Ok(out)
     }
 }
