@@ -300,6 +300,13 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   so an Enter that was meant for one thing never does another. A block that left a list (`each`) gives the focus to
   nothing too. A focus that was lost this way stays nowhere until a click or Tab: a later `autofocus` block does not
   take it. A closed document is not built again: its window's focus goes with it, and `autofocus` takes it again.
+- **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
+  at the frame in which it is built; `App::keys_to`), in its own window only. Close of a tab (the strip's button, "Cancel"
+  of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
+  group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
+  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it. A tab or part
+  that goes by no command of the user moves nothing: the focus is nowhere, and Tab starts at the active group's text.
+  There is no command yet that closes a group or hides a dock.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
