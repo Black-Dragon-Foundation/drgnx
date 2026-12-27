@@ -221,6 +221,15 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     read_done(b, &rt, &mut app, &file);
     eitri::fs::remove_file(b, &file).unwrap();
     said(b, &rt, &mut app, "was deleted. The editor shows the last text that it read.");
+    // the stack holds this notice alone: a second one would stand under it
+    let posted: Vec<_> = app
+        .notices()
+        .window(0, 50)
+        .entries
+        .into_iter()
+        .map(|e| (e.notice.source, e.notice.title, e.notice.text))
+        .collect();
+    assert_eq!(posted.len(), 1, "{posted:?}");
     // the cards are the Explorer's, the editor's and the agents'
     let editor = *app.cards(1).get(1).expect("the editor card");
     let boxes = app.notice_boxes(1);
@@ -508,7 +517,11 @@ fn a_view_that_was_scrolled_after_a_jump_stays_when_the_whole_is_there(b) {
     release.wait();
     until_app(b, &rt, &mut app, |app| !app.is_reading(&file));
     common::draw(&mut app, b, 1);
-    assert_eq!(app.window_rows(1), before);
+    // the start of a file ends in the middle of a line, so its last row may grow; the view itself does not move
+    let after = app.window_rows(1);
+    let whole = before.len().saturating_sub(1);
+    assert!(whole > 30, "{before:?}");
+    assert_eq!(after.get(..whole), before.get(..whole), "{after:?}");
     (stub, app, rt)
 }
 

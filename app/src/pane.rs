@@ -1074,6 +1074,8 @@ impl App {
         };
         let changed = villa::Error::conflict("the file changed under the read");
         self.take_file(path.to_path_buf(), ticket, Err(changed), false, Vec::new());
+        // as the turn that takes a read does (`App::poll_hub`): the windows draw again
+        self.all_dirty();
     }
 
     fn set_file(&mut self, path: &Path, shows: Shows, gone: bool) {
