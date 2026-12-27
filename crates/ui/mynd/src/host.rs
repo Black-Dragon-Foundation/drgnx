@@ -357,7 +357,7 @@ impl Documents {
         let tree = &self.tree;
         self.inp
             .focus
-            .retain(|_, f| tree.get(*f).is_none_or(|n| n.key.instance != i));
+            .retain(|_, f| tree.get(f.block).is_none_or(|n| n.key.instance != i));
         self.drop_blocks(e, x.root);
         e.drop_slab(x.slab);
     }
@@ -400,8 +400,9 @@ impl Documents {
         self.inp
             .focus
             .iter()
-            .filter(|(_, f)| under.contains(f))
-            .filter_map(|(&window, &f)| Some((window, b, self.sameness(f)?)))
+            // a given focus follows `autofocus` at the frame: only a chosen one goes to the same block
+            .filter(|(_, f)| !f.given && under.contains(&f.block))
+            .filter_map(|(&window, f)| Some((window, b, self.sameness(f.block)?)))
             .collect()
     }
 

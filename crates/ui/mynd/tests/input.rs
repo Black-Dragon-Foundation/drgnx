@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, win};
+use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, frame_in, win};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
@@ -845,6 +845,147 @@ fn after_a_rebuild_the_focus_is_on_the_same_block_or_nowhere() {
         e.write(Origin::User, |wr| n.set(wr, 3));
         docs.sync(&mut e);
         assert_eq!(on(&docs).as_deref(), Some("x.ask"));
+    })
+    .unwrap();
+}
+
+/// Proves: each arrow between a given and a chosen focus, with two windows. A given focus follows `autofocus` also when
+/// its old block is still there; Tab, a click, Enter and a typed character make it chosen; a chosen one whose block goes
+/// is given again where the new arm asks.
+#[test]
+fn a_given_focus_follows_autofocus_and_a_chosen_one_stays() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // the rows that ask with `autofocus`: 0: a; 1: c; 2: a, and c too; 3: c, and b is gone
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.a", "x.b", "x.c"] {
+                            if n == 3 && cmd == "x.b" {
+                                continue;
+                            }
+                            let mut row = ui.row(|ui| {
+                                ui.label(cmd);
+                            });
+                            row.press(cmd, None);
+                            let asks = match n {
+                                0 => cmd == "x.a",
+                                2 => cmd == "x.a" || cmd == "x.c",
+                                _ => cmd == "x.c",
+                            };
+                            if asks {
+                                row.autofocus();
+                            }
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let mut roots = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            roots.push(
+                docs.open(&mut e, "strip", Args::new(), place)
+                    .expect("open"),
+            );
+        }
+        let on = |docs: &Documents, w: u64| docs.focus_press(w).map(|(id, _)| id.to_string());
+        let mut both = |docs: &mut Documents, e: &mut Engine| {
+            for window in [1, 2] {
+                frame_in(b2, docs, e, &mut w, 1.0, window, &roots);
+            }
+            (on(docs, 1), on(docs, 2))
+        };
+        let want = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+        let arm = |e: &mut Engine, v: u32| e.write(Origin::User, |wr| n.set(wr, v));
+
+        // nowhere -> given
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.a"));
+        // given -> chosen, by Tab
+        assert_eq!(docs.key(b2, &mut e, 2, key(Named::Tab)), Handled::Yes);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // a given one follows `autofocus`, though its block is still there; a chosen one stays
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by Enter
+        docs.key(b2, &mut e, 1, key(Named::Enter));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by a click on the block that has the focus
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        let row = docs.focused(1).expect("the focused row");
+        let middle = centre(&docs, row);
+        docs.click_focus(&mut e, 1, middle);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // given -> chosen, by a typed character
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        docs.key(b2, &mut e, 1, KeyEvent::ch('z'));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // chosen -> given, when its block goes and the arm asks; then it follows
+        arm(&mut e, 3);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.a"));
+        // a given one stays while an `autofocus` block still puts it there
+        docs.clear_focus(1);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 2);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+    })
+    .unwrap();
+}
+
+/// Proves: `autofocus` lands on the first block inside it that does something with Enter, and on a `show` block only
+/// when nothing inside does.
+#[test]
+fn autofocus_lands_on_what_enter_runs_before_the_block_that_only_shows() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (mut docs, _calls) = docs_with_spies(false);
+        let (_, objs) = files(&mut e, 1);
+        let it = objs[0];
+        for (name, with_row) in [("with", true), ("without", false)] {
+            docs.register(name, move |ui, _| {
+                ui.column(|ui| {
+                    ui.show(it);
+                    if with_row {
+                        ui.row(|ui| {
+                            ui.label("Open");
+                        })
+                        .press("x.open", None);
+                    }
+                })
+                .autofocus();
+                Ok(())
+            });
+        }
+        for (window, name, want) in [(1, "with", Some("x.open")), (2, "without", None)] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            let i = docs.open(&mut e, name, Args::new(), place).expect("open");
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, window, &[i]);
+            assert!(docs.focused(window).is_some(), "{name}: no focus");
+            let got = docs.focus_press(window).map(|(id, _)| id.to_string());
+            assert_eq!(got.as_deref(), want, "{name}");
+        }
     })
     .unwrap();
 }

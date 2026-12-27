@@ -106,8 +106,9 @@ impl Documents {
         }
         // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
         // formula whose reads did not change is not run)
-        // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one.
-        // A window whose focused block is gone keeps its entry: its focus is nowhere until a click or a key moves it
+        // a window with no focus, or with a given one, has it where the topmost document's first `autofocus` block puts it
+        // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
+        // entry: it is nowhere until a click or a key moves it
         let over = self.inp.overlay.contains_key(&window);
         // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
         if !over && let Some(view) = self.inp.wanted.get(&window).and_then(|v| v.get()) {
@@ -121,22 +122,21 @@ impl Documents {
                     ) && self.focusable(*b)
                 });
             if let Some(b) = built {
-                self.inp.focus.insert(window, b);
-                self.inp.wanted.remove(&window);
+                self.choose_block(window, b);
             }
         }
-        if !self.inp.focus.contains_key(&window) && (over || !self.inp.wanted.contains_key(&window))
+        let held = self.inp.focus.get(&window).copied();
+        let follows = held.is_none_or(|f| f.given);
+        if follows
+            && (over || !self.inp.wanted.contains_key(&window))
+            && !held.is_some_and(|f| self.asks_for(f.block))
+            && let Some(block) =
+                self.asking(mine.iter().rev().flat_map(|r| self.tree.subtree(r.block)))
         {
-            let asking = mine
-                .iter()
-                .rev()
-                .flat_map(|r| self.tree.subtree(r.block))
-                .find(|b| {
-                    self.tree.get(*b).is_some_and(|n| n.mods.autofocus) && self.focusable(*b)
-                });
-            if let Some(b) = asking {
-                self.inp.focus.insert(window, b);
-            }
+            let given = true;
+            self.inp
+                .focus
+                .insert(window, crate::input::Focus { block, given });
         }
         let focus = self.focused(window);
         // the selected row of each list: its block, and whether the list has the focus (the list itself, or a field of its

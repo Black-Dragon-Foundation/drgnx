@@ -69,7 +69,8 @@ pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 /// compositions and the lists' selections (one per list, or per group).
 #[derive(Default)]
 pub(crate) struct Input {
-    pub focus: HashMap<u64, BlockId>,
+    /// Each window's focus. An entry whose block is gone is a focus that is nowhere.
+    pub focus: HashMap<u64, Focus>,
     /// The view each window's focus goes to when its block is built ([`Documents::focus_view`]). Any other move of the
     /// focus ends the wait.
     pub wanted: HashMap<u64, Rc<Cell<Option<Obj<ViewModel>>>>>,
@@ -96,7 +97,15 @@ pub(crate) struct Input {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Overlay {
     pub instance: crate::block::InstanceId,
-    pub back: Option<BlockId>,
+    pub back: Option<Focus>,
+}
+
+/// A window's focused block, and who put the focus there (docs/develop/ui.md, "given" and "chosen").
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Focus {
+    pub block: BlockId,
+    /// `autofocus` put it there, and it follows `autofocus`; else the user chose it.
+    pub given: bool,
 }
 
 /// A press not yet released.
@@ -195,8 +204,7 @@ impl Documents {
     fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
-            self.inp.focus.insert(window, *f);
-            self.inp.wanted.remove(&window);
+            self.choose_block(window, *f);
         }
         let Some(obj) = self
             .shape_at(b, at)
@@ -286,11 +294,10 @@ impl Documents {
             }
             None => h.blocks.iter().copied().find(|b| self.focusable(*b)),
         };
-        if let Some(t) = target
-            && before != Some(t)
-        {
-            self.inp.focus.insert(window, t);
-            changed = true;
+        if let Some(t) = target {
+            // a click on the block that has the focus chooses it too
+            changed |= before != Some(t);
+            self.choose_block(window, t);
         }
         // a press in a view puts the cursor under the pointer, or jumps with its scroll bar
         if let Some(t) = h.blocks.iter().copied().find(|b| self.focusable(*b))

@@ -62,6 +62,8 @@ impl Documents {
         let Some(b) = self.focused(window) else {
             return Handled::No;
         };
+        // what the user types is for the block that has the focus: the focus stays with it
+        self.choose(window);
         let Some(state) = self.field_state(b) else {
             return self.view_text_input(b2, e, b, ev);
         };

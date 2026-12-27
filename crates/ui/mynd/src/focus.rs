@@ -9,7 +9,7 @@ use tafl::Obj;
 
 use crate::block::{BlockId, BlockName, InstanceId, Kind};
 use crate::host::Documents;
-use crate::input::Overlay;
+use crate::input::{Focus, Overlay};
 use crate::view::ViewModel;
 
 /// What [`Documents::refocus`] compares.
@@ -32,7 +32,7 @@ impl Documents {
         self.inp
             .focus
             .get(&window)
-            .copied()
+            .map(|f| f.block)
             .filter(|b| self.tree.get(*b).is_some())
     }
 
@@ -104,10 +104,57 @@ impl Documents {
         })
     }
 
-    /// Window WINDOW's focus was in the arm that branch B built before, on a block that was SAME. It goes (1) to the one
-    /// new block that is the same, else (2) to the first block in the new arm that asks for it (`autofocus`: itself, or
-    /// the first block in it that can take it), else nowhere: no other block takes it, so an Enter or a typed letter
-    /// that was meant for one thing never does another one.
+    /// Where `autofocus` block X puts the focus: the first block in it (X too) that does something with Enter, and the
+    /// block that only shows an object (`show`) when nothing inside it does.
+    fn landing(&self, x: BlockId) -> Option<BlockId> {
+        let under = self.tree.subtree(x);
+        let first = |show: bool| {
+            under.iter().copied().find(|y| {
+                let shows = matches!(self.tree.get(*y).map(|n| &n.kind), Some(Kind::Show { .. }));
+                self.focusable(*y) && (show || !shows)
+            })
+        };
+        first(false).or_else(|| first(true))
+    }
+
+    /// Where the first `autofocus` block among BLOCKS puts the focus.
+    pub(crate) fn asking(&self, blocks: impl IntoIterator<Item = BlockId>) -> Option<BlockId> {
+        blocks
+            .into_iter()
+            .filter(|x| self.tree.get(*x).is_some_and(|n| n.mods.autofocus))
+            .find_map(|x| self.landing(x))
+    }
+
+    /// Whether an `autofocus` block puts the focus on B.
+    pub(crate) fn asks_for(&self, b: BlockId) -> bool {
+        let mut at = Some(b);
+        while let Some((x, n)) = at.and_then(|x| Some((x, self.tree.get(x)?))) {
+            if n.mods.autofocus && self.landing(x) == Some(b) {
+                return true;
+            }
+            at = n.parent;
+        }
+        false
+    }
+
+    /// The user chose block B in window WINDOW: it has the focus, and `autofocus` does not move it.
+    pub(crate) fn choose_block(&mut self, window: u64, block: BlockId) {
+        let given = false;
+        self.inp.focus.insert(window, Focus { block, given });
+        self.inp.wanted.remove(&window);
+    }
+
+    /// The user acted on what has the focus of window WINDOW: it is chosen now.
+    pub(crate) fn choose(&mut self, window: u64) {
+        if let Some(f) = self.inp.focus.get_mut(&window) {
+            f.given = false;
+        }
+    }
+
+    /// Window WINDOW's chosen focus was in the arm that branch B built before, on a block that was SAME. It goes (1) to
+    /// the one new block that is the same, else (2) to where an `autofocus` block of the new arm puts it, as a given
+    /// focus, else nowhere: no other block takes it, so an Enter or a typed letter that was meant for one thing never
+    /// does another one.
     pub(crate) fn refocus(&mut self, window: u64, b: BlockId, same: &Same) {
         if self.focused(window).is_some() {
             return;
@@ -118,20 +165,16 @@ impl Documents {
             .copied()
             .filter(|x| self.focusable(*x) && self.sameness(*x).as_ref() == Some(same));
         let next = match (alike.next(), alike.next()) {
-            (Some(x), None) => Some(x),
-            _ => under
-                .iter()
-                .copied()
-                .filter(|x| self.tree.get(*x).is_some_and(|n| n.mods.autofocus))
-                .find_map(|x| {
-                    self.tree
-                        .subtree(x)
-                        .into_iter()
-                        .find(|y| self.focusable(*y))
-                }),
+            (Some(block), None) => Some(Focus {
+                block,
+                given: false,
+            }),
+            _ => self
+                .asking(under.iter().copied())
+                .map(|block| Focus { block, given: true }),
         };
-        if let Some(x) = next {
-            self.inp.focus.insert(window, x);
+        if let Some(f) = next {
+            self.inp.focus.insert(window, f);
         }
     }
 
@@ -157,8 +200,7 @@ impl Documents {
     /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
     /// back when it closes ([`Documents::close`]).
     pub fn open_overlay(&mut self, window: u64, i: InstanceId) {
-        let back = self.focused(window);
-        self.inp.focus.remove(&window);
+        let back = self.focused(window).and(self.inp.focus.remove(&window));
         self.inp.hover.remove(&window);
         self.inp
             .overlay
@@ -178,8 +220,8 @@ impl Documents {
         let Some(o) = self.inp.overlay.remove(&window) else {
             return;
         };
-        match o.back.filter(|b| self.tree.get(*b).is_some()) {
-            Some(b) => self.inp.focus.insert(window, b),
+        match o.back.filter(|f| self.tree.get(f.block).is_some()) {
+            Some(f) => self.inp.focus.insert(window, f),
             None => self.inp.focus.remove(&window),
         };
     }
@@ -204,8 +246,7 @@ impl Documents {
         if !self.focusable(b) {
             return false;
         }
-        self.inp.focus.insert(window, b);
-        self.inp.wanted.remove(&window);
+        self.choose_block(window, b);
         true
     }
 
@@ -256,8 +297,7 @@ impl Documents {
             (Some(i), false) => (i + 1) % n,
             (Some(i), true) => (i + n - 1) % n,
         };
-        self.inp.focus.insert(window, order[next]);
-        self.inp.wanted.remove(&window);
+        self.choose_block(window, order[next]);
         true
     }
 }

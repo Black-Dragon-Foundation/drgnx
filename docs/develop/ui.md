@@ -295,15 +295,27 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 - **Picking** (`pick(ty)`, `picked()`). A command that asks for an argument of a type lights every visible
   presentation of it; a primary click on one gives it.
 - **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
-  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping. A branch (`switch`,
-  `when`) that builds another arm while the focus is in it gives the focus to (1) the one new block that is the same:
-  the same kind, the same press command and the same object (the press's argument, else the list item's); a block with
-  no press and no object is known by its `label`; a text view is the document and the tab it shows, so two texts are
-  never the same block; else (2) the first `autofocus` block of the new arm (itself, or the
-  first block in it that takes the focus); else (3) nowhere. It is never "the first with a press" or "the only one",
-  so an Enter that was meant for one thing never does another. A block that left a list (`each`) gives the focus to
-  nothing too. A focus that was lost this way stays nowhere until a click or Tab: a later `autofocus` block does not
-  take it. A closed document is not built again: its window's focus goes with it, and `autofocus` takes it again.
+  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping.
+- **The focus of a window is "given" or "chosen".**
+  - *Given:* `autofocus` put it there. It follows `autofocus` at each rebuild, also when its old block still exists.
+  - *Chosen:* the user put it there (click, Tab, arrow, or a command of the user through `keys_to`). It stays on the
+    same thing, or goes to `autofocus` as "given" where the rule already says that, or nowhere. It never moves to another
+    thing by itself.
+  - Any key that moves it, and a click, makes it "chosen". Enter or typing on a given focus makes it "chosen" too, so
+    that a wait that starts there does not lose it.
+
+  A given focus stays while an `autofocus` block still puts it on its block (a page can have more than one that asks: a
+  row that waits, and the first recent row); when none does, it goes where the topmost document's first one puts it.
+  `autofocus` puts it on the first block inside it that does something with Enter (a press or a text field), and on the
+  `ui.show` block itself only when nothing inside it does.
+- **A chosen focus and a branch** (`switch`, `when`) that builds another arm while the focus is in it: it goes to (1) the
+  one new block that is the same: the same kind, the same press command and the same object (the press's argument, else
+  the list item's); a block with no press and no object is known by its `label`; a text view is the document and the tab
+  it shows, so two texts are never the same block; else (2) where an `autofocus` block of the new arm puts it, as a given
+  focus; else (3) nowhere. It is never "the first with a press" or "the only one", so an Enter that was meant for one
+  thing never does another. A block that left a list (`each`) gives the focus to nothing too. A chosen focus that was
+  lost this way stays nowhere until a click or Tab: a later `autofocus` block does not take it. A closed document is not
+  built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
   at the frame in which it is built; `App::keys_to`), in its own window only. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
