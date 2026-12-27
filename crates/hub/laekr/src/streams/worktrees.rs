@@ -148,7 +148,7 @@ pub(super) fn check_inner(
             },
             None => None,
         };
-        let evs = whole_text_events(b2, st, s, w, task, rel, text)?;
+        let evs = whole_text_events(b2, st, s, w, task, rel, text, None)?;
         if !evs.is_empty() {
             let cause = Cause {
                 session: Some(who.sid.clone()),

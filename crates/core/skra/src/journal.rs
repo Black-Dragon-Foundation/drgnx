@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::event::{DocId, Event, EventId, Record, WriterId};
+use crate::event::{DocId, Event, EventId, Op, Record, WriterId};
 use crate::segment::{Segment, has_boundary};
 
 /// A segment is full at this many bytes; the next record starts the next segment.
@@ -189,6 +189,32 @@ fn read_inner(
                 Record::Event(ev) => {
                     out.events.push(ev);
                     out.at.push((num, off));
+                }
+                Record::Base { hash, path, .. } => out.marks.push(Mark {
+                    at: out.events.len(),
+                    segment: num,
+                    offset: off,
+                    what: MarkWhat::Base { hash, path },
+                }),
+                Record::Saving { upto, hash, .. } => out.marks.push(Mark {
+                    at: out.events.len(),
+                    segment: num,
+                    offset: off,
+                    what: MarkWhat::Saving {
+                        upto,
+                        hash,
+                        done: false,
+                    },
+                }),
+                // a `Saved` is for the last save before it
+                Record::Saved { .. } => {
+                    let last = out.marks.iter_mut().rev().find_map(|m| match &mut m.what {
+                        MarkWhat::Saving { done, .. } => Some(done),
+                        MarkWhat::Base { .. } => None,
+                    });
+                    if let Some(done) = last {
+                        *done = true;
+                    }
                 }
                 Record::End => ended = true,
                 _ => {}
@@ -388,15 +414,31 @@ impl Journal {
         Ok(next)
     }
 
-    /// Where the journal first says that its events are not all of one text: a `Base` record that sets unsaved events
-    /// aside, or one of another text than before it with an event after it. `None` with no such record, also when the
-    /// records before a `Base` are retired.
-    pub fn diverged(
+    /// Whether the journal holds typing that no save wrote before the record at `segment` and `offset`: what a `Base` there
+    /// sets aside. A record that is no record is passed over.
+    pub fn unsaved_before(
         b: &saman::Blocking,
         root: &Path,
         doc: DocId,
-    ) -> villa::Result<Option<(u32, u64)>> {
-        Ok(Fold::read(b, &doc_dir(root, doc))?.diverged)
+        segment: u32,
+        offset: u64,
+    ) -> villa::Result<bool> {
+        let dir = doc_dir(root, doc);
+        let mut f = Fold::default();
+        'read: for num in segments_in(b, &dir)? {
+            for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
+                let (at, record) = item?;
+                if (num, at) >= (segment, offset) {
+                    break 'read;
+                }
+                f.step(num, record);
+            }
+        }
+        Ok(f.events
+            .iter()
+            .map(|(_, e)| e)
+            .chain(&f.out.aside)
+            .any(|e| matches!(e.op, Op::Insert { .. } | Op::Delete { .. })))
     }
 
     /// [`Journal::read_from`] for a reader that must not stop at a bad record: a frame that is whole but is no record is
@@ -503,6 +545,34 @@ pub struct Intake {
     pub at: Vec<(u32, u64)>,
     pub pos: JournalPos,
     pub bad: Vec<BadRecord>,
+    /// The records between the events that say what text they stand on: each `Base` and `Saving`, in journal order.
+    pub marks: Vec<Mark>,
+}
+
+/// A record of a journal that says what text the events stand on, with its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// How many events of the read come before it.
+    pub at: usize,
+    pub segment: u32,
+    pub offset: u64,
+    pub what: MarkWhat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarkWhat {
+    /// The events after it stand on a text with `hash`; `path` is its file.
+    Base {
+        hash: [u8; 32],
+        path: Option<PathBuf>,
+    },
+    /// A save of the text up to the event `upto`, with `hash`. `done`: its `Saved` record is in the read too, so the
+    /// file got that text.
+    Saving {
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        done: bool,
+    },
 }
 
 /// A record of a journal that is whole (its frame is sound) but is no record: where it is and why it was skipped.
@@ -556,10 +626,6 @@ struct Fold {
     events: Vec<(u32, Event)>,
     /// The segment of the first event that was set aside.
     aside_from: Option<u32>,
-    /// A `Base` of another text than the one before it, with no event after it yet: where it is.
-    changed: Option<(u32, u64)>,
-    /// The first `Base` record from which the journal's events are not of one text: where it is.
-    diverged: Option<(u32, u64)>,
     /// The last `Saving` with no `Saved` after it.
     pending: Option<(Option<EventId>, [u8; 32])>,
 }
@@ -569,41 +635,42 @@ impl Fold {
         let mut f = Fold::default();
         for num in segments_in(b, dir)? {
             for item in Segment::reader(b, dir, &seg_name(num), 0) {
-                let (offset, record) = item?;
-                match record {
-                    Record::Event(ev) | Record::Applied(ev) => {
-                        f.diverged = f.diverged.or(f.changed);
-                        let n = f.out.seqs.entry(ev.id.writer).or_insert(0);
-                        *n = (*n).max(ev.id.seq + 1);
-                        f.events.push((num, ev));
-                    }
-                    Record::Base { hash, .. } => {
-                        if let Some((first, _)) = f.events.first() {
-                            f.aside_from.get_or_insert(*first);
-                            // the store has those events, and they are not in this text
-                            f.diverged.get_or_insert((num, offset));
-                        } else if f.out.base.is_some_and(|before| before != hash) {
-                            f.changed = Some((num, offset));
-                        }
-                        f.out.aside.extend(f.events.drain(..).map(|(_, ev)| ev));
-                        f.out.base = Some(hash);
-                        f.pending = None;
-                    }
-                    Record::Saving {
-                        upto, hash, seqs, ..
-                    } => {
-                        merge_seqs(&mut f.out.seqs, &seqs);
-                        f.pending = Some((upto, hash));
-                    }
-                    Record::Saved { upto, seqs, .. } => {
-                        merge_seqs(&mut f.out.seqs, &seqs);
-                        f.saved(upto);
-                    }
-                    Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
-                }
+                f.step(num, item?.1);
             }
         }
         Ok(f)
+    }
+
+    /// One record of segment `num`.
+    fn step(&mut self, num: u32, record: Record) {
+        match record {
+            Record::Event(ev) | Record::Applied(ev) => {
+                let n = self.out.seqs.entry(ev.id.writer).or_insert(0);
+                *n = (*n).max(ev.id.seq + 1);
+                self.events.push((num, ev));
+            }
+            Record::Base { hash, .. } => {
+                if let Some((first, _)) = self.events.first() {
+                    self.aside_from.get_or_insert(*first);
+                }
+                self.out
+                    .aside
+                    .extend(self.events.drain(..).map(|(_, ev)| ev));
+                self.out.base = Some(hash);
+                self.pending = None;
+            }
+            Record::Saving {
+                upto, hash, seqs, ..
+            } => {
+                merge_seqs(&mut self.out.seqs, &seqs);
+                self.pending = Some((upto, hash));
+            }
+            Record::Saved { upto, seqs, .. } => {
+                merge_seqs(&mut self.out.seqs, &seqs);
+                self.saved(upto);
+            }
+            Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+        }
     }
 
     /// The pending save reached the file: what it wrote is dropped, and the events after it stand on its text.

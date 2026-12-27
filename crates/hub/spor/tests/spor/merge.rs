@@ -340,13 +340,17 @@ fn a_compacted_trunk_is_merged_into_its_fork_and_an_open_fork_is_not_compacted()
             take(b, &mut st, trunk, &au.create(&format!("t{n}.txt"), "t").1);
         }
         let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
-        take(b, &mut st, fork, &au.create("f.txt", "f").1);
+        let mut evs = au.create("f.txt", "f").1;
+        on_stream(b, &mut st, fork, &mut evs);
+        take(b, &mut st, fork, &evs);
         let head = st.stream_version(b, fork).expect("a version");
         let keep = Keep {
             versions: vec![head],
         };
         spor::compact_step(b, &mut st, fork, &keep, 65_536).expect_err("an open fork");
-        take(b, &mut st, trunk, &au.create("after.txt", "after").1);
+        let mut evs = au.create("after.txt", "after").1;
+        on_stream(b, &mut st, trunk, &mut evs);
+        take(b, &mut st, trunk, &evs);
         compact(b, &mut st, trunk);
         st.merge(b, fork, trunk)
             .expect("the fork has what the trunk folded");
@@ -428,6 +432,14 @@ impl Slot {
     }
 }
 
+/// A new file's `Create` stands on what its stream holds: one author here writes to streams that do not have each other's
+/// events.
+fn on_stream(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &mut [Event]) {
+    if let Some(create) = evs.first_mut() {
+        create.parents = st.stream_version(b, s).expect("a version");
+    }
+}
+
 /// One writer with one counter edits a trunk and forks of forks, with numbers that land late, batches sent again,
 /// compactions and merges in any order: no merge is refused, and after all forks are merged each edit is in the trunk one
 /// time.
@@ -451,7 +463,8 @@ fn each_edit_is_merged_once(b: &saman::Blocking, acts: &[Act]) {
         match act {
             Act::Edit(i) if open_at(&slots, i) => {
                 let (path, text) = (format!("e{n}.txt"), format!("t{n};"));
-                let (_, evs) = au.create(&path, &text);
+                let (_, mut evs) = au.create(&path, &text);
+                on_stream(b, &mut st, slots[i].stream, &mut evs);
                 take(b, &mut st, slots[i].stream, &evs);
                 slots[i].edits.push((path, text));
                 slots[i].sent.push(evs);
@@ -472,7 +485,8 @@ fn each_edit_is_merged_once(b: &saman::Blocking, acts: &[Act]) {
                 drawn.push((path, text, evs));
             }
             Act::Land(i) if open_at(&slots, i) => {
-                if let Some((path, text, evs)) = drawn.pop() {
+                if let Some((path, text, mut evs)) = drawn.pop() {
+                    on_stream(b, &mut st, slots[i].stream, &mut evs);
                     take(b, &mut st, slots[i].stream, &evs);
                     slots[i].edits.push((path, text));
                     slots[i].sent.push(evs);

@@ -25,6 +25,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 
 ## What survives a restart
 
+- **A journal of an installed version** has no `Base` and no save, so it says no text for its typing. A restart replays it
+  all the same: the user sees the typing. The document is `Conflicted` when the file was written after the first of these
+  events (the clock is only a hint for this mark), or when an edit does not fit into the text; that edit and those on it
+  stay in the journal and are not replayed.
+
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
@@ -81,6 +86,20 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   its id when it has no file), each writer's selections in chars, the scroll, the folds in chars, the wrap and the
   followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
   and anchors the cursors and folds in them.
+
+## Where typed text lands
+
+The hub takes a document's typing from the editor's journal and puts it on the version that has the text it was typed on
+(`laekr::streams`, the intake).
+
+- A `Base` record says the hash of that text. The version is: the newest one when it has the text; else, when the file has
+  the text, the last version that was on disk (a change outside comes in as one change of the disk writer); else an older
+  version that was on disk with the text; else the file without the events of a later save.
+- With no such version, the typed events stay out of the stream, each whole in a quarantine row, and the document's text
+  is not known. A reader gets an error, never another text. The next `Base` or save whose text the hub finds ends this.
+- Typing that the stream has and a newer `Base` does not hold marks the text as not known until the user chooses.
+- A file above the limit, or on the deny list, is not read. The deny list is not wired to the daemon yet.
+- A journal with no `Base` is taken as it is.
 
 ## The extension API's view of documents
 

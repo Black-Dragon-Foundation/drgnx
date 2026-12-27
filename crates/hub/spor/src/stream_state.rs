@@ -39,46 +39,20 @@ pub struct TakeWrite {
     pub quarantined: Vec<BadRecord>,
 }
 
-/// The text of an event, as a quarantine row holds it.
-fn text_in(op: &skra::Op) -> String {
-    use skra::Op;
-    match op {
-        Op::Insert { text, .. } | Op::Delete { text, .. } => text.clone(),
-        Op::Create { path, .. } => path.display().to_string(),
-        Op::Rename { from, to } => format!("{} -> {}", from.display(), to.display()),
-        Op::Remove { .. } | Op::Conflict { .. } | Op::Resolve { .. } | Op::Redact { .. } => {
-            String::new()
-        }
-    }
-}
-
-/// STUB of the red commit: the event of a row's `writer:seq:text`, as an insert at position 0 with no parent.
-fn kept(rest: &str) -> Option<skra::Event> {
-    let mut parts = rest.splitn(3, ':');
-    let id = format!("{}:{}", parts.next()?, parts.next()?);
-    Some(skra::Event {
-        id: parse_id(&id)?,
-        parents: skra::Version::default(),
-        task: None,
-        time_ms: 0,
-        op: skra::Op::Insert {
-            doc: skra::DocId(0),
-            pos: 0,
-            text: parts.next()?.to_owned(),
-        },
-    })
-}
-
-/// A skipped record's reason, as the `quarantine` table holds it.
-pub(crate) fn why_text(why: &BadWhy) -> String {
+/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and the whole event of a reason that
+/// has one (the `event` column, as a journal record holds it).
+pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
+    let kept = |word: &str, event: &skra::Event| {
+        let mut out = Vec::new();
+        skra::encode(&skra::Record::Event(event.clone()), &mut out);
+        (format!("{word}:{}", id_str(&event.id)), Some(out))
+    };
     match why {
-        BadWhy::Undecodable(m) => format!("undecodable:{m}"),
-        BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
-        BadWhy::Clash { event } => format!("clash:{}:{}", id_str(&event.id), text_in(&event.op)),
-        BadWhy::Unanchored { event } => {
-            format!("unanchored:{}:{}", id_str(&event.id), text_in(&event.op))
-        }
-        BadWhy::Diverged => DIVERGED.to_owned(),
+        BadWhy::Undecodable(m) => (format!("undecodable:{m}"), None),
+        BadWhy::MissingParent(id) => (format!("missing-parent:{}", id_str(id)), None),
+        BadWhy::Clash { event } => kept("clash", event),
+        BadWhy::Unanchored { event } => kept("unanchored", event),
+        BadWhy::Diverged => (DIVERGED.to_owned(), None),
     }
 }
 
@@ -86,13 +60,17 @@ pub(crate) fn why_text(why: &BadWhy) -> String {
 pub(crate) const DIVERGED: &str = "diverged:";
 
 /// The reason that [`why_text`] wrote.
-pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
+pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
+    let kept = || match skra::decode(event?).ok()? {
+        skra::Record::Event(ev) => Some(ev),
+        _ => None,
+    };
     match s.split_once(':')? {
         ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
         ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
         ("diverged", _) => Some(BadWhy::Diverged),
-        ("clash", rest) => kept(rest).map(|event| BadWhy::Clash { event }),
-        ("unanchored", rest) => kept(rest).map(|event| BadWhy::Unanchored { event }),
+        ("clash", _) => kept().map(|event| BadWhy::Clash { event }),
+        ("unanchored", _) => kept().map(|event| BadWhy::Unanchored { event }),
         _ => None,
     }
 }
@@ -383,15 +361,18 @@ fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Resul
         .map_err(db)?;
         // a record the read skipped: kept with the position that moves past it (a repeat of the take writes the same row)
         for bad in &tw.quarantined {
+            let (why, event) = why_text(&bad.why);
             tx.execute(
-                "insert or ignore into quarantine(root, doc, segment, offset, why, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                "insert or ignore into quarantine(root, doc, segment, offset, why, at, event) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 (
                     root,
                     doc.0 as i64,
                     bad.segment,
                     bad.offset as i64,
-                    why_text(&bad.why),
+                    why,
                     now_ms() as i64,
+                    event,
                 ),
             )
             .map_err(db)?;

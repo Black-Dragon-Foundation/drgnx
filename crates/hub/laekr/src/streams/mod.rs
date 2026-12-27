@@ -9,6 +9,7 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
+mod anchor;
 pub mod branches;
 mod disk;
 pub(crate) mod edit;
@@ -168,12 +169,6 @@ pub struct Service {
 }
 
 impl Service {
-    /// STUB of the red commit (does nothing): a changed file above `max` bytes gets no anchor.
-    pub fn set_anchor_limit(&self, _max: u64) {}
-
-    /// STUB of the red commit (does nothing): why a file is on the deny list; the intake does not read such a file.
-    pub fn set_denied(&self, _why: fn(&Path) -> Option<String>) {}
-
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
         Service::open_on(b, dir, bus, &urdr::disk::Disks::default())
@@ -236,6 +231,16 @@ impl Service {
     /// quarantines it.
     pub fn set_hold(&self, max: usize, limit: std::time::Duration) {
         self.waits.set(max, limit);
+    }
+
+    /// The intake reads no file above `max` bytes for the version that typing stands on.
+    pub fn set_anchor_limit(&self, max: u64) {
+        self.waits.set_limit(max);
+    }
+
+    /// `why` says why a file is on the deny list: the intake does not read such a file.
+    pub fn set_denied(&self, why: fn(&Path) -> Option<String>) {
+        self.waits.set_denied(why);
     }
 
     pub fn set_hooks(&self, hooks: Hooks) {
@@ -351,10 +356,10 @@ impl Service {
     }
 
     /// The branch each project that an editor opened follows, as the journal folder of each.
-    pub(crate) fn projects(&self) -> Vec<(PathBuf, String)> {
+    pub(crate) fn projects(&self) -> Vec<(PathBuf, String, PathBuf)> {
         saman::lock(&self.opened)
             .iter()
-            .map(|(root, branch)| (self.journal_dir(root), branch.clone()))
+            .map(|(root, branch)| (self.journal_dir(root), branch.clone(), root.clone()))
             .collect()
     }
 }

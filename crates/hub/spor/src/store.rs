@@ -119,28 +119,10 @@ pub enum Crash {
     MidApply,
     /// A write has put its first event in the active segment and has not synced or committed.
     InWrite,
-    /// STUB of the red commit (never checked): the intake has committed the disk writer's events and not the editor's.
+    /// The intake has committed the disk writer's events and not the editor's ([`Store::crash_point`]).
     AfterDiskTake,
-    /// STUB of the red commit (never checked): the intake has committed the editor's events of one journal.
+    /// The intake has committed the editor's events of a part of a journal ([`Store::crash_point`]).
     AfterEditorTake,
-}
-
-/// STUB of the red commit: a row of `journal_base`, one for each `Base` record that the intake took. `anchor` is the
-/// version that the typed events after it stand on; none: the document's text is not known.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JournalBase {
-    pub segment: u32,
-    pub offset: u64,
-    pub hash: [u8; 32],
-    pub stream: StreamId,
-    pub anchor: Option<Version>,
-}
-
-/// STUB of the red commit: a row of `on_disk`, a version of a document whose text is known to have been on disk.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OnDisk {
-    pub hash: [u8; 32],
-    pub version: Version,
 }
 
 /// The store of streams.
@@ -1287,23 +1269,21 @@ impl Store {
         }))
     }
 
+    /// The error of a crash that a test asked for at `at`, for a step of the store's caller (the intake).
+    pub fn crash_point(&mut self, at: Crash) -> villa::Result<()> {
+        if self.crash_at(at) {
+            return Err(Store::crashed(at));
+        }
+        Ok(())
+    }
+
     /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
-    pub fn journal_bases(&self, _root: &Path, _doc: DocId) -> villa::Result<Vec<JournalBase>> {
-        // STUB of the red commit: there is no table
-        Ok(Vec::new())
-    }
-
-    pub fn on_disk(&self, _stream: StreamId, _doc: DocId) -> villa::Result<Vec<OnDisk>> {
-        // STUB of the red commit: there is no table
-        Ok(Vec::new())
-    }
-
     pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
         let mut st = self
             .owned
             .conn()
             .prepare(
-                "select segment, offset, why from quarantine where root = ?1 and doc = ?2 order by segment, offset",
+                "select segment, offset, why, event from quarantine where root = ?1 and doc = ?2 order by segment, offset",
             )
             .map_err(db)?;
         let rows = st
@@ -1312,19 +1292,20 @@ impl Store {
                     r.get::<_, u32>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
                 ))
             })
             .map_err(db)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db)?;
         rows.into_iter()
-            .map(|(segment, offset, why)| {
+            .map(|(segment, offset, why, event)| {
                 Ok(skra::BadRecord {
                     segment,
                     offset: offset as u64,
-                    why: crate::stream_state::parse_why(&why).ok_or_else(|| {
-                        villa::Error::invalid("a quarantine row in streams.db does not read")
-                    })?,
+                    why: crate::stream_state::parse_why(&why, event.as_deref()).ok_or_else(
+                        || villa::Error::invalid("a quarantine row in streams.db does not read"),
+                    )?,
                 })
             })
             .collect()

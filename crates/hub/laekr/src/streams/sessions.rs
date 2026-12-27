@@ -255,7 +255,7 @@ impl TreeHistory for InTree {
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
                         let disk = bru::outside_writer(st, DISK_BASE)?;
-                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
+                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base), None)?;
                         if !evs.is_empty() {
                             st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         }
@@ -394,7 +394,7 @@ impl TreeHistory for InTree {
                 });
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
                     let disk = bru::outside_writer(st, DISK_BASE)?;
-                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
+                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base), None)?;
                     st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }
             }
@@ -403,7 +403,7 @@ impl TreeHistory for InTree {
             if !landing.land(b) {
                 return Ok(());
             }
-            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
+            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text), None)?;
             if !evs.is_empty() {
                 st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
             }

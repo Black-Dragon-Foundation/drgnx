@@ -15,6 +15,18 @@ use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::stream_state::DIVERGED;
 use crate::types::Cause;
 
+/// Why a text is not known, when the file changed outside the editor.
+pub const CHANGED_OUTSIDE: &str =
+    "it changed outside the editor, and the hub has no record of that change yet";
+
+/// The error of a read of a text that is not known. Not `Refused`: an agent's write takes that kind for a file held as
+/// bytes and goes on without a word.
+fn unknown_text(name: &str, why: &str) -> villa::Error {
+    villa::Error::invalid(format!(
+        "The text of {name} is not known: {why}. Save the file in the editor, or choose in the strip above it."
+    ))
+}
+
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocAt {
@@ -170,6 +182,17 @@ impl Store {
         v: &Version,
     ) -> villa::Result<DocAt> {
         self.known_text(b, s, doc)?;
+        self.doc_at_any(b, s, doc, v)
+    }
+
+    /// [`Store::doc_at`] also for a document whose text is not known: for the intake, which makes it known again.
+    pub fn doc_at_any(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+        v: &Version,
+    ) -> villa::Result<DocAt> {
         let list = self.list(b, s)?;
         let past = past_of(&list, v);
         let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
@@ -285,10 +308,16 @@ impl Store {
         Ok(eng)
     }
 
-    /// Whether the text of `doc` is not known: an editor's journal says that its file changed outside the editor, and no
-    /// event of the store says how (`skra::BadWhy::Diverged`). An answer over many files leaves such a file out and names
-    /// it; a read of the file itself is refused.
+    /// Whether the text of `doc` is not known ([`Store::why_not_known`]). An answer over many files leaves such a file
+    /// out and names it; a read of the file itself is refused.
     pub fn not_known(&self, doc: DocId) -> villa::Result<bool> {
+        Ok(self.why_not_known(doc)?.is_some())
+    }
+
+    /// Why the text of `doc` is not known, or none. Two things say so: a quarantine row of a text that the store holds and
+    /// the file does not (`skra::BadWhy::Diverged`), and the newest `Base` of an editor's journal of it with a reason
+    /// (the hub has no version with the text that the typing stands on).
+    pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
         let marked: bool = self
             .owned
             .conn()
@@ -298,14 +327,53 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(db)?;
-        Ok(marked)
+        if marked {
+            return Ok(Some(CHANGED_OUTSIDE.to_owned()));
+        }
+        let mut st = self
+            .owned
+            .conn()
+            .prepare(
+                "select why from journal_base j where doc = ?1 and why is not null and not exists(\
+                 select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+                 and (k.segment, k.offset) > (j.segment, j.offset))",
+            )
+            .map_err(db)?;
+        let why = st
+            .query_map([doc.0 as i64], |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .next()
+            .transpose()
+            .map_err(db)?;
+        Ok(why)
+    }
+
+    /// Why the text of the file at `rel`, which no document of the store has, is not known: an editor's journal of it has
+    /// a `Base` that the hub has no text for.
+    fn why_not_known_at(&self, rel: &Path) -> villa::Result<Option<String>> {
+        let mut st = self
+            .owned
+            .conn()
+            .prepare(
+                "select why from journal_base j where rel = ?1 and why is not null and not exists(\
+                 select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+                 and (k.segment, k.offset) > (j.segment, j.offset))",
+            )
+            .map_err(db)?;
+        let why = st
+            .query_map([rel.to_string_lossy().as_ref()], |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .next()
+            .transpose()
+            .map_err(db)?;
+        Ok(why)
     }
 
     /// Refuses a document that is [`Store::not_known`], by its file's path in stream `s`.
     fn known_text(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<()> {
-        if !self.not_known(doc)? {
+        let Some(why) = self.why_not_known(doc)? else {
             return Ok(());
-        }
+        };
         let mut name = self
             .paths(b, s)?
             .into_iter()
@@ -322,11 +390,7 @@ impl Store {
             || format!("document {}", doc.0),
             |p| p.display().to_string(),
         );
-        // not `Refused`: an agent's write takes that kind for a file held as bytes and goes on without a word
-        Err(villa::Error::invalid(format!(
-            "The text of {name} is not known: the file changed outside the editor, and the hub has no record of that \
-             change yet. Save the file in the editor, or choose in the strip above it."
-        )))
+        Err(unknown_text(&name, &why))
     }
 
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
@@ -342,7 +406,10 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
-            return Ok(None);
+            return match self.why_not_known_at(path)? {
+                Some(why) => Err(unknown_text(&path.display().to_string(), &why)),
+                None => Ok(None),
+            };
         };
         self.known_text(b, s, doc)?;
         let bytes = self.doc_is_bytes(b, s, doc)?;

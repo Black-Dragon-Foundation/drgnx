@@ -328,15 +328,23 @@ fn edit_in<T>(
             None => {
                 // the first touch: the fork has the disk's text, and keeps it as the file's base
                 let on_disk = disk.get(path).and_then(|t| t.as_deref());
-                let evs = whole_text_events(b, st, s, disk_writer, None, rel, on_disk)?;
+                let evs = whole_text_events(b, st, s, disk_writer, None, rel, on_disk, None)?;
                 put(b, st, s, evs, &cause)?;
-                let evs =
-                    whole_text_events(b, st, s, disk_writer, None, &base_path(path), on_disk)?;
+                let evs = whole_text_events(
+                    b,
+                    st,
+                    s,
+                    disk_writer,
+                    None,
+                    &base_path(path),
+                    on_disk,
+                    None,
+                )?;
                 put(b, st, s, evs, &cause)?;
                 on_disk.map_or_else(|| ABSENT.to_owned(), text_hash)
             }
         };
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(after))?;
+        let evs = whole_text_events(b, st, s, agent, None, rel, Some(after), None)?;
         put(b, st, s, evs, &cause)?;
         touched.push((path.clone(), hash));
     }
@@ -995,7 +1003,7 @@ fn rebase_in(
             continue;
         };
         let rel = Path::new(&c.path);
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(&merged))?;
+        let evs = whole_text_events(b, st, s, agent, None, rel, Some(&merged), None)?;
         put(b, st, s, evs, &cause)?;
         let evs = whole_text_events(
             b,
@@ -1005,6 +1013,7 @@ fn rebase_in(
             None,
             &base_path(&c.path),
             disk.as_deref(),
+            None,
         )?;
         put(b, st, s, evs, &cause)?;
         base.insert(c.path.clone(), hash);

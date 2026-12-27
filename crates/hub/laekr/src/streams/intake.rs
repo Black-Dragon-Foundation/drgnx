@@ -17,9 +17,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, StreamId, TaskId};
-use spor::{Cause, Store, TakeFrom, Taken};
+use skra::{
+    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, StreamId, TaskId,
+    content_hash,
+};
+use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
+use super::anchor::{self, ANCHOR_LIMIT, Files, is_text};
 use super::{Quarantined, Service};
 
 /// Events one document may have waiting for a parent, by default.
@@ -32,6 +36,8 @@ const HOLD_LIMIT: Duration = Duration::from_secs(30);
 pub(super) struct Waits {
     bounds: Mutex<(usize, Duration)>,
     seen: Mutex<BTreeMap<(PathBuf, DocId, EventId), u64>>,
+    /// What the intake may read of a project's files.
+    files: Mutex<Files>,
 }
 
 impl Default for Waits {
@@ -39,11 +45,27 @@ impl Default for Waits {
         Waits {
             bounds: Mutex::new((HOLD_MAX, HOLD_LIMIT)),
             seen: Mutex::new(BTreeMap::new()),
+            files: Mutex::new(Files {
+                limit: ANCHOR_LIMIT,
+                denied: None,
+            }),
         }
     }
 }
 
 impl Waits {
+    pub(super) fn files(&self) -> Files {
+        *saman::lock(&self.files)
+    }
+
+    pub(super) fn set_limit(&self, limit: u64) {
+        saman::lock(&self.files).limit = limit;
+    }
+
+    pub(super) fn set_denied(&self, why: fn(&Path) -> Option<String>) {
+        saman::lock(&self.files).denied = Some(why);
+    }
+
     pub(super) fn set(&self, max: usize, limit: Duration) {
         *saman::lock(&self.bounds) = (max, limit);
     }
@@ -83,15 +105,63 @@ type Placed = (Vec<Event>, Vec<(u32, u64)>);
 /// The first event number that is not exact in JSON.
 const SEQ_LIMIT: u64 = 1 << 53;
 
+/// The events of a journal that are set aside, so that a later one that stands on one of them goes the same way.
+#[derive(Default)]
+struct Aside {
+    /// Ids that the stream has for another event: only their own writer means the set-aside one.
+    reused: BTreeSet<EventId>,
+    /// Set aside for what they stand on: the stream does not have them.
+    stood: BTreeSet<EventId>,
+    /// With no version for the text they were typed on.
+    unanchored: BTreeSet<EventId>,
+}
+
+impl Aside {
+    /// From the journal's rows of the quarantine.
+    fn of(
+        b: &saman::Blocking,
+        st: &mut Store,
+        branch: &str,
+        known: &[BadRecord],
+    ) -> villa::Result<Aside> {
+        let mut aside = Aside::default();
+        for k in known {
+            match &k.why {
+                BadWhy::Clash { event } => {
+                    let s = st.stream_for(b, event.task, branch)?;
+                    if st.clashes(b, s, std::slice::from_ref(event))?.is_empty() {
+                        aside.stood.insert(event.id);
+                    } else {
+                        aside.reused.insert(event.id);
+                    }
+                }
+                BadWhy::Unanchored { event } => {
+                    aside.unanchored.insert(event.id);
+                }
+                _ => {}
+            }
+        }
+        Ok(aside)
+    }
+
+    fn clashes(&self) -> bool {
+        !self.reused.is_empty() || !self.stood.is_empty()
+    }
+}
+
 /// Takes the events that cannot be taken out of a journal's events and into `bad`: a number of [`SEQ_LIMIT`] or more, an id
-/// that another event has, and each later one that stands on such an event (its parent, or, with no parent, the new file
-/// that did not land). `known`: the journal's rows of the quarantine, whose events later ones may stand on too.
+/// that another event has, one with no version to stand on, and each later one that stands on such an event (its parent,
+/// or, with no parent and no version from a `Base`, the new file that did not land). `as_typed`: the events as the journal
+/// has them, which the quarantine keeps. `anchored`: the events whose parents a `Base` gave.
+#[allow(clippy::too_many_arguments)]
 fn set_aside(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     (events, at): Placed,
-    known: &[BadRecord],
+    as_typed: &HashMap<EventId, Event>,
+    anchored: &BTreeSet<EventId>,
+    aside: &mut Aside,
     bad: &mut Vec<BadRecord>,
 ) -> villa::Result<Placed> {
     let mut streams: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -106,22 +176,26 @@ fn set_aside(
             clashed.extend(of.get(i).copied());
         }
     }
-    let mut aside: BTreeSet<EventId> = known
-        .iter()
-        .filter_map(|k| match &k.why {
-            BadWhy::Clash { event } => Some(event.id),
-            _ => None,
-        })
-        .collect();
     let mut kept: Placed = (Vec::new(), Vec::new());
     for (i, (ev, (segment, offset))) in events.into_iter().zip(at).enumerate() {
-        let stands = !aside.is_empty()
-            && (ev.parents.0.is_empty() || ev.parents.0.iter().any(|p| aside.contains(p)));
+        let typed = || as_typed.get(&ev.id).unwrap_or(&ev).clone();
+        let parents = &ev.parents.0;
+        let stands = parents.iter().any(|p| {
+            aside.stood.contains(p) || (p.writer == ev.id.writer && aside.reused.contains(p))
+        }) || (parents.is_empty() && !anchored.contains(&ev.id) && aside.clashes());
         let why = if ev.id.seq >= SEQ_LIMIT {
             BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
-        } else if clashed.contains(&i) || stands {
-            aside.insert(ev.id);
-            BadWhy::Clash { event: ev.clone() }
+        } else if aside.unanchored.contains(&ev.id)
+            || parents.iter().any(|p| aside.unanchored.contains(p))
+        {
+            aside.unanchored.insert(ev.id);
+            BadWhy::Unanchored { event: typed() }
+        } else if clashed.contains(&i) {
+            aside.reused.insert(ev.id);
+            BadWhy::Clash { event: typed() }
+        } else if stands {
+            aside.stood.insert(ev.id);
+            BadWhy::Clash { event: typed() }
         } else {
             kept.0.push(ev);
             kept.1.push((segment, offset));
@@ -139,6 +213,7 @@ fn set_aside(
 /// One project of the intake: its journal folder ROOT and its BRANCH.
 struct Project<'a> {
     root: &'a Path,
+    dir: &'a Path,
     branch: &'a str,
 }
 
@@ -152,145 +227,293 @@ fn intake_doc(
     waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
-    let Project { root, branch } = p;
+    let Project { root, dir, branch } = p;
     let from = st.journal_pos(root, doc)?.unwrap_or_default();
     let Intake {
         events,
         at,
         pos,
         mut bad,
+        marks,
     } = Journal::read_checked(b2, root, doc, from)?;
     let mut sum = Taken::default();
-    if events.is_empty() && pos == from {
+    if events.is_empty() && marks.is_empty() && pos == from {
         return Ok(sum);
     }
+    let of = anchor::Doc {
+        project: dir,
+        id: doc,
+        files: waits.files(),
+    };
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
     // and an event that was quarantined is not taken when a later pass reads it again
     let known: Vec<BadRecord> = st.quarantined(root, doc)?;
-    // the store's text stops being readable before anything else of the journal is taken: a take that fails after this
-    // leaves no wrong text to read
-    if !known.iter().any(|k| k.why == BadWhy::Diverged)
-        && let Some((segment, offset)) = Journal::diverged(b2, root, doc)?
-    {
-        let record = BadRecord {
-            segment,
-            offset,
-            why: BadWhy::Diverged,
-        };
-        let s = st.stream_for(b2, None, branch)?;
-        st.take(
-            b2,
-            s,
-            &[],
-            cause,
-            TakeFrom::JournalChecked {
-                root: root.to_path_buf(),
-                doc,
-                upto: from,
-                bad: vec![record.clone()],
-            },
-        )?;
-        told(&Quarantined {
-            root: root.to_path_buf(),
-            doc,
-            record,
-        });
-    }
-    let (events, at): (Vec<Event>, Vec<(u32, u64)>) = events
-        .into_iter()
-        .zip(at)
-        .filter(|(_, (segment, offset))| {
-            !known
-                .iter()
-                .any(|k| k.segment == *segment && k.offset == *offset)
-        })
-        .unzip();
-    let (events, at) = set_aside(b2, st, branch, (events, at), &known, &mut bad)?;
-    let place: HashMap<EventId, (u32, u64)> = events
+    let rows = st.journal_bases(root, doc)?;
+    // the `Base` that the first events of this read stand on
+    let mut base: Option<JournalBase> = rows
         .iter()
-        .map(|e| e.id)
-        .zip(at.iter().copied())
-        .collect();
-    let mut groups: Vec<(Option<TaskId>, Vec<Event>)> = Vec::new();
-    for ev in events {
-        match groups.iter_mut().find(|g| g.0 == ev.task) {
-            Some(g) => g.1.push(ev),
-            None => groups.push((ev.task, vec![ev])),
-        }
-    }
-    if groups.is_empty() {
-        groups.push((None, Vec::new()));
-    }
-    // what each group's stream can take now, and what waits for a parent
+        .rev()
+        .find(|r| (r.segment, r.offset) < (from.segment, from.offset))
+        .cloned();
+    let journal = anchor::Journal {
+        events: &events,
+        marks: &marks,
+    };
+    let as_typed: HashMap<EventId, Event> = events.iter().map(|e| (e.id, e.clone())).collect();
+    let mut aside = Aside::of(b2, st, branch, &known)?;
     let (max, limit) = *saman::lock(&waits.bounds);
     let now = now_ms();
-    let mut ready: Vec<(skra::StreamId, Vec<Event>)> = Vec::new();
     let mut waiting: BTreeSet<EventId> = BTreeSet::new();
-    // the store's steps run before the waiting table is taken
-    let mut splits = Vec::new();
-    for (task, evs) in groups {
-        let s = st.stream_for(b2, task, branch)?;
-        let split = st.split_ready(b2, s, &evs)?;
-        splits.push((s, split));
-    }
-    let mut seen = saman::lock(&waits.seen);
-    for (s, split) in splits {
-        for (ev, parent) in split.held {
-            let first = *seen.entry((root.to_path_buf(), doc, ev.id)).or_insert(now);
-            let over = waiting.len() >= max;
-            if over
-                || now.saturating_sub(first) >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
+    // a save whose file is not written yet: the position stays, so the next pass reads it again
+    let mut held_save = false;
+    // the last typed event that the pass gave the store
+    let mut typed: Option<EventId> = None;
+    let mut next = 0;
+    // one part of the journal for each mark, and one for what comes after the last: the records are taken in the order
+    // the editor wrote them, so a save and a `Base` find the store as it was for them
+    for (i, mark) in marks.iter().map(Some).chain([None]).enumerate() {
+        let end = mark.map_or(events.len(), |m| m.at);
+        let (mut part, place): Placed = events[next..end]
+            .iter()
+            .cloned()
+            .zip(at[next..end].iter().copied())
+            .filter(|(_, (segment, offset))| {
+                !known
+                    .iter()
+                    .any(|k| k.segment == *segment && k.offset == *offset)
+            })
+            .unzip();
+        next = end;
+        let last = i == marks.len();
+        if !part.is_empty() || last {
+            let (anchored, out) = match &base {
+                Some(row) => anchor::stand(row, &mut part),
+                None => Default::default(),
+            };
+            aside.unanchored.extend(out);
+            let anchored: BTreeSet<EventId> = anchored.into_iter().collect();
+            let before = bad.len();
+            let (part, place) = set_aside(
+                b2,
+                st,
+                branch,
+                (part, place),
+                &as_typed,
+                &anchored,
+                &mut aside,
+                &mut bad,
+            )?;
+            // events kept out: the text is not known, also when it was until now
+            if let Some(row) = &mut base
+                && row.why.is_none()
+                && bad[before..]
+                    .iter()
+                    .any(|k| matches!(k.why, BadWhy::Unanchored { .. }))
             {
-                let (segment, offset) = place.get(&ev.id).copied().unwrap_or_default();
-                bad.push(BadRecord {
-                    segment,
-                    offset,
-                    why: BadWhy::MissingParent(parent),
-                });
-            } else {
-                waiting.insert(ev.id);
+                row.why = Some(spor::CHANGED_OUTSIDE.to_owned());
+                st.put_journal_base(root, doc, row)?;
             }
-        }
-        ready.push((s, split.ready));
-    }
-    // an event that is not waiting any more (it landed, or it was quarantined) needs no time kept
-    seen.retain(|k, _| k.0 != root || k.1 != doc || waiting.contains(&k.2));
-    drop(seen);
-    let fresh: Vec<Quarantined> = bad
-        .iter()
-        .filter(|b| !known.contains(b))
-        .map(|record| Quarantined {
-            root: root.to_path_buf(),
-            doc,
-            record: record.clone(),
-        })
-        .collect();
-    // with an event waiting, the position stays: the next pass reads from it, and the store drops what it has by id
-    let upto = if waiting.is_empty() { pos } else { from };
-    let last = ready.len() - 1;
-    for (i, (s, evs)) in ready.into_iter().enumerate() {
-        let t = st.take(
-            b2,
-            s,
-            &evs,
-            cause,
-            TakeFrom::JournalChecked {
-                root: root.to_path_buf(),
-                doc,
-                upto: if i == last { upto } else { from },
-                bad: if i == last {
+            let place: HashMap<EventId, (u32, u64)> = part
+                .iter()
+                .map(|e| e.id)
+                .zip(place.iter().copied())
+                .collect();
+            let mut groups: Vec<(Option<TaskId>, Vec<Event>)> = Vec::new();
+            for ev in part {
+                match groups.iter_mut().find(|g| g.0 == ev.task) {
+                    Some(g) => g.1.push(ev),
+                    None => groups.push((ev.task, vec![ev])),
+                }
+            }
+            if groups.is_empty() && last {
+                groups.push((None, Vec::new()));
+            }
+            // what each group's stream can take now, and what waits for a parent: the store's steps run before the
+            // waiting table is taken
+            let mut splits = Vec::new();
+            for (task, evs) in groups {
+                let s = st.stream_for(b2, task, branch)?;
+                let split = st.split_ready(b2, s, &evs)?;
+                splits.push((s, split));
+            }
+            let mut ready: Vec<(StreamId, Vec<Event>)> = Vec::new();
+            let mut seen = saman::lock(&waits.seen);
+            for (s, split) in splits {
+                for (ev, parent) in split.held {
+                    let first = *seen.entry((root.to_path_buf(), doc, ev.id)).or_insert(now);
+                    let over = waiting.len() >= max;
+                    if over
+                        || now.saturating_sub(first)
+                            >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
+                    {
+                        let (segment, offset) = place.get(&ev.id).copied().unwrap_or_default();
+                        bad.push(BadRecord {
+                            segment,
+                            offset,
+                            why: BadWhy::MissingParent(parent),
+                        });
+                    } else {
+                        waiting.insert(ev.id);
+                    }
+                }
+                ready.push((s, split.ready));
+            }
+            drop(seen);
+            // with an event waiting, the position stays: the next pass reads from it, and the store drops what it has
+            let upto = if last && waiting.is_empty() && !held_save {
+                pos
+            } else {
+                from
+            };
+            let count = ready.len();
+            for (n, (s, evs)) in ready.into_iter().enumerate() {
+                let closing = last && n + 1 == count;
+                if evs.is_empty() && !closing {
+                    continue;
+                }
+                let records = if closing {
+                    for record in bad.iter().filter(|k| !known.contains(k)) {
+                        told(&Quarantined {
+                            root: root.to_path_buf(),
+                            doc,
+                            record: record.clone(),
+                        });
+                    }
                     std::mem::take(&mut bad)
                 } else {
                     Vec::new()
-                },
-            },
-        )?;
-        sum.added += t.added;
-        sum.duplicates += t.duplicates;
-        sum.version = sum.version.max(t.version);
+                };
+                let t = st.take(
+                    b2,
+                    s,
+                    &evs,
+                    cause,
+                    TakeFrom::JournalChecked {
+                        root: root.to_path_buf(),
+                        doc,
+                        upto,
+                        bad: records,
+                    },
+                )?;
+                sum.added += t.added;
+                sum.duplicates += t.duplicates;
+                sum.version = sum.version.max(t.version);
+                if let Some(ev) = evs.iter().rev().find(|e| is_text(&e.op)) {
+                    typed = Some(ev.id);
+                    if let Some(row) = &mut base
+                        && !row.unsaved
+                    {
+                        row.unsaved = true;
+                        st.put_journal_base(root, doc, row)?;
+                    }
+                    st.crash_point(Crash::AfterEditorTake)?;
+                }
+            }
+        }
+        let Some(mark) = mark else {
+            continue;
+        };
+        match &mark.what {
+            MarkWhat::Base { hash, path } => {
+                if let Some(row) = rows
+                    .iter()
+                    .find(|r| (r.segment, r.offset) == (mark.segment, mark.offset))
+                {
+                    base = Some(row.clone());
+                    continue;
+                }
+                // the stream of the typing that follows
+                let task = events.get(mark.at).and_then(|e| e.task);
+                let s = st.stream_for(b2, task, branch)?;
+                // whether typing that no file holds is missing from the text of this `Base`
+                let mut left_out = match &base {
+                    Some(prev) => prev.unsaved && prev.hash != *hash,
+                    None => Journal::unsaved_before(b2, root, doc, mark.segment, mark.offset)?,
+                };
+                if left_out && base.is_none() {
+                    let v = st.stream_version(b2, s)?;
+                    let text: String = st.doc_at_any(b2, s, doc, &v)?.text.iter().collect();
+                    left_out = content_hash(text.as_bytes()) != *hash;
+                }
+                let mut row = anchor::resolve(
+                    b2,
+                    st,
+                    &of,
+                    &journal,
+                    mark,
+                    *hash,
+                    path.as_deref(),
+                    s,
+                    branch,
+                )?;
+                if let Some(prev) = &base
+                    && prev.unsaved
+                    && prev.hash == *hash
+                {
+                    row.unsaved = true;
+                }
+                // typing that the store holds is not in this text: no reader gets the sum of the two, until the user
+                // chooses
+                if left_out && !known.iter().any(|k| k.why == BadWhy::Diverged) {
+                    let record = BadRecord {
+                        segment: mark.segment,
+                        offset: mark.offset,
+                        why: BadWhy::Diverged,
+                    };
+                    st.take(
+                        b2,
+                        s,
+                        &[],
+                        cause,
+                        TakeFrom::JournalChecked {
+                            root: root.to_path_buf(),
+                            doc,
+                            upto: from,
+                            bad: vec![record.clone()],
+                        },
+                    )?;
+                    told(&Quarantined {
+                        root: root.to_path_buf(),
+                        doc,
+                        record,
+                    });
+                }
+                st.put_journal_base(root, doc, &row)?;
+                base = Some(row);
+            }
+            MarkWhat::Saving { upto, hash, done } => {
+                // a save that gave a text back has its own row: a pass that reads it again stands on that row
+                if let Some(row) = rows
+                    .iter()
+                    .find(|r| (r.segment, r.offset) == (mark.segment, mark.offset))
+                {
+                    base = Some(row.clone());
+                    continue;
+                }
+                if let Some(row) = &mut base
+                    && !upto.is_some_and(|id| waiting.contains(&id))
+                {
+                    let save = anchor::Save {
+                        mark,
+                        upto: *upto,
+                        hash: *hash,
+                        done: *done,
+                        typed,
+                    };
+                    if anchor::saved(b2, st, &of, row, &save)? {
+                        st.put_journal_base(root, doc, row)?;
+                    } else {
+                        // only the last record of the journal can still be under way
+                        held_save = mark.at == events.len() && i + 1 == marks.len();
+                    }
+                }
+            }
+        }
     }
-    for q in &fresh {
-        told(q);
+    // an event that is not waiting any more (it landed, or it was quarantined) needs no time kept
+    saman::lock(&waits.seen).retain(|k, _| k.0 != root || k.1 != doc || waiting.contains(&k.2));
+    if waiting.is_empty() && !held_save {
+        st.prune_journal_bases(root, doc, pos)?;
     }
     Ok(sum)
 }
@@ -301,7 +524,7 @@ fn intake_doc(
 pub(super) fn intake_all(
     b: &saman::Blocking,
     st: &mut Store,
-    projects: &[(PathBuf, String)],
+    projects: &[(PathBuf, String, PathBuf)],
     noted: &Mutex<BTreeMap<PathBuf, Cause>>,
     waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
@@ -316,14 +539,14 @@ type NotTaken = (PathBuf, DocId, String);
 fn intake_reporting(
     b: &saman::Blocking,
     st: &mut Store,
-    projects: &[(PathBuf, String)],
+    projects: &[(PathBuf, String, PathBuf)],
     noted: &Mutex<BTreeMap<PathBuf, Cause>>,
     waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> (Taken, Vec<NotTaken>) {
     let mut sum = Taken::default();
     let mut failed = Vec::new();
-    for (root, branch) in projects {
+    for (root, branch, dir) in projects {
         let cause = saman::lock(noted).get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
@@ -333,7 +556,15 @@ fn intake_reporting(
             }
         };
         for doc in docs {
-            match intake_doc(b, st, Project { root, branch }, doc, &cause, waits, told) {
+            match intake_doc(
+                b,
+                st,
+                Project { root, dir, branch },
+                doc,
+                &cause,
+                waits,
+                told,
+            ) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);
@@ -434,9 +665,9 @@ impl Service {
         );
         let checkout = root.to_path_buf();
         self.call(move |b, st| -> villa::Result<_> {
-            let taking: Vec<(PathBuf, String)> = unsaved
+            let taking: Vec<(PathBuf, String, PathBuf)> = unsaved
                 .iter()
-                .map(|(journals, _, _)| (journals.clone(), branch.clone()))
+                .map(|(journals, project, _)| (journals.clone(), branch.clone(), project.clone()))
                 .collect();
             let (_, mut failed) = intake_reporting(b, st, &taking, &noted, &waits, &*told);
             failed.splice(0..0, unread);
@@ -452,7 +683,16 @@ impl Service {
                         .iter()
                         .filter(|(rel, d)| **d == doc || skra::doc_id_of(&project.join(rel)) == doc)
                         .collect();
+                    let marked = st.why_not_known(doc)?;
                     if placed.is_empty() {
+                        // a file that no document of the trunk has, with typing whose text the hub does not know
+                        let rel = st.journal_bases(journals, doc)?.pop().and_then(|r| r.rel);
+                        if let (Some(why), Some(rel)) = (&marked, rel)
+                            && let Ok(below) = project.join(rel).strip_prefix(&checkout)
+                        {
+                            unknown.insert(below.to_string_lossy().into_owned(), why.clone());
+                            continue;
+                        }
                         // not an error, whatever the intake said: an old journal of a file that is gone would refuse
                         // every commit of the checkout
                         unplaced.push(doc.0);
@@ -460,14 +700,10 @@ impl Service {
                     }
                     let records = st.quarantined(journals, doc)?;
                     // one file, not the whole answer: its text is one that no editor or file has
-                    if records.iter().any(|r| r.why == BadWhy::Diverged) {
+                    if let Some(why) = marked {
                         for (rel, _) in &placed {
                             if let Ok(below) = project.join(rel).strip_prefix(&checkout) {
-                                unknown.insert(
-                                    below.to_string_lossy().into_owned(),
-                                    "it changed outside the editor, and the hub has no record of that change"
-                                        .to_owned(),
-                                );
+                                unknown.insert(below.to_string_lossy().into_owned(), why.clone());
                             }
                         }
                         continue;
@@ -476,7 +712,10 @@ impl Service {
                         failed.iter().find(|f| &f.0 == journals && f.1 == doc)
                     {
                         Some(why.clone())
-                    } else if !records.is_empty() {
+                    } else if records
+                        .iter()
+                        .any(|r| !matches!(r.why, BadWhy::Unanchored { .. }))
+                    {
                         Some("a record of its journal is set aside".to_owned())
                     } else if saman::lock(&waits.seen)
                         .keys()

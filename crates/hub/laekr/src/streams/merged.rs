@@ -113,6 +113,7 @@ mod tests {
                             None,
                             Path::new("a.txt"),
                             Some("one\n"),
+                            None,
                         )?;
                         st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         Ok(())

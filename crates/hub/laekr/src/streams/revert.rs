@@ -241,7 +241,7 @@ pub(crate) async fn put(
         };
         let first = st.list_len(b, trunk)?;
         for (rel, text) in &finals {
-            let evs = whole_text_events(b, st, trunk, user, None, rel, text.as_deref())?;
+            let evs = whole_text_events(b, st, trunk, user, None, rel, text.as_deref(), None)?;
             if !evs.is_empty() {
                 st.take(b, trunk, &evs, &cause, TakeFrom::Tool)?;
             }
@@ -289,7 +289,7 @@ pub async fn record(
         }
         for s in &touched {
             for (rel, text) in &finals {
-                let evs = whole_text_events(b, st, *s, user, None, rel, text.as_deref())?;
+                let evs = whole_text_events(b, st, *s, user, None, rel, text.as_deref(), None)?;
                 if !evs.is_empty() {
                     st.take(b, *s, &evs, &cause, TakeFrom::Tool)?;
                 }

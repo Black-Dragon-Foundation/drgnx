@@ -70,6 +70,13 @@ create index overlay_key on overlay(key, worktree);";
 /// (`seq_folded`) and not one floor, which counts the numbers of other streams as held. A writer that is there already
 /// starts at 2^40: far above each number it has used (no segment is read), and exact in JSON (below 2^53). A floor that
 /// is there does not know its gaps: it is a range with `exact` 0.
+///
+/// The same step, for typed text from an editor's journal: `quarantine.event` is the whole event of a row that has one.
+/// `journal_base` has a row for each `Base` record that the intake took: the version (`anchor`) that the typed events
+/// after it stand on, why the document's text is not known (`why`), and whether events taken under it are in no saved
+/// file (`unsaved`); `rel` is the file's path below its project, and `replaces` an event that was kept out of the stream,
+/// which a later event may name and which `anchor` stands for (a save gave its text back). `on_disk` has the versions of a
+/// document whose text was on disk, in the order the hub learned them.
 const STEP_6: &str = "\
 create table writer_top(writer blob primary key, next integer not null);\
 insert into writer_top(writer, next) select id, 1099511627776 from writers;\
@@ -78,7 +85,15 @@ create table seq_folded(\
  primary key(stream, writer, exact, first));\
 insert into seq_folded(stream, writer, first, last, exact) select stream, writer, 0, seq - 1, 0 from seq_floor \
 where seq > 0;\
-drop table seq_floor;";
+drop table seq_floor;\
+alter table quarantine add column event blob;\
+create table journal_base(\
+ root text not null, doc integer not null, segment integer not null, offset integer not null, hash blob not null,\
+ stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,\
+ primary key(root, doc, segment, offset)) without rowid;\
+create table on_disk(\
+ stream integer not null, doc integer not null, n integer not null, hash blob not null, version text not null,\
+ primary key(stream, doc, n)) without rowid;";
 
 /// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
 /// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.

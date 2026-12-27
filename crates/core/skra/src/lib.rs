@@ -26,7 +26,8 @@ pub use event::{
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Intake, Journal, JournalPos, SEGMENT_BYTES, Unsaved, doc_id_of,
+    BadRecord, BadWhy, Intake, Journal, JournalPos, Mark, MarkWhat, SEGMENT_BYTES, Unsaved,
+    doc_id_of,
 };
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment};

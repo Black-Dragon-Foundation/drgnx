@@ -219,6 +219,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
                     None,
                     Path::new("a.txt"),
                     Some("one\ntwo\nagent\nmine\n"),
+                    None,
                 )?;
                 st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())
@@ -257,6 +258,7 @@ fn shared_means_text_that_is_not_the_sessions() {
                     None,
                     Path::new("a.txt"),
                     Some("one\ntwo\nmine\n"),
+                    None,
                 )?;
                 st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())
@@ -300,6 +302,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
                     None,
                     Path::new("a.txt"),
                     Some("one!\ntwo\nthree\n"),
+                    None,
                 )?;
                 st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())

@@ -1444,6 +1444,55 @@ fn a_damaged_first_event_registers_no_writer() {
     .unwrap();
 }
 
+/// What one editor run types on its own clashed event, also through a second event, stands on that event and not on the
+/// one that the stream has under the id: all of it is set aside.
+#[test]
+fn typing_of_the_same_writer_on_a_clashed_event_is_set_aside_with_it() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = run_writer(7);
+            let good = typed(w, 1, "a.txt", "good ");
+            journal_events(b, &root, 1, &good);
+            svc.intake_once().await.unwrap();
+            let insert = |seq: u64, parent: EventId, pos: usize, text: &str| {
+                event(
+                    w,
+                    seq,
+                    &[parent],
+                    Op::Insert {
+                        doc: DocId(1),
+                        pos,
+                        text: text.into(),
+                    },
+                )
+            };
+            let clash = insert(1, good[1].id, 5, "clashed");
+            let after = insert(2, clash.id, 12, " after");
+            let later = insert(3, after.id, 18, " later");
+            journal_events(b, &root, 1, &[clash.clone(), after.clone(), later.clone()]);
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                text_in(&svc, trunk, "a.txt").await.as_deref(),
+                Some("good ")
+            );
+            let whole: Vec<Event> = quarantined_of(&svc, &root, 1)
+                .await
+                .into_iter()
+                .filter_map(|r| match r.why {
+                    skra::BadWhy::Clash { event } => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(whole, [clash, after, later]);
+        })
+    })
+    .unwrap();
+}
+
 /// A clash does not stop a journal for ever: the event and what stands on it are in the quarantine with their text, the
 /// user is told, and an edit that does not stand on it is taken. Nothing typed is in neither place.
 #[test]
