@@ -93,6 +93,8 @@ pub(super) fn watches(t: &Targets) -> Vec<Watch> {
 pub(super) struct Windows {
     base: Option<(u64, PressureRead)>,
     last: Pressure,
+    /// How long the last window was, ms.
+    long_ms: u64,
 }
 
 impl Windows {
@@ -171,6 +173,7 @@ impl Windows {
             }
         }
         self.last = p.clone();
+        self.long_ms = dt;
         self.base = Some((now_ms, r.clone()));
         (p, true)
     }
@@ -535,6 +538,11 @@ impl<W: Write + 'static> Serve<W> {
         });
         let sizing = self.control_sizing();
         let (mut ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
+        if let Some(w) = ctl.disk_window {
+            self.link
+                .disk_minutes
+                .window(now_ms(), w, self.link.win.long_ms);
+        }
         // a look that finds the refused job fitting starts nothing (the hub offers it again, and that offer's own
         // judging starts it): it arms no settle
         let acts: Vec<Action> = if offered {

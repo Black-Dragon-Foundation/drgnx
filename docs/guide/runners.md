@@ -431,6 +431,9 @@ measures, minute by minute, how long its jobs waited for the disk. `drgnx jobs d
 these figures say: how many such jobs work well together, how often a limit would have let a job wait, and how long the
 same jobs would have taken with other limits.
 
+It also shows how often the disk was so full that the runner would pause a job: by today's rule (15 windows of 2 s in a row)
+and, for comparison only, by 12 of the last 15 windows. The second rule is not in use.
+
 **It only records: no job waits because of it.** The figures need seven days with enough load within the last 30 days. A
 day counts when five or more such jobs started beside three or more others and all of them have their figures; the days
 need not follow each other. Until

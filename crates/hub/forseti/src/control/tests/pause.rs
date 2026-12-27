@@ -456,6 +456,42 @@ fn a_disk_that_stays_full_freezes_one_job() {
     }
 }
 
+/// [D] What the recording gets of a window says how the rule judged it and changes no decision: whatever stands there from the
+/// step before, the next state and the acts are the same.
+#[test]
+fn what_a_window_was_is_told_and_never_read() {
+    let mut f = full_disk(70.0);
+    let mut c = ctl_in(&f, State::Fill);
+    for i in 0..20 {
+        // calm at window 3, and a job is paused from window 18 on
+        let pct = if i == 3 { 69.0 } else { 70.0 };
+        press(&mut f, Signal::IoFullSystem, pct);
+        if i == 18 {
+            f.running[1].frozen_since_ms = Some(1);
+        }
+        let next = run(&c, &f, Event::Window);
+        for before in [DiskWindow::Full, DiskWindow::Calm, DiskWindow::Paused] {
+            let marked = Ctl {
+                disk_window: Some(before),
+                ..c.clone()
+            };
+            assert_eq!(run(&marked, &f, Event::Window), next, "window {i}");
+        }
+        let want = match i {
+            3 => DiskWindow::Calm,
+            18.. => DiskWindow::Paused,
+            _ => DiskWindow::Full,
+        };
+        assert_eq!(next.0.disk_window, Some(want), "window {i}");
+        assert_eq!(run(&c, &f, Event::JobWaiting).0.disk_window, None);
+        c = next.0;
+    }
+    f.running[1].frozen_since_ms = None;
+    f.running.truncate(1);
+    let alone = run(&c, &f, Event::Window).0;
+    assert_eq!(alone.disk_window, Some(DiskWindow::Calm), "one job");
+}
+
 /// The jobs `old`, `young` and `mid` of F did this disk work in the last window, MB/s.
 fn disk_work(f: &mut Facts, mbs: [f64; 3]) {
     f.pressure.per_job_disk = ["old", "young", "mid"]

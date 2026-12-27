@@ -103,7 +103,7 @@ fn a_result_gives_the_row_its_facts() {
         let r = current(&q, "x1");
         let result = json!({
             "verdict": "Pass", "wall_s": 20.0, "io_mib": 1500, "written_mib": 400,
-            "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0]],
+            "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0, 0]],
         });
         finished(&q, &r, result);
         let runs = runs(&q).await;
@@ -210,7 +210,7 @@ fn a_lost_started_leaves_no_gap() {
             }
             let result = json!({
                 "verdict": "Pass", "wall_s": 20.0, "launched_at": 102, "io_mib": 1500, "written_mib": 400,
-                "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0]],
+                "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0, 0]],
             });
             frame(&q, "r1", Frame::Finished { r, result }, 130);
             let runs = runs(&q).await;
