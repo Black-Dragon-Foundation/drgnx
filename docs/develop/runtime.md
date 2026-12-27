@@ -853,6 +853,11 @@ tail holds `job proposed`: each stage of `job/propose` (plan, pack, id, project,
 milliseconds of the hub's clock and `commit_ms`, the last batch's COMMIT, beside the write's whole wait. Unit test
 `scenario::tests::on_failure_is_requests_with_ids`.
 
+**What a failure keeps of a hub and its services:** the hub's threads and log tails; for each service that the hub runs as
+a process, what its threads wait on; the hub's dump (`debug stacks`, asked then, at most 5 s and half of what is left of
+the row's bound), which holds what the jobs service says of its queue; and, as files of the evidence folder, the log
+files and dumps of the hub and of each service. Unit tests `harness::a_failed_row_*`.
+
 **Tags** (`requires`): `v1` (hello v1: every row), `sudo` (euid 0, or `sudo -n true` succeeds), `test-hooks` (the
 binary's `version --json` says `"test_hooks": true`), `linux`, `macos`, `perf`, `agent-locks`, `podman` (`podman` is on
 the PATH; an excused skip otherwise), `rootless` (`podman info` says the podman is rootless, as the networked container

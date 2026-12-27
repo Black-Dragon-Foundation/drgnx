@@ -255,6 +255,25 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
     out
 }
 
+/// How long a failure waits for a hub's dump, at most.
+const FAILURE_DUMP: Duration = Duration::from_secs(5);
+/// How long a failure waits for a hub to name its services, at most.
+const FAILURE_SERVICES: Duration = Duration::from_secs(2);
+
+/// H's answer to `services/list`, asked on a connection of its own.
+fn ask_services(b: &saman::Blocking, h: &Hub) -> Result<Value, String> {
+    let within = FAILURE_SERVICES;
+    let mut conn = Conn::open(b, &h.socket, within)?;
+    let mut caps = Captures::default();
+    Runner::do_hello(b, &mut conn, &h.cap(), &HelloSpec::user(), &mut caps, None)?;
+    let id = conn.next_id;
+    conn.send_line(
+        &json!({"id": id, "method": "services/list"}).to_string(),
+        true,
+    )?;
+    conn.expect(b, &json!({"id": id}), within, &mut caps)
+}
+
 impl Runner<'_> {
     /// The step's failure E, and that the scenario's bound ran out when it did, with how far a `measure` had come. The one
     /// place that says so: whichever wait, step or repeat met the end first only fails.
@@ -289,6 +308,9 @@ impl Runner<'_> {
                 h.name,
                 h.jsonl_problems_n(b, FAILURE_LOG_LINES)
             ));
+            notes.push_str(&self.service_waits(b, h));
+            // before the evidence is copied: the dumps are files of it
+            notes.push_str(&self.failure_dump(b, h));
         }
         // the files the row's helpers kept (a mock agent's `--log`, the recording's replay misses): gone with the root
         // once the row fails, so they are read here
@@ -1256,10 +1278,64 @@ impl Runner<'_> {
         }
     }
 
-    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dump lands in the hub's
-    /// log folder, which the row's evidence keeps. What it said, for the failure; never longer than the command's own
-    /// wait and a margin.
-    fn ask_dump(&self, b: &saman::Blocking, env: &BTreeMap<String, String>, root: &Root) -> String {
+    /// What the threads of each service process of H wait on ([`proc_waits`]); its processes are those that
+    /// `services/list` names on a connection of its own. A silent hub takes at most half of what is left of the row's
+    /// bound, so that its dump and its evidence are still taken.
+    fn service_waits(&self, b: &saman::Blocking, h: &Hub) -> String {
+        hub::row_waits_until(stund::real::instant() + self.failure_wait(FAILURE_SERVICES));
+        let listed = ask_services(b, h);
+        hub::row_waits_until(self.bound_end);
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(e) => return format!("\nhub {}: its services are not known: {e}", h.name),
+        };
+        let mut out = String::new();
+        for s in listed["result"]["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let name = s["service"].as_str().unwrap_or("?");
+            match s["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+                Some(pid) => out.push_str(&format!(
+                    "\nservice {name} of hub {} (pid {pid}), what it waits on:\n{}",
+                    h.name,
+                    proc_waits(b, pid)
+                )),
+                None => out.push_str(&format!(
+                    "\nservice {name} of hub {}: {}, with no process",
+                    h.name, s["state"]
+                )),
+            }
+        }
+        out
+    }
+
+    /// MOST, or half of what is left of the row's bound when that is less.
+    fn failure_wait(&self, most: Duration) -> Duration {
+        let left = self
+            .bound_end
+            .saturating_duration_since(stund::real::instant());
+        (left / 2).min(most)
+    }
+
+    /// H's dump for a failure ([`Runner::ask_dump`]), waited for at most half of what is left of the row's bound, so that
+    /// the evidence is still copied.
+    fn failure_dump(&self, b: &saman::Blocking, h: &Hub) -> String {
+        let said = self.ask_dump(b, &h.env.vars, &h.root, self.failure_wait(FAILURE_DUMP));
+        format!("\nhub {}: {said}", h.name)
+    }
+
+    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dumps of the hub and
+    /// of its jobs service land in their log folders, which the row's evidence keeps. What it said, for the failure; never
+    /// longer than WITHIN.
+    fn ask_dump(
+        &self,
+        b: &saman::Blocking,
+        env: &BTreeMap<String, String>,
+        root: &Root,
+        within: Duration,
+    ) -> String {
         let (out, err) = (
             root.path().join("debug-stacks.log"),
             root.path().join("debug-stacks.err"),
@@ -1279,8 +1355,8 @@ impl Runner<'_> {
         let Ok(mut child) = child else {
             return "the hub's dump was not asked for (the command did not start)".into();
         };
-        // its end is the event (its pidfd), for at most 20 s; one that overran is ended
-        if !crate::wait::ends(child.id(), Some(Duration::from_secs(20))) {
+        // its end is the event (its pidfd), for at most WITHIN; one that overran is ended
+        if !crate::wait::ends(child.id(), Some(within)) {
             annall::done(child.kill(), "end the dump's ask");
         }
         annall::done(child.wait(), "reap the dump's ask");
@@ -1338,7 +1414,7 @@ impl Runner<'_> {
                 }
                 if deadline.left(b).is_zero() {
                     // where the hub waits while the copy still runs: its dump, kept with the row's evidence
-                    let dumped = self.ask_dump(b, env, root);
+                    let dumped = self.ask_dump(b, env, root, Duration::from_secs(20));
                     // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
