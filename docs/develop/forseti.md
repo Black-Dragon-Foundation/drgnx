@@ -600,7 +600,8 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
   direction only.
 - **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
   five or more starts beside three or more disk jobs, when each of these starts and every disk job beside it has its facts,
-  and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
+  and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). The report says on how many
+  minutes that taught the figures stand (test: `the_load_line_says_how_many_minutes_taught`). With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
   enough load in the last 30 days", and the recording goes on. The day is the local date of the hub's machine (`Host::local_day`),
   and a start counts on its own day, though the job runs over midnight (test: `a_run_over_midnight_counts_on_the_day_of_its_start`).
 

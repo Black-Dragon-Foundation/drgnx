@@ -434,8 +434,9 @@ same jobs would have taken with other limits.
 **It only records: no job waits because of it.** The figures need seven days with enough load within the last 30 days. A
 day counts when five or more such jobs started beside three or more others and all of them have their figures; the days
 need not follow each other. Until
-then the report says TOO LITTLE and how many days there are. It also says how many runs lack their figures, and which were
-paused by hand and count in no figure.
+then the report says TOO LITTLE and how many days there are. It also says on how many measured minutes the figures
+stand, how many runs lack their figures and why, and which were paused by hand and count in no figure. A restart of the hub,
+or a sleep of its machine, takes the figures of the jobs that run at that time, so such a day may not count.
 
 ## Projects
 

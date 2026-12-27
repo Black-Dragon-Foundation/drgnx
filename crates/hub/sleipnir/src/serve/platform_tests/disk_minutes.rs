@@ -173,6 +173,56 @@ fn a_pause_between_two_reads_marks_the_minute() {
     .unwrap();
 }
 
+/// [D] A read that hangs over the next whole minute: that minute asks for no second one and does not wake the loop again
+/// and again, and the first minute after the read's end is read.
+#[test]
+fn a_minute_whose_read_before_still_runs_asks_for_no_other() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, ..) = runs(b, d.path());
+        s.calls.defer();
+        let reads = |s: &Serve<Out>| -> Vec<u64> {
+            let all = s.calls.pending().into_iter();
+            all.filter(|c| c.1 == "disk-minute").map(|c| c.0).collect()
+        };
+        tick(b, &mut s, &clock, Duration::ZERO);
+        let first = reads(&s);
+        assert_eq!(first.len(), 1);
+        tick(b, &mut s, &clock, Duration::from_secs(50));
+        assert_eq!(reads(&s), first, "it runs still");
+        assert_eq!(s.disk_minute_wait(), Some(Duration::from_secs(60)));
+        let (_, work) = s.calls.take_deferred(first[0], true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, first[0], Ok(done)) == Next::Go);
+        tick(b, &mut s, &clock, Duration::from_secs(60));
+        let next = reads(&s);
+        assert!(next.len() == 1 && next != first, "{next:?}");
+    })
+    .unwrap();
+}
+
+/// [D] A machine whose pressure triggers are not armed says no minutes, so the hub can tell this from a broken link; the end's
+/// counters alone would be one long minute.
+#[test]
+fn a_machine_with_no_armed_trigger_says_no_minutes() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let mut started = running_j1(b, d.path());
+        clock.advance(Duration::from_secs(300));
+        let end = serde_json::json!({
+            "at_ms": (MINUTE + 310) * 1000, "wait_us": 0, "read": 7 << 20, "written": 0,
+        });
+        let result = ends(b, &mut started, d.path(), end);
+        assert!(result.get("disk_minutes").is_none(), "{result}");
+        assert_eq!(result["launched_at"], MINUTE + 10);
+    })
+    .unwrap();
+}
+
 /// [D] The recorded minutes say that a job only waits for the disk, minute after minute, and the runner takes and starts the
 /// next one all the same.
 #[test]

@@ -110,9 +110,9 @@ pub struct Run {
     pub by_hand: bool,
     /// The hub heard of its start later (the runner's word was lost with the link): what it called the job is from then.
     pub late: bool,
-    /// What it read and wrote, MiB; none: the facts are missing (killed with its runner, lost, or an older runner).
+    /// What it read and wrote, MiB; none: no result said it (killed with its runner, or lost).
     pub io_mib: Option<(u64, u64)>,
-    /// None: missing, as above.
+    /// None: no result came, or its runner measured none ([`Missing`]).
     pub minutes: Option<Vec<Minute>>,
 }
 
@@ -286,7 +286,33 @@ pub struct Shadow {
     pub facts: bool,
 }
 
+/// Why a run that ended has not its facts, as far as its row says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// No figures came at all.
+    NoResult,
+    /// Its result has no minutes: the pressure triggers of its machine are not armed, or its runner is an older one.
+    NotMeasured,
+    /// Its minutes have a gap: a new link starts the measuring again.
+    LinkBroke,
+}
+
 impl Run {
+    /// Why its facts are missing; none: they are there, or it runs still.
+    pub fn missing(&self) -> Option<Missing> {
+        if self.ended.is_none() || self.has_facts() {
+            return None;
+        }
+        let minutes = self.minutes.as_deref().unwrap_or_default();
+        Some(if minutes.iter().any(Minute::gap) {
+            Missing::LinkBroke
+        } else if self.io_mib.is_some() {
+            Missing::NotMeasured
+        } else {
+            Missing::NoResult
+        })
+    }
+
     /// Whether its facts are there: its minutes cover its time, but for the two at its ends. A runner that started again
     /// lost the ones before: they are one long gap, which covers nothing.
     pub fn has_facts(&self) -> bool {

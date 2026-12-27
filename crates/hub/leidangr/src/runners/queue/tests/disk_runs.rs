@@ -19,7 +19,7 @@ async fn runs(q: &Queue) -> Vec<Run> {
 }
 
 /// OP on the rows of the recording, by the store's writer.
-async fn change(q: &Queue, sql: &'static str) {
+pub(super) async fn change(q: &Queue, sql: &'static str) {
     q.core(move |st| {
         Queue::persist(
             st,
@@ -129,8 +129,8 @@ fn a_result_of_an_older_runner_leaves_the_facts_missing() {
         );
         let runs = runs(&q).await;
         assert_eq!(runs[0].ended, Some(122));
-        assert_eq!((&runs[0].io_mib, &runs[0].minutes), (&None, &None));
-        assert!(!runs[0].has_facts());
+        assert_eq!((runs[0].io_mib, &runs[0].minutes), (Some((1500, 0)), &None));
+        assert_eq!(runs[0].missing(), Some(disk_learn::Missing::NotMeasured));
     });
 }
 

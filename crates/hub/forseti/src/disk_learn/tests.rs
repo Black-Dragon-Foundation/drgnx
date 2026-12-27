@@ -258,6 +258,60 @@ fn the_report_tells_what_it_left_out() {
     assert!(text.contains("replay of 1 disk jobs"), "{text}");
 }
 
+// [D] pure: each run without facts is counted under its own reason, as far as its row says it
+#[test]
+fn the_report_says_why_facts_are_missing() {
+    let whole = run("a", 0, 20, 10);
+    let mut broke = whole.clone();
+    broke.minutes.as_mut().unwrap().drain(..10);
+    broke.minutes.as_mut().unwrap()[0].ms = 11 * 60_000;
+    let mut unarmed = whole.clone();
+    unarmed.minutes = None;
+    let mut lost = unarmed.clone();
+    lost.io_mib = None;
+    let mut runs_now = lost.clone();
+    runs_now.ended = None;
+    let why = |r: &Run| r.missing();
+    assert_eq!(why(&whole), None);
+    assert_eq!(why(&runs_now), None);
+    assert_eq!(why(&broke), Some(Missing::LinkBroke));
+    assert_eq!(why(&unarmed), Some(Missing::NotMeasured));
+    assert_eq!(why(&lost), Some(Missing::NoResult));
+    let runs = [whole, broke, unarmed.clone(), unarmed, lost];
+    let span = Span {
+        now: 1500,
+        days: 7,
+        day_of: &|_| 1,
+    };
+    let text = report("r1", &runs, &span, &Rule::default()).join("\n");
+    for line in [
+        "facts missing: 4 runs",
+        "1 because the link to the hub broke",
+        "2 because their runner measured no minutes",
+        "1 because no figures came",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
+// [D] pure: the load line says on how many minutes the figures stand: those that can teach and in which a disk job ran
+#[test]
+fn the_load_line_says_how_many_minutes_taught() {
+    let one = [run("a", 0, 20, 10)];
+    let line = load(&one, 30, 0);
+    assert!(line.contains("stand on 20 minutes that taught"), "{line}");
+    let mut paused = one;
+    paused[0].by_hand = true;
+    paused[0]
+        .minutes
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .for_each(|m| m.by_hand = true);
+    let line = load(&paused, 30, 0);
+    assert!(line.contains("stand on 0 minutes that taught"), "{line}");
+}
+
 const DAY: u64 = 24 * 60;
 
 /// The runs of a day whose midnight is minute MIDNIGHT: three jobs from one hour before it to one hour after it, and STARTS
