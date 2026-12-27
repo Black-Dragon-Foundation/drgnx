@@ -895,6 +895,43 @@ fn a_text_that_is_read_again_keeps_the_line_at_the_top_and_the_cursor() {
 }
 
 #[test]
+fn a_text_that_is_empty_for_a_moment_keeps_the_place_of_its_view() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // a program that writes a file in place cuts it first
+        let path = sb.home().join("long.txt");
+        docs.reload_text(&mut e, Document::view_bytes(&path, b""));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.reload_text(&mut e, Document::view_bytes(&path, lines(100).as_bytes()));
+        assert_eq!(docs.top_line(v), Some(40));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_mapped_text_written_in_place_keeps_the_line_at_the_top() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let longer = format!("new\nnew\nnew\n{}", lines(100));
+        let path = sb.home().join("long.txt");
+        eitri::fs::write_in_place(b2, &path, longer.as_bytes()).expect("write in place");
+        docs.reload_text(&mut e, Document::view_bytes(&path, longer.as_bytes()));
+        assert_eq!(docs.top_line(v), Some(43));
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_read_only_view_with_the_focus_keeps_its_caret_and_arms_no_timer() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();

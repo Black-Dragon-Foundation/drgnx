@@ -64,6 +64,8 @@ pub(crate) struct Pane {
     pub seen: Option<Seen>,
     /// The part of a line that a touchpad's scroll has not moved yet.
     pub wheel_rest: f32,
+    /// What the last good draw stood on: what a text that is read again is found by.
+    pub kept: Option<nav::Kept>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -308,6 +310,7 @@ impl Documents {
                 preedit: None,
                 seen: None,
                 wheel_rest: 0.0,
+                kept: None,
             },
         );
         Ok(obj)

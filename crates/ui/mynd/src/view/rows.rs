@@ -18,6 +18,7 @@ use tafl::AnyObj;
 use vefr::Buffer;
 
 use super::deco::Range;
+use super::nav;
 use super::{Deco, Drawn, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
@@ -322,6 +323,19 @@ impl Emit<'_> {
             .ok()
             .and_then(|v| v.first().map(|s| s.head));
         sync_map(p, buf, view, cfg, caret)?;
+        let top_line = view.scroll.top_line;
+        if let Some(lines) = nav::lines_from(buf, top_line) {
+            let cursor = caret.map(|c| {
+                let line = buf.line_of_char(c);
+                let start = buf.line_chars(line).map_or(c, |r| r.start);
+                (line, c.saturating_sub(start))
+            });
+            p.kept = Some(nav::Kept {
+                top: top_line,
+                lines,
+                cursor,
+            });
+        }
         p.seen = Some(Seen {
             rows: fit,
             total,

@@ -12,16 +12,46 @@ use crate::host::Documents;
 
 use super::{Seen, Source, ViewModel};
 
-/// How many lines above and below the old place are looked at to find a line again.
-const NEAR: usize = 10_000;
+/// How many lines above and below the old place are looked at to find a line again: the UI thread looks.
+const NEAR: usize = 500;
+
+/// How many characters of a line are compared.
+const PREFIX: usize = 200;
+
+/// How many lines from the top one are kept to find the place again.
+const KEPT: usize = 3;
 
 fn line_text(buf: &vefr::Buffer, line: usize) -> Option<String> {
-    Some(buf.slice(buf.line_chars(line)?))
+    let r = buf.line_chars(line)?;
+    Some(buf.slice(r.start..r.start + r.len().min(PREFIX)))
 }
 
-/// The line of BUF where the lines BLOCK stand, the nearest to line AT; else AT, or the last line.
-fn find_again(buf: &vefr::Buffer, block: &[String], at: usize) -> usize {
+/// What a view's last good draw stood on: the line at its top with the ones under it, and its cursor.
+#[derive(Clone, Debug)]
+pub(crate) struct Kept {
+    pub top: usize,
+    pub lines: Vec<String>,
+    pub cursor: Option<(usize, usize)>,
+}
+
+/// The lines from TOP of BUF, when its text can be read: not of an empty text, and not of a file that was changed
+/// under its mapping.
+pub(super) fn lines_from(buf: &vefr::Buffer, top: usize) -> Option<Vec<String>> {
+    if buf.len_bytes() == 0 {
+        return None;
+    }
+    let lines: Vec<String> = (top..top + KEPT).map_while(|l| line_text(buf, l)).collect();
+    (!lines.is_empty() && buf.rope().check().is_ok()).then_some(lines)
+}
+
+/// The line of BUF where the lines BLOCK stand, the nearest to line AT; else AT. None when BUF has no line AT and
+/// BLOCK is not in it: a text that is being written is shorter for a moment.
+fn find_again(buf: &vefr::Buffer, block: &[String], at: usize) -> Option<usize> {
+    if buf.len_bytes() == 0 {
+        return None;
+    }
     let last = buf.lines().saturating_sub(1);
+    let there = (at <= last).then_some(at);
     let at = at.min(last);
     let stands = |from: usize| {
         block
@@ -33,7 +63,7 @@ fn find_again(buf: &vefr::Buffer, block: &[String], at: usize) -> usize {
         .flat_map(|d| [at.checked_sub(d), at.checked_add(d).filter(|n| *n <= last)])
         .flatten()
         .find(|n| !block.is_empty() && stands(*n))
-        .unwrap_or(at)
+        .or(there)
 }
 
 /// How far a view scrolls.
@@ -65,11 +95,15 @@ impl Documents {
             .into_iter()
             .filter_map(|(v, n)| {
                 let top = self.top_line(v)?;
+                // what the last good draw stood on, when the view has not moved since
+                let last = self.text.panes.get(&v.key())?.kept.clone();
+                if let Some(k) = last.filter(|k| k.top == top) {
+                    return Some((v, n, top, k.lines, k.cursor));
+                }
                 let cursor = self.view_cursor(v);
                 let st = self.text.store.state();
                 let buf = st.docs.get(doc).ok()?.buffer();
-                let block: Vec<String> = (top..top + 3).map_while(|l| line_text(buf, l)).collect();
-                Some((v, n, top, block, cursor))
+                Some((v, n, top, lines_from(buf, top).unwrap_or_default(), cursor))
             })
             .collect();
         self.text.store.open(d);
@@ -77,27 +111,26 @@ impl Documents {
         for (v, n, top, block, cursor) in kept {
             let found = {
                 let st = self.text.store.state();
-                st.docs.get(doc).ok().map(|d| {
+                st.docs.get(doc).ok().and_then(|d| {
                     let buf = d.buffer();
                     let at = cursor.and_then(|(line, col)| {
                         let range = buf.line_chars(line.min(buf.lines().saturating_sub(1)))?;
                         Some(range.start + col.min(range.len()))
                     });
-                    (find_again(buf, &block, top), at, buf.lines() as u64)
+                    Some((find_again(buf, &block, top)?, at, buf.lines() as u64))
                 })
-            };
-            let Some((top, at, total)) = found else {
-                continue;
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
                 p.map = None;
-                if let Some(seen) = p.seen.as_mut() {
+                if let (Some(seen), Some((_, _, total))) = (p.seen.as_mut(), found) {
                     seen.total = total;
                 }
             }
-            self.text.store.scroll(n, top);
-            if let Some(at) = at {
-                self.put_cursor(e, v, at);
+            if let Some((top, at, _)) = found {
+                self.text.store.scroll(n, top);
+                if let Some(at) = at {
+                    self.put_cursor(e, v, at);
+                }
             }
             e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
         }
