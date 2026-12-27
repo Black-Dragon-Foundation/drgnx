@@ -168,6 +168,7 @@ fn a_take_writes_its_cause_and_journal_position_in_one_transaction() {
             step: Some("s2".into()),
             decision: None,
             task: Some("task-9".into()),
+            unsure: false,
         };
         let root = std::path::PathBuf::from("/journals/proj");
         let upto = JournalPos {

@@ -9,7 +9,7 @@ use crate::streams::Hooks;
 use crate::streams::Sessions;
 use crate::streams::door::tool_writer;
 use crate::streams::edit::{By, take_disk, whole_text_events};
-use einherjar::history::{EditHistory, Landing};
+use einherjar::history::{EditHistory, Landing, Start};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use skra::BadWhy;
@@ -656,6 +656,60 @@ case!(a_returned_patch_takes_the_disk_first, b, {
     );
 });
 
+/// The stream holds "v1", the file was changed outside to "v2", the agent's call makes "v3" and its step claims it,
+/// with a tree from before the call when `before`. The claim's cause is step 3 of session `a1`.
+async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: bool) {
+    p.tool_text("v1\n").await;
+    p.write(b, "v2\n");
+    let (svc, dir, checkpoints) = (p.svc.clone(), p.dir.clone(), p.dir.join(".checkpoints"));
+    crate::clock::blocking(move |b| {
+        let tree = Sessions::new(svc, Arc::new(|_| false))
+            .of_tree(b, &dir)
+            .unwrap();
+        let cause = Cause {
+            session: Some("a1".into()),
+            step: Some("3".into()),
+            ..Cause::default()
+        };
+        let start = before.then(|| Start {
+            mark: tree.mark(b, &cause).unwrap(),
+            tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+            checkpoints: checkpoints.clone(),
+            before_run: true,
+        });
+        eitri::fs::write(b, dir.join("a.txt"), "v3\n").unwrap();
+        let named = ["a.txt".to_string()];
+        tree.claim(b, &named, false, "a1", cause, 0.0, start.as_ref())
+            .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+// what was changed outside before the call ran is the disk's: keep mine takes back the call's change only
+case!(a_claim_measures_from_the_tree_before_its_call, b, {
+    let p = proj("v1\n", b).await;
+    claimed_after_outside_change(&p, b, true).await;
+    let svc = p.svc.clone();
+    let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+        .await
+        .unwrap();
+    let k = &kept[Path::new("a.txt")];
+    assert!(!k.unsure);
+    assert_eq!((k.now.as_str(), k.after.as_str()), ("v3\n", "v2\n"));
+});
+
+// with no tree from before the call, the claim says so, and keep mine does not decide alone
+case!(a_claim_with_no_tree_before_its_call_is_unsure, b, {
+    let p = proj("v1\n", b).await;
+    claimed_after_outside_change(&p, b, false).await;
+    let svc = p.svc.clone();
+    let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+        .await
+        .unwrap();
+    assert!(kept[Path::new("a.txt")].unsure);
+});
+
 fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ran = crate::proc::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -690,11 +744,11 @@ case!(
                 .expect("a session in a subfolder has a history");
             eitri::fs::write(b, at.join("a.txt"), "sub, named\n").unwrap();
             let named = ["a.txt".to_string()];
-            tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+            tree.claim(b, &named, false, "a1", Cause::default(), 0.0, None)
                 .unwrap();
             // a shell step names none: git's paths are from the top
             eitri::fs::write(b, at.join("c.txt"), "see, by the shell\n").unwrap();
-            tree.claim(b, &[], true, "a1", Cause::default(), 0.0)
+            tree.claim(b, &[], true, "a1", Cause::default(), 0.0, None)
                 .unwrap();
             let file = at.join("a.txt");
             let landing = Landing::new(move |b| {
@@ -1606,7 +1660,7 @@ impl Proj {
             if claim {
                 eitri::fs::write(b, file, &t).unwrap();
                 let named = ["a.txt".to_string()];
-                tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+                tree.claim(b, &named, false, "a1", Cause::default(), 0.0, None)
             } else {
                 let bytes = t.clone().into_bytes();
                 let landing = Landing::new(move |b| {

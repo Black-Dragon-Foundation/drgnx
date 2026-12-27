@@ -485,6 +485,19 @@ fn classify(
         let based = |k: &crate::streams::revert::Kept| {
             !(k.after.is_empty() && theirs.as_deref().is_some_and(|t| !t.is_empty()))
         };
+        // changes that are possibly not only the agent's are never taken back without the user
+        if regular(c.from_mode)
+            && regular(c.to_mode)
+            && kept.get(&prefix.join(&c.path)).is_some_and(|k| k.unsure)
+        {
+            cards.push(w::RevertOverlap {
+                path: p.clone(),
+                users: text(Some(&now), &p),
+                reverted: theirs,
+            });
+            plan.overlaps.push((c.path, c.from_mode & 0o777));
+            continue;
+        }
         if regular(c.from_mode)
             && regular(c.to_mode)
             && let Some(k) = kept.get(&prefix.join(&c.path))

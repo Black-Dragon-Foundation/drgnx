@@ -2452,7 +2452,7 @@ async fn claimed(
         }
         let names: Vec<String> = files.into_iter().map(|(path, _)| path).collect();
         let tree = tree.of_tree(b, &root).unwrap();
-        tree.claim(b, &names, false, &sid, spor::Cause::default(), 0.0)
+        tree.claim(b, &names, false, &sid, spor::Cause::default(), 0.0, None)
             .unwrap();
     })
     .await

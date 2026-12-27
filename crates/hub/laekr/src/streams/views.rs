@@ -700,7 +700,12 @@ fn revert_in(
         .undo_preview(b, s, user, &h.events)?
         .iter()
         .any(|u| u.path == rel && u.overlap);
-    if met {
+    // a claim that could not tell the session's changes from another's: the user decides
+    let unsure = st
+        .takes(b, s)?
+        .iter()
+        .any(|t| t.index == op && t.cause.unsure);
+    if met || unsure {
         return Ok(Outcome::Conflict(w::HunkConflict {
             start_line: n(h.start_line),
             end_line: n(h.end_line),

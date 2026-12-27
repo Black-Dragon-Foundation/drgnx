@@ -33,6 +33,8 @@ pub(crate) struct Kept {
     pub now: String,
     pub after: String,
     pub overlap: bool,
+    /// The file has changes of a claim that could not tell the session's from another's.
+    pub unsure: bool,
 }
 
 /// The live events of the takes of session `sid` after its step `after`, for each stream that has some. A stream of an
@@ -88,13 +90,22 @@ pub(crate) fn kept(
         let user = user_writer(st)?;
         let mut out = HashMap::new();
         for (s, evs) in scope_of(b, st, &owned, after, None)? {
+            let mut unsure = BTreeSet::new();
+            for t in st.takes(b, s)? {
+                if t.cause.unsure && t.cause.session.as_deref() == Some(owned.as_str()) {
+                    let hunks = st.take_hunks(b, s, t.index)?;
+                    unsure.extend(hunks.into_iter().map(|h| h.path));
+                }
+            }
             for f in st.undo_preview(b, s, user, &evs)? {
+                let unsure = unsure.contains(&f.path);
                 out.insert(
                     f.path,
                     Kept {
                         now: f.now,
                         after: f.after,
                         overlap: f.overlap,
+                        unsure,
                     },
                 );
             }
