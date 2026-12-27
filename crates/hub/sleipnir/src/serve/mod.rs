@@ -60,6 +60,8 @@ pub mod presence;
 mod pump;
 mod push;
 mod real;
+#[cfg(any(test, feature = "fake-platform"))]
+mod rest;
 mod results;
 mod starting;
 mod sync_in;
@@ -529,6 +531,9 @@ enum Event {
     RootLock(Result<eitri::claim::Claim, eitri::claim::ClaimError>),
     /// The telemetry's thread opened a new day's file.
     TelemetryDay,
+    /// A test asks to hear when the loop rests ([`rest`]).
+    #[cfg(any(test, feature = "fake-platform"))]
+    Rest(rest::Said),
 }
 
 impl Event {
@@ -540,6 +545,8 @@ impl Event {
             Event::End | Event::Broken(_) => 1,
             Event::Done(..) => 4,
             Event::TelemetryDay => 1,
+            #[cfg(any(test, feature = "fake-platform"))]
+            Event::Rest(_) => 1,
             Event::Telemetry(_) => 5,
             Event::Cleaned => 6,
             Event::Freeing { .. } => 7,
@@ -689,6 +696,9 @@ pub struct Serve<W: Write + 'static> {
     output_waits: BTreeSet<PathBuf>,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
     gone_again: bool,
+    /// Who asked to hear when the loop rests ([`rest`]).
+    #[cfg(any(test, feature = "fake-platform"))]
+    rest_asks: Vec<rest::Said>,
     /// The lock of the account's one runner, held for this `serve`'s life ([`account`]); none where the OS has no folder
     /// for it. It ends before the runner folder's: the next `serve` of this hub waits for that one, then finds this one
     /// free.
@@ -703,7 +713,11 @@ pub struct Serve<W: Write + 'static> {
 /// When the link's reader last heard anything: the reader is its one writer.
 type Arrived = std::sync::Arc<std::sync::Mutex<Instant>>;
 
+#[cfg(any(test, feature = "fake-platform"))]
+pub use frame_loop::run_asked;
 pub use frame_loop::{run, run_on, start_log};
+#[cfg(any(test, feature = "fake-platform"))]
+pub use rest::RestAsk;
 
 /// The lock file of the runner folder ROOT for hub HUB.
 fn root_lock_of(root: &Path, hub: &str) -> PathBuf {
@@ -898,6 +912,8 @@ impl<W: Write + 'static> Serve<W> {
             item_waits: BTreeSet::new(),
             output_waits: BTreeSet::new(),
             gone_again: false,
+            #[cfg(any(test, feature = "fake-platform"))]
+            rest_asks: Vec::new(),
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;

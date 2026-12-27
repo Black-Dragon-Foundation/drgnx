@@ -435,7 +435,7 @@ pub struct Doubles {
     /// only: the hub has the one path.
     #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<crate::runners::here::Platforms>,
-    /// The probe of that local runner's `serve` (the hub's `__test_runner_line`). Test builds only.
+    /// The probe of that local runner's `serve` (the hub's `__test_runner_line` and `__test_runner_rest`). Test builds only.
     #[cfg(any(test, feature = "test-support"))]
     pub runner_probe: Arc<crate::runners::here::Probe>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
@@ -1917,6 +1917,22 @@ impl Runner {
     /// See above: a build with no double of the OS runs no `serve` in the hub's process.
     #[cfg(all(feature = "test-hooks", not(feature = "test-support")))]
     pub async fn line_from_local_runner(&self, _text: &str) -> bool {
+        false
+    }
+
+    /// test-hooks (the hub's `__test_runner_rest`): returns when the loop of the in-process local runner's `serve` rests
+    /// (`sleipnir::serve::RestAsk`); false when no `serve` runs on a double of the OS.
+    #[cfg(all(feature = "test-hooks", feature = "test-support"))]
+    pub async fn local_runner_rests(&self) -> bool {
+        match self.inner.get() {
+            Some(inner) => inner.hooks.doubles.runner_probe.rest().await,
+            None => false,
+        }
+    }
+
+    /// See above: a build with no double of the OS runs no `serve` in the hub's process.
+    #[cfg(all(feature = "test-hooks", not(feature = "test-support")))]
+    pub async fn local_runner_rests(&self) -> bool {
         false
     }
 

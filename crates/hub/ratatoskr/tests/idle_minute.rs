@@ -278,7 +278,9 @@ fn log_text(b: &saman::Blocking, log: &Path) -> String {
 }
 
 /// Whether each attempt under JOBS, the runner's jobs, is closed in its record: the runner writes that when the hub has
-/// its result, which is after the hub's word that the check passed. It is the record's last write.
+/// its result, which is after the hub's word that the check passed. It is the record's last write, and not the runner's: the
+/// attempt's scratch goes after it, and the register reads the folder's size again. Its loop says when that is done
+/// (`__test_runner_rest`).
 fn attempts_closed(b: &saman::Blocking, jobs: &Path) -> bool {
     eitri::fs::read_dir(b, jobs)
         .into_iter()
@@ -438,6 +440,12 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
             if ended {
                 break;
             }
+        }
+        if runner {
+            // the attempt is closed, so the loop has its `done`: when it rests, everything that the end set off is written
+            c.send(json!({"id": 3, "method": "__test_runner_rest"}));
+            let (rests, _) = c.answer(3);
+            assert_eq!(rests["result"], json!(true), "no local runner rests: {rests}");
         }
         c.send(json!({"id": 2, "method": "__test_barrier"}));
         let (settled, _) = c.answer(2);

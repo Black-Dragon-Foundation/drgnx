@@ -974,7 +974,8 @@ every task spawned since has run once, so a timer it started is in the queue. It
   holds a tick that an event can replace and that a plan still owns; an entry that no longer wakes fails the test, so the
   list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
   `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
-  writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
+  writes, are over; a tail longer than 10 s fails), then waits until the local runner's loop rests (`__test_runner_rest`:
+  its threads are not on the test clock; `sleipnir.md`, "Rest"), then takes the barrier again. From there every wake counts, the first
   second's too. The jobs service lives the same minute on its own clock, second by second beside the hub, and has its own
   two tables (`SERVICE_ALLOWED`, `SERVICE_DEBT`). The minute also sends no frame and writes no file (the logs excepted).
   A process the hub spawns in that minute is not seen by the test: the scanner's `no-poll` and
