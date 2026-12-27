@@ -79,6 +79,7 @@ impl ReturnedHistory for Histories {
         else {
             return Ok(());
         };
+        let branch = laekr::streams::sessions::repo_branch(b, tree, &branch);
         let (root, writes) = (tree.to_path_buf(), writes.to_vec());
         let (session, runner) = (session.map(str::to_owned), runner.to_owned());
         svc.call_sync(b, move |b, st| {

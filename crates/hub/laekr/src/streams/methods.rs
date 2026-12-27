@@ -4,6 +4,7 @@
 //! A command that changes a stream takes a request key: the service arms it in the store (`Store::request`), the store's one
 //! `transition` keeps the outcome with the change, and a repeat of the key answers the first outcome.
 
+use spor::RepoBranch;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -161,7 +162,14 @@ impl Service {
 
     /// The streams of the project's branch: its trunk and the forks of the trunk.
     pub async fn list(&self, p: ListParams) -> villa::Result<Listed> {
-        let branch = saman::lock(&self.opened).get(Path::new(&p.root)).cloned();
+        let branch = self.opened_branch(Path::new(&p.root));
+        let branch = match branch {
+            Some(name) => self
+                .repo_branch_at(Path::new(&p.root))
+                .await
+                .filter(|k| k.name == name),
+            None => None,
+        };
         let Some(branch) = branch else {
             return Ok(Listed {
                 next: None,
@@ -173,7 +181,10 @@ impl Service {
             let all = st.streams()?;
             let Some(trunk) = all
                 .iter()
-                .find(|s| s.branch.as_deref() == Some(branch.as_str()))
+                .find(|s| {
+                    s.branch.as_deref() == Some(branch.name.as_str())
+                        && s.repo.as_ref() == Some(&branch.repo)
+                })
                 .map(|s| s.id)
             else {
                 return Ok(Listed {
@@ -433,7 +444,10 @@ impl Service {
         let folder = self.journal_dir(Path::new(&p.root));
         let at = folder.clone();
         let root = PathBuf::from(&p.root);
-        let branch = self.opened_branch(&root);
+        let branch = match self.opened_branch(&root) {
+            Some(_) => self.repo_branch_at(&root).await,
+            None => None,
+        };
         let asked = p.paths.clone();
         let (taken, docs) = self
             .call(
@@ -457,9 +471,11 @@ impl Service {
                         None => (None, Default::default()),
                     };
                     let mut docs = Vec::new();
+                    // a stream's paths are from the top of the checkout, not from the folder the editor opened
+                    let top = super::sessions::top_of(b, &root);
                     for path in &asked {
-                        let rel = Path::new(path);
-                        let rel = rel.strip_prefix(&root).unwrap_or(rel);
+                        let full = root.join(path);
+                        let rel = full.strip_prefix(&top).unwrap_or(Path::new(path));
                         let (doc, parents) = match (stream, known.get(rel)) {
                             (Some(s), Some(d)) if !st.not_known(*d)? => {
                                 let v = st.stream_version(b, s)?;

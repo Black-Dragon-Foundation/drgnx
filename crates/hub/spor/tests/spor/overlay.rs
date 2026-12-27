@@ -1,6 +1,6 @@
 //! Task 9 (agent workbench): a session's overlay is a fork with one state row; a restart keeps it and its token.
 
-use super::common::{Author, bus, open, take, text_of, writer};
+use super::common::{Author, bus, on, open, take, text_of, writer};
 use spor::overlay::{OverlayEvent, OverlayState};
 
 #[test]
@@ -9,19 +9,20 @@ fn an_overlay_and_its_token_survive_a_hub_restart() {
         let d = tempfile::tempdir().expect("a folder");
         let (s, other) = {
             let mut st = open(b, d.path(), &bus());
-            st.trunk("main").expect("a trunk");
+            st.trunk(&on("main")).expect("a trunk");
             let s = st
-                .overlay_open(b, "ext:claude:1-ab", "/w", "main")
+                .overlay_open(b, "ext:claude:1-ab", "/w", &on("main"))
                 .expect("an overlay");
             // the same key and worktree is the same overlay
             assert_eq!(
-                st.overlay_open(b, "ext:claude:1-ab", "/w", "main").unwrap(),
+                st.overlay_open(b, "ext:claude:1-ab", "/w", &on("main"))
+                    .unwrap(),
                 s
             );
             assert_eq!(st.overlay_of("ext:claude:1-ab", "/w").unwrap(), Some(s));
             // another session has another one
             let other = st
-                .overlay_open(b, "ext:claude:2-cd", "/w", "main")
+                .overlay_open(b, "ext:claude:2-cd", "/w", &on("main"))
                 .expect("an overlay");
             assert_ne!(other, s);
             assert_eq!(st.overlay_state(s).unwrap(), OverlayState::Empty);
@@ -73,7 +74,8 @@ fn an_overlay_and_its_token_survive_a_hub_restart() {
             "an ended overlay is not found"
         );
         assert_ne!(
-            st.overlay_open(b, "ext:claude:1-ab", "/w", "main").unwrap(),
+            st.overlay_open(b, "ext:claude:1-ab", "/w", &on("main"))
+                .unwrap(),
             s,
             "a key with an ended overlay starts a new one"
         );
@@ -86,13 +88,17 @@ fn a_session_reads_its_fork_and_another_session_reads_the_disk() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "disk");
         let mut disk = Author::new(w);
         let (_, evs) = disk.create("a.rs", "on disk\n");
         take(b, &mut st, trunk, &evs);
-        let mine = st.overlay_open(b, "me", "/w", "main").expect("an overlay");
-        let theirs = st.overlay_open(b, "you", "/w", "main").expect("an overlay");
+        let mine = st
+            .overlay_open(b, "me", "/w", &on("main"))
+            .expect("an overlay");
+        let theirs = st
+            .overlay_open(b, "you", "/w", &on("main"))
+            .expect("an overlay");
         // the fork starts as the trunk is
         assert_eq!(text_of(b, &mut st, mine, "a.rs"), "on disk\n");
         let w2 = writer(&mut st, "session");

@@ -91,7 +91,7 @@ fn an_applied_patch_is_one_history_version() {
                 laekr::streams::returned::record_returned(
                     b,
                     st,
-                    "main",
+                    &laekr::streams::sessions::repo_branch(b, &root, "main"),
                     &root,
                     &w,
                     Some("s1"),
@@ -104,9 +104,10 @@ fn an_applied_patch_is_one_history_version() {
         };
         let lines = take_back(b, &job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
+        let at = tree.to_path_buf();
         let (texts, returned) = svc
-            .call_sync(b, |b, st| -> villa::Result<_> {
-                let s = st.trunk("main")?;
+            .call_sync(b, move |b, st| -> villa::Result<_> {
+                let s = st.trunk(&laekr::streams::sessions::repo_branch(b, &at, "main"))?;
                 let text = |st: &mut spor::Store, p: &str| {
                     st.text(b, s, Path::new(p))
                         .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))

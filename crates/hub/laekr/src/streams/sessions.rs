@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use einherjar::history::{EditHistory, Flight, Landing, TreeHistory};
 use skra::TaskId;
-use spor::{Cause, TakeFrom};
+use spor::{Cause, RepoBranch, TakeFrom};
 
 use super::Service;
 use super::door::tool_writer;
@@ -48,10 +48,11 @@ impl Sessions {
 
 impl EditHistory for Sessions {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
-        let branch = self
+        let name = self
             .svc
             .opened_branch(root)
             .or_else(|| head_branch(b, root))?;
+        let branch = repo_branch(b, root, &name);
         Some(Arc::new(InTree {
             svc: self.svc.clone(),
             ended: self.ended.clone(),
@@ -103,6 +104,29 @@ pub fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
     plain.then_some(name)
 }
 
+/// The top of the checkout that `dir` is in: the nearest folder at or above it with a `.git`. A folder with no git is its
+/// own top.
+pub(crate) fn top_of(b: &saman::Blocking, dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find(|a| eitri::fs::symlink_metadata(b, a.join(".git")).is_ok())
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
+/// Branch `name` of the repository that `dir` is in: what has one trunk. The repository is the true path of its common git
+/// folder, read from the files with no git process; of a folder with no git, its own true path.
+pub fn repo_branch(b: &saman::Blocking, dir: &Path, name: &str) -> RepoBranch {
+    let top = top_of(b, dir);
+    let repo = match stofn::gitdirs::git_dirs(b, &top) {
+        Some((_, common)) => common,
+        None => eitri::fs::canonicalize(b, &top).unwrap_or(top),
+    };
+    RepoBranch {
+        repo,
+        name: name.to_owned(),
+    }
+}
+
 /// The task a cause names, when it is a number: the stream of that task is where the write goes (any other cause goes to
 /// the branch's trunk).
 fn task_of(cause: &Cause) -> Option<TaskId> {
@@ -147,7 +171,7 @@ struct InTree {
     svc: Arc<Service>,
     ended: Ended,
     root: PathBuf,
-    branch: String,
+    branch: RepoBranch,
     /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
     /// older than this was not made by the session.
     born: f64,

@@ -16,6 +16,7 @@ use urdr::Connection;
 use crate::db;
 use crate::store::Store;
 use crate::stream_state::StreamEvent;
+use crate::types::RepoBranch;
 
 /// What one check saw, which its token names: when (ms) and the files it judged. The token writes exactly those files.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -714,7 +715,7 @@ impl Store {
         b: &saman::Blocking,
         key: &str,
         worktree: &str,
-        branch: &str,
+        branch: &RepoBranch,
     ) -> villa::Result<StreamId> {
         if let Some(s) = self.overlay_of(key, worktree)? {
             return Ok(s);

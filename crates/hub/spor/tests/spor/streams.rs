@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::common::{Author, bus, open, seg_path, take, text_of, writer};
+use super::common::{Author, bus, on, open, seg_path, take, text_of, writer};
 use skra::{StreamId, TaskId, Version};
 use spor::StreamState;
 
@@ -11,7 +11,7 @@ fn fork_costs_no_copy() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("big.txt", &"line of text\n".repeat(20_000));
@@ -49,7 +49,7 @@ fn a_fork_does_not_see_the_parents_later_edits_and_the_parent_not_the_forks() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("f.txt", "base");
@@ -78,13 +78,13 @@ fn a_trunk_is_made_once_for_a_branch() {
         let b = bus();
         let (one, two) = {
             let mut st = open(b2, d.path(), &b);
-            let one = st.trunk("main").expect("a trunk");
-            (one, st.trunk("main").expect("the same trunk"))
+            let one = st.trunk(&on("main")).expect("a trunk");
+            (one, st.trunk(&on("main")).expect("the same trunk"))
         };
         assert_eq!(one, two);
         let mut st = open(b2, d.path(), &b);
-        assert_eq!(st.trunk("main").expect("after restart"), one);
-        assert_ne!(st.trunk("other").expect("another branch"), one);
+        assert_eq!(st.trunk(&on("main")).expect("after restart"), one);
+        assert_ne!(st.trunk(&on("other")).expect("another branch"), one);
     })
     .unwrap();
 }
@@ -94,19 +94,20 @@ fn edits_without_a_task_land_in_trunk() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "me");
         let mut au = Author::new(w);
         assert_eq!(au.task, None);
         let (_, evs) = au.create("a.txt", "typed by hand");
         // the route: a take for an event with no task goes to the branch's trunk
-        let routed = st.stream_for(b, None, "main").expect("a stream");
+        let routed = st.stream_for(b, None, &on("main")).expect("a stream");
         assert_eq!(routed, trunk);
         take(b, &mut st, routed, &evs);
         assert_eq!(text_of(b, &mut st, trunk, "a.txt"), "typed by hand");
         let fork = st.fork(b, trunk, TaskId(3)).expect("a fork");
         assert_eq!(
-            st.stream_for(b, Some(TaskId(3)), "main").expect("a stream"),
+            st.stream_for(b, Some(TaskId(3)), &on("main"))
+                .expect("a stream"),
             fork,
             "an event of a task goes to the task's fork"
         );
@@ -119,7 +120,7 @@ fn edit_follows_concurrent_rename() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("old.txt", "hello");
@@ -147,7 +148,7 @@ fn transform_pos_follows_concurrent_inserts() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("t.txt", "0123456789");
@@ -188,7 +189,7 @@ fn an_engine_behind_the_log_catches_up_before_it_answers() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("t.txt", "one");
@@ -225,7 +226,7 @@ fn a_closed_stream_takes_no_edit_and_reads_still_work() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         let (doc, evs) = au.create("t.txt", "x");

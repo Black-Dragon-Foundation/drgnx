@@ -551,13 +551,14 @@ impl Document {
         })?;
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
         // events still need their save point
-        d.journal(b)?;
-        if let Some(upto) = unsaved.resolved
-            && let Some(j) = &d.journal
-        {
-            // a save reached the file and the crash came before its save point: write the point now
+        if let Some(upto) = unsaved.resolved {
+            // a save reached the file and the crash came before its save point: the point is written now, before the
+            // journal's open writes a `Base`, which would set the saved events aside
+            let j = Journal::open(b, root, id)?;
             j.mark_saved(b, id, upto, d.seqs_list())?;
+            j.sync(b)?;
         }
+        d.journal(b)?;
         Ok(d)
     }
 

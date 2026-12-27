@@ -133,7 +133,7 @@ pub struct Changed {
 /// Where a session's edits are: the streams, its worktree's branch (none: the folder follows no branch) and its base commit.
 struct Where {
     svc: Arc<Service>,
-    branch: Option<String>,
+    branch: Option<spor::RepoBranch>,
     root: PathBuf,
     base: Option<String>,
 }
@@ -145,7 +145,7 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
         .worktree(session)
         .ok_or_else(|| fail(format!("no session {session}")))?;
     let svc = laekr::streams::service_of(f).ok_or_else(|| fail("the streams are not started"))?;
-    let branch = svc.branch_at(&root).await;
+    let branch = svc.repo_branch_at(&root).await;
     let wt = root.to_string_lossy().into_owned();
     let row = f
         .writer

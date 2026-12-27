@@ -1,7 +1,7 @@
 //! Batch 7: the reads that stand in for the old edit history's records and authors: the takes of a stream, a place in its
 //! list as a version, and the event that wrote each char.
 
-use super::common::{Author, bus, open, writer};
+use super::common::{Author, bus, on, open, writer};
 use skra::Version;
 use spor::{Cause, TakeFrom};
 
@@ -18,7 +18,7 @@ fn takes_list_each_batch_with_its_cause_and_first_index() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "agent-a");
         let mut au = Author::new(w);
         let (doc, first) = au.create("a.txt", "one\n");
@@ -48,7 +48,7 @@ fn version_at_a_list_prefix_is_the_maximal_events_of_it() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "agent-a");
         let mut au = Author::new(w);
         let (doc, mut evs) = au.create("a.txt", "one\n");
@@ -80,7 +80,7 @@ fn char_authors_name_the_event_of_each_char() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let (ada, bob) = (writer(&mut st, "ada"), writer(&mut st, "bob"));
         let (mut a, mut b) = (Author::new(ada), Author::new(bob));
         let (doc, mut evs) = a.create("a.txt", "ab\n");

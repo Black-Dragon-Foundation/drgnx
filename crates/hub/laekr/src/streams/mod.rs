@@ -41,7 +41,7 @@ use std::thread::JoinHandle;
 use hulda::Secret;
 use saman::owner::{Mailbox, ThreadEnd};
 use skra::{StreamId, TaskId};
-use spor::{Cause, Store};
+use spor::{Cause, RepoBranch, Store};
 use straumr::{Bus, Cursor, StoreId};
 
 /// The streams service of the front, once the hub has started it.
@@ -308,12 +308,13 @@ impl Service {
     ) -> villa::Result<(StreamId, Cursor)> {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
         let journals = self.journal_dir(root);
-        let branch = branch.to_owned();
+        let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self
             .call(move |b, st| -> villa::Result<_> {
                 // on the store's own thread: the one place that may block
                 eitri::fs::create_dir_all(b, &journals)?;
-                Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))
+                let key = sessions::repo_branch(b, &at, &branch);
+                Ok((st.trunk(&key)?, st.version()?, st.instance().to_owned()))
             })
             .await??;
         Ok((
@@ -328,8 +329,12 @@ impl Service {
 
     /// The stream an edit goes to: the task's open fork (made from the branch's trunk when it has none), or with no task the
     /// branch's trunk.
-    pub async fn stream_for(&self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
-        let branch = branch.to_owned();
+    pub async fn stream_for(
+        &self,
+        task: Option<TaskId>,
+        branch: &RepoBranch,
+    ) -> villa::Result<StreamId> {
+        let branch = branch.clone();
         self.call(move |b, st| st.stream_for(b, task, &branch))
             .await?
     }
@@ -378,6 +383,15 @@ impl Service {
             .await
             .ok()
             .flatten()
+    }
+
+    /// [`Service::branch_at`] with the repository of the checkout: the key of its trunk.
+    pub async fn repo_branch_at(&self, root: &Path) -> Option<RepoBranch> {
+        let name = self.branch_at(root).await?;
+        let at = root.to_path_buf();
+        crate::clock::blocking(move |b| sessions::repo_branch(b, &at, &name))
+            .await
+            .ok()
     }
 
     /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
@@ -531,6 +545,23 @@ pub fn wire<H: crate::host::Host + 'static>(
             }
         }
     });
+}
+
+/// The key of branch `name` in a test's store: of the repository whose trunk has that name, else of the one repository
+/// that has a trunk. Not for a test with two projects.
+#[cfg(test)]
+pub(crate) fn repo_branch_in(st: &spor::Store, name: &str) -> RepoBranch {
+    let all = st.streams().unwrap();
+    let repo = all
+        .iter()
+        .filter(|s| s.branch.as_deref() == Some(name))
+        .chain(all.iter())
+        .find_map(|s| s.repo.clone())
+        .expect("a trunk");
+    RepoBranch {
+        repo,
+        name: name.to_owned(),
+    }
 }
 
 #[cfg(test)]

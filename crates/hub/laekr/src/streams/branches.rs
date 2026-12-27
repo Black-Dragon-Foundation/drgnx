@@ -10,6 +10,7 @@
 //!   overwritten.
 //! - All reads and writes run on the store's thread, through [`super::Service::call`].
 
+use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -25,11 +26,14 @@ use super::views::{spans_of, view_stream};
 use crate::git_actions::views::head_hunks;
 
 /// The trunk of `branch`, when the store has one.
-fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
+fn trunk_of(st: &mut Store, branch: &RepoBranch) -> villa::Result<Option<StreamId>> {
     Ok(st
         .streams()?
         .into_iter()
-        .find(|s| s.branch.as_deref() == Some(branch))
+        .find(|s| {
+            s.branch.as_deref() == Some(branch.name.as_str())
+                && s.repo.as_ref() == Some(&branch.repo)
+        })
         .map(|s| s.id))
 }
 
@@ -104,14 +108,39 @@ fn places(ours: &str, theirs: &str) -> Vec<Place> {
         .collect()
 }
 
-/// The ways the trunks of `a` and `b` differ, file by file; none when either branch has no stream.
+/// The repository whose history holds both branches `a` and `b` (the newest, when more than one does).
+fn repo_of_both(st: &mut Store, a: &str, b: &str) -> villa::Result<Option<PathBuf>> {
+    let all = st.streams()?;
+    let repos = |name: &str| {
+        all.iter()
+            .filter(|s| s.branch.as_deref() == Some(name))
+            .filter_map(|s| s.repo.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let of_b = repos(b);
+    Ok(all
+        .iter()
+        .rev()
+        .filter(|s| s.branch.as_deref() == Some(a))
+        .filter_map(|s| s.repo.clone())
+        .find(|r| of_b.contains(r)))
+}
+
+/// The ways the trunks of `a` and `b` differ, file by file; none when no repository has a stream of both.
 pub(crate) fn compare(
     b2: &saman::Blocking,
     st: &mut Store,
     a: &str,
     b: &str,
 ) -> villa::Result<Option<w::Compared>> {
-    let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
+    let Some(repo) = repo_of_both(st, a, b)? else {
+        return Ok(None);
+    };
+    let key = |name: &str| RepoBranch {
+        repo: repo.clone(),
+        name: name.to_owned(),
+    };
+    let (Some(sa), Some(sb)) = (trunk_of(st, &key(a))?, trunk_of(st, &key(b))?) else {
         return Ok(None);
     };
     let ((ta, ua), (tb, ub)) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
@@ -175,10 +204,10 @@ pub(crate) fn compare(
 pub(crate) fn seed_fork(
     b: &saman::Blocking,
     st: &mut Store,
-    source_branch: &str,
+    source_branch: &RepoBranch,
     sid: &str,
     seq: i64,
-    new_branch: &str,
+    new_branch: &RepoBranch,
 ) -> villa::Result<usize> {
     let s = view_stream(b, st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
@@ -256,7 +285,8 @@ pub(crate) fn take(
     hunks: &[w::TakeHunk],
     key: &str,
 ) -> villa::Result<Taken> {
-    let (Some(sf), Some(st_to)) = (trunk_of(st, from)?, trunk_of(st, to)?) else {
+    let key = |name: &str| super::sessions::repo_branch(b2, root, name);
+    let (Some(sf), Some(st_to)) = (trunk_of(st, &key(from))?, trunk_of(st, &key(to))?) else {
         return Err(villa::Error::invalid(format!(
             "no history holds both {from} and {to}"
         )));

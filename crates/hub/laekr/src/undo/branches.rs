@@ -134,18 +134,23 @@ async fn branch_fork(
 ) -> Result<String, Error> {
     let svc = streams(f)?;
     let source = svc
-        .branch_at(src)
+        .repo_branch_at(src)
         .await
         .ok_or_else(|| invalid("session", format!("{} follows no branch", src.display())))?;
     svc.open_project(dst, new_branch)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    let (s2, sid, seq, nb) = (source.clone(), t.sid.clone(), t.seq, new_branch.to_owned());
+    // the new checkout is a worktree of the source's repository
+    let nb = spor::RepoBranch {
+        repo: source.repo.clone(),
+        name: new_branch.to_owned(),
+    };
+    let (s2, sid, seq) = (source.clone(), t.sid.clone(), t.seq);
     svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    Ok(source)
+    Ok(source.name)
 }
 
 /// `history/fork`: the tree, the branch and the conversation, in that order; a conversation that cannot start takes
@@ -535,7 +540,7 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
     .await?;
     skipped.extend(left);
     let branch = svc
-        .branch_at(&cwd)
+        .repo_branch_at(&cwd)
         .await
         .ok_or_else(|| internal(format!("{} follows no branch", cwd.display())))?;
     let redone =
