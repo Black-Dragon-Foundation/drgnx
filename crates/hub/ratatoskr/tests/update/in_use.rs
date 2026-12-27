@@ -51,7 +51,7 @@ pub(super) fn done(end: UpdateEnd, fake: &Fake) {
     );
 }
 
-fn back_args() -> Args {
+pub(super) fn back_args() -> Args {
     Args {
         back: true,
         accept_loss: true,

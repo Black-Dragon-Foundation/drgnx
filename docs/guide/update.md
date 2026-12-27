@@ -174,6 +174,11 @@ The steps, in order:
     that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
     in a WARNING line. A list that cannot be read is named there too, by its table and key: nothing on it is allowed
     until you set it again, also when the backup has an older list for it. The other lists are kept.
+    `streams.db` is not put back when the update changed its schema: its event log is in files beside it, and the backup
+    has no copy of them. The store stays whole, as the newer version left it. The older hub does not open it, so the edit
+    history, the undo and the agents' edit tools are off until the next update; nothing is lost. The update says this, and
+    `drgnx doctor` says it as long as it is so. When the update did not change that schema, the older hub opens the store as
+    before.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
@@ -273,6 +278,9 @@ read is not carried, and the last lines of `--back` name it.
 `--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
 with exit code 1. No file and no version has changed, but the hub is stopped: `drgnx ensure` starts it again when the
 lock is free.
+
+`--back` leaves `streams.db` as it is when the update changed its schema and there is an event log, as a roll back does
+(step 10). It says this before it asks.
 
 ## What is kept
 

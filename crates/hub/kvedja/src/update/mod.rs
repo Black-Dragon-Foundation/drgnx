@@ -415,17 +415,24 @@ impl PutBack {
 /// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses. The user's
 /// allow-lists are not lost: the rows of the current files are read before one is put back and written into the file
 /// that comes back, when that file has the table ([`carry_allow`]; `runtime.db`'s own table went to `jobs.db` at its
-/// step 12, and a `runtime.db` put back at a number below it has the table again).
+/// step 12, and a `runtime.db` put back at a number below it has the table again). With KEEP_LOG a `streams.db` whose copy
+/// would cut the event log ([`guard::cuts_the_log`]) stays as it is: an older build refuses it and runs without the streams,
+/// and the next build that knows its number reads the whole log.
 fn restore_all(
     b: &saman::Blocking,
     plan: &StorePlan,
     layout: &Layout,
     commit: &str,
+    keep_log: bool,
 ) -> villa::Result<PutBack> {
     let mut said = PutBack::default();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
         if !eitri::fs::present(b, &snap) {
+            continue;
+        }
+        if keep_log && guard::cuts_the_log(b, &r.path, &snap) {
+            said.lines.push(format!("WARNING: {}", guard::STREAMS_OFF));
             continue;
         }
         let kept = allow_to_carry(b, &r.file, &r.path);
@@ -829,6 +836,10 @@ fn forward(
         plan: &plan,
         commit: &commit,
         was_running,
+        old_streams: plan.backups().any(|r| {
+            let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), &commit);
+            guard::cuts_the_log(b, &r.path, &snap)
+        }),
     };
     if let Err(e) = take_lock(b, host, env) {
         // nothing is copied yet: a copy that is there is of an earlier update, and it is not put back
@@ -1066,13 +1077,16 @@ struct After<'a> {
     plan: &'a StorePlan,
     commit: &'a str,
     was_running: bool,
+    /// The copy of `streams.db` was there before this update made its own: it is of an earlier time than the event log.
+    old_streams: bool,
 }
 
 impl After<'_> {
     /// A failure after the stop and before the swap: the files put back (when a backup was made), the old hub started
     /// again.
     fn unwind(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
-        match restore_all(b, self.plan, self.layout, self.commit) {
+        // no hub ran since this update's own copy, so the event log is still the one that the copy names
+        match restore_all(b, self.plan, self.layout, self.commit, self.old_streams) {
             Ok(said) => said.say(self.host),
             Err(e) => self
                 .host
@@ -1133,7 +1147,7 @@ impl After<'_> {
                 format!("{why}; and the old version cannot be made current: {e}"),
             );
         }
-        match restore_all(b, self.plan, self.layout, self.commit) {
+        match restore_all(b, self.plan, self.layout, self.commit, true) {
             Ok(said) => said.say(host),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
@@ -1395,10 +1409,15 @@ fn back(
     };
     host.say(&format!("update --back: {cur} -> {prev}"));
     for r in &plan.rows {
-        host.say(&format!(
-            "WARNING: {} is put back from the backup of the update: every write made to it since is lost",
-            r.file
-        ));
+        let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), &cur_m.commit);
+        host.say(&if guard::cuts_the_log(b, &r.path, &snap) {
+            format!("WARNING: {}", guard::STREAMS_OFF)
+        } else {
+            format!(
+                "WARNING: {} is put back from the backup of the update: every write made to it since is lost",
+                r.file
+            )
+        });
     }
     if !plan.rows.is_empty()
         && !args.accept_loss
@@ -1434,7 +1453,7 @@ fn back(
         };
         return refused(Step::Stop, 1, format!("{e}{next}"));
     }
-    let said = match restore_all(b, &plan, layout, &cur_m.commit) {
+    let said = match restore_all(b, &plan, layout, &cur_m.commit, true) {
         Ok(said) => said,
         Err(e) => {
             if was_running {

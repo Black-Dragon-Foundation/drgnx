@@ -214,6 +214,8 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// What the new hub does while the check runs.
+    on_check: RefCell<Option<Happens>>,
     /// What a hub does at its start.
     on_start: RefCell<Option<Happens>>,
     /// What happens while the update waits.
@@ -255,6 +257,7 @@ impl Fake {
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            on_check: RefCell::new(None),
             on_start: RefCell::new(None),
             on_pause: RefCell::new(None),
             kit_drift: RefCell::new(vec![]),
@@ -449,6 +452,9 @@ impl Host for Fake {
 
     fn check(&self, b: &saman::Blocking, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
         self.note("check");
+        if let Some(f) = self.on_check.borrow().as_ref() {
+            f(b);
+        }
         if let Some(file) = self.allow_in_check.borrow().as_ref() {
             put_allow_row(file, "q", "host", &["make-docs"]);
         }
@@ -2982,4 +2988,5 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
 
 mod editor;
 mod in_use;
+mod log_kept;
 mod rename;

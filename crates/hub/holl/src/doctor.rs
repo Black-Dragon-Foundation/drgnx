@@ -632,6 +632,14 @@ pub fn store_notices(outcomes: &[runstav::methods::hub::StoreOutcome]) -> Vec<Va
                         o.file
                     ),
                 ),
+                "refused" if newer_streams(&o.file, why) => (
+                    "store-refused",
+                    format!(
+                        "{} is of a newer version: {}",
+                        o.file,
+                        kvedja::update::guard::STREAMS_OFF
+                    ),
+                ),
                 "refused" => (
                     "store-refused",
                     format!(
@@ -672,6 +680,11 @@ pub fn store_outcomes_of(
         .collect()
 }
 
+/// Whether the store FILE is refused (WHY) because a newer version made the streams' store: a roll back leaves it so.
+fn newer_streams(file: &str, why: &str) -> bool {
+    file == spor::SCHEMA_CHAIN.file && why == "NewerSource"
+}
+
 /// The lines of `outcomes` for the doctor: one per file, naming the fix of a refused one.
 pub fn outcome_lines(outcomes: &[Value]) -> String {
     let mut out = String::new();
@@ -685,6 +698,10 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
             .map(|b| format!("; the old file is kept in {b}"))
             .unwrap_or_default();
         match row["outcome"].as_str().unwrap_or("") {
+            "refused" if newer_streams(file, why) => out.push_str(&format!(
+                "\n{file}: made by a newer version (found {from}, this binary reads {to}): {}",
+                kvedja::update::guard::STREAMS_OFF
+            )),
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
                  `drgnx update --back` restores the older install; `drgnx store reset {file}` \
@@ -2145,6 +2162,32 @@ mod tests {
         );
         assert!(t.contains("code.db: migrated from 13 to 14"), "{t}");
         assert_eq!(outcome_lines(&[]), "");
+    }
+
+    // after a roll back the streams' store is newer than the hub: a reset or a way back would cost the history of edits, so
+    // neither is named
+    #[test]
+    fn a_streams_store_of_a_newer_version_is_told_as_off_with_nothing_lost() {
+        let row = |why: &str| json!([{"file": spor::SCHEMA_CHAIN.file, "outcome": "refused", "from": 7, "to": 6, "why": why}]);
+        let t = outcome_lines(row("NewerSource").as_array().unwrap());
+        assert!(t.contains("found 7, this binary reads 6"), "{t}");
+        assert!(t.contains("off until the next update"), "{t}");
+        assert!(t.contains("Nothing is lost"), "{t}");
+        assert!(!t.contains("store reset") && !t.contains("--back"), "{t}");
+        assert_eq!(t.trim().lines().count(), 1, "one line: {t}");
+        // refused for another reason, it is told as every store is
+        let t = outcome_lines(row("DiskFull").as_array().unwrap());
+        assert!(t.contains("store reset"), "{t}");
+        let notices = store_notices(&[runstav::methods::hub::StoreOutcome {
+            file: spor::SCHEMA_CHAIN.file.into(),
+            outcome: "refused".into(),
+            from: Some(7),
+            to: 6,
+            why: Some("NewerSource".into()),
+            backup: None,
+        }]);
+        let text = notices[0]["text"].as_str().unwrap();
+        assert!(text.contains("off until the next update"), "{text}");
     }
 
     /// A start where one store file is rebuilt (a derived one of a newer number) and one is refused (work.db, a source
