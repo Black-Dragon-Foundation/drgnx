@@ -15,6 +15,8 @@ struct Proj {
     trunk: StreamId,
     root: PathBuf,
     clock: u64,
+    /// What the last intake failed with. A read then gives it in place of a text: the user got no right text.
+    failed: Option<String>,
 }
 
 /// One run of an editor on the file: its writer, its buffer and the last event it typed since its `Base`.
@@ -45,6 +47,7 @@ async fn proj(text: &str, b: &saman::Blocking) -> Proj {
         trunk,
         root,
         clock: 1000,
+        failed: None,
     };
     p.write(b, text);
     p
@@ -128,8 +131,8 @@ impl Proj {
         run.dirty = false;
     }
 
-    async fn intake(&self) {
-        self.svc.intake_once().await.unwrap();
+    async fn intake(&mut self) {
+        self.failed = self.svc.intake_once().await.err().map(|e| e.to_string());
     }
 
     async fn events(&self) -> Vec<Event> {
@@ -164,6 +167,9 @@ impl Proj {
     }
 
     async fn read(&self) -> Result<Option<String>, String> {
+        if let Some(e) = &self.failed {
+            return Err(format!("the intake failed: {e}"));
+        }
         read_of(&self.svc, self.trunk, "a.txt")
             .await
             .map(|t| t.map(|t| String::from_utf8(t).unwrap()))
@@ -218,13 +224,13 @@ case!(typed_events_stand_on_the_file_they_were_typed_on, b, {
     let mut r = p.open(b, 7);
     let x = p.type_text(b, &mut r, "x");
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
     let disk = p.disk_events().await;
     assert_eq!(disk.len(), 1, "the file's text is in the stream: {disk:?}");
     assert_eq!(p.event(x.id).await.parents, after(&disk[0]));
     let bases = p.bases().await;
     assert_eq!(bases.len(), 1, "{bases:?}");
     assert_eq!(bases[0].anchor, Some(after(&disk[0])));
-    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
 });
 
 case!(a_save_makes_a_version_known_to_be_on_disk, b, {
@@ -233,6 +239,7 @@ case!(a_save_makes_a_version_known_to_be_on_disk, b, {
     let x = p.type_text(b, &mut r, "x");
     p.save(b, &mut r);
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
     let rows = p.on_disk().await;
     let want = spor::OnDisk {
         hash: hash("v0\nx"),
@@ -252,12 +259,12 @@ case!(an_outside_change_comes_in_as_one_disk_event, b, {
     let mut r = p.open(b, 8);
     let three = p.type_text(b, &mut r, "3");
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1two\n3".to_owned())));
     let disk = p.disk_events().await;
     assert_eq!(disk.len(), before + 1, "one event for the change: {disk:?}");
     let change = disk.iter().find(|e| e.parents == after(&one));
     let change = change.unwrap_or_else(|| panic!("on the saved version: {disk:?}"));
     assert_eq!(p.event(three.id).await.parents, after(change));
-    assert_eq!(p.read().await, Ok(Some("v0\n1two\n3".to_owned())));
     assert_eq!(p.rows().await, Vec::new());
 });
 
@@ -321,13 +328,13 @@ async fn back_to_the_first_save(clocks: (u64, u64), b: &saman::Blocking) {
     let mut r = p.open(b, 8);
     let z = p.type_text(b, &mut r, "z");
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1z".to_owned())));
     let disk = p.disk_events().await;
     let change = disk.iter().find(|e| e.parents == after(&two));
     let change = change.unwrap_or_else(|| panic!("on the last saved version: {disk:?}"));
     let parents = p.event(z.id).await.parents;
     assert_eq!(parents, after(change));
     assert_ne!(parents, after(&one), "not an anchor at the old version");
-    assert_eq!(p.read().await, Ok(Some("v0\n1z".to_owned())));
 }
 
 case!(the_file_back_at_an_old_text_is_an_outside_change, b, {
@@ -352,10 +359,10 @@ case!(an_old_version_is_the_anchor_when_the_file_moved_on, b, {
     p.type_text(b, &mut r, "c");
     p.save(b, &mut r);
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\nabc".to_owned())));
     assert_eq!(p.event(first.id).await.parents, after(&a));
     let disk = p.disk_events().await;
     assert_eq!(disk.len(), 1, "no disk event but the first text: {disk:?}");
-    assert_eq!(p.read().await, Ok(Some("v0\nabc".to_owned())));
 });
 
 case!(typed_offline_and_saved_before_the_hub_had_the_base, b, {
@@ -364,6 +371,7 @@ case!(typed_offline_and_saved_before_the_hub_had_the_base, b, {
     let one = p.type_text(b, &mut r, "1");
     p.save(b, &mut r);
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
     let disk = p.disk_events().await;
     assert_eq!(disk.len(), 1, "the text before the typing: {disk:?}");
     assert!(
@@ -371,7 +379,6 @@ case!(typed_offline_and_saved_before_the_hub_had_the_base, b, {
         "{disk:?}"
     );
     assert_eq!(p.event(one.id).await.parents, after(&disk[0]));
-    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
 });
 
 /// Two events are typed, the file changes outside, and only then the hub takes the journal.
@@ -387,6 +394,11 @@ async fn typed_on_a_text_the_hub_never_saw(b: &saman::Blocking) -> (Proj, Event,
 
 case!(no_text_for_the_hash_keeps_the_events_out, b, {
     let (p, one, two) = typed_on_a_text_the_hub_never_saw(b).await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "{got:?}"
+    );
     let ids: Vec<EventId> = p.events().await.iter().map(|e| e.id).collect();
     assert!(!ids.contains(&one.id) && !ids.contains(&two.id), "{ids:?}");
     let kept: Vec<Event> = p
@@ -399,13 +411,15 @@ case!(no_text_for_the_hash_keeps_the_events_out, b, {
         })
         .collect();
     assert_eq!(kept, [one, two], "each with its full text");
-    let why = p.read().await.unwrap_err();
-    assert!(why.contains("not known"), "{why}");
 });
 
 case!(the_next_save_ends_the_mark, b, {
     let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
-    assert!(p.read().await.is_err(), "marked first");
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("not known")),
+        "marked first: {got:?}"
+    );
     let mut r = p.open(b, 8);
     p.type_text(b, &mut r, "3");
     p.save(b, &mut r);
@@ -420,15 +434,15 @@ case!(a_second_run_stands_beside_the_first, b, {
     let mut second = p.open(b, 8);
     let two = p.type_text(b, &mut second, "2");
     p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.starts_with("v0\n") && t.contains('1') && t.contains('2')),
+        "{got:?}"
+    );
     let disk = p.disk_events().await;
     assert_eq!(disk.len(), 1, "{disk:?}");
     assert_eq!(p.event(one.id).await.parents, after(&disk[0]));
     assert_eq!(p.event(two.id).await.parents, after(&disk[0]));
-    let text = p.read().await.unwrap().unwrap();
-    assert!(
-        text.starts_with("v0\n") && text.contains('1') && text.contains('2'),
-        "{text:?}"
-    );
 });
 
 case!(an_agent_edit_stays, b, {
@@ -437,17 +451,20 @@ case!(an_agent_edit_stays, b, {
     let one = p.type_text(b, &mut r, "1");
     p.save(b, &mut r);
     p.intake().await;
-    let seen = p.read().await.unwrap().unwrap();
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
     p.svc
-        .edit_as(&ext(), edit_new(p.trunk, "a.txt", &format!("{seen}A")))
+        .edit_as(&ext(), edit_new(p.trunk, "a.txt", "v0\n1A"))
         .await
         .unwrap();
     let mut r = p.open(b, 8);
     let two = p.type_text(b, &mut r, "2");
     p.intake().await;
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.contains('A') && t.contains('2')),
+        "{got:?}"
+    );
     assert_eq!(p.event(two.id).await.parents, after(&one));
-    let text = p.read().await.unwrap().unwrap();
-    assert!(text.contains('A') && text.contains('2'), "{text:?}");
 });
 
 case!(a_take_again_after_a_crash_adds_nothing, b, {
@@ -486,8 +503,8 @@ case!(a_large_changed_file_gets_no_anchor_and_says_why, b, {
     let mut r = p.open(b, 8);
     p.type_text(b, &mut r, "2");
     p.intake().await;
-    let why = p.read().await.unwrap_err();
-    assert!(why.contains("limit"), "{why}");
+    let got = p.read().await;
+    assert!(matches!(&got, Err(why) if why.contains("limit")), "{got:?}");
     assert_eq!(p.disk_events().await.len(), before);
 });
 
@@ -500,8 +517,8 @@ case!(a_denied_file_is_not_read, b, {
     let mut r = p.open(b, 7);
     p.type_text(b, &mut r, "1");
     p.intake().await;
-    let why = p.read().await.unwrap_err();
-    assert!(why.contains("deny"), "{why}");
+    let got = p.read().await;
+    assert!(matches!(&got, Err(why) if why.contains("deny")), "{got:?}");
     assert_eq!(p.disk_events().await, Vec::new());
 });
 
@@ -510,6 +527,7 @@ case!(the_editor_gets_its_events_back_once, b, {
     let mut r = p.open(b, 7);
     let one = p.type_text(b, &mut r, "1");
     p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
     let back = p.event(one.id).await;
     assert_eq!(
         back.parents.0.len(),
