@@ -586,7 +586,6 @@ impl Judged {
             .get_or_insert_with(|| records.iter().map(|r| listed(b, r)).collect())
             .clone();
         // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
-        // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
         let known = folders.iter().any(|(_, _, certain, _)| *certain)
             && folders
                 .iter()
