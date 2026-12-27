@@ -41,26 +41,9 @@ impl Documents {
         self.inp.selection.remove(&format!("group {group}"));
     }
 
-    /// Select the item whose object is OBJ in the list of group GROUP in window WINDOW, and bring it into view;
-    /// whether the list holds it.
-    pub fn select_object(&mut self, e: &mut Engine, window: u64, group: &str, obj: AnyObj) -> bool {
-        let Some(b) = self.list_in_window(window, group) else {
-            return false;
-        };
-        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
-            return false;
-        };
-        let list = *list;
-        list.pull(e);
-        let found = (0..)
-            .map_while(|i| list.obj_now(e, i).map(|o| (i, o)))
-            .find(|(_, o)| *o == obj);
-        let Some((i, k)) = found.and_then(|(i, _)| list.key_now(e, i).map(|k| (i, k))) else {
-            return false;
-        };
-        self.select(b, k);
-        self.reveal(e, b, i);
-        true
+    /// Select the item with key K in the lists of group GROUP, drawn or not.
+    pub fn select_in_group(&mut self, group: &str, k: Key) {
+        self.inp.selection.insert(format!("group {group}"), k);
     }
 
     /// The list of group GROUP in window WINDOW takes the focus; whether there is one.

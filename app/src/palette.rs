@@ -44,6 +44,8 @@ tafl::model! {
         pub dir: String,
         /// Its place in the list, as a text that sorts.
         pub place: String,
+        /// It is a line of the file that shows, not a file.
+        pub line: bool,
     }
 }
 
@@ -156,7 +158,8 @@ impl mynd::Present for Entry {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
         ui.menu_row(move |ui| {
-            ui.icon(|_| mynd::Icon("file")).colour(T::Subtle);
+            ui.icon(move |r| mynd::Icon(if it.line(r) { "list" } else { "file" }))
+                .colour(T::Subtle);
             ui.text(move |r| it.name(r));
             ui.spacer();
             ui.text(move |r| it.dir(r))
@@ -376,6 +379,7 @@ impl Models {
                         .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
                     path,
                     place: place(at),
+                    line: false,
                 };
                 looked += 1;
                 match by_path.get(&n) {
@@ -418,6 +422,12 @@ impl Models {
         };
         self.set_files(e, None, &rows, false, note);
         self.line = line;
+        let shown = e.pull(self.shown_files);
+        e.write(Origin::Model, |w| {
+            for (o, _) in shown {
+                o.update(w, |m| m.line = true);
+            }
+        });
     }
 
     pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {

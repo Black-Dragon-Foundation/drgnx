@@ -16,6 +16,13 @@ impl Buffer {
         Ok(Buffer::from_rope(Rope::from_original(orig)?))
     }
 
+    /// Opens the file at the absolute path `path` as a mapped base of which only the start is indexed: enough for
+    /// `rows` lines. Its number of lines is that of the indexed part.
+    pub fn open_mapped_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Buffer> {
+        let orig = Arc::new(Original::open(b, path)?);
+        Ok(Buffer::from_rope(Rope::first_paint(orig, rows)?))
+    }
+
     /// Whether the file under the base was changed on disk since it was mapped.
     pub fn base_changed(&self) -> bool {
         self.rope().check().is_err()

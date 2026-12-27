@@ -12,6 +12,30 @@ use crate::host::Documents;
 
 use super::{Seen, Source, ViewModel};
 
+/// How many lines above and below the old place are looked at to find a line again.
+const NEAR: usize = 10_000;
+
+fn line_text(buf: &vefr::Buffer, line: usize) -> Option<String> {
+    Some(buf.slice(buf.line_chars(line)?))
+}
+
+/// The line of BUF where the lines BLOCK stand, the nearest to line AT; else AT, or the last line.
+fn find_again(buf: &vefr::Buffer, block: &[String], at: usize) -> usize {
+    let last = buf.lines().saturating_sub(1);
+    let at = at.min(last);
+    let stands = |from: usize| {
+        block
+            .iter()
+            .enumerate()
+            .all(|(i, l)| line_text(buf, from + i).as_ref() == Some(l))
+    };
+    (0..=NEAR)
+        .flat_map(|d| [at.checked_sub(d), at.checked_add(d).filter(|n| *n <= last)])
+        .flatten()
+        .find(|n| !block.is_empty() && stands(*n))
+        .unwrap_or(at)
+}
+
 /// How far a view scrolls.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ScrollBy {
@@ -24,6 +48,61 @@ pub enum ScrollBy {
 }
 
 impl Documents {
+    /// The text of the document D changed outside the editor: it is D now. Each of its views keeps the line at its
+    /// top, found again in the new text also when lines above it changed, and its cursor's line and column.
+    pub fn reload_text(&mut self, e: &mut Engine, d: skjal::Document) {
+        let doc = d.id;
+        let panes: Vec<(Obj<ViewModel>, u64)> = {
+            let st = self.text.store.state();
+            self.text
+                .panes
+                .values()
+                .filter(|p| st.view(p.n).is_ok_and(|v| v.doc == doc))
+                .map(|p| (p.obj, p.n))
+                .collect()
+        };
+        let kept: Vec<_> = panes
+            .into_iter()
+            .filter_map(|(v, n)| {
+                let top = self.top_line(v)?;
+                let cursor = self.view_cursor(v);
+                let st = self.text.store.state();
+                let buf = st.docs.get(doc).ok()?.buffer();
+                let block: Vec<String> = (top..top + 3).map_while(|l| line_text(buf, l)).collect();
+                Some((v, n, top, block, cursor))
+            })
+            .collect();
+        self.text.store.open(d);
+        self.text.highlights.remove(&doc);
+        for (v, n, top, block, cursor) in kept {
+            let found = {
+                let st = self.text.store.state();
+                st.docs.get(doc).ok().map(|d| {
+                    let buf = d.buffer();
+                    let at = cursor.and_then(|(line, col)| {
+                        let range = buf.line_chars(line.min(buf.lines().saturating_sub(1)))?;
+                        Some(range.start + col.min(range.len()))
+                    });
+                    (find_again(buf, &block, top), at, buf.lines() as u64)
+                })
+            };
+            let Some((top, at, total)) = found else {
+                continue;
+            };
+            if let Some(p) = self.text.panes.get_mut(&v.key()) {
+                p.map = None;
+                if let Some(seen) = p.seen.as_mut() {
+                    seen.total = total;
+                }
+            }
+            self.text.store.scroll(n, top);
+            if let Some(at) = at {
+                self.put_cursor(e, v, at);
+            }
+            e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
+        }
+    }
+
     /// The view block B's view.
     pub(crate) fn view_at_block(&self, b: BlockId) -> Option<Obj<ViewModel>> {
         let key = match &self.tree.get(b)?.kind {

@@ -59,3 +59,22 @@ A row's text is one item for each piece of one colour (`skuggsja::highlight::seg
 
 A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row
 and no number. An empty file has one row, number 1.
+
+## Changes on the disk
+
+The thread that reads a file also watches its folder (`eitri::watch`, the process's one inotify instance), and the
+folder of the file that a link points to. There is no timer. When the file changes, it is read again. Each view keeps
+the line at its top, found again in the new text, and its cursor's line and column (`mynd::Documents::reload_text`).
+
+| What happens | What the user sees |
+|---|---|
+| The file changes | the new text |
+| The file is cut short | the new text and one notice |
+| The file is deleted | the last text stays, and one notice; it is read again when the file comes back |
+| The file cannot be read, or is not text | an empty state with the reason |
+
+## Huge files
+
+A file above 64 MB shows its first 2,000 lines while the whole file is indexed. The index gives back the memory of each
+part it has read (`vefr::Original::release`). A command that goes to the end goes to the end of what is indexed.
+

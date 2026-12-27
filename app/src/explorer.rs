@@ -1154,12 +1154,14 @@ impl Explorer {
             .map(|(_, f)| f)
     }
 
-    /// The row object of the file at PATH, if it is one of the list now.
-    fn object_of(&self, e: &mut Engine, path: &Path) -> Option<AnyObj> {
-        e.pull(self.shown)
-            .into_iter()
-            .find(|(_, f)| Path::new(&f.path) == path)
-            .map(|(o, _)| o.erase())
+    /// The list's key of the row of the file at PATH, if it is one of the list now.
+    fn key_of(&self, e: &mut Engine, path: &Path) -> Option<tafl::Key> {
+        let at = e
+            .pull(self.shown)
+            .iter()
+            .position(|(_, f)| Path::new(&f.path) == path)?;
+        self.list.pull(e);
+        self.list.key_now(e, at)
     }
 
     /// The rows of the list now (what a document reads), for a test.
@@ -1331,13 +1333,14 @@ impl App {
             if x.marked.get(&os) == Some(&path) {
                 continue;
             }
-            let Some(obj) = x.object_of(&mut self.engine, &path) else {
+            let Some(key) = x.key_of(&mut self.engine, &path) else {
                 continue;
             };
             let docs = self.docs.documents();
-            if docs.select_object(&mut self.engine, os, "explorer", obj) {
-                x.marked.insert(os, path);
-            }
+            // the selection is the group's, so it holds also before the list is drawn
+            docs.select_in_group("explorer", key);
+            docs.reveal_selection(&mut self.engine, os, "explorer");
+            x.marked.insert(os, path);
         }
     }
 

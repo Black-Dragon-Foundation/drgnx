@@ -188,4 +188,56 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     (stub, app, rt)
 }
 
+fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    rt.block_on(read_done(b, &mut app, &file));
+    eitri::fs::write(b, &file, "two\n").unwrap();
+    rt.block_on(rows_are(b, &mut app, &["two"]));
+    eitri::fs::remove_file(b, &file).unwrap();
+    rt.block_on(said(b, &mut app, "The file was deleted. The last text stays."));
+    assert_eq!(app.window_rows(1), ["two"]);
+    eitri::fs::write(b, &file, "three\n").unwrap();
+    rt.block_on(rows_are(b, &mut app, &["three"]));
+    (stub, app, rt)
+}
+
+fn a_file_cut_short_under_the_view_is_read_again_with_a_notice(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "line\n".repeat(20_000);
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", text.as_bytes(), false));
+    rt.block_on(read_done(b, &mut app, &file));
+    eitri::fs::write_in_place(b, &file, b"short\n").unwrap();
+    rt.block_on(rows_are(b, &mut app, &["short"]));
+    assert!(app.window_text(1).contains("The file is shorter now."), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+}
+
+/// Turn the app until its window's rows are WANT.
+async fn rows_are(b: &saman::Blocking, app: &mut App, want: &[&str]) {
+    until_app(b, app, |app| app.window_rows(1) == want).await;
+}
+
+/// Turn the app until its window says TEXT.
+async fn said(b: &saman::Blocking, app: &mut App, text: &str) {
+    until_app(b, app, |app| app.window_text(1).contains(text)).await;
+}
+
+/// Turn the app at each of its wakes until DONE says so, for ten seconds at most.
+async fn until_app(b: &saman::Blocking, app: &mut App, done: impl Fn(&mut App) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        while !done(app) {
+            woken(app).await;
+            let (changed, _) = app.poll_hub_told(b).unwrap();
+            if changed != Changed::Nothing {
+                common::draw(app, b, 1);
+            }
+        }
+    })
+    .await
+    .expect("the change never showed");
 }

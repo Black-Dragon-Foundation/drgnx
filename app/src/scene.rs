@@ -227,6 +227,15 @@ pub fn render(
     if name.starts_with("file") || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
     }
+    if name.starts_with("file") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let blocks = app.window_boxes(WINDOW);
+        let at = blocks
+            .iter()
+            .find(|x| x.kind == "view")
+            .ok_or_else(|| villa::Error::internal("The scene has no view to focus."))?;
+        app.docs.documents().set_focus(WINDOW, at.id);
+    }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;
         app.view_command(WINDOW, "view.goto-line", &Value::Null)?;

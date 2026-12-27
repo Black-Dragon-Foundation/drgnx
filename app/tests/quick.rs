@@ -229,6 +229,19 @@ fn an_error_of_the_hub_shows_with_the_files_the_explorer_holds(b) {
     (stub, app, rt)
 }
 
+fn a_file_opened_by_quick_open_has_its_explorer_row_marked(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let request = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &request, &names(&["held.rs"]));
+    assert_eq!(app.selected_explorer_row(1), None);
+    key(&mut app, b, 1, named(Named::Enter));
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some("held.rs"));
+    (stub, app, rt)
+}
+
 fn without_a_hub_quick_open_lists_the_held_files_and_says_so(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

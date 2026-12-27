@@ -145,9 +145,13 @@ impl Rope {
         }
         let rest: Vec<Item> = ranges
             .into_par_iter()
-            .map(|r| Item {
-                sum: Sum::of(orig.slice_unchecked(r.clone())),
-                entry: Entry::Mapped(r.start as u64),
+            .map(|r| {
+                let item = Item {
+                    sum: Sum::of(orig.slice_unchecked(r.clone())),
+                    entry: Entry::Mapped(r.start as u64),
+                };
+                orig.release(r);
+                item
             })
             .collect();
         let mut items = self.tree.items();

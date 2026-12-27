@@ -876,3 +876,20 @@ fn a_file_that_fits_its_view_has_no_scroll_bar() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_text_that_is_read_again_keeps_the_line_at_the_top_and_the_cursor() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        assert!(docs.scroll_view(v, ScrollBy::Lines(40)));
+        // three lines more above the one at the top
+        let longer = format!("new\nnew\nnew\n{}", lines(100));
+        docs.reload_text(&mut e, document(b2, &sb, "long.txt", &longer));
+        assert_eq!(docs.top_line(v), Some(43));
+        assert_eq!(docs.view_cursor(v).map(|c| c.0), Some(0));
+    })
+    .unwrap();
+}

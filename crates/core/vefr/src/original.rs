@@ -314,6 +314,25 @@ impl Original {
         Ok(r)
     }
 
+    /// Gives back the memory of the pages that lie whole in `range`: they are read from the file again when they are
+    /// asked for. An index of a huge file reads every byte once, and this keeps the file out of the process's memory.
+    pub fn release(&self, range: Range<usize>) {
+        #[cfg(unix)]
+        if let Some(m) = &self.map {
+            let page = page_size();
+            let (from, to) = (range.start.div_ceil(page) * page, range.end / page * page);
+            if from < to {
+                // SAFETY: the map is private, read-only and of a file: no page of it holds anything of its own, so a
+                // page that is dropped reads the same file again.
+                let done = unsafe {
+                    m.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, from, to - from)
+                };
+                // an advice the kernel does not take costs memory only
+                drop(done);
+            }
+        }
+    }
+
     /// The mapped bytes without the checks. Only for code that checks afterwards (summaries computed inside the
     /// tree), so that a SIGBUS there still ends in an error from the next [`Original::check`].
     pub fn slice_unchecked(&self, range: Range<usize>) -> &[u8] {

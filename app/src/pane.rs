@@ -20,6 +20,7 @@ use skald::registry::Grammars;
 use skra::DocId;
 use smidja::{Ref, TabId};
 use tafl::{Obj, Origin};
+use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -29,6 +30,12 @@ const NOT_A_FILE: &str = "The editor cannot show this tab yet.";
 
 /// How much of a file is looked at to tell whether it is text.
 const SNIFF: usize = 8 * 1024;
+
+/// A file above this size shows its start while the rest is indexed.
+const HUGE: u64 = 64 * 1024 * 1024;
+
+/// How many lines the start of a huge file has.
+const HEAD_ROWS: u32 = 2_000;
 
 tafl::model! {
     /// What one tab's place shows. `round` counts the changes, so that the place is built again after each one.
@@ -43,12 +50,27 @@ const LOADING: u64 = 0;
 const READY: u64 = 1;
 const FAILED: u64 = 2;
 
-/// A file that a tab shows.
-enum File {
-    /// A thread reads it; only the answer with this number is taken.
-    Loading(u64),
-    Ready(DocId),
-    Failed(String),
+/// A file that a tab shows. The reading threads and the watches say what happened; [`App::take_read`] is what
+/// changes it.
+struct File {
+    shows: Shows,
+    /// A thread reads it: only the answer with this number is taken.
+    reading: Option<u64>,
+    /// The file changed while it was read: it is read again.
+    again: bool,
+    /// The file was deleted while it showed its text.
+    gone: bool,
+    /// The watches that say when the file changes: of its folder, and of the folder that a link points into.
+    watches: Vec<eitri::watch::Watch>,
+}
+
+/// What a file's tabs show.
+enum Shows {
+    /// Nothing yet: it is read for the first time.
+    Nothing,
+    Text(DocId),
+    /// Why there is no text.
+    Why(String),
 }
 
 /// A tab's place.
@@ -60,13 +82,18 @@ struct Tab {
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
 }
 
-/// What a thread read.
+/// What a thread read, or what a watch heard.
 enum Read {
     File {
         path: PathBuf,
         ticket: u64,
         doc: villa::Result<Box<skjal::Document>>,
+        /// The start of a huge file, with the rest still to come.
+        head: bool,
+        /// The watches made for the file, when it had none.
+        watches: Vec<eitri::watch::Watch>,
     },
+    Changed(PathBuf),
     Grammars(Box<Grammars>),
 }
 
@@ -115,15 +142,70 @@ fn source_name(tab: u64) -> String {
     format!("source:{tab}")
 }
 
+/// The reason ERR in words for the user.
+fn reason(err: &villa::Error) -> String {
+    match err.kind() {
+        villa::Kind::NotFound => "The file is not there.".to_owned(),
+        villa::Kind::Refused => "You do not have permission to read this file.".to_owned(),
+        _ if err.to_string().contains("symbolic links") => {
+            "The path has too many levels of links.".to_owned()
+        }
+        _ => err.message().to_owned(),
+    }
+}
+
 /// The file at PATH, read only. A file that is not text is refused with the reason.
 fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<skjal::Document> {
-    let doc = skjal::Document::view_file(b, path)?;
+    text_only(skjal::Document::view_file(b, path)?)
+}
+
+/// DOC when it is text, by its first bytes.
+fn text_only(doc: skjal::Document) -> villa::Result<skjal::Document> {
     let buf = doc.buffer();
     let head = buf.rope().bytes_in(0..buf.len_bytes().min(SNIFF))?;
     if head.contains(&0) {
         return Err(villa::Error::invalid("This file is not text."));
     }
     Ok(doc)
+}
+
+/// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
+/// and not the file, so that a file a program writes beside and renames over is heard too.
+fn watches(
+    b: &saman::Blocking,
+    path: &Path,
+    changed: &(impl Fn() + Clone + Send + Sync + 'static),
+) -> Vec<eitri::watch::Watch> {
+    use eitri::watch::{Kinds, Spec};
+    let mut files = vec![path.to_path_buf()];
+    if let Ok(real) = eitri::fs::canonicalize(b, path)
+        && real != path
+    {
+        files.push(real);
+    }
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let spec = Spec {
+                path: file.parent()?.to_path_buf(),
+                kinds: Kinds::CHANGES,
+                recursive: false,
+            };
+            let changed = changed.clone();
+            let watched = eitri::watch::watch_with(spec, move |e| {
+                if e.path == file || e.kinds.intersects(Kinds::OVERFLOW) {
+                    changed();
+                }
+            });
+            match watched {
+                Ok(w) => Some(w),
+                Err(err) => {
+                    tracing::warn!("a file is not watched: {err}");
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// The document of a tab's place: the view of its file; nothing while the file is read; else the kit's empty state
@@ -212,7 +294,14 @@ impl App {
     /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
     pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
         let id = self.docs.documents().open_text(doc);
-        self.panes.files.insert(path, File::Ready(id));
+        let file = File {
+            shows: Shows::Text(id),
+            reading: None,
+            again: false,
+            gone: false,
+            watches: Vec::new(),
+        };
+        self.panes.files.insert(path, file);
     }
 
     /// Open the file that the editor was started with (`drgnx PATH`) in a tab of window OS, when it was a file.
@@ -228,10 +317,10 @@ impl App {
 
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
     pub fn pane_state(&self, path: &Path) -> Option<&'static str> {
-        self.panes.files.get(path).map(|f| match f {
-            File::Loading(_) => "loading",
-            File::Ready(_) => "ready",
-            File::Failed(_) => "failed",
+        self.panes.files.get(path).map(|f| match f.shows {
+            Shows::Nothing => "loading",
+            Shows::Text(_) => "ready",
+            Shows::Why(_) => "failed",
         })
     }
 
@@ -279,7 +368,10 @@ impl App {
             .files
             .get(self.panes.tabs.get(&tab.0)?.path.as_ref()?)?
         {
-            File::Ready(doc) => Some(*doc),
+            File {
+                shows: Shows::Text(doc),
+                ..
+            } => Some(*doc),
             _ => None,
         }
     }
@@ -320,7 +412,11 @@ impl App {
         {
             return;
         }
-        if let Some(File::Ready(doc)) = self.panes.files.remove(&path) {
+        if let Some(File {
+            shows: Shows::Text(doc),
+            ..
+        }) = self.panes.files.remove(&path)
+        {
             self.docs.documents().close_text(doc);
         }
     }
@@ -386,23 +482,62 @@ impl App {
     fn start_read(&mut self, path: PathBuf) {
         self.panes.ticket += 1;
         let ticket = self.panes.ticket;
-        self.panes.files.insert(path.clone(), File::Loading(ticket));
+        let file = self
+            .panes
+            .files
+            .entry(path.clone())
+            .or_insert_with(|| File {
+                shows: Shows::Nothing,
+                reading: None,
+                again: false,
+                gone: false,
+                watches: Vec::new(),
+            });
+        file.reading = Some(ticket);
+        file.again = false;
+        let watched = !file.watches.is_empty();
+        let first = matches!(file.shows, Shows::Nothing);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         let started = saman::spawn_thread("app:open-file", move |b| {
-            let doc = read_file(b, &at).map(Box::new);
-            let read = Read::File {
-                path: at,
-                ticket,
-                doc,
+            let tell = {
+                let (tx, post, at) = (tx.clone(), post.clone(), at.clone());
+                move || {
+                    saman::delivered(tx.send(Read::Changed(at.clone())), "a changed file");
+                    post.send(Msg::Pane);
+                }
             };
-            saman::delivered(tx.send(read), "a file that was read");
-            post.send(Msg::Pane);
+            // the watch is made before the read, so that no change falls between them
+            let mut made = if watched {
+                Vec::new()
+            } else {
+                watches(b, &at, &tell)
+            };
+            let answer = |doc: villa::Result<skjal::Document>, head, watches| {
+                let read = Read::File {
+                    path: at.clone(),
+                    ticket,
+                    doc: doc.map(Box::new),
+                    head,
+                    watches,
+                };
+                saman::delivered(tx.send(read), "a file that was read");
+                post.send(Msg::Pane);
+            };
+            if first && eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > HUGE) {
+                let head = skjal::Document::view_head(b, &at, HEAD_ROWS).and_then(text_only);
+                if head.is_ok() {
+                    answer(head, true, std::mem::take(&mut made));
+                }
+            }
+            answer(read_file(b, &at), false, made);
         });
         match started {
             Ok(thread) => drop(thread),
             Err(e) => {
-                let why = format!("The file could not be read: {e}");
-                self.panes.files.insert(path, File::Failed(why));
+                if let Some(file) = self.panes.files.get_mut(&path) {
+                    file.reading = None;
+                    file.shows = Shows::Why(format!("The file could not be read: {e}"));
+                }
             }
         }
     }
@@ -416,9 +551,21 @@ impl App {
         let file = t.path.as_ref().map(|p| self.panes.files.get(p));
         let (status, sentence) = match file {
             None => (FAILED, NOT_A_FILE.to_owned()),
-            Some(None | Some(File::Loading(_))) => (LOADING, String::new()),
-            Some(Some(File::Failed(why))) => (FAILED, why.clone()),
-            Some(Some(File::Ready(doc))) => {
+            Some(
+                None
+                | Some(File {
+                    shows: Shows::Nothing,
+                    ..
+                }),
+            ) => (LOADING, String::new()),
+            Some(Some(File {
+                shows: Shows::Why(why),
+                ..
+            })) => (FAILED, why.clone()),
+            Some(Some(File {
+                shows: Shows::Text(doc),
+                ..
+            })) => {
                 let doc = *doc;
                 if view.get().is_none() {
                     let docs = self.docs.documents();
@@ -449,6 +596,146 @@ impl App {
         });
     }
 
+    /// The file at PATH changed on disk: it is read again, after the read that runs when one does.
+    fn file_changed(&mut self, path: PathBuf) {
+        match self.panes.files.get_mut(&path) {
+            Some(f) if f.reading.is_some() => f.again = true,
+            Some(_) => self.start_read(path),
+            None => {}
+        }
+    }
+
+    /// The answer of the read with number TICKET of the file PATH.
+    fn take_file(
+        &mut self,
+        path: PathBuf,
+        ticket: u64,
+        doc: villa::Result<skjal::Document>,
+        head: bool,
+        watches: Vec<eitri::watch::Watch>,
+    ) {
+        let Some(file) = self
+            .panes
+            .files
+            .get_mut(&path)
+            .filter(|f| f.reading == Some(ticket))
+        else {
+            return;
+        };
+        file.watches.extend(watches);
+        if !head {
+            file.reading = None;
+        }
+        let again = !head && std::mem::take(&mut file.again);
+        let (old, was_gone) = match file.shows {
+            Shows::Text(id) => (Some(id), file.gone),
+            _ => (None, false),
+        };
+        match doc {
+            Ok(doc) => {
+                let size = doc.buffer().len_bytes();
+                let docs = self.docs.documents();
+                let (id, cut) = match old {
+                    Some(id) => {
+                        // the whole of a huge file is not shorter than its start
+                        let cut = !was_gone
+                            && docs
+                                .text_doc(id, |d| d.buffer().len_bytes() > size)
+                                .unwrap_or(false);
+                        docs.reload_text(&mut self.engine, doc);
+                        (id, cut)
+                    }
+                    None => (docs.open_text(doc), false),
+                };
+                self.set_file(&path, Shows::Text(id), false);
+                if was_gone {
+                    self.file_notice(&path, "deleted", None);
+                }
+                if cut {
+                    let text = "The file is shorter now. It was read again.".to_owned();
+                    self.file_notice(&path, "cut", Some(text));
+                }
+                if old.is_none() {
+                    self.say_no_colours(&path, id);
+                }
+            }
+            // the file changed under the read: its watch says so, and it is read again
+            Err(e) if e.kind() == villa::Kind::Conflict => {}
+            Err(e) if old.is_some() && e.kind() == villa::Kind::NotFound => {
+                if !was_gone {
+                    if let Some(file) = self.panes.files.get_mut(&path) {
+                        file.gone = true;
+                    }
+                    let text = "The file was deleted. The last text stays.".to_owned();
+                    self.file_notice(&path, "deleted", Some(text));
+                }
+            }
+            Err(e) => {
+                if let Some(id) = old {
+                    self.docs.documents().close_text(id);
+                    for tab in self.tabs_of_file(&path) {
+                        if let Some(t) = self.panes.tabs.get(&tab) {
+                            t.view.set(None);
+                        }
+                    }
+                }
+                self.set_file(&path, Shows::Why(reason(&e)), false);
+            }
+        }
+        for tab in self.tabs_of_file(&path) {
+            self.show_tab(tab);
+        }
+        if again {
+            self.start_read(path);
+        }
+    }
+
+    fn set_file(&mut self, path: &Path, shows: Shows, gone: bool) {
+        if let Some(file) = self.panes.files.get_mut(path) {
+            file.shows = shows;
+            file.gone = gone;
+        }
+    }
+
+    fn tabs_of_file(&self, path: &Path) -> Vec<u64> {
+        self.panes
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.path.as_deref() == Some(path))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Say TEXT about the file PATH under the word ABOUT, or take that notice away when TEXT is none.
+    fn file_notice(&mut self, path: &Path, about: &str, text: Option<String>) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.notices.post(Notice {
+            source: "view".into(),
+            level: Level::Info,
+            title: name,
+            clear: text.is_none(),
+            text: text.unwrap_or_default(),
+            key: Some(DedupTag(format!("{about}:{}", path.display()))),
+            ..Notice::default()
+        });
+    }
+
+    /// A file that is too large for colours says so.
+    fn say_no_colours(&mut self, path: &Path, doc: DocId) {
+        let Some(limit) = self.panes.highlighting.as_ref().map(|h| h.limit) else {
+            return;
+        };
+        let above = self.docs.documents().text_doc(doc, |d| {
+            d.language.0 != "text" && d.buffer().len_bytes() as u64 > limit
+        });
+        if above.unwrap_or(false) {
+            let text = "This file is too large for syntax colours.".to_owned();
+            self.file_notice(path, "no-colours", Some(text));
+        }
+    }
+
     /// Take what the reading threads read (never waits). An answer for a file that was closed meanwhile is dropped.
     pub(crate) fn take_read(&mut self) {
         while let Ok(read) = self.panes.rx.try_recv() {
@@ -457,27 +744,14 @@ impl App {
                     let post = self.post.clone();
                     self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
                 }
-                Read::File { path, ticket, doc } => {
-                    if !matches!(self.panes.files.get(&path), Some(File::Loading(t)) if *t == ticket)
-                    {
-                        continue;
-                    }
-                    let file = match doc {
-                        Ok(doc) => File::Ready(self.docs.documents().open_text(*doc)),
-                        Err(e) => File::Failed(e.to_string()),
-                    };
-                    self.panes.files.insert(path.clone(), file);
-                    let tabs: Vec<u64> = self
-                        .panes
-                        .tabs
-                        .iter()
-                        .filter(|(_, t)| t.path.as_ref() == Some(&path))
-                        .map(|(id, _)| *id)
-                        .collect();
-                    for id in tabs {
-                        self.show_tab(id);
-                    }
-                }
+                Read::File {
+                    path,
+                    ticket,
+                    doc,
+                    head,
+                    watches,
+                } => self.take_file(path, ticket, doc.map(|d| *d), head, watches),
+                Read::Changed(path) => self.file_changed(path),
             }
         }
     }

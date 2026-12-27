@@ -350,6 +350,19 @@ impl Document {
         ))
     }
 
+    /// The start of the file at `path`, read only, with `rows` lines indexed: what a huge file shows while
+    /// [`Document::view_file`] still indexes it.
+    pub fn view_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped_head(b, path, rows)?;
+        buffer.rope().check()?;
+        Ok(Document::of_file(
+            path,
+            buffer,
+            Some(ReadOnlyWhy::Mapped),
+            None,
+        ))
+    }
+
     /// A read-only document that is the file PATH with the text TEXT: nothing is read (a made-up state of a picture).
     pub fn made(path: &Path, text: &str) -> Document {
         let buffer = Buffer::from_bytes(text.as_bytes());

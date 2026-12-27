@@ -398,8 +398,14 @@ impl Emit<'_> {
         if let Some(row) = current {
             quads.push(Prim::Quad {
                 id: piece_id(name, row, CURRENT, 0),
-                rect: Rect::new(Px(whole.x), Px(y_of(row)), Px(whole.w - bar), Px(lh))
-                    .intersect(&clip),
+                // a pixel inside at the left, so that it does not cover the border of the card around the view
+                rect: Rect::new(
+                    Px(whole.x + inset),
+                    Px(y_of(row)),
+                    Px(whole.w - bar - inset),
+                    Px(lh),
+                )
+                .intersect(&clip),
                 radius: 0.0,
                 fill: self.theme.colour(Token::CurrentLine).to_argb(),
             });
@@ -525,7 +531,13 @@ impl Emit<'_> {
                 let right = whole.x + gutter - Lp(NUMBER_GAP).to_px(s).0;
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
                 let id = piece_id(name, line.row, NUMBER, 1);
-                self.row_text(b, id, number, at, whole.intersect(&clip), Token::Subtle)?;
+                // the number of the caret's line is the strong one
+                let ink = if current == Some(line.row) {
+                    Token::Fg
+                } else {
+                    Token::Subtle
+                };
+                self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
             }
             let row = (line.row, line.text.as_str(), line.spans.as_slice());
             self.coloured_row(b, name, row, *row_r, r.intersect(&clip))?;
