@@ -1827,7 +1827,7 @@ async fn embed_round(
     if retry {
         driver.retry_now(now);
     }
-    let each: Vec<&dyn urdr::graph::search::Embedder> =
+    let each: Vec<&dyn muninn::embed::RecordEmbedder> =
         entries.iter().map(|(_, e)| e.as_ref()).collect();
     let labels: Vec<muninn::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
     // the engine counts what this round asks under the entities' name

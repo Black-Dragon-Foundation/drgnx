@@ -471,6 +471,11 @@ pub async fn start(
     let Some(l) = load(front, job, false).await? else {
         return Ok(());
     };
+    // judged first: the task's title and brief are the worker's prompt
+    if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
+        raise_card(front, &svc, job, Some(tid), "agent", why, json!({})).await?;
+        return Ok(());
+    }
     let data = data_of(&l.job);
     let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
     let profile = on.map_or_else(|| profile_of(front, &data, task), str::to_owned);
@@ -601,18 +606,15 @@ pub async fn start(
         .await
         .map_err(fail)?;
     let notes = data_for(&data, "notes", tid).and_then(Value::as_str);
-    let body = data
-        .get("tasks")
-        .and_then(Value::as_array)
-        .and_then(|a| {
-            a.iter()
-                .find(|t| t.get("n").and_then(Value::as_i64) == Some(n))
-        })
-        .and_then(|t| t.get("body").and_then(Value::as_str))
-        .unwrap_or("");
-    let body = crate::brief::for_dispatch(front, tid, Some(&sid))
-        .await
-        .unwrap_or_else(|| body.to_owned());
+    let body = match crate::brief::for_dispatch(front.as_ref(), tid, Some(&sid)).await {
+        Ok(body) => body,
+        Err(why) => {
+            annall::done(front.agents().kill(&sid).await, "tick");
+            let why = format!("no brief for its worker: {why}");
+            raise_card(front, &svc, job, Some(tid), "agent", &why, json!({})).await?;
+            return Ok(());
+        }
+    };
     let prompt = format!(
         "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call read_decisions (the job's decision log). Work only in this \
          directory (a git worktree of your own). Commit your work. Then call complete_task.",

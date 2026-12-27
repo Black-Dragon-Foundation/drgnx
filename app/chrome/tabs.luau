@@ -32,16 +32,19 @@ ui.present("Group", function(ui, g)
   end
   -- the strip has no fill of its own: a card's surface is the panel colour (`Level::Raised`) in every theme, and a square
   -- fill over it would cover the card's rounded top corners (the kit has one radius a block, no corner by corner)
-  ui.row({ height = 34, gap = 2, pad = { x = 6 }, role = "toolbar", label = "Tabs" }, function(ui)
-    ui.switch(key, function(ui)
-      local active = ui.field(g, "active")
-      local tabs = ui.items(ui.field(g, "tabs"))
-      ui.row({ gap = 2 }, function(ui)
-        for _, t in ipairs(tabs) do
-          ui.column({ pad = { top = 4 } }, function(ui)
-            tab(ui, t, active ~= nil and ui.field(t, "id") == active)
-          end)
-        end
+  -- a group with no tab has no strip (the start page shows alone in an empty window)
+  ui.when(function() return #g.tabs > 0 end, function(ui)
+    ui.row({ height = 34, gap = 2, pad = { x = 6 }, role = "toolbar", label = "Tabs" }, function(ui)
+      ui.switch(key, function(ui)
+        local active = ui.field(g, "active")
+        local tabs = ui.items(ui.field(g, "tabs"))
+        ui.row({ gap = 2 }, function(ui)
+          for _, t in ipairs(tabs) do
+            ui.column({ pad = { top = 4 } }, function(ui)
+              tab(ui, t, active ~= nil and ui.field(t, "id") == active)
+            end)
+          end
+        end)
       end)
     end)
   end)

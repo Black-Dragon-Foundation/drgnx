@@ -161,7 +161,7 @@ struct OpenWith {
     /// The names that its settings are under ([`Host::settings_of`]).
     names: Vec<String>,
     sources_sig: String,
-    tokens: Option<Arc<dyn hrafn::TokenCount>>,
+    tokens: Option<Arc<EnginePool>>,
     embedders: Vec<Arc<dyn DocEmbedder>>,
     remotes: Vec<crate::host::VectorsProvider>,
     /// The `embed` chain names the local engine.
@@ -767,6 +767,11 @@ impl Hub {
         }
     }
 
+    /// The hub's deny-list as this process has it; none before the hub is set up.
+    pub(crate) fn shared_deny(&self) -> Option<norn::deny::SharedDeny> {
+        self.dirs.get().map(|d| d.deny.clone())
+    }
+
     fn dirs(&self) -> Result<&Dirs, Error> {
         self.dirs
             .get()
@@ -947,7 +952,7 @@ impl Hub {
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
         // and its tokenizer, which Hrafn fits the chunks to (none without the engine)
-        let mut tokens: Option<Arc<dyn hrafn::TokenCount>> = None;
+        let mut tokens: Option<Arc<EnginePool>> = None;
         // the chain names the engine, and the access it has now (its kind and cause, typed, are part of the sources'
         // sig); why it is no source is read by the project from the owner's view, never kept here
         let mut names_engine = false;
@@ -957,7 +962,7 @@ impl Hub {
             engine_sig = access.sig();
             if let Some(e) = access.pool() {
                 fingerprints.push(e.identity().fp.hex());
-                tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
+                tokens = Some(e.clone());
                 embedders.push(e.clone());
             }
         }
@@ -1613,6 +1618,8 @@ impl Hub {
             .await?;
         let (pr, at) = (p.clone(), of.root.clone());
         let now = hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel));
+        // the candidates it ranks are this project's text
+        let reranker = reranker.as_deref().map(|r| r.gated(p.gate()));
         let lists = hrafn::rerank::search_reranked_with(
             p.store(),
             &q,
@@ -1620,9 +1627,7 @@ impl Hub {
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &now,
             Arc::new(plan.extra),
-            reranker
-                .as_deref()
-                .map(|r| r as &dyn hrafn::rerank::Reranker),
+            reranker.as_ref().map(|r| r as &dyn hrafn::rerank::Reranker),
         );
         let mut a = parts::part("lists", lists).await.map_err(internal)?;
         // an answer with no vectors says why, always: the reason the engine's wait or the built-in model gave, else the

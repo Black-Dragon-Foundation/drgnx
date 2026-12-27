@@ -10,7 +10,7 @@ use crate::geom::Rect;
 use crate::prim::Prim;
 use crate::text::TextRun;
 use kvardi::{Lp, Px, Scale};
-use mot::{Rgba, Theme, Token};
+use mot::{Theme, Token};
 
 /// The gap between cards, and between a card and the window's edge.
 pub const GAP: Lp = Lp(6.0);
@@ -33,7 +33,7 @@ pub fn background(id: u64, size: (i32, i32), theme: &Theme) -> Prim {
         id,
         rect: Rect::new(Px(0), Px(0), Px(size.0), Px(size.1)),
         radius: 0.0,
-        fill: premultiplied(theme.colour(Token::Gap)),
+        fill: theme.colour(Token::Gap).to_argb(),
     }
 }
 
@@ -51,7 +51,7 @@ pub fn title_text(
     let x = row.x + TITLE_TEXT_X.to_px(scale).0;
     run.x = x;
     run.baseline = row.y + (row.h + ascent - descent) / 2;
-    run.color = premultiplied(theme.colour(Token::Fg));
+    run.color = theme.colour(Token::Fg).to_argb();
     run.clip = Rect::new(
         Px(x),
         Px(row.y),
@@ -91,13 +91,6 @@ pub fn tile_row(body: Rect, widths: &[Option<Lp>], scale: &Scale) -> Vec<Rect> {
     out
 }
 
-/// COLOUR as `0xAARRGGBB`, premultiplied by its own alpha (what a prim's translucent colour is).
-pub fn premultiplied(colour: Rgba) -> u32 {
-    let a = u32::from(colour.a);
-    let c = |v: u8| (u32::from(v) * a + 127) / 255;
-    (a << 24) | (c(colour.r) << 16) | (c(colour.g) << 8) | c(colour.b)
-}
-
 /// The look's window-frame shadow (`--sh-modal`: a blurred drop) around RECT, in every theme (clear in high contrast).
 /// The decoration's margin (`skel::csd`) is the room it falls in.
 pub fn window_shadow(id: u64, rect: Rect, theme: &Theme, scale: &Scale) -> Prim {
@@ -108,7 +101,7 @@ pub fn window_shadow(id: u64, rect: Rect, theme: &Theme, scale: &Scale) -> Prim 
         blur: theme.metric(Token::ShModalBlur).to_px_f32(scale),
         offset: (0.0, theme.metric(Token::ShModalY).to_px_f32(scale)),
         spread: 0.0,
-        argb: premultiplied(theme.colour(Token::ShModal)),
+        argb: theme.colour(Token::ShModal).to_argb(),
     }
 }
 
@@ -127,7 +120,7 @@ pub fn build(
 ) -> Vec<Prim> {
     let radius = theme.metric(Token::RCard).to_px_f32(scale);
     let hairline = u32::try_from(HAIRLINE.to_px(scale).0.max(1)).unwrap_or(1);
-    let shadow = premultiplied(theme.colour(Token::ShCard));
+    let shadow = theme.colour(Token::ShCard).to_argb();
     let mut out = Vec::with_capacity(cards.len() * 3);
     for &(id, rect) in cards {
         out.push(Prim::Shadow {
@@ -150,7 +143,7 @@ pub fn build(
         let edge = if focused == Some(id) {
             theme.colour(Token::Focus).to_argb()
         } else {
-            premultiplied(theme.colour(Token::ShCardRing))
+            theme.colour(Token::ShCardRing).to_argb()
         };
         out.push(Prim::Ring {
             id: part(id, 2),

@@ -2520,7 +2520,7 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
                     let side = all.iter().find(wrote).expect("its text").id;
                     let hub = st.hub_writer();
                     let conflict = skra::Event {
-                        id: skra::EventId { writer: hub, seq: st.next_seq(b, trunk, hub)? },
+                        id: skra::EventId { writer: hub, seq: st.next_seq(hub)? },
                         parents: skra::Version::default(),
                         task: None,
                         time_ms: 0,
@@ -2984,3 +2984,5 @@ fn a_role_change_tells_the_live_bridge_its_list_changed() {
     })
     .unwrap();
 }
+
+mod canary;

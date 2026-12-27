@@ -1,0 +1,25 @@
+package acme:var@1.0.0;
+
+// A test world for variants and resources together, which the real API's `ui` interface uses (tests/variants.rs
+// generates it, runs it in Luau and compiles its component bindings): a variant with no payload, a scalar, a string and
+// a record, as a parameter, a result and a resource method's.
+interface v {
+  record point { x: f64, y: f64 }
+  variant shape {
+    dot,
+    circle(f64),
+    label(string),
+    at(point),
+  }
+  enum oops { bad }
+  resource board {
+    constructor(name: string);
+    put: func(s: shape) -> result<u32, oops>;
+    last: func() -> shape;
+  }
+  area: func(s: shape) -> f64;
+}
+
+world w {
+  import v;
+}

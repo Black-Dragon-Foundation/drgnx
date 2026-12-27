@@ -72,8 +72,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                 .await;
             assert!(journal.is_ok(), "streams/journal: {journal:?}");
             let journal = journal.unwrap();
-            // the answer gives the editor what it cannot know alone: the user's writer and the id of each path's document
-            assert_eq!(journal.writer.len(), 32, "the writer, 16 bytes in hex");
+            // the answer gives the editor what it cannot know alone: the id of each path's document
             assert_eq!(
                 journal.docs,
                 [JournalDoc {

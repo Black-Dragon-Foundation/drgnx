@@ -15,10 +15,12 @@ use urdr::graph::walk::{self, Budget, PathQ, Seen, Walk, WalkError, WalkOut};
 
 use super::tracker::{Answer, Look, RichTool, caller_of, err, rich};
 use super::{Coord, Ctx, Identity, Who};
+use norn::kept::KeptOut;
 use norn::store::CoordError;
 use norn::tracker::opt;
 use norn::trust::authored;
 use norn::write::cards::{NewCard, card_create};
+use std::sync::Arc;
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
@@ -124,6 +126,7 @@ fn walk_text(e: WalkError) -> Fail {
 async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<Answer, Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
+    let kept = super::kept::of_answer(coord).await?;
     match a.op.as_str() {
         "neighbors" => {
             let id = need(a.id, "id", "neighbors")?;
@@ -146,10 +149,9 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 }
             };
             let kinds = a.kinds.unwrap_or_default();
-            let (n, scope) = coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now)?;
+            let (n, scope) = kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, kept)?;
                     Ok((entity_n(&look, &id)?, look.scope))
                 })
                 .await
@@ -172,7 +174,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             )
             .await
             .map_err(walk_text)?;
-            walk_answer(coord, out).await
+            walk_answer(coord, out, kept).await
         }
         "path" => {
             let (from, to) = (need(a.start, "start", "path")?, need(a.end, "end", "path")?);
@@ -181,10 +183,9 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 return Err(Fail::args("max_depth is 1 to 6"));
             }
             let kinds = a.kinds.unwrap_or_default();
-            let (ends, scope) = coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now)?;
+            let (ends, scope) = kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, kept)?;
                     Ok(((entity_n(&look, &from)?, entity_n(&look, &to)?), look.scope))
                 })
                 .await
@@ -207,15 +208,14 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             )
             .await
             .map_err(walk_text)?;
-            walk_answer(coord, out).await
+            walk_answer(coord, out, kept).await
         }
         "history" => {
             let id = need(a.id, "id", "history")?;
             let since = a.since;
-            coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now)?;
+            kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, kept)?;
                     let n = entity_n(&look, &id)?;
                     let e = entity::by_n(c, n)?.ok_or_else(|| CoordError::Missing(format!("no such entity: {id}")))?;
                     if look.seen(&e) != Seen::Full {
@@ -234,11 +234,11 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
         "who_touched" => {
             let path = need(a.path, "path", "who_touched")?;
             let since = a.since;
-            coord
-                .db()
-                .read(move |c| who_touched(c, &caller, now, &path, since))
-                .await
-                .map_err(err)
+            kept.read(coord.db(), move |c, kept| {
+                who_touched(c, &caller, now, kept, &path, since)
+            })
+            .await
+            .map_err(err)
         }
         "overlap" => {
             let (a_side, b_side) = (
@@ -268,13 +268,13 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
 }
 
 /// A walk's nodes (titles with their authors) and links (by id), with `truncated` and `hidden`.
-async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, Fail> {
-    coord
-        .db()
-        .read(move |c| {
+async fn walk_answer(coord: &Coord, out: WalkOut, kept: Arc<KeptOut>) -> Result<Answer, Fail> {
+    kept
+        .read(coord.db(), move |c, kept| {
             let mut ids: HashMap<i64, String> = HashMap::new();
             let (mut nodes, mut links) = (Vec::new(), Vec::new());
-            for n in &out.nodes {
+            // a node that is kept out is in no link either: its number gets no id
+            for n in out.nodes.iter().filter(|n| !kept.keeps(&n.id)) {
                 ids.insert(n.n, n.id.clone());
                 let title = match entity::by_n(c, n.n)? {
                     Some(e) => authored(c, &e, "title")?,
@@ -316,10 +316,11 @@ fn who_touched(
     c: &Connection,
     caller: &norn::scope::Caller,
     now: f64,
+    kept: &Arc<KeptOut>,
     path: &str,
     since: Option<i64>,
 ) -> Result<Answer, CoordError> {
-    let look = Look::new(c, caller, now)?;
+    let look = Look::new(c, caller, now, kept)?;
     let id = if path.starts_with("file:") {
         path.to_owned()
     } else {

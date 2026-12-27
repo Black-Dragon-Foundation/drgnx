@@ -92,20 +92,33 @@ impl Maker {
     }
 }
 
+/// Who the events of a change are by: a writer, and the task it works on.
+#[derive(Clone, Copy)]
+pub(crate) struct By(pub WriterId, pub Option<TaskId>);
+
+/// Where the intake's disk take writes: the version that the old text is read at (none: the newest), and the id of a
+/// document that the stream does not have.
+#[derive(Clone, Copy)]
+pub(crate) struct Onto<'a> {
+    pub at: Option<&'a Version>,
+    pub doc: DocId,
+}
+
 /// The events that make the text of the file at `path` of stream `s` be `text`: a new document, or the old text replaced.
 /// None when the file has that text already, or when `text` is none (the file is to go).
 pub(crate) fn whole_text_events(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
-    w: WriterId,
-    task: Option<TaskId>,
+    by: By,
     path: &Path,
     text: Option<&str>,
+    onto: Option<Onto<'_>>,
 ) -> villa::Result<Vec<Event>> {
+    let By(w, task) = by;
     let mut mk = Maker {
         w,
-        seq: st.next_seq(b, s, w)?,
+        seq: st.next_seq(w)?,
         task,
     };
     let doc = st.paths(b, s)?.get(path).copied();
@@ -113,7 +126,7 @@ pub(crate) fn whole_text_events(
     match (doc, text) {
         (None, None) => {}
         (None, Some(text)) => {
-            let doc = doc_for(s, path);
+            let doc = onto.map_or_else(|| doc_for(s, path), |o| o.doc);
             let create = mk.make(
                 st.path_parents(b, s)?,
                 Op::Create {
@@ -123,16 +136,34 @@ pub(crate) fn whole_text_events(
                 },
             );
             evs.push(create);
-            if !text.is_empty() {
-                // a text event's parents are the document's text events: a new document has none (the Create is a path event)
-                evs.push(mk.make(
+            // for the intake: typing of an editor's journal can be in the stream with no file for it (a journal with no
+            // `Base`), and the file's text is then a change of that typing
+            let typed = match onto {
+                Some(o) => {
+                    let v = match o.at {
+                        Some(v) => v.clone(),
+                        None => st.stream_version(b, s)?,
+                    };
+                    Some(st.doc_at_any(b, s, doc, &v)?).filter(|at| !at.parents.is_empty())
+                }
+                None => None,
+            };
+            match typed {
+                Some(at) => {
+                    let old: String = at.text.iter().collect();
+                    changed_lines(&mut mk, doc, at.parents, &old, text, &mut evs);
+                }
+                // a text event's parents are the document's text events: a new document has none (the Create is a path
+                // event)
+                None if !text.is_empty() => evs.push(mk.make(
                     Vec::new(),
                     Op::Insert {
                         doc,
                         pos: 0,
                         text: text.to_owned(),
                     },
-                ));
+                )),
+                None => {}
             }
         }
         (Some(doc), None) => {
@@ -145,86 +176,105 @@ pub(crate) fn whole_text_events(
                     path.display()
                 )));
             }
-            let v = st.stream_version(b, s)?;
-            let at = st.doc_at(b, s, doc, &v)?;
+            let v = match onto.and_then(|o| o.at) {
+                Some(v) => v.clone(),
+                None => st.stream_version(b, s)?,
+            };
+            // the intake makes a text that is not known known again, so it reads past the mark
+            let at = if onto.is_some() {
+                st.doc_at_any(b, s, doc, &v)?
+            } else {
+                st.doc_at(b, s, doc, &v)?
+            };
             let old: String = at.text.iter().collect();
             if old == text {
                 return Ok(evs);
             }
-            // the changed lines only (so the unchanged text keeps its authors), last first so an earlier position is not
-            // moved by a later change; one causal chain from the version the text was read at
-            use similar::{DiffOp, TextDiff};
-            let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (
-                old.split_inclusive('\n').collect(),
-                text.split_inclusive('\n').collect(),
-            );
-            let mut start = vec![0usize];
-            for l in &old_lines {
-                start.push(start[start.len() - 1] + l.chars().count());
-            }
-            let mut edits: Vec<(usize, String, String)> = Vec::new();
-            for op in TextDiff::from_lines(old.as_str(), text).ops() {
-                match *op {
-                    DiffOp::Equal { .. } => {}
-                    DiffOp::Delete {
-                        old_index, old_len, ..
-                    } => edits.push((
-                        start[old_index],
-                        old_lines[old_index..old_index + old_len].concat(),
-                        String::new(),
-                    )),
-                    DiffOp::Insert {
-                        old_index,
-                        new_index,
-                        new_len,
-                    } => edits.push((
-                        start[old_index],
-                        String::new(),
-                        new_lines[new_index..new_index + new_len].concat(),
-                    )),
-                    DiffOp::Replace {
-                        old_index,
-                        old_len,
-                        new_index,
-                        new_len,
-                    } => edits.push((
-                        start[old_index],
-                        old_lines[old_index..old_index + old_len].concat(),
-                        new_lines[new_index..new_index + new_len].concat(),
-                    )),
-                }
-            }
-            let mut parents = at.parents;
-            for (pos, del, ins) in edits.into_iter().rev() {
-                if !del.is_empty() {
-                    let ev = mk.make(
-                        parents,
-                        Op::Delete {
-                            doc,
-                            pos,
-                            len: del.chars().count(),
-                            text: del,
-                        },
-                    );
-                    parents = vec![ev.id];
-                    evs.push(ev);
-                }
-                if !ins.is_empty() {
-                    let ev = mk.make(
-                        parents,
-                        Op::Insert {
-                            doc,
-                            pos,
-                            text: ins,
-                        },
-                    );
-                    parents = vec![ev.id];
-                    evs.push(ev);
-                }
-            }
+            changed_lines(&mut mk, doc, at.parents, &old, text, &mut evs);
         }
     }
     Ok(evs)
+}
+
+/// The events that change the text `old` of `doc`, whose text events end at `parents`, into `text`.
+fn changed_lines(
+    mk: &mut Maker,
+    doc: DocId,
+    mut parents: Vec<EventId>,
+    old: &str,
+    text: &str,
+    evs: &mut Vec<Event>,
+) {
+    // the changed lines only (so the unchanged text keeps its authors), last first so an earlier position is not
+    // moved by a later change; one causal chain from the version the text was read at
+    use similar::{DiffOp, TextDiff};
+    let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (
+        old.split_inclusive('\n').collect(),
+        text.split_inclusive('\n').collect(),
+    );
+    let mut start = vec![0usize];
+    for l in &old_lines {
+        start.push(start[start.len() - 1] + l.chars().count());
+    }
+    let mut edits: Vec<(usize, String, String)> = Vec::new();
+    for op in TextDiff::from_lines(old, text).ops() {
+        match *op {
+            DiffOp::Equal { .. } => {}
+            DiffOp::Delete {
+                old_index, old_len, ..
+            } => edits.push((
+                start[old_index],
+                old_lines[old_index..old_index + old_len].concat(),
+                String::new(),
+            )),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => edits.push((
+                start[old_index],
+                String::new(),
+                new_lines[new_index..new_index + new_len].concat(),
+            )),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => edits.push((
+                start[old_index],
+                old_lines[old_index..old_index + old_len].concat(),
+                new_lines[new_index..new_index + new_len].concat(),
+            )),
+        }
+    }
+    for (pos, del, ins) in edits.into_iter().rev() {
+        if !del.is_empty() {
+            let ev = mk.make(
+                parents,
+                Op::Delete {
+                    doc,
+                    pos,
+                    len: del.chars().count(),
+                    text: del,
+                },
+            );
+            parents = vec![ev.id];
+            evs.push(ev);
+        }
+        if !ins.is_empty() {
+            let ev = mk.make(
+                parents,
+                Op::Insert {
+                    doc,
+                    pos,
+                    text: ins,
+                },
+            );
+            parents = vec![ev.id];
+            evs.push(ev);
+        }
+    }
 }
 
 /// Document DOC as it was at version SEEN: what an edit's positions are in.
@@ -248,7 +298,7 @@ fn edit_events(
     let at = st.doc_at(b, s, doc, seen)?;
     let mut mk = Maker {
         w,
-        seq: st.next_seq(b, s, w)?,
+        seq: st.next_seq(w)?,
         task,
     };
     let mut sorted: Vec<&Edit> = edits.iter().collect();
@@ -319,7 +369,7 @@ fn edit_inner(
     }
     let w = agent_writer(st, who)?;
     let evs = match (&p.text, p.edits.is_empty()) {
-        (Some(text), _) => whole_text_events(b, st, s, w, Some(task), &path, Some(text))?,
+        (Some(text), _) => whole_text_events(b, st, s, By(w, Some(task)), &path, Some(text), None)?,
         (None, true) => {
             return Err(villa::Error::invalid(
                 "an edit names `edits` or the whole new `text`",

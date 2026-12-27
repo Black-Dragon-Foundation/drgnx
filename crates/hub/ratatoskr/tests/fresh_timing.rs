@@ -19,11 +19,17 @@ use hrafn::{Query, Scope, missing, search};
 use muninn::search::EMBED_TEXT_VERSION;
 use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
 use muninn::search::project::{Project, ProjectSpec, SAVE_DEBOUNCE};
+use muninn::search::send::{Gate, NotOfFiles};
 use muninn::search::sources::{DocSource, Source};
 use norn::deny::SharedDeny;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 /// The longest the first index of the corpus may take before the row fails.
 const INDEX_LIMIT: Duration = Duration::from_secs(1800);
@@ -318,7 +324,7 @@ fn edit_to_vector_and_engine_start() {
             let texts: Vec<String> = dirty.iter().map(|(_, _, t)| t.clone()).collect();
             let started = stund::real::instant();
             if !texts.is_empty() {
-                e.embed_docs(&texts).await.unwrap();
+                e.embed_docs(&texts, &gate()).await.unwrap();
             }
             let embed = started.elapsed();
             out(&format!(

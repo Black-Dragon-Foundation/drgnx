@@ -17,6 +17,8 @@ pub struct Written {
     pub removed: u32,
     /// The stream's version the folder holds now.
     pub at: Version,
+    /// The files that were left as they were on disk: the store does not know their text.
+    pub unknown: Vec<PathBuf>,
 }
 
 /// The file at `abs`, or none when there is none.
@@ -39,8 +41,13 @@ pub fn materialise(
     let at = st.stream_version(b, s)?;
     let live = st.paths(b, s)?;
     let mut files = 0;
-    for path in live.keys() {
+    let mut unknown = Vec::new();
+    for (path, doc) in &live {
         plain(path)?;
+        if st.not_known(*doc)? {
+            unknown.push(path.clone());
+            continue;
+        }
         let bytes = st
             .text(b, s, path)?
             .ok_or_else(|| villa::Error::internal("a listed path has no document"))?;
@@ -78,5 +85,10 @@ pub fn materialise(
             removed += 1;
         }
     }
-    Ok(Written { files, removed, at })
+    Ok(Written {
+        files,
+        removed,
+        at,
+        unknown,
+    })
 }

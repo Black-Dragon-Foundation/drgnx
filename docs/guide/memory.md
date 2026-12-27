@@ -30,6 +30,9 @@ An agent's memory is a fact. A rule needs your own words, and only you can forge
 on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
 refused.
 
+Past sessions (the transcripts of other command-line agents) are for you only. An agent cannot search or read them:
+`recall` with `tier=episodic` refuses it and says so. Notes and memories are the way to hand knowledge to an agent.
+
 ## Memories about code
 
 A memory can name the files that it is about, as anchors (`file:PATH` or `symbol:PATH#NAME`).
@@ -65,6 +68,21 @@ drgnx memory check [--recall FILE]
 changed, a source read long ago behind an accepted spec, weakly grounded records. The hub also runs it once a week and
 writes each finding as a note on its record. With `--recall FILE` (lines of `{"question": …, "expected": [ids]}`) it
 prints recall@5, the share of expected memories found in the first five answers.
+
+## The deny list
+
+Your deny list (`personal-notes-deny.json`) also holds for notes, memories, tasks and specs. A record that is tied to
+a file on the list (its source file, a path in its id, its recorded path, or the file it was imported from) is not in
+any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
+records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
+views do not change. An answer that was in the making when you changed the list does not go out: the agent asks
+again. A worker or a reviewer does not start on a task that the list keeps out, and you get a card that says why.
+One window stays: the session brief sends the task's title to the search as its question. A change of the list
+after the title was judged, and before that search has sent it, is not seen (the time of one search: a files query,
+at most 16 memories embedded, then the question). The list cannot find a file that a note or a memory only quotes or names in its text. A comment or a reply goes with the
+record that it is on, and a note with the task or the file that it is about. A task's review package, reports,
+recap and dead ends go with the task, and a huddle with the files of its clash. The list does not cover what carries no
+tie to a file: messages in an agent's inbox, transcript lines, the output of jobs, rule procedures, the words that back an extension suggestion, and the lists of merges and of flaky tests.
 
 ## The hook
 

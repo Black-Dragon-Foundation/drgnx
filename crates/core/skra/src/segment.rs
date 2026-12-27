@@ -9,7 +9,6 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use crate::event::{Record, decode, encode};
@@ -73,7 +72,12 @@ impl Segment {
     pub fn open(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Segment> {
         let path = dir.join(name);
         let valid = match eitri::open_read(b, &path) {
-            Ok(f) => scan(f)?,
+            Ok(f) => {
+                // frames that an earlier handle of this process queued are part of the file: a scan before they are
+                // written would hand out their offsets again, and would cut a frame that is half written
+                syncer::flush(b)?;
+                scan(f)?
+            }
             Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e.into()),
         };
@@ -120,12 +124,7 @@ impl Segment {
 
     /// Waits until everything queued so far is on disk. `Io` when a write failed.
     pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
-        let (tx, rx) = mpsc::channel();
-        syncer::queue()?
-            .send(Job::Flush { reply: tx })
-            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
-        saman::recv(b, &rx)
-            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        syncer::flush(b)?;
         self.inner.check()
     }
 

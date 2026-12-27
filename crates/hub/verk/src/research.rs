@@ -4,6 +4,7 @@
 
 use mimir::Fail;
 use mimir::{BoxFuture, Tool};
+use runstav::registry::Class;
 use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
@@ -289,7 +290,12 @@ impl CoordTool for ResearchRecall {
             let args = json!({"query": a.query, "k": a.limit.unwrap_or(5), "grade": a.grade, "since": a.since});
             coord
                 .hub()
-                .memory_op("research-recall", args, who.home().map(|h| h.to_path_buf()))
+                .memory_op(
+                    Class::Agent,
+                    "research-recall",
+                    args,
+                    who.home().map(|h| h.to_path_buf()),
+                )
                 .await
         })
     }

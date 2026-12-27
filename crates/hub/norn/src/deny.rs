@@ -419,6 +419,9 @@ pub const ALLOW_FILE: &str = "personal-notes-allow.json";
 /// "…"}]}`, mode 0600.
 pub const DENY_FILE: &str = "personal-notes-deny.json";
 
+/// What an answer says when another list came in force while it was made: it does not leave.
+pub const LIST_MOVED: &str = "the deny list changed while this answer was made: ask again";
+
 /// Either file larger than this is refused unread.
 const MAX_FILE: u64 = 1 << 20;
 

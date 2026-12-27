@@ -45,6 +45,16 @@ pub fn fresh_writer(st: &mut Store, next: &mut u64) -> WriterId {
     writer(st, &name)
 }
 
+/// A writer of an editor run: what a journal may name.
+pub fn editor(st: &mut Store, name: &str) -> WriterId {
+    st.writer(WriterSpec {
+        kind: WriterKind::Person,
+        name: name.into(),
+        machine: "editor".into(),
+    })
+    .expect("a writer")
+}
+
 pub fn take(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
     st.take(b, s, evs, &Cause::default(), TakeFrom::Tool)
         .expect("a take")
@@ -109,6 +119,11 @@ impl Author {
         ev
     }
 
+    /// The next event gets number `seq` (the store's next one for this writer).
+    pub fn number_from(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
     /// This author has seen `evs` (its own are seen already): later events have them as parents.
     pub fn see(&mut self, evs: &[Event]) {
         for ev in evs {
@@ -144,6 +159,24 @@ impl Author {
 
     pub fn insert(&mut self, doc: DocId, pos: usize, text: &str) -> Event {
         let parents = self.front.get(&doc).cloned().unwrap_or_default();
+        self.emit(
+            parents,
+            Op::Insert {
+                doc,
+                pos,
+                text: text.into(),
+            },
+        )
+    }
+
+    /// An insert after `parents`: the document as a stream has it, whatever this author saw.
+    pub fn insert_after(
+        &mut self,
+        doc: DocId,
+        pos: usize,
+        text: &str,
+        parents: Vec<EventId>,
+    ) -> Event {
         self.emit(
             parents,
             Op::Insert {

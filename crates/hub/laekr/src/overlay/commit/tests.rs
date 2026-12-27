@@ -62,6 +62,7 @@ fn a_commit_writes_exactly_what_check_saw() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         )
         .unwrap();
@@ -93,6 +94,7 @@ fn a_stale_token_is_refused() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         );
         assert_eq!(r, Err(Refusal::StaleToken));
@@ -121,6 +123,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         );
         assert_eq!(
@@ -153,6 +156,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         );
         assert_eq!(
@@ -200,6 +204,7 @@ fn a_write_that_does_not_read_back_is_an_error_never_success() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         );
         match r {
@@ -254,6 +259,7 @@ fn a_commit_that_failed_in_part_names_both_lists_and_can_be_made_again() {
             base: &base,
             unsaved: &[],
             unplaced: &[],
+            unknown: &[],
         };
         let faulty = Faulty {
             fails: "c.rs",
@@ -291,6 +297,7 @@ fn a_save_between_the_compare_and_the_write_is_not_lost() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         );
         assert_eq!(
@@ -354,6 +361,7 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
                 base: &base,
                 unsaved: &[],
                 unplaced: &[],
+                unknown: &[],
             },
         )
         .unwrap();
@@ -427,6 +435,7 @@ fn unsaved_text_of_a_changed_file_refuses_the_whole_commit() {
                     base: &base,
                     unsaved,
                     unplaced: &[],
+                    unknown: &[],
                 },
             )
         };
@@ -462,6 +471,7 @@ fn unsaved_text_without_a_path_refuses_a_commit_of_its_file() {
                 base: &base,
                 unsaved: &[],
                 unplaced: &unplaced,
+                unknown: &[],
             },
         );
         assert_eq!(
@@ -471,6 +481,39 @@ fn unsaved_text_without_a_path_refuses_a_commit_of_its_file() {
             })
         );
         assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
+    })
+    .unwrap();
+}
+
+/// The hub does not know the editor's text of a file: a commit that writes that file is refused and says why; a commit
+/// that does not write it goes on.
+#[test]
+fn a_file_whose_editor_text_is_not_known_refuses_only_a_commit_that_writes_it() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let mut req = Request {
+            root: &root,
+            token: &token,
+            texts: &texts,
+            base: &base,
+            unsaved: &[],
+            unplaced: &[],
+            unknown: &[],
+        };
+        let mine = [("a.rs".to_owned(), "it changed outside".to_owned())];
+        req.unknown = &mine;
+        assert_eq!(
+            write_all(b, &Disk, &req),
+            Err(Refusal::NotKnown {
+                files: vec!["a.rs: it changed outside".to_owned()]
+            })
+        );
+        assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
+        let other = [("z.rs".to_owned(), "it changed outside".to_owned())];
+        req.unknown = &other;
+        assert!(write_all(b, &Disk, &req).is_ok());
     })
     .unwrap();
 }

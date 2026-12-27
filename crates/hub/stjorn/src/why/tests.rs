@@ -60,12 +60,20 @@ fn a_decision_rests_on_a_finding_with_its_grade_and_source() {
         })
         .await
         .unwrap();
-        let tree = why(&f.db, "spec:s1").await.unwrap().unwrap();
+        let tree = why(&f.db, "spec:s1", Default::default())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(tree.children.len(), 1, "{tree:?}");
         let finding = &tree.children[0];
         assert_eq!(finding.grade.as_deref(), Some("first-hand"));
         assert_eq!(finding.children[0].line, "https://example.org/one");
         assert!(tree.text().contains("[first-hand]"), "{}", tree.text());
-        assert!(why(&f.db, "spec:nope").await.unwrap().is_none());
+        assert!(
+            why(&f.db, "spec:nope", Default::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
     })
 }

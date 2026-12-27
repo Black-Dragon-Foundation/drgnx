@@ -8,9 +8,10 @@ use super::super::kit_tests::{FakeHost, env_of, rig, rig_under};
 use super::super::{Hub, w};
 use super::{deny_status, refuse_denied};
 use crate::host::ProjectMove;
-use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
+use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels, judged_at};
 use crate::search::caches::Caches;
 use crate::search::project::{Project, ProjectSpec};
+use crate::search::send::Gate;
 use crate::search::sources::{FillOutcome, Item, Sends, Source, SourceChain, SourceKind};
 use crate::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use hrafn::{KeyKind, QuantRow, VectorCache};
@@ -66,7 +67,10 @@ async fn answers_nothing(search: &Here, root: &Path) {
         by: LocalModel::Builtin,
         model: "any".into(),
         caller: "test".into(),
-        texts: EmbedTexts::Docs(vec!["a text".into()]),
+        texts: EmbedTexts::Records {
+            texts: vec!["a text".into()],
+            generation: 1,
+        },
     };
     let refused = search.embed(ask).await.unwrap_err();
     assert_eq!(refused.0, "the model cannot embed now");
@@ -274,6 +278,7 @@ impl Source for Counts {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -281,9 +286,13 @@ impl Source for Counts {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
-        Box::pin(async move { Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()]) })
+        Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
+            Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()])
+        })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         Box::pin(async { Ok(self.ident.clone()) })
@@ -506,4 +515,21 @@ fn a_pack_stays_only_under_the_list_that_it_was_written_under() {
             host.end().await;
         });
     }
+}
+
+/// Records that the hub judged under one list do not go out in this process under another.
+#[test]
+fn records_judged_under_another_list_are_refused() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let deny = SharedDeny::empty();
+        let generation = *deny.changes().borrow();
+        let judged = judged_at(Some(deny.clone()), generation).await;
+        assert!(judged.is_ok(), "{judged:?}");
+
+        let other = list(b, dir.path(), &denies(&dir.path().join("a.txt")));
+        deny.set(Arc::new(other));
+        let judged = judged_at(Some(deny), generation).await;
+        assert!(judged.is_err(), "{judged:?}");
+    })
 }

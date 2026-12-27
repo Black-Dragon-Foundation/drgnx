@@ -60,7 +60,7 @@ pub fn put(
     content: &[u8],
     as_bytes: bool,
 ) -> DocId {
-    let seq = st.next_seq(b2, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let doc = doc_id(w, seq);
     let parents = st.path_parents(b2, s).expect("path parents");
     let mut evs = vec![event(
@@ -108,7 +108,7 @@ pub fn insert(
         text,
         parents,
     } = ins;
-    let seq = st.next_seq(b, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let ev = event(
         w,
         seq,
@@ -132,7 +132,7 @@ pub fn tip(b: &saman::Blocking, st: &mut Store, s: StreamId, doc: DocId) -> Vec<
 
 /// The document is removed by `w`.
 pub fn remove(b: &saman::Blocking, st: &mut Store, s: StreamId, w: WriterId, doc: DocId) {
-    let seq = st.next_seq(b, s, w).expect("a seq");
+    let seq = st.next_seq(w).expect("a seq");
     let parents = st.path_parents(b, s).expect("path parents");
     take(b, st, s, &[event(w, seq, parents, Op::Remove { doc })]);
 }

@@ -4,7 +4,7 @@
 //! side's change is lost). Which events a conflict names, and how the file's size picks the mode, are in the docs of
 //! `docs/develop/streams.md`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use skra::{DocId, Event, EventId, Op, StreamId, Version};
 use crate::coarse::{CoarseWhy, MergeMode, conflict_clusters, line_starts, merge_mode};
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
-use crate::store::{Store, doc_of, is_text, maximal};
+use crate::store::{Store, doc_of, is_text, maximal, same_event, writer_hex};
 use crate::stream_state::StreamEvent;
 use crate::types::{Cause, MergeReport, StreamState, TakeFrom};
 
@@ -171,6 +171,59 @@ impl Store {
         })
     }
 
+    /// The events of `from` that `into` does not have, and never a silent skip of another one. An id is one event in the
+    /// whole store; streams that an older drgnx wrote can have two under one id, and then nothing is merged.
+    fn news_of(
+        &self,
+        into: StreamId,
+        from: StreamId,
+        list_into: &[Arc<Event>],
+        list_from: &[Arc<Event>],
+    ) -> villa::Result<Vec<Arc<Event>>> {
+        let refuse = |id: &EventId, why: &str| {
+            villa::Error::conflict(format!(
+                "streams {} and {}: {why} (writer {}, number {}): nothing is merged, and the text of both streams \
+                 stays readable in each",
+                into.0,
+                from.0,
+                writer_hex(id.writer),
+                id.seq
+            ))
+        };
+        let held: HashMap<EventId, &Event> = list_into.iter().map(|e| (e.id, &**e)).collect();
+        let folded = self.folded(into, None)?;
+        // what a compaction folded out of `from`, or out of a stream above it, is no event of its list: `into` must have
+        // it, else the merge would leave it behind
+        if let Some(id) = self
+            .folded(from, None)?
+            .ids()
+            .find(|id| !folded.holds(id) && !held.contains_key(id))
+        {
+            return Err(refuse(
+                &id,
+                "a compaction has folded an event of the second, which the first has not",
+            ));
+        }
+        let own = &self.parts(from)?.1.known;
+        let mut new = Vec::new();
+        for ev in list_from {
+            match held.get(&ev.id) {
+                // one of the two may hold the text that the other has redacted
+                Some(h) if same_event(h, ev) || same_event(ev, h) => {}
+                Some(_) => return Err(refuse(&ev.id, "each has another event under one id")),
+                None if folded.unsure(&ev.id) && own.contains(&ev.id) => {
+                    return Err(refuse(
+                        &ev.id,
+                        "an older compaction cannot say whether the first has an event of the second",
+                    ));
+                }
+                None if folded.holds(&ev.id) => {}
+                None => new.push(ev.clone()),
+            }
+        }
+        Ok(new)
+    }
+
     /// Takes the events of stream `from` that stream `into` has not, in one commit, and merges `from` into `into`. A
     /// document both streams changed is read for conflicts; each conflict is an event in `into`'s log.
     pub fn merge(
@@ -195,13 +248,8 @@ impl Store {
         }
         let list_into = self.list(b, into)?;
         let list_from = self.list(b, from)?;
-        let ids_into: HashSet<EventId> = list_into.iter().map(|e| e.id).collect();
         let ids_from: HashSet<EventId> = list_from.iter().map(|e| e.id).collect();
-        let new: Vec<Arc<Event>> = list_from
-            .iter()
-            .filter(|e| !ids_into.contains(&e.id))
-            .cloned()
-            .collect();
+        let new = self.news_of(into, from, &list_into, &list_from)?;
         let new_docs: BTreeSet<DocId> = new
             .iter()
             .filter(|e| is_text(&e.op))
@@ -217,7 +265,7 @@ impl Store {
             merges.push(self.merge_doc(b, into, &list_into, &list_from, &new, *doc)?);
         }
         let hub = self.hub;
-        let mut seq = self.next_seq(b, into, hub)?;
+        let mut seq = self.next_seq(hub)?;
         let now = self.now_ms();
         let mut batch: Vec<Event> = new.iter().map(|e| (**e).clone()).collect();
         let mut conflicts = Vec::new();

@@ -44,10 +44,21 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
 fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
-    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, size)).unwrap().redraws());
     let f = app.commit(b).expect("the first frame");
     app.step(frame_done()).unwrap();
     (app, f)
+}
+
+/// A project opened in APP, and drawn: the docks have their cards only with one. The folder lives as long as the value.
+fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    eitri::fs::create_dir(b, &project).unwrap();
+    app.open_path(b, &project).unwrap();
+    app.commit(b);
+    app.step(frame_done()).unwrap();
+    dir
 }
 
 /// The next frame of APP (its last one is shown first).
@@ -124,12 +135,10 @@ fn title_row_is_the_designs() {
 fn a_window_given_room_shows_its_docks() {
     saman::entry(|b| {
         let mut app = shown(b, (700, 600));
+        let _dir = open_project(b, &mut app);
         let narrow = app.cards(W).len();
         app.step(frame_done()).unwrap();
-        assert_eq!(
-            app.step(configure(2, (1440, 900))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(2, (1440, 900))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
         assert_eq!(wide.len(), 3, "a wide window has its three cards: {wide:?}");
@@ -138,7 +147,7 @@ fn a_window_given_room_shows_its_docks() {
             "a window of 700 px kept all {narrow} cards: it did not fold"
         );
         app.step(frame_done()).unwrap();
-        assert_eq!(app.step(configure(3, (700, 600))).unwrap(), Changed::Redraw);
+        assert!(app.step(configure(3, (700, 600))).unwrap().redraws());
         app.commit(b).expect("a frame for the small size");
         assert!(
             app.cards(W).len() < 3,
@@ -162,7 +171,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             app.step(frame_done()).unwrap();
-            assert_eq!(app.step(configure(serial, size)).unwrap(), Changed::Redraw);
+            assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
             for part in ["orchard", SEARCH] {
@@ -220,10 +229,7 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
         .unwrap();
     for (serial, w) in [(2, 1441), (3, 1442), (4, 1443)] {
         next_frame(b, &mut app);
-        assert_eq!(
-            app.step(configure(serial, (w, 900))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(serial, (w, 900))).unwrap().redraws());
     }
     // the last frame says what the builds before it could not raise
     app.commit(b);
@@ -249,6 +255,7 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
 fn a_preview_tab_is_italic_until_kept() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         let tab = open(&mut app, "a.rs", How::Preview);
         let strip = {
             let c = app.cards(W);
@@ -278,7 +285,7 @@ fn theme_switch_redraws_the_chrome_at_once() {
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let light = app.commit(b).expect("a frame for the new theme");
         let damaged: u64 = light
             .layers
@@ -337,7 +344,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         app.commit(b);
         let text = app.window_text(W);
         for part in [
-            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Explorer",
+            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Agents",
         ] {
             assert!(text.contains(part), "the window lacks `{part}`: {text:?}");
         }
@@ -358,6 +365,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
 fn the_cards_follow_the_workbench() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         assert_eq!(app.cards(W).len(), 3);
         app.intent(W, |d, w| d.side(w, Region::Right, Vis::Hide, Origin::User))
             .unwrap();
@@ -378,6 +386,7 @@ fn the_cards_follow_the_workbench() {
 fn windows_that_tile_a_rectangle_are_one_card() {
     saman::entry(|b2| {
         let mut app = shown(b2, (1440, 900));
+        let _dir = open_project(b2, &mut app);
         open(&mut app, "a.rs", How::Pin);
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
@@ -421,6 +430,7 @@ fn a_click_runs_the_hit_buttons_command() {
 fn a_tab_drag_drops_over_the_documents_hit() {
     saman::entry(|b2| {
         let mut app = shown(b2, (1440, 900));
+        let _dir = open_project(b2, &mut app);
         open(&mut app, "a.rs", How::Pin);
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
@@ -445,11 +455,43 @@ fn a_tab_drag_drops_over_the_documents_hit() {
     .unwrap();
 }
 
+/// A dock that shows a view (the Explorer) is resized by its divider, as one that shows only its header.
+#[test]
+fn the_dock_with_a_view_in_it_is_resized_by_its_divider() {
+    saman::entry(|b| {
+        let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
+        let left = app.cards(W)[0];
+        let y = f64::from(left.y.0 + left.h.0 / 2.0);
+        let x = f64::from(left.x.0 + left.w.0 + 3.0);
+        // the pointer goes down on the divider, moves 60 px to the right and comes up
+        let pointer = |x: f64, state: u32| skel::event::PointerEv {
+            x,
+            y,
+            button: 0x110,
+            state,
+        };
+        let down = skel::event::NHSHELL_BUTTON_PRESSED;
+        for ev in [
+            ShellEvent::PointerMotion(pointer(x, 0)),
+            ShellEvent::Button(pointer(x, down)),
+            ShellEvent::PointerMotion(pointer(x + 60.0, down)),
+            ShellEvent::Button(pointer(x + 60.0, 0)),
+        ] {
+            app.step(Record::new(ev, W, 0)).unwrap();
+        }
+        next_frame(b, &mut app);
+        let now = app.cards(W)[0];
+        assert!(now.w.0 > left.w.0 + 40.0, "{} then {}", left.w.0, now.w.0);
+    })
+    .unwrap();
+}
 /// A layout saved as text comes back through the one writer (an intent): the groups are the ones that were saved.
 #[test]
 fn a_persisted_layout_restores_through_the_one_writer() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         open(&mut app, "a.rs", How::Pin);
         open(&mut app, "b.rs", How::Pin);
         let g = app.group_ids(W)[0];
@@ -464,6 +506,7 @@ fn a_persisted_layout_restores_through_the_one_writer() {
         assert_eq!(groups, 2);
         // a new editor reads the text
         let mut other = shown(b, (1440, 900));
+        let _other_dir = open_project(b, &mut other);
         assert_eq!(other.group_ids(W).len(), 1);
         other
             .intent(W, |d, _| {
@@ -540,7 +583,7 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         });
         let (changed, told) = app.poll_hub_told(b).unwrap();
         assert_eq!(told, vec![Msg::Saved]);
-        assert_eq!(changed, Changed::Redraw, "the wake asks for a frame");
+        assert!(changed.redraws(), "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
         assert!(app.notices().is_empty(), "nothing is posted before a frame");
         next_frame(b, &mut app);

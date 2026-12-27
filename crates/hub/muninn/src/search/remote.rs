@@ -11,6 +11,7 @@
 //! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged: a server
 //!   that repeats it has it taken out of its words.
 
+use super::send::Gate;
 use super::sources::{Failed, Item, Source, SourceKind};
 use crate::embed_serve::{
     EmbedAnswer, EmbedItem, EmbedRequest, Info, LookupAnswer, LookupRequest, WireKind, key_hex,
@@ -119,7 +120,12 @@ impl RemoteVectors {
     }
 
     /// METHOD PATH with BODY: the answer's JSON. Errors name the provider and never the token.
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(Value, &Gate)>,
+    ) -> Result<Value, Failed> {
         let id = &self.spec.id;
         let answer =
             match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
@@ -145,7 +151,7 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        body: Option<(Value, &Gate)>,
     ) -> Result<Value, CallError> {
         let (tls, rest) = if let Some(r) = self.spec.url.strip_prefix("https://") {
             (true, r)
@@ -181,13 +187,14 @@ impl RemoteVectors {
                 format!("Bearer {}", t.expose()),
             );
         }
+        let (body, gate) = body.map_or((None, None), |(body, gate)| (Some(body), Some(gate)));
         let req = req
             .body(http_body_util::Full::new(bytes::Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
             .map_err(|e| format!("the request: {e}"))?;
         if !tls {
-            return exchange(tcp, req).await;
+            return exchange(tcp, req, gate).await;
         }
         let pinned = self.spec.pins.get().await;
         let seen = Arc::new(Mutex::new(None));
@@ -216,7 +223,7 @@ impl RemoteVectors {
             return Err(CallError::certain(CHANGED_CERT.into()));
         }
         let stream = stream.map_err(|e| CallError::certain(format!("TLS: {e}")))?;
-        let answer = exchange(stream, req).await?;
+        let answer = exchange(stream, req, gate).await?;
         if pinned.is_none()
             && let Some(s) = seen
         {
@@ -225,11 +232,59 @@ impl RemoteVectors {
         Ok(answer)
     }
 
+    /// One `/v1/embed`: the vectors of ITEMS (all of KIND), in their order, counted in the ledger.
+    async fn embed_texts(
+        &self,
+        kind: KeyKind,
+        items: &[&Item],
+        dims: usize,
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, Failed> {
+        let req = EmbedRequest {
+            fingerprint: self.fp_hex()?,
+            kind: WireKind::of(kind),
+            items: items
+                .iter()
+                .map(|(_, key, text)| EmbedItem {
+                    key: key_hex(key),
+                    text: text.clone(),
+                })
+                .collect(),
+        };
+        let a: EmbedAnswer = self
+            .call_as("POST", "/v1/embed", Some((to_value(&req), gate)))
+            .await?;
+        if let Some(l) = &self.spec.ledger {
+            let texts: Vec<&str> = items.iter().map(|(_, _, t)| t.as_str()).collect();
+            let model = saman::lock(&self.ident)
+                .as_ref()
+                .map(|i| i.record.model_id.clone());
+            l.record(crate::embed_serve::spend_row(
+                &self.spec.id,
+                SPEND_AGENT,
+                &model.unwrap_or_default(),
+                &texts,
+            ))
+            .await;
+        }
+        items
+            .iter()
+            .map(|(_, key, _)| {
+                a.vectors
+                    .get(&key_hex(key))
+                    .and_then(|w| quant_row(*key, w))
+                    .and_then(|r| dequantize(&r, dims))
+                    .ok_or_else(|| self.bad("no vector for a text it was sent").into())
+            })
+            .collect()
+    }
+
     /// Vectors for KIND's KEYS from the remote: a row for each it holds, in KEYS' order.
     async fn lookup_rows(
         &self,
         kind: KeyKind,
         keys: &[[u8; 32]],
+        gate: &Gate,
     ) -> Result<Vec<Option<QuantRow>>, Failed> {
         let mut out = Vec::with_capacity(keys.len());
         for part in keys.chunks(self.max_batch().max(1)) {
@@ -239,7 +294,7 @@ impl RemoteVectors {
                 keys: part.iter().map(key_hex).collect(),
             };
             let a: LookupAnswer = self
-                .call_as("POST", "/v1/lookup", Some(to_value(&req)))
+                .call_as("POST", "/v1/lookup", Some((to_value(&req), gate)))
                 .await?;
             for k in part {
                 out.push(match a.found.get(&key_hex(k)) {
@@ -257,7 +312,7 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        body: Option<(Value, &Gate)>,
     ) -> Result<T, Failed> {
         let v = self.call(method, path, body).await?;
         Ok(serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))?)
@@ -331,6 +386,7 @@ impl From<String> for CallError {
 async fn exchange<S>(
     s: S,
     req: hyper::Request<http_body_util::Full<bytes::Bytes>>,
+    gate: Option<&Gate>,
 ) -> Result<Value, CallError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -342,6 +398,13 @@ where
     let conn = crate::clock::spawn("search:vectors", async move {
         annall::done(conn.await, "remote");
     });
+    // the last look: the connection stands, and the request is written next
+    if let Some(gate) = gate
+        && let Err(held) = gate.may().await
+    {
+        conn.abort();
+        return Err(CallError::certain(held.0));
+    }
     let resp = crate::clock::real(sender.send_request(req))
         .await
         .map_err(|e| format!("HTTP: {e}"));
@@ -464,16 +527,22 @@ impl Source for RemoteVectors {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        Box::pin(async move { self.lookup_rows(kind, keys).await.map_err(|f| f.error) })
+        Box::pin(async move {
+            self.lookup_rows(kind, keys, gate)
+                .await
+                .map_err(|f| f.error)
+        })
     }
 
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        let marked = self.embed_marked(items, overriding);
+        let marked = self.embed_marked(items, overriding, gate);
         Box::pin(async move { marked.await.map_err(|f| f.error) })
     }
 
@@ -482,6 +551,7 @@ impl Source for RemoteVectors {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
             if !self.spec.trusted {
@@ -496,7 +566,7 @@ impl Source for RemoteVectors {
                     continue;
                 }
                 let keys: Vec<[u8; 32]> = at.iter().map(|&i| items[i].1).collect();
-                let rows = self.lookup_rows(kind, &keys).await?;
+                let rows = self.lookup_rows(kind, &keys, gate).await?;
                 let mut missing = Vec::new();
                 for (&i, row) in at.iter().zip(rows) {
                     match row.and_then(|r| dequantize(&r, dims)) {
@@ -505,45 +575,32 @@ impl Source for RemoteVectors {
                     }
                 }
                 for part in missing.chunks(self.max_batch().max(1)) {
-                    let req = EmbedRequest {
-                        fingerprint: self.fp_hex()?,
-                        kind: WireKind::of(kind),
-                        items: part
-                            .iter()
-                            .map(|&i| EmbedItem {
-                                key: key_hex(&items[i].1),
-                                text: items[i].2.clone(),
-                            })
-                            .collect(),
-                    };
-                    let a: EmbedAnswer = self
-                        .call_as("POST", "/v1/embed", Some(to_value(&req)))
-                        .await?;
-                    if let Some(l) = &self.spec.ledger {
-                        let texts: Vec<&str> = part.iter().map(|&i| items[i].2.as_str()).collect();
-                        let model = saman::lock(&self.ident)
-                            .as_ref()
-                            .map(|i| i.record.model_id.clone());
-                        l.record(crate::embed_serve::spend_row(
-                            &self.spec.id,
-                            SPEND_AGENT,
-                            &model.unwrap_or_default(),
-                            &texts,
-                        ))
-                        .await;
-                    }
-                    for &i in part {
-                        let v = a
-                            .vectors
-                            .get(&key_hex(&items[i].1))
-                            .and_then(|w| quant_row(items[i].1, w))
-                            .and_then(|r| dequantize(&r, dims))
-                            .ok_or_else(|| self.bad("no vector for a text it was sent"))?;
+                    let texts: Vec<&Item> = part.iter().map(|&i| &items[i]).collect();
+                    let vectors = self.embed_texts(kind, &texts, dims, gate).await?;
+                    for (&i, v) in part.iter().zip(vectors) {
                         out[i] = Some(v);
                     }
                 }
             }
             Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+        })
+    }
+
+    /// Straight to `/v1/embed`: a control text is new each time, so no lookup can hold it.
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        _overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move {
+            let items: Vec<&Item> = item.iter().collect();
+            let Some((kind, ..)) = item.first() else {
+                return Ok(Vec::new());
+            };
+            let dims = self.dims()?;
+            let got = self.embed_texts(*kind, &items, dims, gate).await;
+            got.map_err(|f| f.error)
         })
     }
 

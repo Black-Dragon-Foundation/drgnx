@@ -3,7 +3,10 @@
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
-//! statement about the live window. The scenes are the three window scenes, one per theme.
+//! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
+
+mod kit;
+mod made;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -16,12 +19,48 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The scenes, each with the theme it shows.
-pub const SCENES: [(&str, &str); 3] = [
+/// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
+/// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
+/// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
+/// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
+/// `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 32] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
+    ("palette-dark", "dark"),
+    ("palette-light", "light"),
+    ("palette-hc", "high-contrast"),
+    ("start-ready", "dark"),
+    ("start-light", "light"),
+    ("start-hc", "high-contrast"),
+    ("start-long", "dark"),
+    ("start-waiting", "dark"),
+    ("start-no-gpu", "dark"),
+    ("explorer-ready", "dark"),
+    ("explorer-light", "light"),
+    ("explorer-hc", "high-contrast"),
+    ("explorer-selected", "dark"),
+    ("explorer-tab", "dark"),
+    ("explorer-empty", "dark"),
+    ("explorer-focus", "dark"),
+    ("explorer-listing", "dark"),
+    ("explorer-filter", "dark"),
+    ("explorer-away", "dark"),
+    ("explorer-away-light", "light"),
+    ("explorer-away-hc", "high-contrast"),
+    ("explorer-refused", "dark"),
+    ("explorer-at-work", "dark"),
+    ("explorer-paused", "dark"),
+    ("explorer-more", "dark"),
+    ("explorer-changed", "dark"),
+    ("kit-dark", "dark"),
+    ("kit-light", "light"),
+    ("kit-hc", "high-contrast"),
 ];
+
+/// What a `palette` scene has typed in the palette's field.
+pub const PALETTE_QUERY: &str = "open";
 
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
@@ -104,6 +143,24 @@ fn theme_named(name: &str) -> villa::Result<Theme> {
         .find(|t| t.name() == full)
         .ok_or_else(|| villa::Error::invalid(format!("There is no theme {name}.")))
 }
+/// The placed blocks of the scene's window: a block's number is its place in the list, its parent is a number too.
+fn boxes(app: &mut App) -> Vec<Value> {
+    let boxes = app.window_boxes(WINDOW);
+    let number: std::collections::HashMap<mynd::BlockId, usize> =
+        boxes.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
+    boxes
+        .iter()
+        .map(|x| {
+            let r = x.rect;
+            json!({
+                "parent": x.parent.and_then(|p| number.get(&p)),
+                "kind": x.kind,
+                "text": x.text,
+                "x": r.x.0, "y": r.y.0, "w": r.w.0, "h": r.h.0,
+            })
+        })
+        .collect()
+}
 
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
 pub fn render(
@@ -125,9 +182,82 @@ pub fn render(
         ..Scale::default()
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
-    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
-    let mut app = App::new(b)?;
+    // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
+    let rt = saman::Executor::new(1)
+        .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
+    let made_up = ["start", "explorer", "kit"]
+        .iter()
+        .any(|p| name.starts_with(p));
+    let mut app = if made_up {
+        // the state is set by hand: no hub, nothing read from disk
+        App::new(b)?
+    } else {
+        // a hub that is not there (the live editor of the same look dials one that is not there), so that the start
+        // page's hub line and the status bar's hub segment say what the live window says
+        let pool = rt.handle();
+        let hub = erindi::Hub::open_at(
+            PathBuf::from("/nonexistent-drgnx-scene/hub.sock"),
+            erindi::Opts::default(),
+            &pool,
+        );
+        let mut app = App::with_hub(b, hub, pool)?;
+        // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
+        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+        while app.hub_state().is_some_and(|s| s.failure().is_none())
+            && stund::Instant::now() < deadline
+        {
+            app.poll_hub(b)?;
+            stund::sleep_blocking(std::time::Duration::from_millis(10));
+        }
+        app
+    };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    if name.starts_with("start") || name.starts_with("explorer") {
+        made::state(&mut app, name)?;
+    }
+    if name.starts_with("kit") {
+        app.docs.documents().register("kit", |ui, _| {
+            kit::page(ui);
+            Ok(())
+        });
+        let size = (SIZE.0 as f32, SIZE.1 as f32);
+        app.docs.open_page(&mut app.engine, WINDOW, "kit", size)?;
+    }
+    if name.starts_with("palette") {
+        // the palette opens, its field takes the focus at the first frame, and the query is typed as the keys come
+        app.palette_open(WINDOW, crate::palette::Mode::Commands);
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in PALETTE_QUERY.chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+    }
+    if name == "explorer-filter" {
+        // the filter's field takes the focus at the first frame, and typing selects the first file that passes
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in "rs".chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+    }
+    // a selected row or a focused button: the first frame places the blocks, then the focus goes where the scene says
+    let row = name == "explorer-selected" || name.starts_with("explorer-away-");
+    if row || name == "explorer-focus" {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let kind = if row { "list" } else { "button" };
+        let blocks = app.window_boxes(WINDOW);
+        let at = blocks
+            .iter()
+            .find(|x| x.kind == kind && x.rect.y.0 > 38.0 + mynd::kit::size::HEAD)
+            .ok_or_else(|| villa::Error::internal("The scene has no block to focus."))?;
+        app.docs.documents().set_focus(WINDOW, at.id);
+        if kind == "list" {
+            for _ in 0..4 {
+                let down = lykill::KeyCode::Named(lykill::Named::Down);
+                app.key(b, WINDOW, lykill::KeyEvent::plain(down));
+            }
+        }
+    }
+    // a layer whose picture did not change commits none: every layer is drawn again, so that the picture holds them all
+    app.docs.documents().repaint(WINDOW);
     let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
@@ -136,7 +266,7 @@ pub fn render(
     let rects = app.cards(WINDOW);
     let card_name = |i: usize| match (rects.len(), i) {
         (3, 0) => "explorer".to_owned(),
-        (3, 1) => "editor".to_owned(),
+        (3, 1) | (1, 0) => "editor".to_owned(),
         (3, 2) => "agent".to_owned(),
         (_, i) => format!("card-{i}"),
     };
@@ -152,6 +282,7 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        "boxes": boxes(&mut app),
     });
     Ok(Rendered { size, px, facts })
 }

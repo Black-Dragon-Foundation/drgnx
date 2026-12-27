@@ -114,6 +114,16 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         // worker and a chat never accept; a level is the user's alone, so no column has it (`always_never`)
         (StreamAccept, _) => [ASK, NEVER, NEVER],
         (AcceptLevelChange, _) => [NEVER, NEVER, NEVER],
+        // the UI's agent API (living-document UI spec §11): reading the editor's panes as the user sees them asks under
+        // Cautious and is allowed otherwise (a chat asks under Balanced, as `code.read` does); running a command of an
+        // object is a user's act: never under Cautious, asked under Balanced, allowed to a manager and a worker under
+        // Autonomous; a chat never runs one
+        (UiRead, Cautious) => [ASK, ASK, ASK],
+        (UiRead, Balanced) => [ALLOW, ALLOW, ASK],
+        (UiRead, Autonomous) => [ALLOW, ALLOW, ALLOW],
+        (UiRun, Cautious) => [NEVER, NEVER, NEVER],
+        (UiRun, Balanced) => [ASK, ASK, NEVER],
+        (UiRun, Autonomous) => [ALLOW, ALLOW, NEVER],
     }
 }
 

@@ -18,7 +18,7 @@ use spor::{Cause, TakeFrom};
 
 use super::Service;
 use super::door::tool_writer;
-use super::edit::{Agent, agent_writer, whole_text_events};
+use super::edit::{Agent, By, agent_writer, whole_text_events};
 use crate::git_actions::run::{As, LOCAL, git};
 
 /// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
@@ -257,7 +257,8 @@ impl TreeHistory for InTree {
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
                         let disk = tool_writer(st, DISK_BASE, &root)?;
-                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
+                        let evs =
+                            whole_text_events(b, st, s, By(disk, None), &p, Some(&base), None)?;
                         if !evs.is_empty() {
                             st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         }
@@ -330,6 +331,14 @@ impl TreeHistory for InTree {
             let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
             let (mut diff, mut tracked) = (String::new(), Vec::new());
             for (path, doc) in st.paths(b, s)? {
+                // named in the diff itself, which its reader reads
+                if st.not_known(doc)? {
+                    diff.push_str(&format!(
+                        "# not shown: {}: the hub does not know the editor's text of this file\n",
+                        path.display()
+                    ));
+                    continue;
+                }
                 let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
                 let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
                 if before == after {
@@ -389,7 +398,7 @@ impl TreeHistory for InTree {
                 });
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
                     let disk = tool_writer(st, DISK_BASE, &root)?;
-                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
+                    let evs = whole_text_events(b, st, s, By(disk, None), &rel, Some(&base), None)?;
                     st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }
             }
@@ -398,7 +407,7 @@ impl TreeHistory for InTree {
             if !landing.land(b) {
                 return Ok(());
             }
-            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
+            let evs = whole_text_events(b, st, s, By(w, task), &rel, Some(&text), None)?;
             if !evs.is_empty() {
                 st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
             }

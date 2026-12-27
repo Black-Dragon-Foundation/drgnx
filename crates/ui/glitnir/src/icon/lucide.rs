@@ -1,7 +1,8 @@
 // Adapted-from: https://lucide.dev lucide-static@1.69.0 icons
 //! Lucide's icons (lucide-static 1.69.0, ISC; see the third-party register) as shapes in the 24-unit box:
 //! each SVG element of an icon, as the files have it.  Generated from the look's icon set; drawn by
-//! [`super::mask`] with stroke 1.6, round caps and joins.
+//! [`super::mask`] with stroke 1.6, round caps and joins.  `file-plus`, `filter` and `list` are the approved look's
+//! drawings of the same Lucide icons (ISC), added by hand in the same shapes; the others are as the files have them.
 
 use super::Shape as S;
 
@@ -139,6 +140,14 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         &[S::Path("M20 4v7a4 4 0 0 1-4 4H4"), S::Path("m9 10-5 5 5 5")],
     ),
     (
+        "cpu",
+        &[
+            S::Rect(4.0, 4.0, 16.0, 16.0, 2.0, 2.0),
+            S::Rect(9.0, 9.0, 6.0, 6.0, 1.0, 1.0),
+            S::Path("M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"),
+        ],
+    ),
+    (
         "diamond",
         &[S::Path(
             "M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z",
@@ -225,6 +234,15 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         ],
     ),
     (
+        "file-plus",
+        &[
+            S::Path("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"),
+            S::Path("M14 2v4a2 2 0 0 0 2 2h4"),
+            S::Path("M12 12v6"),
+            S::Path("M9 15h6"),
+        ],
+    ),
+    (
         "file-text",
         &[
             S::Path(
@@ -236,6 +254,7 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("M16 17H8"),
         ],
     ),
+    ("filter", &[S::Path("M22 3H2l8 9.46V19l4 2v-8.54L22 3z")]),
     (
         "flag",
         &[S::Path(
@@ -397,6 +416,17 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             ),
             S::Path("M9 18h6"),
             S::Path("M10 22h4"),
+        ],
+    ),
+    (
+        "list",
+        &[
+            S::Path("M3 12h.01"),
+            S::Path("M3 18h.01"),
+            S::Path("M3 6h.01"),
+            S::Path("M8 12h13"),
+            S::Path("M8 18h13"),
+            S::Path("M8 6h13"),
         ],
     ),
     (

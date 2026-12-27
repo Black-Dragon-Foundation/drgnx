@@ -96,6 +96,13 @@ impl AnyList {
         items
     }
 
+    /// Bring a derived collection (a filter, a sort) up to date outside a formula: before a key or a wheel reads it, as
+    /// the frame that would compute it may not have run since its sources changed.
+    pub fn pull(self, e: &mut crate::engine::Engine) {
+        e.core.touch(e, self.r.cell);
+        e.after();
+    }
+
     /// The collection's length now, read outside a formula (nothing records the read): the layout's look.
     pub fn len_now(self, e: &crate::engine::Engine) -> usize {
         e.core.lists.borrow()[self.r.aux as usize].len()
@@ -106,6 +113,27 @@ impl AnyList {
         let lists = e.core.lists.borrow();
         let l = &lists[self.r.aux as usize];
         l.position(k).map(|p| p + l.from)
+    }
+
+    /// The item at ROW now, read outside a formula, when it is held (a key on a selected row that is not built).
+    pub fn obj_now(self, e: &crate::engine::Engine, row: usize) -> Option<AnyObj> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        let i = row.checked_sub(l.from)?;
+        l.items
+            .get(i)
+            .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty))
+    }
+
+    /// The collection's version now, read outside a formula.
+    pub fn version_now(self, e: &crate::engine::Engine) -> Version {
+        Version(e.core.lists.borrow()[self.r.aux as usize].version)
+    }
+
+    /// What a reader that saw version SEEN has to do to follow the collection now, read outside a formula: nothing, these
+    /// splices, or start over. It is what the agent API's subscription turns into a summary.
+    pub fn follow_now(self, e: &crate::engine::Engine, seen: Version) -> Follow {
+        e.core.lists.borrow()[self.r.aux as usize].follow(seen.0)
     }
 
     /// The key of the item at ROW now, read outside a formula, when it is held (a list key's move).
@@ -158,7 +186,7 @@ pub(crate) struct ListData {
 }
 
 /// What a reader at version SEEN has to do to follow a collection.
-pub(crate) enum Follow {
+pub enum Follow {
     /// Nothing changed.
     Same,
     /// These splices, in order.
@@ -383,6 +411,16 @@ impl<T: Model> List<T> {
         e: &mut Engine,
         key: impl Fn(Obj<T>, &Rd) -> K + 'static,
     ) -> List<T> {
-        crate::ops::sort::make(e, self, key)
+        crate::ops::sort::make(e, self, |_: &Rd| (), move |o, r, ()| key(o, r))
+    }
+    /// [`List::sort_by`] where each key is computed against WITH (a query read from cells), which is read once in a run.
+    /// A changed WITH computes every key again.
+    pub fn sort_by_with<Q: 'static, K: Ord + Value>(
+        self,
+        e: &mut Engine,
+        with: impl Fn(&Rd) -> Q + 'static,
+        key: impl Fn(Obj<T>, &Rd, &Q) -> K + 'static,
+    ) -> List<T> {
+        crate::ops::sort::make(e, self, with, key)
     }
 }

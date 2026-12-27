@@ -17,7 +17,7 @@ use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::Fingerprint;
 use muninn::embed::{self, Outcome};
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
-use muninn::search::{DocEmbedder, builtin_identity, prefer};
+use muninn::search::{DocEmbedder, builtin_identity, prefer, send};
 use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::gateway::{ProviderConfig, SpendParams};
@@ -59,6 +59,11 @@ impl Drop for Server {
 
 impl Server {
     pub(crate) fn start(b: &saman::Blocking, dir: &Path) -> Server {
+        Server::start_with(b, dir, &[])
+    }
+
+    /// [`start`](Self::start) with the mock's flags EXTRA.
+    pub(crate) fn start_with(b: &saman::Blocking, dir: &Path, extra: &[&str]) -> Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
         eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
@@ -69,6 +74,7 @@ impl Server {
             .arg(&model_file)
             .arg("--parent")
             .arg(std::process::id().to_string())
+            .args(extra)
             .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
@@ -256,7 +262,7 @@ fn server_query_carries_the_instruction() {
                 .await
                 .unwrap();
             assert_eq!(q.len(), 8);
-            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            e.embed_query("(defun f ())", None).await.unwrap();
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/embed");
             assert_eq!(
@@ -318,7 +324,8 @@ fn ollama_embed_through_gateway_counts_spend() {
                 "the model is the fingerprint"
             );
             let texts = vec!["alpha beta".to_string(), "gamma".to_string()];
-            let got = e.embed(&texts).await.unwrap();
+            let gate = send::Gate::not_of_files(send::NotOfFiles::Eval);
+            let got = e.embed_docs(&texts, false, &gate).await.unwrap();
             assert_eq!((got.len(), got[0].len()), (2, 8));
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/api/embed");
@@ -356,7 +363,7 @@ fn localhost_resolves_to_127() {
             let g = gate(b, dir.path(), json!([tei(&base)])).await;
             let e = g.embedders(&tei_chain()).unwrap().remove(0);
             e.probe().await.unwrap();
-            assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
+            assert!(!e.embed_query("x", None).await.unwrap().is_empty());
             assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
             let down = dead_port();
             assert_eq!(

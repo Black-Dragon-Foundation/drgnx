@@ -2291,6 +2291,7 @@ result is (`event(NAME).check`):
 | `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
+| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the editor connection that shows the session's entries (none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -3810,6 +3811,39 @@ and the ranking are `hrafn::rank`).
   A root whose Hrafn project is open is listed again when the project's watcher reports any change (a tap of
   `Project::tap`, taken without opening the project); any other root is listed again for each new view, so the keys
   typed in one Quick Open rank one listing and the next Quick Open sees the files as they are.
+
+### The Explorer's listing (`explorer/list`)
+
+One folder's entries as plain values, for the Explorer's models in the editor (`crates/hub/holl/src/explorer.rs`;
+the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
+row: the editor owns the open folders, the order it shows and its compact folders.
+
+- `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total}`. `entries` is the window
+  from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how
+  many entries the folder has, so a window knows what is past it. A folder that cannot be read is `invalid-params` at
+  `dir`, with the reason in words (`no such folder`, `not a folder`, `permission denied`) for the view to show in place;
+  an empty folder answers no entries and a `total` of 0.
+- **The entries.** Folders first, then names in natural, case-insensitive order (`file2` before `file10`); a link to a
+  folder is a folder. The names of `exclude` (at most 256, exact or globs with `*` and `?`) are left out and do not
+  count in `total`; without it: `.git`, `.hg`, `.svn`, `.DS_Store`, `__pycache__` and `.#*`.
+- **Git marks.** With `repo` (a folder that holds `dir`), each entry has `git` when git has something to say of it:
+  `ignored`, `untracked`, `added`, `renamed`, `modified`, `deleted` or `conflict`. A file has its own mark; a folder its
+  own when it is ignored or untracked, else the strongest mark of what is inside it; what an ignored or untracked folder
+  holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark. The status is
+  read now with the trusted, read-only git on a thread of the pool; when git cannot answer, the entries have no mark (the
+  listing is still the answer).
+- **Watching.** With `watch: true` the hub watches `dir` for this connection (`eitri::watch`, not recursive, so a
+  closed folder's changes send nothing) before it reads the folder, so a change made once the answer is read is never
+  missed. After a burst of changes (a name made, removed or renamed; a file's data does not count) is quiet for 30 ms,
+  or 100 ms after its first change, the hub publishes one change of the bus store `explorer`
+  (`{kind: "folders", dirs: [dir]}`, with the name the call gave; [the bus](bus.md)); an editor that follows the store
+  lists the folder again. Listing the folder again with `watch` false or left out ends its watch. A connection has one
+  thread and one watch per folder exactly while it watches a folder: the last one taken off, or the connection's end,
+  ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its restart; the editor
+  lists its open folders again when it connects.
+- **Ending a watch.** `watch: false` ends the watch of `dir` and does nothing else: the folder is not read, git does not
+  run, and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
+  wants the entries and no watch leaves `watch` out.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
@@ -6755,7 +6789,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
   written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
 - **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
-  hash of the project folder (`streams/journal` answers the folder). The hub follows the folder with the OS (`eitri::watch`, no
+  hash of the project folder (`streams/journal` answers the folder). The folder is a pure function, `runstav::paths::journal_dir(env,
+  root)` (`<state>/hub/streams/journals/<key>`, the key the first 8 bytes of the root's SHA-256 in hex), so the editor
+  names it with no hub call and the hub names it with the same function (`journal_dir_in`). The hub follows the folder with the OS (`eitri::watch`, no
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.

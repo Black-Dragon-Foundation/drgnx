@@ -68,8 +68,20 @@ pub enum Style {
     Subtle,
     Code,
     Heading,
+    /// A page's title (the look's page `h1`).
+    Display,
     /// The UI font in italic (a preview tab's title).
     Italic,
+    /// A row or a notice (12.5 px).
+    Label,
+    /// A row's name (12.5 px, 600).
+    LabelStrong,
+    /// A path or the status bar (12 px, muted).
+    Small,
+    /// A section's title (11.5 px, 600, subtle).
+    Section,
+    /// A git letter (code font, 11 px, 600).
+    Mark,
 }
 
 /// A track's padding, logical px.
@@ -244,13 +256,40 @@ pub(crate) struct Mods {
     /// The block's own surface (a colour token), its ring (a colour token) and its corner radius (a metric token).
     pub fill: Option<mot::Token>,
     pub ring: Option<mot::Token>,
+    /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
+    /// the theme has `rings = "current"` (high contrast): the look's `currentColor` ring on a tinted item.
+    pub ring_current: bool,
+    /// The block takes the window's focus at the first frame in which the window has none (a page's first action).
+    pub autofocus: bool,
     pub round: Option<mot::Token>,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
     pub flat: bool,
+    /// A text that a row may make narrower than its words; it then ends in an ellipsis.
+    pub cut: bool,
+    /// A text that breaks into lines at its width.
+    pub wrap: bool,
+    /// A button that is the one action of its view: the accent's surface.
+    pub primary: bool,
+    /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.
+    pub disabled: bool,
+    /// The state the block is drawn in whatever the pointer and the focus say (a picture of the kit).
+    pub shows: Option<crate::kit::State>,
+    /// Its ink at 55 % (the look's `.dim`): what the block holds is there and works, but it is not now.
+    pub dim: bool,
+    /// A second hairline at the bottom of its ring (the look's key cap).
+    pub lifted: bool,
+    /// The side of an icon button's picture, when it is not the kit's own.
+    pub glyph: Option<f32>,
     /// A click on the block (or on what it holds) runs this command on this object, as a button does.
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
+    /// What the block is to its host ([`crate::Documents::tag`]): not what it shows.
+    pub tag: Option<String>,
+    /// A field with no ring of its own: the box or the line around it is its sign.
+    pub plain: bool,
+    /// The block's ring takes the focus colour while the focus is in the block.
+    pub focus_within: bool,
 }
 
 /// One block.
@@ -260,6 +299,8 @@ pub(crate) struct Node {
     pub parent: Option<BlockId>,
     pub children: Vec<BlockId>,
     pub mods: Mods,
+    /// The Luau call that built the block (the hover link of show markup); none for a block that Rust code built.
+    pub site: Option<crate::link::Site>,
 }
 
 /// The arena of blocks.
@@ -271,6 +312,8 @@ pub(crate) struct Tree {
     /// The next part number of each instance.
     parts: Vec<u32>,
     pub live: usize,
+    /// The Luau call being served: a block added now records it (set around each `ui.NAME(...)` of a Luau build).
+    pub site: Option<crate::link::Site>,
 }
 
 impl Tree {
@@ -291,6 +334,7 @@ impl Tree {
             parent,
             children: Vec::new(),
             mods: Mods::default(),
+            site: self.site.clone(),
         };
         let idx = match self.free.pop() {
             Some(idx) => {
@@ -339,6 +383,17 @@ impl Tree {
         self.free.push(b.idx);
         self.live -= 1;
         Some(node)
+    }
+
+    /// Every block now in the arena, in the order the slots hold them.
+    pub fn ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.nodes.iter().enumerate().filter_map(|(i, n)| {
+            let idx = u32::try_from(i).ok()?;
+            n.as_ref().map(|_| BlockId {
+                idx,
+                round: self.rounds[i],
+            })
+        })
     }
 
     pub fn children(&self, b: BlockId) -> Vec<BlockId> {

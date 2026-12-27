@@ -4,7 +4,7 @@ use super::*;
 
 impl Runner<'_> {
     /// `journal`: the user types into `path` of the project `root` as the editor does. The step asks the hub (`streams/journal`
-    /// on `conn`, request id `id`) for the user's writer, the document of the file and its text events now, then appends
+    /// on `conn`, request id `id`) for the document of the file and its text events now, then appends
     /// to the editor's journal the events of the change: `at` (a char position), `deleted` (the text removed there, default
     /// none) and `inserted` (default none). A file the hub has no document of starts with a create and the file's text,
     /// `base` (the text on disk the editor opened; default none). The hub takes the
@@ -37,18 +37,11 @@ impl Runner<'_> {
             .get("result")
             .ok_or_else(|| format!("streams/journal: {reply}"))?;
         let bad = |what: &str| format!("streams/journal answered no {what}: {answer}");
-        let hex = answer
-            .get("writer")
-            .and_then(Value::as_str)
-            .ok_or_else(|| bad("writer"))?;
-        let mut writer = [0u8; 16];
-        for (i, b) in writer.iter_mut().enumerate() {
-            *b = hex
-                .get(2 * i..2 * i + 2)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-                .ok_or_else(|| bad("16-byte writer"))?;
-        }
-        let writer = skra::WriterId(writer);
+        let writer = *self.editor.writer.get_or_insert_with(|| {
+            let mut id = [0u8; 16];
+            getrandom::fill(&mut id).expect("the OS random source");
+            skra::WriterId(id)
+        });
         let folder = answer
             .get("folder")
             .and_then(Value::as_str)

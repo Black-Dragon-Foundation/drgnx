@@ -3,8 +3,11 @@
 //! their mirror. The writer's class comes from its identity, never from an argument: an agent's write is checked by the
 //! self-contained rule and cannot make a rule without the user's words (see [`norn::write::memory`]).
 
+use std::sync::{Arc, Mutex};
+
 use mimir::Fail;
 use mimir::{BoxFuture, Tool};
+use runstav::registry::Class;
 use serde_json::{Value, json};
 
 use super::guard::{CoordTool, guarded};
@@ -94,6 +97,9 @@ impl CoordTool for MemoryWrite {
                     Anchor::parse(t).ok_or_else(|| Fail::args(format!("not an anchor: {t:?}")))
                 })
                 .collect::<Result<_, _>>()?;
+            // the memory that a refusal would quote: judged before it is said
+            let near = Arc::new(Mutex::new(None));
+            let found = near.clone();
             let w = coord
                 .db()
                 .write(who.tx_meta("mcp:memory_write"), move |tx| {
@@ -122,10 +128,9 @@ impl CoordTool for MemoryWrite {
                         && mem::find(tx.sql(), &f.scope, &f.name)?.is_none()
                         && let Some(like) = mem::near(tx.sql(), &f)?
                     {
-                        return Err(norn::store::CoordError::Refused(format!(
-                            "a memory like this one exists: {} ({}). Write under that name to update it, or set new=true to keep both",
-                            like.fields.name, like.fields.description
-                        )));
+                        *saman::lock(&found) =
+                            Some((like.id, like.fields.name, like.fields.description));
+                        return Err(norn::store::CoordError::Refused(LIKE_ANOTHER.into()));
                     }
                     Ok(mem::write(
                         tx,
@@ -134,13 +139,30 @@ impl CoordTool for MemoryWrite {
                         &caller,
                     )?)
                 })
-                .await
-                .map_err(crate::fail::of_coord)?;
+                .await;
+            let like = saman::lock(&near).take();
+            if let Some((id, name, description)) = like {
+                let kept = super::kept::of_answer(coord).await?;
+                kept.judge(vec![id.clone()])
+                    .await
+                    .map_err(crate::fail::of_coord)?;
+                let which = if kept.keeps(&id) {
+                    "that the deny list keeps from agents".to_owned()
+                } else {
+                    format!(": {name} ({description}). Write under that name to update it")
+                };
+                return Err(Fail::refused(format!(
+                    "{LIKE_ANOTHER} {which}, or set new=true to keep both"
+                )));
+            }
+            let w = w.map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": w.id, "created": w.created}).to_string())
         })
     }
 }
+
+const LIKE_ANOTHER: &str = "a memory like this one exists";
 
 /// `memory_forget`'s arguments.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -170,6 +192,28 @@ impl CoordTool for MemoryForget {
         Box::pin(async move {
             who.me()?;
             let scope = scope_of(a.scope.as_deref())?;
+            // a memory that is kept out is not an agent's to change
+            let (id, name, at) = (a.id.clone(), a.name.clone(), scope.clone());
+            let target = coord
+                .db()
+                .read(move |c| {
+                    Ok(match (&id, &name) {
+                        (Some(id), _) => Some(id.clone()),
+                        (None, Some(n)) => mem::find(c, &at, n)?.map(|m| m.id),
+                        _ => None,
+                    })
+                })
+                .await
+                .map_err(crate::fail::of_coord)?;
+            if let Some(target) = target {
+                let kept = super::kept::of_answer(coord).await?;
+                kept.judge(vec![target.clone()])
+                    .await
+                    .map_err(crate::fail::of_coord)?;
+                if kept.keeps(&target) {
+                    return Err(Fail::refused("this memory is not open to an agent"));
+                }
+            }
             let state = coord
                 .db()
                 .write(who.tx_meta("mcp:memory_forget"), move |tx| {
@@ -251,38 +295,42 @@ impl CoordTool for MemoryRead {
                 return Ok(json!({"state": state}).to_string());
             }
             let all_scopes = a.scope.is_none();
-            coord
-                .db()
-                .read(move |c| {
-                    let one = match (&a.id, &a.name) {
-                        (Some(id), _) => Some(mem::read(c, id)?),
-                        (None, Some(n)) => Some(mem::find(c, &scope, n)?),
-                        _ => None,
-                    };
-                    if let Some(m) = one {
-                        let m = m.ok_or_else(|| {
-                            let what = match (&a.id, &a.name) {
-                                (Some(id), _) => format!("with id `{id}`"),
-                                (None, n) => format!(
-                                    "named `{}` in scope {}",
-                                    n.as_deref().unwrap_or_default(),
-                                    a.scope.as_deref().unwrap_or("org")
-                                ),
-                            };
-                            norn::store::CoordError::Missing(format!(
-                                "no memory {what}: `memory` op `read` with no id or name lists them"
-                            ))
-                        })?;
-                        return Ok(json!({"memory": m.to_json()}));
-                    }
-                    let state = a.candidates.unwrap_or(false).then_some("candidate");
-                    let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
-                    let rows: Vec<Value> = list.iter().map(line_of).collect();
-                    Ok(json!({"memories": rows}))
-                })
-                .await
-                .map(|v| v.to_string())
-                .map_err(crate::fail::of_coord)
+            let kept = super::kept::of_answer(coord).await?;
+            kept.read(coord.db(), move |c, kept| {
+                let one = match (&a.id, &a.name) {
+                    (Some(id), _) => Some(mem::read(c, id)?),
+                    (None, Some(n)) => Some(mem::find(c, &scope, n)?),
+                    _ => None,
+                };
+                if let Some(m) = one {
+                    let m = m.ok_or_else(|| {
+                        let what = match (&a.id, &a.name) {
+                            (Some(id), _) => format!("with id `{id}`"),
+                            (None, n) => format!(
+                                "named `{}` in scope {}",
+                                n.as_deref().unwrap_or_default(),
+                                a.scope.as_deref().unwrap_or("org")
+                            ),
+                        };
+                        norn::store::CoordError::Missing(format!(
+                            "no memory {what}: `memory` op `read` with no id or name lists them"
+                        ))
+                    })?;
+                    let shown = (!kept.keeps(&m.id)).then(|| m.to_json());
+                    return Ok(json!({"memory": shown}));
+                }
+                let state = a.candidates.unwrap_or(false).then_some("candidate");
+                let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
+                let rows: Vec<Value> = list
+                    .iter()
+                    .filter(|m| !kept.keeps(&m.id))
+                    .map(line_of)
+                    .collect();
+                Ok(json!({"memories": rows}))
+            })
+            .await
+            .map(|v| v.to_string())
+            .map_err(crate::fail::of_coord)
         })
     }
 }
@@ -463,7 +511,8 @@ pub struct RecallArgs {
     task: Option<String>,
     /// How many answers (5 by default)
     limit: Option<u32>,
-    /// `records` (default) or `episodic` (old sessions; no authority)
+    /// Not offered: `records` is the one tier of an agent. It is read so that `episodic` gets its refusal in words.
+    #[schemars(skip)]
     tier: Option<String>,
 }
 
@@ -472,7 +521,7 @@ pub struct MemoryRecall;
 impl CoordTool for MemoryRecall {
     type Args = RecallArgs;
     const NAME: &'static str = "memory_recall";
-    const DESCRIPTION: &'static str = "Recall memories for a question: rules, facts and a task's dead ends, with their authority. Tier episodic asks old sessions (no authority).";
+    const DESCRIPTION: &'static str = "Recall memories for a question: rules, facts and a task's dead ends, with their authority.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
@@ -484,7 +533,12 @@ impl CoordTool for MemoryRecall {
             let args = json!({"query": a.query, "task": a.task, "k": a.limit.unwrap_or(5), "tier": a.tier});
             coord
                 .hub()
-                .memory_op("recall", args, who.home().map(|h| h.to_path_buf()))
+                .memory_op(
+                    Class::Agent,
+                    "recall",
+                    args,
+                    who.home().map(|h| h.to_path_buf()),
+                )
                 .await
         })
     }
@@ -514,6 +568,7 @@ impl CoordTool for Why {
             coord
                 .hub()
                 .memory_op(
+                    Class::Agent,
                     "why",
                     json!({"id": a.id}),
                     who.home().map(|h| h.to_path_buf()),

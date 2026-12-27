@@ -15,7 +15,7 @@ use crate::rd::Rd;
 use crate::slab::Node;
 use crate::splice::{Key, Splice};
 
-struct SortNode<T, K, F> {
+struct SortNode<T, Q, K, B, F> {
     src: ModelRef,
     out: u32,
     seen: u64,
@@ -24,15 +24,20 @@ struct SortNode<T, K, F> {
     keys: HashMap<u32, K>,
     /// (key, the item's stable key as the tie-break, the item), in order.
     sorted: Vec<(K, u64, CellId)>,
+    /// What every key is computed against (a query), read once in a run.
+    with: B,
     f: F,
-    _t: PhantomData<fn() -> T>,
+    _t: PhantomData<fn() -> (T, Q)>,
 }
 
-pub(crate) fn make<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static>(
-    e: &mut Engine,
-    src: List<T>,
-    f: F,
-) -> List<T> {
+pub(crate) fn make<T, Q, K, B, F>(e: &mut Engine, src: List<T>, with: B, f: F) -> List<T>
+where
+    T: Model,
+    Q: 'static,
+    K: Ord + Value,
+    B: Fn(&Rd) -> Q + 'static,
+    F: Fn(Obj<T>, &Rd, &Q) -> K + 'static,
+{
     super::make(e, |out| {
         Box::new(SortNode {
             src: src.model_ref(),
@@ -41,15 +46,22 @@ pub(crate) fn make<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static>(
             started: false,
             keys: HashMap::new(),
             sorted: Vec::new(),
+            with,
             f,
-            _t: PhantomData::<fn() -> T>,
+            _t: PhantomData::<fn() -> (T, Q)>,
         })
     })
 }
 
-impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> SortNode<T, K, F> {
-    fn key(&self, r: &Rd, c: CellId) -> K {
-        (self.f)(Obj::from_ref(ModelRef { cell: c, aux: 0 }), r)
+impl<T, Q, K, B, F> SortNode<T, Q, K, B, F>
+where
+    T: Model,
+    K: Ord + Value,
+    B: Fn(&Rd) -> Q + 'static,
+    F: Fn(Obj<T>, &Rd, &Q) -> K + 'static,
+{
+    fn key(&self, r: &Rd, q: &Q, c: CellId) -> K {
+        (self.f)(Obj::from_ref(ModelRef { cell: c, aux: 0 }), r, q)
     }
 
     fn find(&self, k: &K, tie: u64) -> Result<usize, usize> {
@@ -70,11 +82,20 @@ impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> SortNode<T, K,
     }
 }
 
-impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> Node for SortNode<T, K, F> {
+impl<T, Q, K, B, F> Node for SortNode<T, Q, K, B, F>
+where
+    T: Model,
+    Q: 'static,
+    K: Ord + Value,
+    B: Fn(&Rd) -> Q + 'static,
+    F: Fn(Obj<T>, &Rd, &Q) -> K + 'static,
+{
     fn run(&mut self, r: &Rd) -> bool {
         let core = &r.e.core;
         let my = core.current();
         let inp = input(r, self.src, self.seen, self.started, true);
+        // read in every run, so that a change of it is seen (it restarts the sort)
+        let q = (self.with)(r);
         let mut calls = 0u64;
         let mut touched = false;
         let mut structural = false;
@@ -86,7 +107,7 @@ impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> Node for SortN
                 self.keys.clear();
                 self.sorted.clear();
                 for c in &inp.items {
-                    let k = self.key(r, *c);
+                    let k = self.key(r, &q, *c);
                     calls += 1;
                     self.keys.insert(c.idx, k.clone());
                     self.sorted.push((k, Key::of(*c).0, *c));
@@ -106,7 +127,7 @@ impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> Node for SortN
                     }
                 }
                 for c in ins {
-                    let k = self.key(r, c);
+                    let k = self.key(r, &q, c);
                     calls += 1;
                     self.keys.insert(c.idx, k.clone());
                     self.put_in(k, c);
@@ -121,7 +142,7 @@ impl<T: Model, K: Ord + Value, F: Fn(Obj<T>, &Rd) -> K + 'static> Node for SortN
                     continue;
                 };
                 let c = core.id(*o);
-                let new = self.key(r, c);
+                let new = self.key(r, &q, c);
                 calls += 1;
                 if new != old {
                     self.take_out(&old, c);

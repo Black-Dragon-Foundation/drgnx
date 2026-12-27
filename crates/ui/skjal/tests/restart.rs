@@ -7,7 +7,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use skjal::{
-    Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore, scratch_stream,
+    Conflict, DocState, Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore,
+    scratch_stream,
 };
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
 use vefr::Edit;
@@ -146,6 +147,209 @@ fn save_writes_the_file_and_the_save_point_together() {
     .unwrap();
 }
 
+/// DOC is `Conflicted` by a change outside, with FILE the text its file has.
+#[track_caller]
+fn assert_conflicted(doc: &Document, file: &str) {
+    let now = skra::content_hash(file.as_bytes());
+    assert!(
+        matches!(
+            doc.state(),
+            DocState::Conflicted {
+                why: Conflict::OutsideChange { hash: Some(h) },
+                since: Some(_),
+            } if *h == now
+        ),
+        "{:?}",
+        doc.state()
+    );
+}
+
+#[test]
+fn a_document_changed_outside_since_its_save_restores_conflicted() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(root.clone());
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.save(b).expect("saves");
+            d.edit(b, ME, ins(11, "!")).expect("typing after the save");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        eitri::replace_file(b, &path, b"another text").expect("another program writes the file");
+        let changed = skra::content_hash(b"another text");
+        // twice: the answer does not use up what it is made from
+        for _ in 0..2 {
+            let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+            // the restore only queues its `Base`: a restart reads what is on disk
+            back.sync_journal(b).expect("sync");
+            assert_eq!(
+                text(&back),
+                "another text",
+                "no edit is replayed on a text it was not made on"
+            );
+            assert!(
+                matches!(
+                    back.state(),
+                    DocState::Conflicted {
+                        why: Conflict::OutsideChange { hash: Some(h) },
+                        since: Some(_),
+                    } if *h == changed
+                ),
+                "{:?}",
+                back.state()
+            );
+        }
+        assert_eq!(
+            journal_events(b, &root, id).len(),
+            2,
+            "the journal keeps the edits"
+        );
+        // set aside once, an edit stays aside: the file's old text coming back does not replay it unasked
+        eitri::replace_file(b, &path, b"hello world").expect("the text of the save is back");
+        let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        assert_eq!(text(&back), "hello world");
+        assert_conflicted(&back, "hello world");
+        assert_eq!(
+            journal_events(b, &root, id).len(),
+            2,
+            "the journal keeps the edits"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_never_saved_and_changed_outside_restores_conflicted() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(root.clone());
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        eitri::replace_file(b, &path, b"HELLO").expect("same length, another text");
+        for _ in 0..2 {
+            let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+            assert_eq!(text(&back), "HELLO");
+            assert_conflicted(&back, "HELLO");
+        }
+        assert_eq!(journal_events(b, &root, id).len(), 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn edits_on_a_conflicted_document_come_back_and_the_set_aside_ones_stay() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(root.clone());
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        eitri::replace_file(b, &path, b"other").expect("another program writes the file");
+        {
+            let mut d = Document::restore(b, &root, id, Some(&path)).expect("restores");
+            d.edit(b, YOU, ins(5, "?"))
+                .expect("typing on the file's text");
+            d.sync_journal(b).expect("sync");
+        }
+        let mut d = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        assert_eq!(text(&d), "other?", "what was typed on this text is back");
+        assert_conflicted(&d, "other");
+        // a save, with a hub that has all of the journal, does not remove what was set aside
+        d.save_on(
+            b,
+            &Hub(Some(JournalPos {
+                segment: u32::MAX,
+                offset: 0,
+            })),
+        )
+        .expect("saves");
+        drop(d);
+        let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        assert_eq!(text(&back), "other?");
+        assert_conflicted(&back, "other?");
+        assert!(
+            journal_events(b, &root, id)
+                .iter()
+                .any(|e| matches!(&e.op, Op::Insert { text, .. } if text == " world")),
+            "the set-aside text is still readable"
+        );
+    })
+    .unwrap();
+}
+
+/// Events with no record of the text they stand on are replayed on no text.
+#[test]
+fn an_event_with_no_base_record_is_not_replayed() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (made, root) = (sb.home().join("made"), sb.home().join("journals"));
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(made.clone());
+            d.edit(b, ME, ins(5, "!")).expect("typing");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        let j = Journal::open(b, &root, id).expect("a journal");
+        for ev in journal_events(b, &made, id) {
+            j.append(b, &ev).expect("the event alone");
+        }
+        j.sync(b).expect("sync");
+        drop(j);
+        for now in ["hello", "changed"] {
+            eitri::replace_file(b, &path, now.as_bytes()).expect("the file");
+            let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+            assert_eq!(text(&back), now);
+            assert_conflicted(&back, now);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_untitled_document_replays_on_its_empty_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let id = DocId(77);
+        {
+            let mut d = Document::untitled(id).with_journal_root(root.clone());
+            d.edit(b, ME, ins(0, "notes")).expect("typing");
+            d.sync_journal(b).expect("sync");
+        }
+        for _ in 0..2 {
+            let back = Document::restore(b, &root, id, None).expect("restores");
+            assert_eq!(text(&back), "notes");
+            assert!(
+                matches!(back.state(), DocState::Dirty { .. }),
+                "{:?}",
+                back.state()
+            );
+        }
+    })
+    .unwrap();
+}
+
 fn assert_send<T: Send>() {}
 
 #[test]
@@ -187,7 +391,7 @@ fn a_receipt_of_another_document_is_refused() {
         let a = file(b2, &sb, "a.txt", "a");
         let b = file(b2, &sb, "b.txt", "b");
         let mut da = Document::open_file(b2, &a, false).expect("open");
-        let db = Document::open_file(b2, &b, false).expect("open");
+        let mut db = Document::open_file(b2, &b, false).expect("open");
         let receipt = db.save_job().expect("job").run(b2).expect("runs");
         assert_eq!(
             da.saved(receipt).expect_err("not its receipt").kind(),
@@ -395,6 +599,57 @@ fn segment_records(
 
 fn is_save_record(r: &skra::Record) -> bool {
     matches!(r, skra::Record::Saving { .. } | skra::Record::Saved { .. })
+}
+
+/// Each `Base` record of the document's journal, in order: the hash and the file.
+fn base_records(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    doc: DocId,
+) -> Vec<([u8; 32], Option<PathBuf>)> {
+    (0..8)
+        .take_while(|n| {
+            let seg = root.join(format!("{:016x}/{n:04}.seg", doc.0));
+            eitri::fs::symlink_metadata(b, seg).is_ok()
+        })
+        .flat_map(|n| segment_records(b, root, doc, n))
+        .filter_map(|r| match r {
+            skra::Record::Base { hash, path, .. } => Some((hash, path)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The hub finds the text that typing stands on by the last `Base` before it, so a restart that replays nothing writes
+/// one: what is typed next does not stand on an event of the run before.
+#[test]
+fn a_restart_that_replays_nothing_writes_what_the_next_typing_stands_on() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "one");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root.clone());
+        d.edit(b, ME, ins(3, " two")).expect("typing");
+        d.save(b).expect("saved");
+        d.sync_journal(b).expect("sync");
+        let id = d.id;
+        drop(d);
+        let mut back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        back.edit(b, ME, ins(7, " three")).expect("typing after");
+        back.sync_journal(b).expect("sync");
+        assert_eq!(
+            base_records(b, &root, id),
+            [
+                (skra::content_hash(b"one"), Some(path.clone())),
+                (skra::content_hash(b"one two"), Some(path.clone())),
+            ]
+        );
+        let last = journal_events(b, &root, id).pop().expect("the event");
+        assert_eq!(last.parents, Version::default());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -734,6 +989,101 @@ fn views_come_back_per_window_preset() {
         let e = restore::write(b, &state, "../escape", &[], &docs)
             .expect_err("a path is no preset name");
         assert_eq!(e.kind(), villa::Kind::Invalid);
+    })
+    .unwrap();
+}
+
+/// The journal of a version before `Base`: two inserts into "hello" and no save, with the doc id 1. The times are 1970.
+const INSTALLED: &[u8] = include_bytes!("fixtures/installed.seg");
+
+#[test]
+fn a_journal_of_the_installed_version_is_replayed_and_marked_when_the_file_is_newer() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let dir = root.join(format!("{:016x}", 1));
+        eitri::fs::create_dir_all(b, &dir).expect("the journal's folder");
+        eitri::fs::write(b, dir.join("0000.seg"), INSTALLED).expect("the fixture");
+        // twice: the answer does not use up what it is made from
+        for _ in 0..2 {
+            let back = Document::restore(b, &root, DocId(1), Some(&path)).expect("restores");
+            back.sync_journal(b).expect("sync");
+            assert_eq!(text(&back), "hello world!", "the typing is shown");
+            assert_conflicted(&back, "hello");
+        }
+    })
+    .unwrap();
+}
+
+/// Writes a journal with no `Base` and no save under `root`: each of `edits` at the time `time_ms`, one on the other.
+fn unmarked_journal(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    time_ms: u64,
+    edits: &[(usize, &str)],
+) -> DocId {
+    let doc = DocId(2);
+    let journal = Journal::open(b, root, doc).expect("a journal");
+    let mut last: Option<EventId> = None;
+    for (seq, (pos, ins)) in edits.iter().enumerate() {
+        let id = EventId {
+            writer: ME,
+            seq: seq as u64,
+        };
+        let ev = Event {
+            id,
+            parents: Version::of(last.into_iter().collect()),
+            task: None,
+            time_ms,
+            op: Op::Insert {
+                doc,
+                pos: *pos,
+                text: (*ins).into(),
+            },
+        };
+        journal.append(b, &ev).expect("appends");
+        last = Some(id);
+    }
+    journal.sync(b).expect("sync");
+    doc
+}
+
+#[test]
+fn an_unmarked_journal_on_an_unchanged_file_is_replayed_with_no_mark() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        // typed long after the file was written
+        let id = unmarked_journal(b, &root, u64::MAX, &[(5, " world")]);
+        let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        assert_eq!(text(&back), "hello world");
+        assert!(
+            matches!(back.state(), DocState::Dirty { .. }),
+            "{:?}",
+            back.state()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_unmarked_edit_that_does_not_fit_is_set_aside_with_those_on_it() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hi");
+        let id = unmarked_journal(b, &root, u64::MAX, &[(2, " a"), (40, "far"), (0, "on it ")]);
+        let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
+        assert_eq!(text(&back), "hi a", "what fits is replayed");
+        assert_conflicted(&back, "hi");
+        back.sync_journal(b).expect("sync");
+        assert_eq!(
+            journal_events(b, &root, id).len(),
+            3,
+            "the journal keeps the rest"
+        );
     })
     .unwrap();
 }

@@ -404,6 +404,11 @@ impl Documents {
         self.text.store.update(|s| s.me = by);
     }
 
+    /// The user's writer.
+    pub fn user_writer(&self) -> WriterId {
+        self.text.store.me()
+    }
+
     /// Writer BY's name, shown on its cursors' name tags.
     pub fn name_writer(&mut self, by: WriterId, name: &str) {
         self.text.names.insert(by, name.to_string());

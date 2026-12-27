@@ -356,6 +356,10 @@ pub struct RecordView {
     #[serde(default, deserialize_with = "null_as_empty")]
     #[schemars(length(max = 200))]
     pub links: Vec<RecordLink>,
+    /// For an agent: how many linked records the user's deny list left out of `links`, in words that name none; missing
+    /// when none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<String>,
     /// The `cursor` of the next page: the sections and the links each go on where they ended; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,

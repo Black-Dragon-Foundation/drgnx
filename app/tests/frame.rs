@@ -27,7 +27,7 @@ fn frame_done() -> Record {
 fn shown(b: &saman::Blocking) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, (1024, 768), 120);
-    assert_eq!(app.step(configure(1, 0)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, 0)).unwrap().redraws());
     assert!(app.commit(b).is_some());
     app.step(frame_done()).unwrap();
     app

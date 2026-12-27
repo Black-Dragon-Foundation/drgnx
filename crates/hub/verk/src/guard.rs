@@ -134,12 +134,25 @@ impl<T: CoordTool> Tool<Ctx> for Guarded<T> {
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
-            match guarded_call(&self.0, &ctx.0, &ctx.1, args).await {
-                Ok(text) => ToolResult::Ok {
-                    text,
-                    structured: None,
-                },
-                Err(fail) => {
+            let (done, note) =
+                match super::kept::judged(guarded_call(&self.0, &ctx.0, &ctx.1, args)).await {
+                    Ok(out) => out,
+                    Err(moved) => return ToolResult::Err(moved),
+                };
+            match done {
+                Ok(mut text) => {
+                    if let Some(note) = note {
+                        text = format!("{text}\n{note}");
+                    }
+                    ToolResult::Ok {
+                        text,
+                        structured: None,
+                    }
+                }
+                Err(mut fail) => {
+                    if let Some(note) = note {
+                        fail.message = format!("{}; {note}", fail.message);
+                    }
                     let listed =
                         super::table::row_of(T::NAME).is_none_or(|r| r.codes.contains(&fail.code));
                     if !listed {

@@ -139,6 +139,20 @@ struct Recorder {
     sent: std::sync::Mutex<Vec<String>>,
 }
 
+impl muninn::embed::RecordEmbedder for Recorder {
+    fn embed_records<'a>(
+        &'a self,
+        texts: &'a [String],
+        judged: &'a muninn::embed::Judged,
+    ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move {
+            let may = judged.gate().may().await;
+            let _permit = may.map_err(|held| EmbedError(held.0))?;
+            self.embed(texts).await
+        })
+    }
+}
+
 impl Embedder for Recorder {
     fn embed<'a>(
         &'a self,

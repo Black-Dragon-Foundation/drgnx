@@ -333,6 +333,7 @@ impl Host for Scripted {
         ready(self.script.or(EditorHeld {
             texts: told(held, &known),
             unplaced: self.script.ids.clone(),
+            unknown: Vec::new(),
         }))
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
@@ -1074,7 +1075,13 @@ async fn each_index_answer(index: &dyn Index, s: &Script) -> Vec<String> {
         instruction: s.names.first().cloned(),
     };
     for (by, texts) in [
-        (LocalModel::Engine, EmbedTexts::Docs(s.names.clone())),
+        (
+            LocalModel::Engine,
+            EmbedTexts::Records {
+                texts: s.names.clone(),
+                generation: epoch,
+            },
+        ),
         (LocalModel::Builtin, question),
     ] {
         let ask = EmbedAsk {

@@ -288,7 +288,7 @@ impl Store {
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(w)?;
         let back = self.inverse(b, s, &targets, w, &mut seq)?;
         let list = self.list(b, s)?;
         // per document: the chars the group wrote and deleted, the chars the inverse takes back and writes again
@@ -364,7 +364,7 @@ impl Store {
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(w)?;
         let evs = self.inverse(b, s, &targets, w, &mut seq)?;
         if evs.is_empty() {
             return Ok(evs);

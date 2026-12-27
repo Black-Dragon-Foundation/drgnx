@@ -13,7 +13,7 @@ state held by the editor's document set; its restart story is the journal. It is
 - `edit(by, Edit)` changes the buffer and appends events to the journal. It never calls the hub. A replacement is two
   events (the delete, then the insert). The journal opens at the first edit, under the root the port gave at start
   (`with_journal_root`). A read-only document refuses `edit` with `Kind::Refused` and has no journal.
-- `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now.
+- `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now. An event that the document has (typed here, applied before, or set aside at a restart) is skipped, so the hub may send an event again. The document's version is the frontier of its events: the next typed event names each head.
   They are not journaled: the hub has them.
 - `undo(by, port)` sends the request through `StreamPort` and returns a `ReqId` at once. The inverse events come back
   later through `apply_remote`, and undo only that writer's changes.
@@ -25,13 +25,34 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 
 ## What survives a restart
 
+- **A journal of an installed version** has no `Base` and no save, so it says no text for its typing. A restart replays it
+  all the same: the user sees the typing. The document is `Conflicted` when the file was written after the first of these
+  events (the clock is only a hint for this mark), or when an edit does not fit into the text; that edit and those on it
+  stay in the journal and are not replayed.
+
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
+- **An event is replayed only on the text it was made on.** The journal says what that is: a `Base` record holds the
+  content hash of the text the document opened and its file, written before its first event and by a restart that
+  replays nothing; after a save it is the hash of the `Saving` record. A file with another hash (another program changed it), or events with no such record, make the
+  document `Conflicted` (`OutsideChange`) with the file's text. Those events are set aside: a `Base` record of the file's
+  text follows them, no save point and no `retire` removes them, and what is typed next is replayed as usual. The
+  document stays `Conflicted` after each restart while the journal holds set-aside events. To take the hash, a load reads
+  every byte of the file once more on its own thread.
+- **The hub does not give a text it cannot know.** Its text of such a document holds, or would get, edits that were not
+  made on the file. When the intake reads a journal that says so (a `Base` record that sets unsaved events aside, or one of
+  another text than before it with an edit after it), it writes a quarantine row `diverged` first; from then on a read of
+  that document's text (a reader of the store, `streams/text`, an agent's edit, the unsaved texts that search and commits
+  use) is an error that says why. The unsaved texts of a checkout still give every other file and name that one with its
+  reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit is refused only
+  when it writes that file. `history/compare` and `history/hunks` leave the file out and
+  name it in `unknown`, a session's diff names it in a comment line, and a take of its hunks is refused. An operation that
+  needs the file's text (a read, an edit, a commit or a snapshot of the whole stream, a rebuilt worktree) gives the error. Nothing ends this yet: the hub has no event for a change outside the editor.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
   writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
   buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),
-  `Saving`, `Saved`, and `End` (the last record of a segment the writer has left).
+  `Saving`, `Saved`, `Base`, and `End` (the last record of a segment the writer has left).
 - **A local edit goes to the journal first, then to the buffer.** If the journal refuses the event, the text, the writer's
   number and the version are as they were.
 - **Event numbers never repeat.** The `Saving` and `Saved` records hold each writer's next number; a restart takes the larger
@@ -66,6 +87,20 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
   and anchors the cursors and folds in them.
 
+## Where typed text lands
+
+The hub takes a document's typing from the editor's journal and puts it on the version that has the text it was typed on
+(`laekr::streams`, the intake).
+
+- A `Base` record says the hash of that text. The version is: the newest one when it has the text; else, when the file has
+  the text, the last version that was on disk (a change outside comes in as one change of the disk writer); else an older
+  version that was on disk with the text; else the file without the events of a later save.
+- With no such version, the typed events stay out of the stream, each whole in a quarantine row, and the document's text
+  is not known. A reader gets an error, never another text. The next `Base` or save whose text the hub finds ends this.
+- Typing that the stream has and a newer `Base` does not hold marks the text as not known until the user chooses.
+- A file above the limit, or on the deny list, is not read. The deny list is not wired to the daemon yet.
+- A journal with no `Base` is taken as it is.
+
 ## The extension API's view of documents
 
 `surface::Surface` is what the extension API (`sattr`) needs from the editor's document owner: read text, language and
@@ -99,14 +134,42 @@ both edit through it, and neither waits on the other's thread.
   `DocStore::sync_journals` takes the journals' handles under the lock and waits for the disk off it. A new store is a
   new instance on its bus, so a follower of an earlier one resyncs once.
 
+## The document state
+
+A document's state is one enum, `skjal::DocState`, in one place: the `Document`. Its one pure function is
+`DocState::next(&DocEvent)`; its one writer is `Document::transition` (the store's is `DocStore::transition`, under the
+lock). A constructor gives the first state; nothing else assigns it. An event that a state does not take is
+`Kind::Refused`, names the state, and changes nothing (and publishes no version).
+
+| State | Data | Moves on |
+|---|---|---|
+| `Opening` | the path | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
+| `Clean` | `v`: the last event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a gone file gives `Conflicted` |
+| `Dirty` | `since`: the first unsaved event | `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
+| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile) | `Saved` gives `Clean`, or `Dirty` since `edited`; `SaveFailed` gives `Conflicted` |
+| `Conflicted` | `why` (`OutsideChange` or `SaveFailed{kind}`), `since` | `Reloaded` gives `Clean`; `KeepMine` gives `Dirty`; `SaveStarted` retries |
+| `ReadOnly` | `why` (`Mapped`, `Perm`, `Large`) | refuses `Edited` and `SaveStarted` |
+| `Closed` | `why` (`User`, `OpenFailed`, `Deleted`) | ends: it takes no event |
+
+`Close` works from every state but `Closed`. Every edit path (`edit`, `stage` and `commit`, `apply_remote`) goes through
+the state, so an edit and its state change are one step. `Document::save_job` is the `SaveStarted` event; `saved` and
+`save_failed` end the save. The store publishes one version of `docs` for each change of state, so a view of the state
+(a tab's dot, the status line) follows the bus. A failed save posts one notice.
+
+**Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
+when nothing is unsaved. It gives `Conflicted` for typed text that is set aside (above). A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
+`Conflicted` with unsaved events is `Dirty`, and one with none is `Clean`. A property test (`doc_state_rules_hold_over_random_events_and_restarts`)
+runs random edits, saves, failures, outside changes, restarts and closes. `Document::undo` with no stream is
+`Unavailable`, with a reason, not a silent nothing.
+
 ## Event numbers
 
 The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same
 number. `Docs` holds one `SeqSpace`: one counter for each writer, shared by every document of the set (a document gets it
 when it joins with `Docs::insert`). An edit draws its number under the counter's lock and sets the next one when its journal
 append and buffer change have succeeded. The counters start above every journal under the journal root (read once for each
-root, at a document's first journal open) and above the hub's `next_seq` from `streams/journal`
-(`Docs::seq_space().raise(writer, next)`).
+root, at a document's first journal open). Each editor run is a writer of its own (`skra::WriterId::new_run`, set when the app opens; the hub
+registers it with the first edit it takes), so no other process draws its numbers.
 
 ## Excerpts and the text projection
 

@@ -177,6 +177,49 @@ fn key_name(k: KeyCode) -> String {
     }
 }
 
+/// A chord as the user reads it on a key cap or a menu row: `Ctrl Shift P`, `F1`, `Ctrl K Ctrl S`.
+pub fn shown_chord(chord: &[KeyEvent]) -> String {
+    chord
+        .iter()
+        .map(|k| {
+            let mut parts: Vec<String> = [
+                (k.ctrl, "Ctrl"),
+                (k.alt, "Alt"),
+                (k.shift, "Shift"),
+                (k.sup, "Super"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, m)| m.to_owned())
+            .collect();
+            let modified = !parts.is_empty();
+            parts.push(match k.key {
+                KeyCode::Char(' ') => "Space".to_owned(),
+                KeyCode::Char(c) if modified => c.to_uppercase().to_string(),
+                KeyCode::Char(c) => c.to_string(),
+                KeyCode::Named(n) => match n {
+                    Named::Enter => "Enter".to_owned(),
+                    Named::Tab => "Tab".to_owned(),
+                    Named::Escape => "Esc".to_owned(),
+                    Named::Backspace => "Backspace".to_owned(),
+                    Named::Delete => "Delete".to_owned(),
+                    Named::Up => "Up".to_owned(),
+                    Named::Down => "Down".to_owned(),
+                    Named::Left => "Left".to_owned(),
+                    Named::Right => "Right".to_owned(),
+                    Named::Home => "Home".to_owned(),
+                    Named::End => "End".to_owned(),
+                    Named::PageUp => "Page Up".to_owned(),
+                    Named::PageDown => "Page Down".to_owned(),
+                    Named::F(n) => format!("F{n}"),
+                },
+            });
+            parts.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A chord as text, in the Emacs spelling; [`parse_chord`] reads it back to the same keys.
 pub fn format_chord(chord: &[KeyEvent]) -> String {
     chord

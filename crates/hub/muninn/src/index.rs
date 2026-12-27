@@ -3,12 +3,14 @@
 //! It is the other direction of [`crate::host::Host`], under the same rule: each question and each answer is a value of its
 //! own, so that the search can be a process of its own. The rows of the wire go through [`Index::ask`] whole.
 
+use crate::embed::{Judged, RecordEmbedder, no_list_to_ask};
 use crate::host::Host;
 use crate::search::Hub;
 use crate::search::engine::{as_caller, caller_now};
 use crate::search::methods;
 use crate::search::project::Project;
 use hattr::host::Boxed;
+use norn::deny::SharedDeny;
 use runstav::methods::Params;
 use runstav::methods::hub::{Degraded, EmbedderStatus, WatchStatus};
 use runstav::methods::search as w;
@@ -61,7 +63,8 @@ pub struct EmbedAsk {
 /// The texts to embed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmbedTexts {
-    Docs(Vec<String>),
+    /// The texts of records, judged under the hub's list of this generation ([`crate::embed::Judged`]).
+    Records { texts: Vec<String>, generation: u64 },
     Question {
         text: String,
         instruction: Option<String>,
@@ -161,10 +164,10 @@ impl Here {
     }
 
     /// The model BY as it is now, with the name of its vectors.
-    async fn local(&self, by: LocalModel) -> Option<Arc<dyn Embedder>> {
+    async fn local(&self, by: LocalModel) -> Option<Arc<dyn RecordEmbedder>> {
         let host = self.host().ok()?;
         match by {
-            LocalModel::Builtin => self.0.builtin().await.map(|b| b as Arc<dyn Embedder>),
+            LocalModel::Builtin => self.0.builtin().await.map(|b| b as Arc<dyn RecordEmbedder>),
             // whether bulk work may use it is said once, by `local_models`: a round that began goes on to its end
             LocalModel::Engine => {
                 let (_, engine) = self.0.engine(&*host).await?;
@@ -172,6 +175,25 @@ impl Here {
             }
         }
     }
+}
+
+/// The list by which the hub judged records, at GENERATION, as this process has it now; an error when the list in force
+/// is another one, or none.
+pub(crate) async fn judged_at(
+    deny: Option<SharedDeny>,
+    generation: u64,
+) -> Result<Judged, EmbedError> {
+    let held = || EmbedError("the deny-list changed meanwhile".into());
+    let deny = deny.ok_or_else(held)?;
+    let looked = deny.look().await;
+    let list = looked
+        .vectors()
+        .filter(|_| looked.generation() == generation);
+    Ok(Judged {
+        list: list.ok_or_else(held)?,
+        deny,
+        generation,
+    })
 }
 
 impl Index for Here {
@@ -290,7 +312,10 @@ impl Index for Here {
                 return Err(EmbedError(format!("the model is {now} now, not {model}")));
             }
             match texts {
-                EmbedTexts::Docs(texts) => e.embed(&texts).await,
+                EmbedTexts::Records { texts, generation } => {
+                    let judged = judged_at(self.0.shared_deny(), generation).await?;
+                    e.embed_records(&texts, &judged).await
+                }
                 EmbedTexts::Question { text, instruction } => {
                     let vector = e.embed_query(&text, instruction.as_deref()).await?;
                     Ok(vec![vector])
@@ -331,12 +356,22 @@ impl LocalEmbedder {
     }
 }
 
-impl Embedder for LocalEmbedder {
-    fn embed<'a>(
+impl RecordEmbedder for LocalEmbedder {
+    fn embed_records<'a>(
         &'a self,
         texts: &'a [String],
+        judged: &'a Judged,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(self.vectors(EmbedTexts::Docs(texts.to_vec())))
+        Box::pin(self.vectors(EmbedTexts::Records {
+            texts: texts.to_vec(),
+            generation: judged.generation,
+        }))
+    }
+}
+
+impl Embedder for LocalEmbedder {
+    fn embed<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        no_list_to_ask()
     }
 
     fn model(&self) -> String {

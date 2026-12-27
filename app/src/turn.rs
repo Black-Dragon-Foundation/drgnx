@@ -1,0 +1,44 @@
+//! What the editor does after the events of one turn: the keys, what a key or a click asked of the palette and the start
+//! page, and what a command asked of the desktop. The run loop ([`crate::run`]) and the tests call this one function, so a
+//! test drives the path that the user drives.
+
+use crate::chooser::Request;
+use crate::frame::{App, Changed, WindowAct};
+
+/// What a turn asks of the desktop: the shell in the editor, a record in a test.
+pub trait Desktop {
+    /// Do ACT for window WINDOW. After [`WindowAct::Close`] the app forgets the window itself.
+    fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()>;
+    /// Ask the desktop's file chooser for REQUEST.
+    fn choose(&mut self, request: Request);
+}
+
+impl App {
+    /// The turn after the events: [`Changed::Quit`] when the last window closed.
+    pub fn turn(&mut self, b: &saman::Blocking, desk: &mut dyn Desktop) -> villa::Result<Changed> {
+        let mut out = self.run_keys(b)?;
+        for more in [self.run_palette(b), self.run_start(b)?] {
+            if more != Changed::Nothing {
+                out = more;
+            }
+        }
+        // a key, a row or a button asked: it is done in this turn, whatever ran the command
+        for (window, act) in self.take_shell_acts() {
+            let done = desk.act(window, &act);
+            if act == WindowAct::Close && self.window_closed(window) == Changed::Quit {
+                out = Changed::Quit;
+            }
+            match done {
+                Err(e) if matches!(act, WindowAct::Copy(_)) => {
+                    out = self.command_failed("file.copy-path", &e);
+                }
+                Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
+                Ok(()) => {}
+            }
+        }
+        if let Some(request) = self.take_chooser() {
+            desk.choose(request);
+        }
+        Ok(out)
+    }
+}

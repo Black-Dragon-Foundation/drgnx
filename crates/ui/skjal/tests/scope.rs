@@ -190,13 +190,12 @@ fn language_rust_and_excerpts_view_matches_a_binding() {
             lykill::Resolution::None,
             "not in a document view"
         );
-        d.read_only = true;
+        let ro = Document::open_file(b, &sb.home().join("a.rs"), true).expect("open read-only");
         assert_eq!(
-            keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
+            keys.resolve(&chord, &cx(&ro, ViewKind::Excerpts)),
             lykill::Resolution::None,
             "not when read-only"
         );
-        d.read_only = false;
         d.language.0 = "markdown".into();
         assert_eq!(
             keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),

@@ -194,6 +194,7 @@ fn a_text_that_is_not_on_disk_goes_to_the_search_once() {
             *saman::lock(&host.editor) = Ok(EditorTexts {
                 texts: vec![("a.txt".into(), text(typed))],
                 unplaced: Vec::new(),
+                unknown: Vec::new(),
             });
         };
         types("one zulu\n");

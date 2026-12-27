@@ -47,6 +47,7 @@ fn tool_names_are_the_lisp_names() {
             n.as_str(),
             "settings_get"
                 | "settings_change"
+                | "ui_call"
                 | "report_submit"
                 | "plan_read"
                 | "plan_write"
@@ -104,7 +105,10 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// 18 alone stay at 10,676 (`code` is not among them). Task 4 folds the whole list into seven tools.
 /// 21,100 when `change` and `tx` joined it: measured 21,073, with each description cut to one line. 21,291 (measured, no
 /// margin) when `change` got the ops `imports`, `signature` and `move`, with their arguments.
-const BUDGET_BYTES: usize = 21_291;
+/// 21,500 since `ui_call` joined every agent's list (435 bytes; measured 21,456): the manager's word of 2026-12-26.
+const BUDGET_BYTES: usize = 21_500;
+/// `ui_call`, which every agent has (the editor's UI as typed objects: one tool, the command and its arguments).
+const BUDGET_UI: usize = 600; // 435 measured
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
@@ -140,6 +144,7 @@ const _: () = assert!(
         + BUDGET_COMMENT
         + BUDGET_PROCEDURE
         + BUDGET_DEBUG
+        + BUDGET_UI
         <= 40_000
 );
 
@@ -157,14 +162,16 @@ const BUDGET_OUTSIDE: usize = 23_500;
 /// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5; 42,900
 /// since the stream tools joined it (editing model Task 14: measured 41,666 bytes, 18,809 base and 22,857 outside, in
 /// the line `the base tools: N bytes; ...`; 3 % over). 42,912 (measured) with the three new ops of `change`.
-const BUDGET_OUTSIDE_LIST: usize = 42_912;
+/// 43,100 since `ui_call` joined (435 bytes; measured 43,084): the manager's word of 2026-12-26.
+const BUDGET_OUTSIDE_LIST: usize = 43_100;
 
 /// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
 /// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
 /// gate prints the figure in the line `the full tier's list: N bytes`.
 ///
 /// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
-const BUDGET_FULL: usize = 47_500;
+/// 47,550 since `ui_call` joined (435 bytes; measured 47,537): the manager's word of 2026-12-26.
+const BUDGET_FULL: usize = 47_550;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
@@ -269,6 +276,10 @@ fn the_tool_list_fits_the_budget() {
         procedure <= BUDGET_PROCEDURE,
         "procedure_get is {procedure} bytes, over {BUDGET_PROCEDURE}"
     );
+    let ui = json!({"tools": listing(verk::ui::tools())})
+        .to_string()
+        .len();
+    assert!(ui <= BUDGET_UI, "ui_call is {ui} bytes, over {BUDGET_UI}");
     assert!(
         ext <= BUDGET_EXTENSIONS,
         "extensions_suggest is {ext} bytes, over {BUDGET_EXTENSIONS}"
@@ -291,7 +302,7 @@ fn the_tool_list_fits_the_budget() {
         "tools/list is {bytes} bytes, over the {BUDGET_BYTES} budget: trim the descriptions"
     );
     // the 18 alone: what the list weighs without the job tools, part 1's three and extensions_suggest
-    let base = bytes16 - jobs - part1 - ext - huddle - comment - procedure - debug;
+    let base = bytes16 - jobs - part1 - ext - huddle - comment - procedure - debug - ui;
     annall::cli_err(&format!("the 18 alone: {base} bytes")).unwrap();
     assert!(
         base <= BUDGET_BYTES_16,

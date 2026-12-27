@@ -1006,9 +1006,10 @@ fn run_set(
     let phase = RefCell::new(Tally::new("scoring", questions.len(), 25));
     // the reranker the run names: proved first, as the hub's install proves it, so a file without its template is a
     // failed run, not a flat column of figures
-    let reranker = policy
-        .rerank_port
-        .map(crate::search::rerank::LlamaRerank::new);
+    let reranker = policy.rerank_port.map(|port| {
+        let gate = crate::search::send::Gate::not_of_files(crate::search::send::NotOfFiles::Eval);
+        crate::search::rerank::LlamaRerank::new(port, gate)
+    });
     if let Some(r) = &reranker {
         rt.drive(hrafn::rerank::check_installable(r))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;

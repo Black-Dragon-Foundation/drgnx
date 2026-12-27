@@ -40,6 +40,7 @@ pub mod remote;
 pub mod rerank;
 pub mod saved;
 pub mod scope;
+pub mod send;
 pub mod sources;
 pub mod tei_support;
 pub mod worker;
@@ -135,6 +136,7 @@ pub trait DocEmbedder: Send + Sync {
         &'a self,
         texts: &'a [String],
         overriding: bool,
+        gate: &'a send::Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
 
     /// Whether it answers now ([`probe`](Self::probe) succeeds). One that does not (a server that is not running) gets

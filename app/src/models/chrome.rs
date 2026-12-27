@@ -18,6 +18,8 @@ tafl::model! {
         pub needs_you: u64,
         pub agents: u64,
         pub maximised: bool,
+        /// The key that opens quick open, as the search box shows it (empty: it has none).
+        pub quick_open_key: String,
     }
 }
 

@@ -208,6 +208,32 @@ pub struct Facts {
     pub who: BTreeMap<String, (String, Option<String>)>,
 }
 
+/// Send each side of huddle H its brief. The facts name files and tasks: with one of them kept from agents, no brief
+/// goes out, and the huddle stays for the user.
+async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) {
+    let root = front
+        .agents()
+        .snapshots()
+        .into_iter()
+        .find(|s| h.participants.contains(&s.id))
+        .and_then(|s| s.cwd);
+    let tasks = facts
+        .who
+        .values()
+        .filter_map(|(_, task)| task.as_deref())
+        .map(crate::brief::record_of_task)
+        .collect();
+    if !crate::brief::held(front, tasks).await.is_empty()
+        || crate::brief::held_files(front, root, facts.files.clone()).await
+    {
+        tracing::warn!(huddle = %h.id, "no brief: the deny list keeps a fact of this huddle from agents");
+        return;
+    }
+    for p in &h.participants {
+        tell(front, &h.id, p, brief(h, facts, p));
+    }
+}
+
 /// The brief session TO gets when huddle H opens: the facts, the other agent, how to reply.
 pub fn brief(h: &Huddle, facts: &Facts, to: &str) -> String {
     let them = other(h, to);
@@ -384,9 +410,7 @@ impl Huddles {
             g.facts.insert(id.clone(), facts.clone());
         }
         if h.state == HuddleState::Open {
-            for p in &h.participants {
-                tell(front, &id, p, brief(&h, &facts, p));
-            }
+            open_briefs(front, &h, &facts).await;
         }
         save(front, &h).await;
         Ok(h)
@@ -518,9 +542,7 @@ impl Huddles {
             (h.clone(), outs, facts)
         };
         if h.state == HuddleState::Open {
-            for p in &h.participants {
-                tell(front, &id, p, brief(&h, &facts, p));
-            }
+            open_briefs(front, &h, &facts).await;
         }
         for o in outs.unwrap_or_default() {
             if let Out::Tell { to, text } = o {

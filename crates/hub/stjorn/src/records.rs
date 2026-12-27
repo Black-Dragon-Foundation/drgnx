@@ -2916,6 +2916,7 @@ async fn tool_call(
     scope
         .allows_path(Path::new(&c.path))
         .map_err(|e| refuse(e.to_string()))?;
+    read::refuse_kept(deny_of(f)?, Path::new(&c.path)).await?;
     let Some(keep_file) = keep_file else {
         return Ok(json!(c).to_string());
     };

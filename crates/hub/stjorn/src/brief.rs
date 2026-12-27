@@ -10,6 +10,8 @@
 use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::matrix_gate::{ActionCtx, MatrixGate};
+use norn::deny::{DenyList, Verdict};
+use norn::kept::KeptOut;
 use norn::matrix::{Action, Effective, Role, Who};
 use norn::recorded::{self, Record};
 use norn::store::{CoordError, Tx};
@@ -17,6 +19,7 @@ use runstav::methods::plans::{Brief, BriefPart, BriefPartText, BriefSet, BriefSe
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Origin};
 
@@ -271,7 +274,7 @@ fn check_of(section: &str) -> Option<String> {
 }
 
 /// The interfaces the reports of TASK's dependencies list (`blocks` links in, `report_of` links in), newest last.
-fn interfaces(conn: &Tx, task_n: i64) -> Result<String, CoordError> {
+fn interfaces(conn: &Tx, task_n: i64, kept: &KeptOut) -> Result<String, CoordError> {
     let ins = |dst: i64, kind: &str| -> Result<Vec<i64>, CoordError> {
         let mut st = conn.prepare(
             "select src from link where dst = ?1 and kind = ?2 and tx_to = ?3 order by id",
@@ -293,7 +296,12 @@ fn interfaces(conn: &Tx, task_n: i64) -> Result<String, CoordError> {
                 .get("interfaces")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if r.kind == "report" && r.retired_tx.is_none() && !text.trim().is_empty() {
+            if r.kind == "report"
+                && r.retired_tx.is_none()
+                && !text.trim().is_empty()
+                && !kept.keeps(&d.id)
+                && !kept.keeps(&r.id)
+            {
                 out.push_str(&format!(
                     "- {}: {}\n",
                     d.id.trim_start_matches("task:"),
@@ -338,21 +346,32 @@ pub fn where_of(conn: &Tx, task: &str) -> Result<Where, CoordError> {
 pub struct Files {
     pub section: Option<String>,
     pub agents: Option<String>,
+    /// The deny list keeps the plan file from the reader: the section is not taken from anywhere else.
+    pub plan_kept: bool,
 }
 
 impl Files {
-    /// The files at AT.  Blocking.
-    pub fn read(b: &saman::Blocking, at: &Where) -> Files {
+    /// The files at AT.  A file that LIST keeps from agents is not read; none: the brief is the user's.  Blocking.
+    pub fn read(b: &saman::Blocking, at: &Where, list: Option<&DenyList>) -> Files {
+        let out = |p: &Path| list.is_some_and(|l| matches!(l.check(b, p), Verdict::Denied { .. }));
+        let plan_kept = at
+            .plan
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_absolute() && out(Path::new(p)));
         Files {
             section: at
                 .plan
                 .as_deref()
                 .zip(at.n)
+                .filter(|_| !plan_kept)
                 .and_then(|(f, n)| section_from_file(b, f, n)),
             agents: at
                 .repo
                 .as_deref()
-                .and_then(|r| eitri::fs::read_to_string(b, Path::new(r).join("AGENTS.md")).ok()),
+                .map(|r| Path::new(r).join("AGENTS.md"))
+                .filter(|p| !out(p))
+                .and_then(|p| eitri::fs::read_to_string(b, p).ok()),
+            plan_kept,
         }
     }
 }
@@ -366,6 +385,7 @@ pub fn gather(
     (who, ctx): (Who, ActionCtx),
     now: f64,
     files: Files,
+    kept: &KeptOut,
 ) -> Result<(Vec<(BriefPart, String)>, String), CoordError> {
     let task = bare(task);
     let ent = entity::by_id(conn, &format!("task:{task}"))?
@@ -387,7 +407,7 @@ pub fn gather(
         None => None,
     };
     // the section: the plan file through saga, else what the job kept of it, else the task entity's own text
-    let kept = job.as_ref().and_then(|j| j.data.as_ref()).and_then(|d| {
+    let job_body = job.as_ref().and_then(|j| j.data.as_ref()).and_then(|d| {
         d.get("tasks")?
             .as_array()?
             .iter()
@@ -397,13 +417,17 @@ pub fn gather(
             .map(str::to_owned)
     });
     let heading = ent.title.clone().unwrap_or_default();
+    // what the plan says of the task is the text of a record: none when the list keeps the task or its plan
+    let out = files.plan_kept || kept.keeps(&ent.id);
     let section = files
         .section
         .or_else(|| {
-            kept.filter(|b| !b.trim().is_empty())
+            job_body
+                .filter(|b| !b.trim().is_empty())
                 .map(|b| format!("### Task {}: {heading}\n\n{b}", n.unwrap_or_default()))
         })
         .or_else(|| ent.body.clone().filter(|b| !b.trim().is_empty()))
+        .filter(|_| !out)
         .unwrap_or_default();
     // the project's AGENTS.md: the one at the run's repo root
     let agents = files
@@ -440,7 +464,7 @@ pub fn gather(
         (BriefPart::AgentsMd, agents),
         (BriefPart::Matrix, matrix),
         (BriefPart::BaseBranch, base),
-        (BriefPart::Interfaces, interfaces(conn, ent.n)?),
+        (BriefPart::Interfaces, interfaces(conn, ent.n, kept)?),
         (BriefPart::Check, check),
         (
             BriefPart::Gates,
@@ -500,12 +524,66 @@ pub async fn task_scope(front: &dyn Host, task: &str) -> Option<(String, Option<
 
 /// The brief of TASK as the graph builds it, or the user's edited one.  For session SID its matrix part is what that
 /// session may do ([`MatrixGate::effective_for`], as its permission seam checks); without one, a worker on TASK.
-pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Brief, Error> {
+/// FOR_AGENT: the brief goes into an agent's prompt, so it carries nothing that the deny list keeps from agents.
+pub async fn build(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+    for_agent: bool,
+) -> Result<Brief, Error> {
+    let deny = for_agent
+        .then(|| front.tools().graph().map(|g| g.deny.clone()))
+        .flatten()
+        .map(|deny| (deny.number(), deny));
+    let brief = assembled(front, task, sid, for_agent).await?;
+    if let Some((number, deny)) = deny
+        && deny.moved_since(number).await
+    {
+        return Err(err(
+            ErrorCode::NotAllowed,
+            norn::deny::LIST_MOVED.to_owned(),
+        ));
+    }
+    Ok(brief)
+}
+
+async fn assembled(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+    for_agent: bool,
+) -> Result<Brief, Error> {
     let task = bare(task).to_owned();
     let t = task.clone();
     let db = front.writer().db.clone();
+    let list = if for_agent {
+        let deny = front
+            .tools()
+            .graph()
+            .map(|g| g.deny.clone())
+            .ok_or_else(|| {
+                err(
+                    ErrorCode::Internal,
+                    "the graph store is not open".to_owned(),
+                )
+            })?;
+        Some(deny.look().await.door())
+    } else {
+        None
+    };
+    let kept = Arc::new(match &list {
+        Some(l) => norn::kept::kept_by(&db, l.clone()),
+        None => KeptOut::nothing(),
+    });
     let hit = db.read(move |c| edited(c, &t)).await.map_err(store_err)?;
-    if let Some(text) = hit {
+    if hit.is_some() {
+        kept.judge(vec![format!("task:{task}")])
+            .await
+            .map_err(store_err)?;
+    }
+    if let Some(text) = hit
+        && !kept.keeps(&format!("task:{task}"))
+    {
         return Ok(Brief {
             task,
             text,
@@ -539,12 +617,14 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
     // the files on a blocking thread, between two reads of the store: never inside one
     let t = task.clone();
     let at = db.read(move |c| where_of(c, &t)).await.map_err(store_err)?;
-    let files = crate::clock::blocking(move |b| Files::read(b, &at))
+    let files = crate::clock::blocking(move |b| Files::read(b, &at, list.as_deref()))
         .await
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     let (gate, t) = (front.matrix().clone(), task.clone());
-    let (parts, pointer) = db
-        .read(move |c| gather(c, &gate, &t, sight, now(), files))
+    let (parts, pointer) = kept
+        .read(&db, move |c, kept| {
+            gather(c, &gate, &t, sight.clone(), now(), files.clone(), kept)
+        })
         .await
         .map_err(|e| match e {
             CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
@@ -553,6 +633,7 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
             e => store_err(e),
         })?;
     let (text, parts, cut) = assemble(&task, parts, &pointer);
+    let text = kept.noted(text);
     Ok(Brief {
         task,
         text,
@@ -565,14 +646,51 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
     })
 }
 
-/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one; `None`
-/// when the graph cannot say (the runner then keeps its own prompt).
-pub async fn for_dispatch(front: &dyn Host, task: &str, sid: Option<&str>) -> Option<String> {
-    build(front, task, sid).await.ok().map(|b| b.text)
+/// Which of the records IDS must not go into an agent's prompt now: all of them when the list cannot be asked.
+pub async fn held(front: &dyn Host, ids: Vec<String>) -> std::collections::BTreeSet<String> {
+    match front.tools().graph() {
+        Some(g) => norn::kept::held_of(&front.writer().db, &g.deny, ids).await,
+        None => ids.into_iter().collect(),
+    }
+}
+
+/// Whether one of the files PATHS (a relative one lies under ROOT) must not go into an agent's prompt now.
+pub async fn held_files(front: &dyn Host, root: Option<String>, paths: Vec<String>) -> bool {
+    match front.tools().graph() {
+        Some(g) => norn::kept::held_paths(&g.deny, root, paths).await,
+        None => !paths.is_empty(),
+    }
+}
+
+/// The record of TASK.
+pub fn record_of_task(task: &str) -> String {
+    format!("task:{}", bare(task))
+}
+
+/// Why no agent is given TASK; none when one may be.
+pub async fn task_held(front: &dyn Host, task: &str) -> Option<&'static str> {
+    (!held(front, vec![record_of_task(task)]).await.is_empty())
+        .then_some("the deny list keeps this task from agents, or it cannot be asked")
+}
+
+/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one; or why
+/// there is none. No caller sends a text of its own in its place.
+pub async fn for_dispatch(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+) -> villa::Result<String> {
+    if let Some(why) = task_held(front, task).await {
+        return Err(villa::Error::refused(why));
+    }
+    build(front, task, sid, true)
+        .await
+        .map(|b| b.text)
+        .map_err(|e| villa::Error::internal(e.message))
 }
 
 pub async fn build_method(f: &dyn Host, _: &Caller, p: ByTask) -> Result<Brief, Error> {
-    build(f, &p.task.0, None).await
+    build(f, &p.task.0, None, false).await
 }
 
 /// Keep TEXT as TASK's edited brief (the note is made, or its body replaced); the note's id.

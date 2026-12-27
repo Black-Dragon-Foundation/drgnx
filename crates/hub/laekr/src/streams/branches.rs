@@ -18,7 +18,7 @@ use runstav::methods::history as w;
 use skra::StreamId;
 use spor::{Cause, Store, TakeFrom};
 
-use super::edit::whole_text_events;
+use super::edit::{By, whole_text_events};
 use super::revert::user_writer;
 use super::sessions::DISK_BASE;
 use super::views::{spans_of, view_stream};
@@ -33,19 +33,20 @@ fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
         .map(|s| s.id))
 }
 
+/// The texts of the files of a stream, and the files whose text the store does not know.
+type Texts = (BTreeMap<PathBuf, String>, BTreeSet<PathBuf>);
+
 /// The text of every file of stream `s`.
-fn texts_of(
-    b2: &saman::Blocking,
-    st: &mut Store,
-    s: StreamId,
-) -> villa::Result<BTreeMap<PathBuf, String>> {
-    let mut out = BTreeMap::new();
-    for path in st.paths(b2, s)?.into_keys() {
-        if let Some(b) = st.text(b2, s, &path)? {
+fn texts_of(b2: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Texts> {
+    let (mut out, mut unknown) = (BTreeMap::new(), BTreeSet::new());
+    for (path, doc) in st.paths(b2, s)? {
+        if st.not_known(doc)? {
+            unknown.insert(path);
+        } else if let Some(b) = st.text(b2, s, &path)? {
             out.insert(path, String::from_utf8_lossy(&b).into_owned());
         }
     }
-    Ok(out)
+    Ok((out, unknown))
 }
 
 /// Where each line of `text` starts, in characters, and the end: `lines + 1` offsets.
@@ -113,8 +114,14 @@ pub(crate) fn compare(
     let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
         return Ok(None);
     };
-    let (ta, tb) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
-    let paths: BTreeSet<&PathBuf> = ta.keys().chain(tb.keys()).collect();
+    let ((ta, ua), (tb, ub)) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
+    let unknown: BTreeSet<&PathBuf> = ua.iter().chain(&ub).collect();
+    // a file that one side cannot tell is compared with nothing: that would show it as deleted
+    let paths: BTreeSet<&PathBuf> = ta
+        .keys()
+        .chain(tb.keys())
+        .filter(|p| !unknown.contains(p))
+        .collect();
     let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
     let mut files = Vec::new();
     for path in paths {
@@ -153,6 +160,10 @@ pub(crate) fn compare(
         });
     }
     Ok(Some(w::Compared {
+        unknown: unknown
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
         files,
         next: None,
         remaining: None,
@@ -193,11 +204,19 @@ pub(crate) fn seed_fork(
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
+        // the user asked for this: a refusal that says what to do, not a fault
+        if st.not_known(doc)? {
+            return Err(villa::Error::refused(format!(
+                "{}: the hub does not know the editor's text of this file, so no branch starts from it yet. Save the \
+                 file in the editor, or choose in the strip above it, then start again.",
+                path.display()
+            )));
+        }
         let text: String = st.doc_at(b, s, doc, &version)?.text.into_iter().collect();
         if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
         }
-        let evs = whole_text_events(b, st, dst, disk, None, &path, Some(&text))?;
+        let evs = whole_text_events(b, st, dst, By(disk, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
             seeded += 1;
@@ -242,7 +261,17 @@ pub(crate) fn take(
             "no history holds both {from} and {to}"
         )));
     };
-    let (ours, theirs) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
+    let ((ours, ua), (theirs, ub)) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
+    if let Some(h) = hunks
+        .iter()
+        .find(|h| ua.contains(Path::new(&h.path)) || ub.contains(Path::new(&h.path)))
+    {
+        return Err(villa::Error::refused(format!(
+            "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the strip \
+             above it, then take again.",
+            h.path
+        )));
+    }
     // the replacements of each file, by the offsets in the target's text
     let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
     for h in hunks {
@@ -299,7 +328,7 @@ pub(crate) fn take(
             chars.splice(a..b, text.chars());
         }
         let text: String = chars.into_iter().collect();
-        let evs = whole_text_events(b2, st, st_to, user, None, &path, Some(&text))?;
+        let evs = whole_text_events(b2, st, st_to, By(user, None), &path, Some(&text), None)?;
         if !evs.is_empty() {
             st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
         }

@@ -16,6 +16,7 @@ use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::project::{
     Fault, FreshWhy, GATE_WAIT, Project, ProjectSpec, Status, Tier2, Wait,
 };
+use muninn::search::send::Gate;
 use muninn::search::sources::{Item, Source, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use norn::deny::SharedDeny;
@@ -95,6 +96,8 @@ struct Meaning {
     texts: Mutex<Vec<String>>,
     /// While set, every call fails (a server that does not answer).
     down: std::sync::atomic::AtomicBool,
+    /// While set, a request with a text that holds it fails.
+    refuses: Mutex<Option<&'static str>>,
 }
 
 impl Meaning {
@@ -110,6 +113,7 @@ impl Meaning {
             calls: AtomicUsize::new(0),
             texts: Mutex::new(Vec::new()),
             down: false.into(),
+            refuses: Mutex::new(None),
         })
     }
 
@@ -138,6 +142,7 @@ impl Source for Meaning {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -145,14 +150,20 @@ impl Source for Meaning {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.down.load(Ordering::SeqCst) {
                 return Err(EmbedError("meaning does not answer".into()));
             }
             if !self.delay.is_zero() {
                 clock::sleep(self.delay).await;
+            }
+            let refuses = *saman::lock(&self.refuses);
+            if refuses.is_some_and(|word| items.iter().any(|(_, _, t)| t.contains(word))) {
+                return Err(EmbedError("meaning refuses a text".into()));
             }
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             Ok(items.iter().map(|(_, _, t)| meaning(t)).collect())
@@ -2730,4 +2741,32 @@ async fn answered(fx: &Fx) {
     let v = unheld("a question", fx.p.view_for(&fx.root, false)).await;
     let fresh = v.unwrap().fresh;
     assert!(fresh.exact(), "{fresh:?}");
+}
+
+/// A text that the source refused alone is asked again when its time comes, with no edit, no question and no event.
+#[test]
+fn a_refused_text_is_asked_again_at_its_time() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            *saman::lock(&m.refuses) = Some("beta-run");
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            fx.p.start_driver();
+            let has = |word: &str| m.texts().iter().any(|t| t.contains(word));
+            let settled = real_bound(BOUND, async {
+                while !(has("alpha-run") && has("gamma-run") && lacking(&fx.p).await.is_empty()) {
+                    clock::advance(Duration::from_millis(10)).await;
+                    stund::real::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            assert!(settled.is_some(), "the pass did not end: {:?}", m.texts());
+            assert!(!has("beta-run"), "refused");
+
+            *saman::lock(&m.refuses) = None;
+            clock::advance(hrafn::state::POISON_RETRY + Duration::from_secs(1)).await;
+            until("the refused text is asked again", || has("beta-run")).await;
+        })
+    })
+    .unwrap();
 }

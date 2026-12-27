@@ -144,7 +144,7 @@ struct Found {
 /// Whether one of the absolute paths the record carries is denied by DENY. A relative path (a `file:` id of a code
 /// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form. Nor is an
 /// opted-in file that is not there now ([`DenyList::keeps`]): the user did not take its entry out.
-fn carries_denied(
+pub(crate) fn carries_denied(
     b: &saman::Blocking,
     deny: &DenyList,
     source: Option<&str>,
@@ -155,7 +155,12 @@ fn carries_denied(
     deny::paths_of(&source, id, data)
         .iter()
         .filter(|p| p.is_absolute())
-        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }) && !deny.keeps(b, p))
+        .any(|p| path_denied(b, deny, p))
+}
+
+/// Whether DENY keeps the absolute PATH of a record out.
+pub(crate) fn path_denied(b: &saman::Blocking, deny: &DenyList, path: &Path) -> bool {
+    matches!(deny.check(b, path), Verdict::Denied { .. }) && !deny.keeps(b, path)
 }
 
 /// The applied state in C (none when never applied).

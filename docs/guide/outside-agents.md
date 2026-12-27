@@ -231,6 +231,7 @@ gets an error that names the op and its tier.
 | `note_add` | core | any | a note is the caller's own words |
 | `access_request` | core | any | asks the user for a grant: a card, never a change |
 | `settings_change` | core | bound | always a card; the deny-list is refused outright |
+| `ui_call` | core | bound | read and run the editor's UI |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_create` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_update` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_claim` |

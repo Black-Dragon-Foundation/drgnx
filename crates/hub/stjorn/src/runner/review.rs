@@ -810,6 +810,11 @@ impl PlanHooks {
         notes: &[String],
     ) -> Result<(), Error> {
         let tid = t.row.id.as_str();
+        // judged first: the task's title is in the reviewer's prompt
+        if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
+            raise_card(front, &service(), job, Some(tid), "review", why, json!({})).await?;
+            return Ok(());
+        }
         let profile = profile
             .or_else(|| route(front, "review").into_iter().next())
             .unwrap_or_else(|| "claude".into());
@@ -1645,6 +1650,35 @@ async fn start_clash_reviewer(
     };
     let data = data_of(&l.job);
     let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
+    // judged first: the card's title, files and sides are the reviewer's prompt
+    let files = c
+        .data
+        .as_ref()
+        .and_then(|d| d.get("files"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect();
+    let task_held = match c.task.as_deref() {
+        Some(t) => crate::brief::task_held(front.as_ref(), t).await.is_some(),
+        None => false,
+    };
+    if task_held || crate::brief::held_files(front.as_ref(), l.job.repo.clone(), files).await {
+        let why =
+            "no clash reviewer: the deny list keeps this clash from agents, or it cannot be asked";
+        raise_card(
+            front,
+            &service(),
+            job,
+            c.task.as_deref(),
+            "review",
+            why,
+            json!({}),
+        )
+        .await?;
+        return Ok(());
+    }
     let git = front.runs().git();
     // the job's tree sits beside the task trees: any started task shows where
     let Some(t) = l

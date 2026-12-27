@@ -24,6 +24,7 @@ use urdr::graph::{Class, TxMeta};
 use super::guard::{NO_IDENTITY_ARG, identity_arg, refuse_identity_args};
 use super::{Coord, Ctx, Identity, Who};
 use norn::grants::{self, Access, Filter};
+use norn::kept::KeptOut;
 use norn::project;
 use norn::scope::{self, Caller, Reach, StoreScope};
 use norn::store::CoordError;
@@ -86,6 +87,7 @@ pub fn tools_for(sets: ToolSets) -> Vec<Box<dyn Tool<Ctx>>> {
         all.extend(super::graph::tools());
     }
     all.extend(super::settings::tools());
+    all.extend(super::ui::tools());
     all.extend(super::extensions::tools());
     all.extend(super::huddle::tools());
     all.extend(super::comment::tools());
@@ -173,9 +175,24 @@ impl<T: RichTool> Tool<Ctx> for Rich<T> {
                 Ok(l) => l,
                 Err(text) => return ToolResult::Err(text),
             };
-            match run_checked(&self.0, &ctx.0, &ctx.1, args).await {
-                Ok(a) => finish(&ctx.0, &ctx.1, a, links).await,
-                Err(text) => ToolResult::Err(text),
+            let (done, note) =
+                match super::kept::judged(run_checked(&self.0, &ctx.0, &ctx.1, args)).await {
+                    Ok(out) => out,
+                    Err(moved) => return ToolResult::Err(moved),
+                };
+            match done {
+                Ok(mut a) => {
+                    if let Some(note) = note {
+                        a.text = format!("{}\n{note}", a.text);
+                    }
+                    finish(&ctx.0, &ctx.1, a, links).await
+                }
+                Err(mut fail) => {
+                    if let Some(note) = note {
+                        fail.message = format!("{}; {note}", fail.message);
+                    }
+                    ToolResult::Err(fail)
+                }
             }
         })
     }
@@ -344,6 +361,8 @@ fn authored_json(
 pub(super) struct Look<'a> {
     pub conn: &'a Connection,
     pub scope: StoreScope,
+    /// What the deny list keeps out of the answer this read is for.
+    pub kept: Arc<KeptOut>,
 }
 
 impl<'a> Look<'a> {
@@ -351,16 +370,22 @@ impl<'a> Look<'a> {
         conn: &'a Connection,
         caller: &Caller,
         now: f64,
+        kept: &Arc<KeptOut>,
     ) -> Result<Look<'a>, urdr::SqliteError> {
         Ok(Look {
             conn,
             scope: scope::for_caller(conn, caller, now)?,
+            kept: kept.clone(),
         })
     }
 
     /// How E shows to the caller.
     pub fn seen(&self, e: &Ent) -> Seen {
-        self.scope.allows(e.project)
+        match self.scope.allows(e.project) {
+            Seen::Hidden => Seen::Hidden,
+            _ if self.kept.keeps(&e.id) => Seen::Hidden,
+            seen => seen,
+        }
     }
 
     /// E with its id, kind and title (an `Authored`): what a link or a stub shows. `None` when hidden.
@@ -606,6 +631,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
     let now = coord.now();
     let offset = offset_of(&a.cursor)?;
     let detail = a.detail.unwrap_or(false);
+    let kept = super::kept::of_answer(coord).await?;
     match a.op.as_str() {
         "get" => {
             let id = need(a.id, "id", "get")?;
@@ -613,9 +639,8 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
             if let Some(bad) = include.iter().find(|i| !["links", "notes", "history"].contains(&i.as_str())) {
                 return Err(Fail::args(format!("include is links, notes or history, not {bad:?}")));
             }
-            coord
-                .db()
-                .read(move |c| get(c, &caller, now, &id, &include, detail))
+            kept
+                .read(coord.db(), move |c, kept| get(c, &caller, now, kept, &id, &include, detail))
                 .await
                 .map_err(err)?
         }
@@ -627,19 +652,17 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 assignee: a.assignee,
                 labels: a.labels.unwrap_or_default(),
             };
-            coord
-                .db()
-                .read(move |c| find(c, &caller, now, q, offset, detail))
+            kept
+                .read(coord.db(), move |c, kept| find(c, &caller, now, kept, &q, offset, detail))
                 .await
                 .map_err(err)
         }
         "ready" => {
             let limit = a.limit.map_or(LIST_MAX, |l| (l.max(1) as usize).min(LIST_MAX));
             let labels = a.labels.unwrap_or_default();
-            coord
-                .db()
-                .read(move |c| {
-                    let look = Look::new(c, &caller, now)?;
+            kept
+                .read(coord.db(), move |c, kept| {
+                    let look = Look::new(c, &caller, now, kept)?;
                     let want = (offset + limit + 1) as u32;
                     let ents = tracker::ready(c, &look.scope, &labels, want)?;
                     let mut rows = Vec::new();
@@ -651,10 +674,9 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 .await
                 .map_err(err)
         }
-        "mine" => coord
-            .db()
-            .read(move |c| {
-                let look = Look::new(c, &caller, now)?;
+        "mine" => kept
+            .read(coord.db(), move |c, kept| {
+                let look = Look::new(c, &caller, now, kept)?;
                 let mut stmt = c.prepare(
                     "select n from entity where kind = 'task' and retired_tx is null \
                      and (assignee = ?1 or lease_holder = ?1) and coalesce(status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
@@ -668,7 +690,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                     if let Some(e) = entity::by_n(c, n)? {
                         rows.extend(look.view(&e, detail)?);
                     }
-                    if rows.len() > LIST_MAX {
+                    if rows.len() > LIST_MAX && kept.may_stop() {
                         break;
                     }
                 }
@@ -704,11 +726,12 @@ fn get(
     c: &Connection,
     caller: &Caller,
     now: f64,
+    kept: &Arc<KeptOut>,
     id: &str,
     include: &[String],
     detail: bool,
 ) -> Result<Result<Answer, Fail>, CoordError> {
-    let look = Look::new(c, caller, now)?;
+    let look = Look::new(c, caller, now, kept)?;
     let no = || Err(Fail::not_found(format!("no such task: {id}")));
     let Some(e) = entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none()) else {
         return Ok(no());
@@ -884,11 +907,12 @@ fn find(
     c: &Connection,
     caller: &Caller,
     now: f64,
-    q: FindQ,
+    kept: &Arc<KeptOut>,
+    q: &FindQ,
     offset: usize,
     detail: bool,
 ) -> Result<Answer, CoordError> {
-    let look = Look::new(c, caller, now)?;
+    let look = Look::new(c, caller, now, kept)?;
     let wanted = offset + LIST_MAX + 1;
     let ns: Vec<i64> = match q.query.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(words) => urdr::graph::search::find_fts(c, words, 1000)?
@@ -932,7 +956,7 @@ fn find(
         if seen_rows > offset {
             rows.push(v);
         }
-        if seen_rows >= wanted {
+        if seen_rows >= wanted && kept.may_stop() {
             break;
         }
     }
@@ -1238,6 +1262,20 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     {
         return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
+    // a task that is kept out is not worked on: the answer of a change quotes it
+    let named: Vec<String> = [&a.id, &a.src, &a.dst, &a.parent]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if !named.is_empty() {
+        let kept = super::kept::of_answer(coord).await?;
+        kept.judge(named.clone()).await.map_err(err)?;
+        // every one is asked, so that each is counted
+        if named.iter().filter(|id| kept.keeps(id)).count() > 0 {
+            return Err(Fail::refused("this task is not open to an agent"));
+        }
+    }
     let op = task_op(a)?;
     let name = op.name();
     let caller = caller_of(coord, who, true).await?;
@@ -1447,18 +1485,25 @@ impl Tool<Ctx> for Brief {
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             match self.inner.call(ctx, args).await {
-                ToolResult::Ok { text, .. } => match brief(&ctx.0, &ctx.1, self.tasks).await {
-                    Ok((second, brief)) => ToolResult::Rich {
-                        text,
-                        structured: Some(json!({ "brief": brief })),
-                        content: vec![json!({"type": "text", "text": second})],
-                        meta: None,
-                    },
-                    Err(_) => ToolResult::Ok {
-                        text,
-                        structured: None,
-                    },
-                },
+                ToolResult::Ok { text, .. } => {
+                    match super::kept::judged(brief(&ctx.0, &ctx.1, self.tasks)).await {
+                        Ok((Ok((mut second, brief)), note)) => {
+                            if let Some(note) = note {
+                                second = format!("{second}\n{note}");
+                            }
+                            ToolResult::Rich {
+                                text,
+                                structured: Some(json!({ "brief": brief })),
+                                content: vec![json!({"type": "text", "text": second})],
+                                meta: None,
+                            }
+                        }
+                        Ok((Err(_), _)) | Err(_) => ToolResult::Ok {
+                            text,
+                            structured: None,
+                        },
+                    }
+                }
                 other => other,
             }
         })
@@ -1470,10 +1515,10 @@ impl Tool<Ctx> for Brief {
 async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Value), Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
-    coord
-        .db()
-        .read(move |c| {
-            let look = Look::new(c, &caller, now)?;
+    let kept = super::kept::of_answer(coord).await?;
+    kept
+        .read(coord.db(), move |c, kept| {
+            let look = Look::new(c, &caller, now, kept)?;
             let mut lines = Vec::new();
             let project = match caller.project {
                 Some(n) => entity::by_n(c, n)?.map(|e| e.id),

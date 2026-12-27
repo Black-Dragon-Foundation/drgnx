@@ -241,6 +241,18 @@ impl SharedDeny {
         self.ask(false).await
     }
 
+    /// The number of the list in force: [`SharedDeny::moved_since`] asks by it.
+    pub fn number(&self) -> u64 {
+        *self.changes().borrow()
+    }
+
+    /// Whether another list is in force than the one with NUMBER, after a look of its own. An answer that was judged
+    /// under NUMBER does not leave then.
+    pub async fn moved_since(&self, number: u64) -> bool {
+        self.look().await;
+        self.number() != number
+    }
+
     /// Whether JUDGED, the list of an earlier look, is still what the user's files say: what it let through may leave then, or
     /// stay where it was written. It is asked right before a text is sent, and right after a file or a record was written.
     /// Always a look of its own: the caller's list is as old as the work that it did under it.

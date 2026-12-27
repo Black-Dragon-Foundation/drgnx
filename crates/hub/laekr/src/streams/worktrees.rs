@@ -7,7 +7,7 @@ use skra::{StreamId, WriterId};
 use spor::{Cause, Store, TakeFrom, WorktreeState, WriterKind, WriterSpec, WtEvent};
 
 use super::disk::{remove_file_in, remove_tree};
-use super::edit::{Agent, agent_writer, whole_text_events};
+use super::edit::{Agent, By, agent_writer, whole_text_events};
 use super::{Hooks, Service, door, paths};
 
 /// Why a worktree is wanted.
@@ -150,7 +150,7 @@ pub(super) fn check_inner(
             },
             None => None,
         };
-        let evs = whole_text_events(b2, st, s, w, task, rel, text)?;
+        let evs = whole_text_events(b2, st, s, By(w, task), rel, text, None)?;
         if !evs.is_empty() {
             let cause = Cause {
                 session: Some(who.sid.clone()),

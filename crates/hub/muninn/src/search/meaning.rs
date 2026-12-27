@@ -18,6 +18,7 @@ use hrafn_embed::fingerprint::Fingerprint;
 use super::DocEmbedder;
 use super::mem_rank::{Plan, Text, plan};
 use super::mem_vectors::{Key, MemVectors, Owner, Put};
+use super::send::Gate;
 
 /// The most bytes of overlay vectors the hub holds.
 pub const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
@@ -85,9 +86,14 @@ impl Meaning {
         for a in asides.iter() {
             let text = match (&a.body, a.source, &by) {
                 (Body::Gone, _, _) => Text::Gone,
-                (Body::Text(bytes), Source::Overlay, Some(by)) => Text::Overlay(
-                    hrafn::index::unstored_chunks(by.set, &a.path, bytes, by.counter).await?,
-                ),
+                (Body::Text(bytes), Source::Overlay, Some(by)) => {
+                    match hrafn::index::unstored_chunks(by.set, &a.path, bytes, by.counter).await {
+                        Ok(chunks) => Text::Overlay(chunks),
+                        // no text goes to the tokenizer now: the question is answered, this file with no vector
+                        Err(StoreError::Held(_)) => Text::Unsaved,
+                        Err(e) => return Err(e),
+                    }
+                }
                 // the editor's unsaved text gets no vector
                 (Body::Text(_), _, _) => Text::Unsaved,
             };
@@ -147,6 +153,7 @@ impl Meaning {
         fp: Fingerprint,
         missing: Vec<(Key, String)>,
         embed: Arc<dyn DocEmbedder>,
+        gate: Gate,
     ) -> Option<impl Future<Output = ()> + Send + use<>> {
         if missing.is_empty() {
             return None;
@@ -164,7 +171,7 @@ impl Meaning {
                 at,
                 ended: false,
             };
-            step(entry, embed)
+            step(entry, embed, gate)
         })
     }
 
@@ -185,7 +192,7 @@ impl Meaning {
 }
 
 /// Embeds ENTRY's queue, batch by batch, until nothing is left that an overlay wants.
-async fn step(mut entry: Entry, embed: Arc<dyn DocEmbedder>) {
+async fn step(mut entry: Entry, embed: Arc<dyn DocEmbedder>, gate: Gate) {
     let fp = entry.at.1;
     loop {
         let batch: Vec<(Key, String)> = {
@@ -211,7 +218,7 @@ async fn step(mut entry: Entry, embed: Arc<dyn DocEmbedder>) {
             batch
         };
         let (keys, texts): (Vec<Key>, Vec<String>) = batch.into_iter().unzip();
-        let vectors = match embed.embed_docs(&texts, false).await {
+        let vectors = match embed.embed_docs(&texts, false, &gate).await {
             Ok(v) => v,
             Err(e) => {
                 // the next query queues them again

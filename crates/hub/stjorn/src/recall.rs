@@ -12,8 +12,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hattr::host::Boxed;
+use norn::kept::KeptOut;
 use norn::lifecycle::validity::State;
 use norn::store::{CoordDb, CoordError};
 use norn::write::memory::{self as mem, Authority, MemType, Memory, Scope};
@@ -160,6 +162,8 @@ pub struct RecallQuery {
     pub root: Option<PathBuf>,
     /// The caller's project scope: org memories and this project's are recalled, no other project's.
     pub scope: Option<String>,
+    /// What the deny list keeps from this answer: nothing for the user's own reads.
+    pub kept: Arc<KeptOut>,
 }
 
 /// One ranked line of recall.
@@ -331,7 +335,14 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
             .read(move |c| Ok(mem::dead_ends(c, &t)?))
             .await
             .map_err(vil)?;
+        q.kept
+            .judge(ends.iter().map(|(id, _)| id.clone()).collect())
+            .await
+            .map_err(vil)?;
         for (id, text) in ends {
+            if q.kept.keeps(&id) {
+                continue;
+            }
             hits.push(Hit {
                 id,
                 kind: "dead_end".into(),
@@ -361,8 +372,9 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
     let meant_ids = meant.ids.clone();
     let scope = q.scope.clone();
     let qtext = query.clone();
-    let (ranked, neighbour_lines) = db
-        .read(move |c| {
+    let (ranked, neighbour_lines) = q
+        .kept
+        .read(db, move |c, kept| {
             let ws = words(&qtext);
             let all = mem::list(c, None, Some("active"))?;
             let mut keyword: Vec<(usize, &Memory)> = all
@@ -398,7 +410,7 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
                 let Some(m) = all.iter().find(|m| m.id == id) else {
                     continue;
                 };
-                if recallable(m, &scope) {
+                if recallable(m, &scope) && !kept.keeps(&id) {
                     // a rule outranks a fact: the authority is a bonus below one rank step
                     let bonus = match m.fields.authority {
                         Authority::Rule => 0.5,
@@ -420,7 +432,8 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
             let mut extra = Vec::new();
             for (id, _) in &out {
                 for n in neighbours(c, id)? {
-                    let ok = all.iter().any(|m| m.id == n && recallable(m, &scope));
+                    let ok =
+                        all.iter().any(|m| m.id == n && recallable(m, &scope)) && !kept.keeps(&n);
                     if ok
                         && !out.iter().any(|(o, _)| *o == n)
                         && !extra.iter().any(|(e, _): &(String, String)| *e == n)
@@ -512,6 +525,8 @@ pub struct BriefQuery {
     pub task_title: Option<String>,
     /// The first user message, when it is there: the facts are ranked against it.
     pub first_message: Option<String>,
+    /// What the deny list keeps from this answer: nothing for the user's own reads.
+    pub kept: Arc<KeptOut>,
 }
 
 /// The short index for a session: every rule, every user memory, then the facts the work asks for (ranked against the
@@ -519,13 +534,14 @@ pub struct BriefQuery {
 /// index cap. An episodic hit is never in it.
 pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::Result<String> {
     let scope = b.scope.clone();
-    let (rules, users) = db
-        .read(move |c| {
+    let (rules, users) = b
+        .kept
+        .read(db, move |c, kept| {
             let all = mem::list(c, None, Some("active"))?;
             let pick = |want: &dyn Fn(&Memory) -> bool| -> Vec<String> {
                 let mut v: Vec<&Memory> = all
                     .iter()
-                    .filter(|m| recallable(m, &scope) && want(m))
+                    .filter(|m| recallable(m, &scope) && want(m) && !kept.keeps(&m.id))
                     .collect();
                 v.sort_by(|a, b| {
                     b.modified
@@ -554,6 +570,7 @@ pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::R
             tier: Tier::Records,
             root: b.root.clone(),
             scope: b.scope.clone(),
+            kept: b.kept.clone(),
         },
     )
     .await?
@@ -582,15 +599,20 @@ pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::R
         ),
     );
     if let Some(task) = b.task.clone() {
-        let (recap, ends) = db
-            .read(move |c| {
-                let recap = mem::latest_recap(c, &task)?.and_then(|(id, _)| {
-                    urdr::graph::entity::by_id(c, &id)
-                        .ok()
-                        .flatten()
-                        .map(|e| e.data)
-                });
-                Ok((recap, mem::dead_ends(c, &task)?))
+        let (recap, ends) = b
+            .kept
+            .read(db, move |c, kept| {
+                let recap = mem::latest_recap(c, &task)?
+                    .filter(|(id, _)| !kept.keeps(id))
+                    .and_then(|(id, _)| {
+                        urdr::graph::entity::by_id(c, &id)
+                            .ok()
+                            .flatten()
+                            .map(|e| e.data)
+                    });
+                let mut ends = mem::dead_ends(c, &task)?;
+                ends.retain(|(id, _)| !kept.keeps(id));
+                Ok((recap, ends))
             })
             .await
             .map_err(vil)?;
@@ -657,8 +679,8 @@ pub async fn research_recall(
     root: Option<&Path>,
     query: &str,
     k: usize,
-    grade: Option<Grade>,
-    since: Option<f64>,
+    (grade, since): (Option<Grade>, Option<f64>),
+    kept: Arc<KeptOut>,
 ) -> villa::Result<Vec<FindingHit>> {
     // no org folder (ROOT none): the keyword route answers alone
     let paths = match root {
@@ -672,7 +694,7 @@ pub async fn research_recall(
         }
     }
     let q = query.to_owned();
-    db.read(move |c| {
+    kept.read(db, move |c, kept| {
         let ws = words(&q);
         let all: Vec<FindingRec> = res::finding_list(c)?
             .into_iter()
@@ -692,13 +714,20 @@ pub async fn research_recall(
                     .map_or(0.0, |i| 1.0 / (RRF_K + i as f64 + 1.0));
                 (kw + via_file, f)
             })
-            .filter(|(s, _)| *s > 0.0)
+            .filter(|(s, f)| {
+                *s > 0.0
+                    && !kept.keeps(&f.id)
+                    && !f.research.as_deref().is_some_and(|r| kept.keeps(r))
+            })
             .collect();
         score.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
         let mut out = Vec::new();
         for (_, f) in score.into_iter().take(k) {
             let mut sources = Vec::new();
             for ev in &f.evidence {
+                if kept.keeps(&ev.source) {
+                    continue;
+                }
                 if let Some(s) = res::source_read(c, &ev.source)? {
                     sources.push(s.locator);
                 }

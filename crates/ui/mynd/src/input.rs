@@ -68,12 +68,25 @@ pub(crate) struct Input {
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     pub lit: Vec<BlockId>,
+    /// The blocks of the hover link between a block and its source line (`Documents::link`).
+    pub linked: Vec<BlockId>,
     pub menu: Option<Menu>,
     pub preedit: HashMap<BlockId, String>,
     pub selection: HashMap<String, Key>,
     /// The type a command is picking an argument of, and the object picked.
     pub picking: Option<String>,
     pub picked: Option<AnyObj>,
+    /// The block under each window's pointer that a click runs something on.
+    pub hover: HashMap<u64, BlockId>,
+    /// The overlay over each window: while it is open, the window's pointer and focus stay inside it.
+    pub overlay: HashMap<u64, Overlay>,
+}
+
+/// An open overlay: its instance, and the focus it took, which comes back when it closes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Overlay {
+    pub instance: crate::block::InstanceId,
+    pub back: Option<BlockId>,
 }
 
 /// A press not yet released.
@@ -136,13 +149,35 @@ impl Documents {
                 let Some(b) = press.filter(|p| p.button == button).and_then(|p| p.block) else {
                     return Handled::No;
                 };
-                if self.hit(window, at).map(|h| h.blocks[0]) != Some(b) {
+                if self.acts_at(window, at) != self.acting(&self.hit_of(b).blocks) {
                     return Handled::No;
                 }
                 self.click(e, window, b, button, at);
                 Handled::Yes
             }
         }
+    }
+
+    /// The block a click at AT in window WINDOW acts on: the innermost button, block with a `press`, row or presented
+    /// object there, else the innermost block. A press and a release on one such block are a click, wherever in it.
+    pub fn acts_at(&self, window: u64, at: (Lp, Lp)) -> Option<BlockId> {
+        self.acting(&self.hit(window, at)?.blocks)
+    }
+
+    /// [`Documents::acts_at`] among BLOCKS, innermost first.
+    fn acting(&self, blocks: &[BlockId]) -> Option<BlockId> {
+        blocks
+            .iter()
+            .copied()
+            .find(|x| {
+                self.tree.get(*x).is_some_and(|n| {
+                    matches!(
+                        n.kind,
+                        Kind::Button { .. } | Kind::Item { .. } | Kind::Show { .. }
+                    ) || n.mods.press.is_some()
+                })
+            })
+            .or_else(|| blocks.first().copied())
     }
 
     /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object
@@ -182,10 +217,83 @@ impl Documents {
         }
     }
 
+    /// The pointer is at AT in window WINDOW, or left it (`None`): the block it is over that a click runs something on
+    /// gets the hover surface (a disabled one does not). Whether that block changed, so that the window must be drawn
+    /// again.
+    pub fn hover(&mut self, window: u64, at: Option<(Lp, Lp)>) -> bool {
+        let over = at.and_then(|at| self.hit(window, at)).and_then(|h| {
+            let off = h
+                .blocks
+                .iter()
+                .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled));
+            if off {
+                return None;
+            }
+            h.blocks.iter().copied().find(|x| {
+                self.tree.get(*x).is_some_and(|n| {
+                    matches!(n.kind, Kind::Button { .. }) || n.mods.press.is_some()
+                })
+            })
+        });
+        let old = match over {
+            Some(b) => self.inp.hover.insert(window, b),
+            None => self.inp.hover.remove(&window),
+        };
+        old != over
+    }
+
+    /// A primary click at AT in window WINDOW sets the focus and the selection (the command it runs is the app's:
+    /// [`Documents::press_at`]): a row of a list is selected and the list takes the focus, unless the field that drives
+    /// that list has it; else the innermost block that takes the focus gets it. Whether anything changed.
+    pub fn click_focus(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp)) -> bool {
+        let Some(h) = self.hit(window, at) else {
+            return false;
+        };
+        let row = h
+            .blocks
+            .iter()
+            .find_map(|l| match &self.tree.get(*l)?.kind {
+                Kind::Each {
+                    windowed: true,
+                    items,
+                    ..
+                } => items
+                    .iter()
+                    .find(|(_, row)| h.blocks.contains(row))
+                    .map(|(key, _)| (*l, *key)),
+                _ => None,
+            });
+        let before = self.focused(window);
+        let mut changed = false;
+        let target = match row {
+            Some((list, key)) => {
+                changed |= self.selection(e, list) != Some(key);
+                self.select(list, key);
+                let driven = before.is_some_and(|f| self.group_list(f) == Some(list));
+                if driven { None } else { Some(list) }
+            }
+            None => h.blocks.iter().copied().find(|b| self.focusable(*b)),
+        };
+        if let Some(t) = target
+            && before != Some(t)
+        {
+            self.inp.focus.insert(window, t);
+            changed = true;
+        }
+        changed
+    }
+
     /// The command a click at AT in window WINDOW runs, and its object: the innermost button, or block that says what a
     /// click on it runs (`press`), at that point. The app runs it (a `bod` command is the app's, not a typed command's).
+    /// A disabled block, or one under a disabled one, runs nothing.
     pub fn press_at(&self, window: u64, at: (Lp, Lp)) -> Option<(bod::CommandId, Option<AnyObj>)> {
         let h = self.hit(window, at)?;
+        if h.blocks
+            .iter()
+            .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled))
+        {
+            return None;
+        }
         h.blocks.iter().find_map(|x| {
             let n = self.tree.get(*x)?;
             match &n.kind {

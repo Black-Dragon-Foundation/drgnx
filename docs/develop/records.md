@@ -685,7 +685,9 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   answer over the research files (a mirror row maps a file back to its record) is a third; the routes are fused by
   rank. A memory has no file, so the meaning route (vectors) covers research only until the records are indexed. Only `active`,
   in scope, not `do_not_recall`. A hit pulls in the memories that share an entity or an anchor file. A task's dead ends
-  come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
+  come first. The episodic tier (old sessions) is for the user only: it answers only when no record does and carries no
+  authority. No list can judge a transcript, so `past::search` and `past::open` refuse every caller but the user, and an
+  agent that asks for the tier is told why. Nothing is
   cached.
 - **Health** (`stjorn::health`): the weekly check (the hub's timer, a stored last-run time) and `why` (`stjorn::why`).
 - **The memory root** (`records::memories::memory_root`, the one owner): the org folder a memory works in. It comes from

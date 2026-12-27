@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use hulda::Secret;
 use skra::{
-    DocId, Event, EventId, JournalPos, Op, Record, Segment, Snapshot, StreamId, TaskId, Version,
-    WriterId,
+    BadWhy, DocId, Event, EventId, JournalPos, Op, Record, Segment, Snapshot, StreamId, TaskId,
+    Version, WriterId,
 };
 use straumr::{Bus, StoreId};
 use urdr::{Mode, StoreSpec};
@@ -26,8 +26,8 @@ use crate::stream_state::{
     Effect, STORE, StreamEvent, TakeWrite, id_str, query_ids, read_base, read_stream, transition,
 };
 use crate::types::{
-    Cause, CloseWhy, Stream, StreamState, TakeFrom, Taken, WorktreeState, WriterKind, WriterSpec,
-    WtEvent,
+    Cause, CloseWhy, EDITOR_MACHINE, Stream, StreamState, TakeFrom, Taken, WorktreeState,
+    WriterKind, WriterSpec, WtEvent,
 };
 use crate::{db, writers};
 
@@ -119,6 +119,10 @@ pub enum Crash {
     MidApply,
     /// A write has put its first event in the active segment and has not synced or committed.
     InWrite,
+    /// The intake has committed the disk writer's events and not the editor's ([`Store::crash_point`]).
+    AfterDiskTake,
+    /// The intake has committed the editor's events of a part of a journal ([`Store::crash_point`]).
+    AfterEditorTake,
 }
 
 /// The store of streams.
@@ -143,6 +147,8 @@ pub struct Store {
     pub(crate) armed: Option<(String, String)>,
     /// A crash a test asked for ([`Store::inject_crash`]): it happens once, at its point.
     crash: Option<Crash>,
+    /// The notices [`Store::tell_once`] has put since the store opened.
+    told: HashSet<String>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -155,6 +161,92 @@ pub fn doc_of(op: &Op) -> Option<DocId> {
         | Op::Conflict { doc, .. } => Some(*doc),
         _ => None,
     }
+}
+
+/// The writers of `evs`.
+fn writers_in(evs: &[Event]) -> BTreeSet<WriterId> {
+    evs.iter().map(|e| e.id.writer).collect()
+}
+
+/// The numbers that compactions folded away, for each writer: `(first, last, exact)`, both ends included. A range that is
+/// not exact is a floor of a store from before schema step 6, which may cover numbers that were never in the stream.
+#[derive(Debug, Default)]
+pub(crate) struct Folded(HashMap<WriterId, Vec<(u64, u64, bool)>>);
+
+impl Folded {
+    fn covering(&self, id: &EventId) -> impl Iterator<Item = bool> + '_ {
+        let seq = id.seq;
+        self.0
+            .get(&id.writer)
+            .into_iter()
+            .flatten()
+            .filter(move |(first, last, _)| *first <= seq && seq <= *last)
+            .map(|(_, _, exact)| *exact)
+    }
+
+    /// Each folded event's id.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.0.iter().flat_map(|(w, runs)| {
+            runs.iter().flat_map(|(first, last, _)| {
+                (*first..=*last).map(|seq| EventId { writer: *w, seq })
+            })
+        })
+    }
+
+    /// Whether the event of `id` was folded away, as far as the ranges know.
+    pub(crate) fn holds(&self, id: &EventId) -> bool {
+        self.covering(id).next().is_some()
+    }
+
+    /// Whether only an old floor says that `id` was held.
+    pub(crate) fn unsure(&self, id: &EventId) -> bool {
+        self.holds(id) && !self.covering(id).any(|exact| exact)
+    }
+}
+
+/// Whether STORED and SENT, which have one id, are one event: equal, or STORED is SENT with its text redacted (a
+/// journal still holds the text that the store removed).
+pub(crate) fn same_event(stored: &Event, sent: &Event) -> bool {
+    if stored == sent {
+        return true;
+    }
+    let redacted = |held: &str, text: &str| {
+        !held.is_empty()
+            && held.chars().all(|c| c == skra::REDACTED)
+            && held.chars().count() == text.chars().count()
+    };
+    let op = match (&stored.op, &sent.op) {
+        (
+            Op::Insert { doc, pos, text },
+            Op::Insert {
+                doc: d,
+                pos: p,
+                text: t,
+            },
+        ) => doc == d && pos == p && redacted(text, t),
+        (
+            Op::Delete {
+                doc,
+                pos,
+                len,
+                text,
+            },
+            Op::Delete {
+                doc: d,
+                pos: p,
+                len: l,
+                text: t,
+            },
+        ) => doc == d && pos == p && len == l && redacted(text, t),
+        _ => false,
+    };
+    op && stored.parents == sent.parents
+        && stored.task == sent.task
+        && stored.time_ms == sent.time_ms
+}
+
+pub(crate) fn writer_hex(w: WriterId) -> String {
+    w.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether the op is one the text engines take.
@@ -310,6 +402,7 @@ impl Store {
             budget: MergeBudget::default(),
             armed: None,
             crash: None,
+            told: HashSet::new(),
         };
         st.restart()?;
         Ok(st)
@@ -428,6 +521,11 @@ impl Store {
     /// The spec of a registered writer.
     pub fn writer_of(&self, id: WriterId) -> Option<WriterSpec> {
         writers::lookup(self.owned.conn(), id).ok().flatten()
+    }
+
+    /// The writers of kind `kind` whose spec names `machine`.
+    pub fn writers_of(&self, kind: WriterKind, machine: &str) -> villa::Result<Vec<WriterId>> {
+        writers::all_of(self.owned.conn(), kind, machine)
     }
 
     /// The hub's own writer (conflicts, replacements and redactions are its events).
@@ -717,26 +815,50 @@ impl Store {
         Ok(p.events.iter().chain(l.events.iter()).cloned().collect())
     }
 
-    /// The seq floors of a stream: for each writer, the first seq that is not folded.
-    pub(crate) fn floors(&self, s: StreamId) -> villa::Result<HashMap<WriterId, u64>> {
+    /// The numbers that compactions folded away from stream `s` and from the streams it was forked from, for the writers
+    /// of `of` (every writer with none).
+    pub(crate) fn folded(
+        &self,
+        s: StreamId,
+        of: Option<&BTreeSet<WriterId>>,
+    ) -> villa::Result<Folded> {
+        let mut out = Folded::default();
         let mut st = self
             .owned
             .conn()
-            .prepare("select writer, seq from seq_floor where stream = ?1")
+            .prepare(
+                "select writer, first, last, exact from seq_folded where stream = ?1 and (?2 is null or writer = ?2)",
+            )
             .map_err(db)?;
-        let rows = st
-            .query_map([s.0 as i64], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
-            })
-            .map_err(db)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db)?;
-        let mut out = HashMap::new();
-        for (w, seq) in rows {
-            let id: [u8; 16] = w
-                .try_into()
-                .map_err(|_| villa::Error::invalid("a writer id in streams.db is not 16 bytes"))?;
-            out.insert(WriterId(id), seq as u64);
+        let asked: Vec<Option<&WriterId>> = match of {
+            Some(of) => of.iter().map(Some).collect(),
+            None => vec![None],
+        };
+        let mut at = Some(s);
+        while let Some(s) = at {
+            for w in &asked {
+                let rows = st
+                    .query_map((s.0 as i64, w.map(|w| w.0.to_vec())), |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    })
+                    .map_err(db)?;
+                for row in rows {
+                    let (w, first, last, exact) = row.map_err(db)?;
+                    let w = <[u8; 16]>::try_from(w.as_slice()).map_err(|_| {
+                        villa::Error::invalid("a folded row in streams.db does not read")
+                    })?;
+                    out.0
+                        .entry(WriterId(w))
+                        .or_default()
+                        .push((first as u64, last as u64, exact));
+                }
+            }
+            at = self.stream(s)?.parent;
         }
         Ok(out)
     }
@@ -750,31 +872,26 @@ impl Store {
         ))
     }
 
-    /// The next free number of `w` in stream `s`.
-    pub fn next_seq(
-        &mut self,
-        b: &saman::Blocking,
-        s: StreamId,
-        w: WriterId,
-    ) -> villa::Result<u64> {
-        self.ensure_view(b, s)?;
-        let floor = self.floors(s)?.get(&w).copied().unwrap_or(0);
-        let (p, l) = self.parts(s)?;
-        let top = p
-            .events
-            .iter()
-            .chain(l.events.iter())
-            .filter(|e| e.id.writer == w)
-            .map(|e| e.id.seq + 1)
-            .max()
-            .unwrap_or(0);
-        Ok(top.max(floor))
+    /// The next free number of `w`, in all streams: an event's id is one in the whole store. A number is used up when a
+    /// take that has it commits.
+    pub fn next_seq(&self, w: WriterId) -> villa::Result<u64> {
+        let next: i64 = self
+            .owned
+            .conn()
+            .query_row(
+                "select coalesce(max(next), 0) from writer_top where writer = ?1",
+                [&w.0[..]],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        Ok(next as u64)
     }
 
     // ---- takes ----
 
     /// Writes `evs` to stream `s`'s segment and syncs it. Nothing counts until [`Store::commit`]. An event the stream has
-    /// already is a duplicate and is left out.
+    /// already is a duplicate and is left out. Another event under a number that the stream holds is an error: nothing of
+    /// the batch is taken, and a journal keeps its place.
     pub fn stage(
         &mut self,
         b: &saman::Blocking,
@@ -804,13 +921,43 @@ impl Store {
             )));
         }
         self.ensure_view(b, s)?;
-        let floors = self.floors(s)?;
-        let (prefix, log) = self.parts(s)?;
-        let has = |id: &EventId| {
-            log.known.contains(id)
-                || prefix.ids.contains(id)
-                || floors.get(&id.writer).is_some_and(|f| id.seq < *f)
+        // a journal writes as an editor only, so that nothing writes as somebody else through it
+        let editors = match &from {
+            TakeFrom::Journal { root, doc, .. } | TakeFrom::JournalChecked { root, doc, .. } => {
+                self.editors_of(s, evs, root, *doc)?
+            }
+            _ => Vec::new(),
         };
+        // before anything is written: a number that holds another event is never left out without a word
+        if let Some(id) = self.clashes(b, s, evs)?.first().map(|i| evs[*i].id) {
+            let text = format!(
+                "stream {}: writer {} has another event with number {}, or may have had one that an older compaction folded",
+                s.0,
+                writer_hex(id.writer),
+                id.seq
+            );
+            if let TakeFrom::Journal { root, doc, .. }
+            | TakeFrom::JournalChecked { root, doc, .. } = &from
+            {
+                self.tell_once(
+                    s,
+                    format!("clash:{}:{}:{}", root.display(), doc.0, id_str(&id)),
+                    &format!(
+                        "An edit of document {} was not taken from the editor's journal: {text}. The text is still in the \
+                         journal of {}.",
+                        doc.0,
+                        root.display()
+                    ),
+                )?;
+            }
+            return Err(villa::Error::conflict(format!(
+                "{text}: nothing of this batch is taken"
+            )));
+        }
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
+        let (prefix, log) = self.parts(s)?;
+        let has =
+            |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
         let mut batch: HashSet<EventId> = HashSet::new();
         let mut new: Vec<Arc<Event>> = Vec::with_capacity(evs.len());
         let mut duplicates = 0u32;
@@ -843,18 +990,35 @@ impl Store {
             _ => (None, Vec::new()),
         };
         // one notice for the document, however many records: the user's text that did not land
-        let notices: Vec<(String, String)> = match (&journal, bad.is_empty()) {
-            (Some((root, doc, _)), false) => vec![(
-                format!("quarantine:{root}:{}", doc.0),
-                format!(
-                    "{} record(s) of the journal of document {} could not be taken; the text they held did not land",
-                    bad.len(),
-                    doc.0
-                ),
-            )],
-            _ => Vec::new(),
-        };
+        let lost = bad.iter().filter(|b| b.why != BadWhy::Diverged).count();
+        let mut notices: Vec<(String, String)> = Vec::new();
+        if let Some((root, doc, _)) = &journal {
+            if lost > 0 {
+                notices.push((
+                    format!("quarantine:{root}:{}", doc.0),
+                    format!(
+                        "{lost} record(s) of the journal of document {} could not be taken; the text they held did not land",
+                        doc.0
+                    ),
+                ));
+            }
+            if lost < bad.len() {
+                notices.push((
+                    format!("diverged:{root}:{}", doc.0),
+                    format!(
+                        "A file changed outside the editor, so its text is not known (document {}): search and agents do \
+                         not get it.",
+                        doc.0
+                    ),
+                ));
+            }
+        }
         let committed = self.logs.get(&s).map_or((0, 0), Log::committed);
+        let mut tops: BTreeMap<WriterId, u64> = BTreeMap::new();
+        for ev in &new {
+            let top = tops.entry(ev.id.writer).or_insert(0);
+            *top = (*top).max(ev.id.seq + 1);
+        }
         let fail_after_first = self.crash_at(Crash::InWrite);
         let (written, seal) = if new.is_empty() {
             (None, None)
@@ -873,6 +1037,8 @@ impl Store {
             journal,
             docs: written.as_ref().map_or_else(Vec::new, |w| w.docs.clone()),
             committed: written.as_ref().map_or(committed, |w| (w.seg, w.end)),
+            tops: tops.into_iter().collect(),
+            editors,
             notices,
             quarantined: bad,
         };
@@ -925,6 +1091,92 @@ impl Store {
             duplicates,
             version,
         })
+    }
+
+    /// The writers of `evs`, a batch of the editor's journal of `doc` in `root`, that the registry does not know: the take
+    /// registers them. A writer that it knows as anything but an editor's refuses the whole journal, and the user is told.
+    fn editors_of(
+        &mut self,
+        s: StreamId,
+        evs: &[Event],
+        root: &Path,
+        doc: DocId,
+    ) -> villa::Result<Vec<WriterId>> {
+        let of: BTreeSet<WriterId> = evs.iter().map(|e| e.id.writer).collect();
+        let mut new = Vec::new();
+        for w in of {
+            let Some(spec) = writers::lookup(self.owned.conn(), w)? else {
+                new.push(w);
+                continue;
+            };
+            if spec.kind == WriterKind::Person && spec.machine == EDITOR_MACHINE {
+                continue;
+            }
+            let text = format!(
+                "the journal of document {} in {} names writer {} ({}), which is no editor's",
+                doc.0,
+                root.display(),
+                writer_hex(w),
+                spec.kind.word()
+            );
+            self.tell_once(
+                s,
+                format!("writer:{}:{}:{}", root.display(), doc.0, writer_hex(w)),
+                &format!("An edit was not taken: {text}. The journal keeps its text."),
+            )?;
+            return Err(villa::Error::refused(text));
+        }
+        Ok(new)
+    }
+
+    /// The positions in `evs` of the events whose id stands for another event too: one that stream `s` holds with another
+    /// content, an earlier one of `evs`, or one that only a floor of an older compaction covers, which may or may not be
+    /// this one. Of an event that a compaction has folded only its number is left: it counts as the same.
+    pub fn clashes(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+    ) -> villa::Result<Vec<usize>> {
+        self.ensure_view(b, s)?;
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
+        let (prefix, log) = self.parts(s)?;
+        let has = |id: &EventId| log.known.contains(id) || prefix.ids.contains(id);
+        let repeats: HashSet<EventId> = evs.iter().map(|e| e.id).filter(|id| has(id)).collect();
+        // one pass over the stream, and only when something is sent again
+        let held: HashMap<EventId, &Event> = if repeats.is_empty() {
+            HashMap::new()
+        } else {
+            prefix
+                .events
+                .iter()
+                .chain(log.events.iter())
+                .filter(|e| repeats.contains(&e.id))
+                .map(|e| (e.id, &**e))
+                .collect()
+        };
+        let mut batch: HashMap<EventId, &Event> = HashMap::new();
+        Ok(evs
+            .iter()
+            .enumerate()
+            .filter(|(_, ev)| {
+                held.get(&ev.id).is_some_and(|h| !same_event(h, ev))
+                    || batch.insert(ev.id, ev).is_some_and(|first| first != *ev)
+                    || (!has(&ev.id) && folded.unsure(&ev.id))
+            })
+            .map(|(i, _)| i)
+            .collect())
+    }
+
+    /// [`Store::notice`], and the same `key` only once from the open of the store to its end: the cause stays (a journal
+    /// is read again on every pass), and an acknowledged notice must not come back each time.
+    fn tell_once(&mut self, s: StreamId, key: String, text: &str) -> villa::Result<()> {
+        if self.told.contains(&key) {
+            return Ok(());
+        }
+        self.notice(s, &key, text)?;
+        self.told.insert(key);
+        Ok(())
     }
 
     /// Stages and commits `evs` as one batch.
@@ -1017,13 +1269,21 @@ impl Store {
         }))
     }
 
+    /// The error of a crash that a test asked for at `at`, for a step of the store's caller (the intake).
+    pub fn crash_point(&mut self, at: Crash) -> villa::Result<()> {
+        if self.crash_at(at) {
+            return Err(Store::crashed(at));
+        }
+        Ok(())
+    }
+
     /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
     pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
         let mut st = self
             .owned
             .conn()
             .prepare(
-                "select segment, offset, why from quarantine where root = ?1 and doc = ?2 order by segment, offset",
+                "select segment, offset, why, event from quarantine where root = ?1 and doc = ?2 order by segment, offset",
             )
             .map_err(db)?;
         let rows = st
@@ -1032,19 +1292,20 @@ impl Store {
                     r.get::<_, u32>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
                 ))
             })
             .map_err(db)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db)?;
         rows.into_iter()
-            .map(|(segment, offset, why)| {
+            .map(|(segment, offset, why, event)| {
                 Ok(skra::BadRecord {
                     segment,
                     offset: offset as u64,
-                    why: crate::stream_state::parse_why(&why).ok_or_else(|| {
-                        villa::Error::invalid("a quarantine row in streams.db does not read")
-                    })?,
+                    why: crate::stream_state::parse_why(&why, event.as_deref()).ok_or_else(
+                        || villa::Error::invalid("a quarantine row in streams.db does not read"),
+                    )?,
                 })
             })
             .collect()
@@ -1060,13 +1321,10 @@ impl Store {
         evs: &[Event],
     ) -> villa::Result<Split> {
         self.ensure_view(b, s)?;
-        let floors = self.floors(s)?;
+        let folded = self.folded(s, Some(&writers_in(evs)))?;
         let (prefix, log) = self.parts(s)?;
-        let has = |id: &EventId| {
-            log.known.contains(id)
-                || prefix.ids.contains(id)
-                || floors.get(&id.writer).is_some_and(|f| id.seq < *f)
-        };
+        let has =
+            |id: &EventId| log.known.contains(id) || prefix.ids.contains(id) || folded.holds(id);
         let mut made: HashSet<EventId> = HashSet::new();
         let mut out = Split {
             ready: Vec::new(),

@@ -15,11 +15,17 @@ use muninn::search::EMBED_TEXT_VERSION;
 use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
 use muninn::search::history::CommitsQuery;
 use muninn::search::project::{Project, ProjectSpec};
+use muninn::search::send::{Gate, NotOfFiles};
 use muninn::search::sources::{DocSource, Source};
 use norn::deny::SharedDeny;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 /// The keys one embed request of the backfill takes.
 const FILL_BATCH: usize = 512;
@@ -120,7 +126,7 @@ fn history_questions_recall_at_5() {
                     break;
                 };
                 let texts: Vec<String> = items.iter().map(|(_, _, t)| t.clone()).collect();
-                let vectors = e.embed_docs(&texts).await.unwrap();
+                let vectors = e.embed_docs(&texts, &gate()).await.unwrap();
                 let rows: Vec<([u8; 32], Vec<f32>)> = items
                     .iter()
                     .zip(vectors)

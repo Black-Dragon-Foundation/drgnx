@@ -15,6 +15,7 @@ use hrafn::work::{After, Cursor, Needs};
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
+use muninn::search::send::Gate;
 use norn::deny::SharedDeny;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
@@ -201,6 +202,8 @@ struct Gated {
     refuses: Option<&'static str>,
     /// A batch with a text that holds this waits for a permit of the gate, and says that it waits.
     holds: Mutex<Option<&'static str>>,
+    /// The same before it asks the gate: a batch that waits to go out (a queue, a GPU hold).
+    waits: Mutex<Option<&'static str>>,
     held: tokio::sync::Notify,
     gate: Semaphore,
 }
@@ -219,6 +222,7 @@ impl Gated {
             texts: Mutex::new(Vec::new()),
             refuses,
             holds: Mutex::default(),
+            waits: Mutex::default(),
             held: tokio::sync::Notify::new(),
             gate: Semaphore::new(0),
         })
@@ -248,6 +252,7 @@ impl Source for Gated {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -255,8 +260,17 @@ impl Source for Gated {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
+            let waits = *saman::lock(&self.waits);
+            if waits.is_some_and(|m| items.iter().any(|(_, _, t)| t.contains(m))) {
+                self.held.notify_one();
+                if let Ok(permit) = self.gate.acquire().await {
+                    permit.forget();
+                }
+            }
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             let marker = *saman::lock(&self.holds);
             if marker.is_some_and(|m| items.iter().any(|(_, _, t)| t.contains(m))) {
@@ -2066,6 +2080,40 @@ fn the_setting_off_sends_nothing_and_keeps_the_vectors() {
     .unwrap()
 }
 
+/// The setting goes off while the history's batch waits to go out: it is not sent.
+#[test]
+fn the_setting_off_stops_the_batch_that_waits() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            *saman::lock(&tei.waits) = Some("add alpha");
+            let p = project(
+                b,
+                home.path(),
+                state.path(),
+                vec![tei.clone()],
+                none,
+                &permits,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            p.start_tier2();
+            stund::real::timeout(LIMIT, tei.held.notified())
+                .await
+                .expect("no history batch was asked for");
+            p.set_history_vectors(false);
+            tei.gate.add_permits(1000);
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let texts = tei.texts();
+            assert!(!texts.iter().any(|t| t.contains("add alpha")), "{texts:?}");
+        })
+    })
+    .unwrap()
+}
+
 /// The status and the fill count the same messages: one a source refused is refused and not missing, and `index now`
 /// ends.
 #[test]
@@ -2315,7 +2363,7 @@ impl Faulty {
             happens();
         }
         let bad = items.iter().any(|(_, _, t)| t.contains("bad"));
-        let control = items.iter().all(|(_, _, t)| t == "control");
+        let control = items.iter().all(|(_, _, t)| t.starts_with("control "));
         let fails = match self.fault {
             Fault::AtBad => bad,
             Fault::AllReal => !control,
@@ -2350,6 +2398,7 @@ impl Source for Faulty {
         &'a self,
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
@@ -2357,15 +2406,21 @@ impl Source for Faulty {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(async move { self.answer(items) })
+        Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            self.answer(items)
+        })
     }
     fn embed_marked<'a>(
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             self.answer(items).map_err(|error| Failed {
                 error,
                 not_the_text: matches!(self.fault, Fault::Certain),
@@ -2437,6 +2492,35 @@ fn one_bad_text_of_32_costs_one_control_and_one_more_try() {
         assert!(ready);
         // the batch, 5 cuts in halves, the control and the bad text once more
         assert_eq!(requests.len(), 13, "{requests:?}");
+    });
+}
+
+/// A bad text in each half of the first cut: the control text says that the source is up, once, and each bad text is
+/// found. The work behind them goes on.
+#[test]
+fn a_bad_text_in_each_half_does_not_mark_the_source_down() {
+    saman::block_on_current(async {
+        let mut texts = words(32);
+        texts[5] = "bad text".into();
+        texts[20] = "worse bad text".into();
+        let (out, mut skipped, ready, requests) = faulty_fill(Fault::AtBad, &texts).await;
+        assert!(matches!(out, FillOutcome::Filled { n: 30, .. }), "{out:?}");
+        skipped.sort();
+        assert_eq!(skipped, ["bad text", "worse bad text"]);
+        assert!(ready, "{requests:?}");
+    });
+}
+
+/// A window of two, both bad: the control text answers, so each is its own failure.
+#[test]
+fn a_window_of_two_bad_texts_records_both() {
+    saman::block_on_current(async {
+        let texts = vec!["bad one".to_string(), "bad two".to_string()];
+        let (_, skipped, ready, requests) = faulty_fill(Fault::AtBad, &texts).await;
+        assert_eq!(skipped, texts, "{requests:?}");
+        assert!(ready, "the source is not down");
+        // the batch, its two halves, one control, and each once more
+        assert_eq!(requests, [2, 1, 1, 1, 1, 1]);
     });
 }
 

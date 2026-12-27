@@ -520,3 +520,23 @@ fn a_secret_shorter_than_the_minimum_is_refused() {
     })
     .unwrap();
 }
+
+/// A journal still holds the secret that the store has redacted: the resend is the same event, not another one.
+#[test]
+fn a_redacted_event_sent_again_is_a_duplicate() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let (w, hub) = (writer(&mut st, "a"), writer(&mut st, "hub"));
+        let mut a = Author::new(w);
+        let (doc, mut evs) = a.create("s.txt", "pre ");
+        evs.push(a.insert(doc, 4, SECRET));
+        evs.push(a.delete(doc, 4, SECRET.len(), SECRET));
+        take(b, &mut st, s, &evs);
+        redact(b, &mut st, s, evs[2].id, hub).expect("redacted");
+        let again = take(b, &mut st, s, &evs);
+        assert_eq!((again.added, again.duplicates), (0, 4));
+    })
+    .unwrap();
+}

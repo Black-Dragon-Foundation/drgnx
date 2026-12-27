@@ -23,6 +23,16 @@ pub const FORMAT_VERSION: u16 = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct WriterId(pub [u8; 16]);
 
+impl WriterId {
+    /// The writer of one editor run: 128 random bits of the system, made with no hub, so it is never that of an earlier
+    /// run or of a second editor. The hub registers it with the first edit it takes from the run's journal.
+    pub fn new_run(b: &saman::Blocking) -> villa::Result<WriterId> {
+        let mut id = [0u8; 16];
+        std::io::Read::read_exact(&mut eitri::fs::open(b, "/dev/urandom")?, &mut id)?;
+        Ok(WriterId(id))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct StreamId(pub u64);
 
@@ -160,6 +170,15 @@ pub enum Record {
         hash: [u8; 32],
         seqs: Vec<(WriterId, u64)>,
     },
+    /// The editor's journal only: the events after this record were made on a text of `doc` with the hash `hash`, and
+    /// that text does not hold the unsaved events before it. Written by a document before its first event after it opens
+    /// its file, and by a restart that replays nothing.
+    Base {
+        doc: DocId,
+        hash: [u8; 32],
+        /// The document's file; none for an untitled one. The hub needs it for a document it does not have.
+        path: Option<std::path::PathBuf>,
+    },
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
     End,
 }
@@ -171,6 +190,7 @@ pub const KIND_SAVED: u8 = 4;
 pub const KIND_APPLIED: u8 = 5;
 pub const KIND_SAVING: u8 = 6;
 pub const KIND_END: u8 = 7;
+pub const KIND_BASE: u8 = 8;
 pub const FLAG_REDACTED: u8 = 1;
 /// What a redacted char decodes to.
 pub const REDACTED: char = '\u{fffd}';
@@ -238,10 +258,19 @@ fn put_head(out: &mut Vec<u8>, kind: u8) {
     out.push(0);
 }
 
-/// The hash (SHA-256) of a file's bytes, as a `Saving` record holds it.
+/// The hash (SHA-256) of a file's bytes, as a `Saving` or `Base` record holds it.
 pub fn content_hash(bytes: &[u8]) -> [u8; 32] {
+    content_hash_of([bytes])
+}
+
+/// [`content_hash`] of the bytes that `chunks` make in order, so a huge text is not copied to be hashed.
+pub fn content_hash_of<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).into()
+    let mut h = Sha256::new();
+    for c in chunks {
+        h.update(c);
+    }
+    h.finalize().into()
 }
 
 /// The payload of one record (version, kind, flags, fields), appended to `out`.
@@ -289,6 +318,18 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             put_upto(out, upto);
             out.extend_from_slice(hash);
             put_seqs(out, seqs);
+        }
+        Record::Base { doc, hash, path } => {
+            put_head(out, KIND_BASE);
+            put_var(out, doc.0);
+            out.extend_from_slice(hash);
+            match path {
+                None => out.push(0),
+                Some(p) => {
+                    out.push(1);
+                    put_path(out, p);
+                }
+            }
         }
         Record::End => put_head(out, KIND_END),
     }
@@ -613,6 +654,15 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
             upto: r.upto()?,
             hash: r.take(32)?.try_into().ok()?,
             seqs: r.seqs()?,
+        }),
+        KIND_BASE => Some(Record::Base {
+            doc: DocId(r.var()?),
+            hash: r.take(32)?.try_into().ok()?,
+            path: match r.u8()? {
+                0 => None,
+                1 => Some(r.path()?),
+                _ => return None,
+            },
         }),
         KIND_END => Some(Record::End),
         _ => None,

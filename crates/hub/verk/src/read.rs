@@ -10,6 +10,7 @@ use super::guard::{CoordTool, guarded};
 use super::job::{DecisionOut, decisions_out, err, json_text};
 use super::tracker::Look;
 use super::{Coord, Ctx, Identity, Who};
+use norn::kept::KeptOut;
 use norn::read::decisions::{decisions_since, seen, version};
 use norn::read::messages::{Message, inbox, message};
 use norn::read::tasks::{opt, tasks};
@@ -17,6 +18,7 @@ use norn::scope::Caller;
 use norn::store::{CoordError, Tx};
 use norn::write::messages::mark;
 use norn::write::meta::set_seen;
+use std::sync::Arc;
 use urdr::graph::entity;
 use urdr::graph::walk::Seen;
 
@@ -108,7 +110,34 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
         })
         .await
         .map_err(err)?;
-    let mut out: Vec<MessageOut> = rows.into_iter().map(MessageOut::from).collect();
+    let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
+    let about = coord
+        .db()
+        .read(move |c| {
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(record) = norn::write::notices::about(c, id)? {
+                    out.push((id, record));
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(err)?;
+    let kept = super::kept::of_answer(coord).await?;
+    kept.judge(about.iter().map(|(_, record)| record.clone()).collect())
+        .await
+        .map_err(err)?;
+    let held: Vec<i64> = about
+        .iter()
+        .filter(|(_, record)| kept.keeps(record))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut out: Vec<MessageOut> = rows
+        .into_iter()
+        .filter(|m| !held.contains(&m.id))
+        .map(MessageOut::from)
+        .collect();
     // an outside manager's wake: what changed since its last look, from the hub, once (made now, no timer)
     if let Some(text) = coord.hub().inbox_digest(&sid).await {
         out.push(MessageOut {
@@ -247,6 +276,14 @@ async fn read_decisions(
             .await
             .map_err(err)?;
     }
+    let kept = super::kept::of_answer(coord).await?;
+    kept.judge(found.iter().map(|d| format!("decision:{}", d.n)).collect())
+        .await
+        .map_err(err)?;
+    let found: Vec<_> = found
+        .into_iter()
+        .filter(|d| !kept.keeps(&format!("decision:{}", d.n)))
+        .collect();
     Ok(json_text(&DecisionsOut {
         version: v,
         decisions: decisions_out(&found),
@@ -301,8 +338,14 @@ async fn task_status(coord: &Coord, who: &Identity, args: TaskStatusArgs) -> Res
         .read(move |c| tasks(c, &job))
         .await
         .map_err(err)?;
+    let kept = super::kept::of_answer(coord).await?;
+    let id_of = |id: &str| format!("task:{}", id.trim_start_matches("task:"));
+    kept.judge(list.iter().map(|t| id_of(&t.row.id)).collect())
+        .await
+        .map_err(err)?;
     Ok(list_text(
         list.into_iter()
+            .filter(|t| !kept.keeps(&id_of(&t.row.id)))
             .map(|t| TaskOut {
                 id: t.row.id,
                 n: t.row.n,
@@ -499,6 +542,7 @@ fn status_rows(
     offset: usize,
     limit: usize,
     now: f64,
+    kept: &Arc<KeptOut>,
 ) -> Result<(Vec<WorkRow>, Option<String>), CoordError> {
     let plans: Vec<Node> = {
         // `node` is a view (no rowid): plans with the same path (or none) keep id order
@@ -507,7 +551,7 @@ fn status_rows(
         rows.collect::<Result<_, _>>()?
     };
     // the caller's projects only, as the other tracker tools read
-    let look = Look::new(tx, caller, now)?;
+    let look = Look::new(tx, caller, now, kept)?;
     let mut seen = Vec::with_capacity(plans.len());
     for p in plans {
         if let Some(e) = entity::by_id(tx, &p.id)?
@@ -585,9 +629,11 @@ impl CoordTool for WorkStatus {
             let offset = super::tracker::offset_of(&args.cursor)?;
             let now = coord.now();
             let caller = super::tracker::caller_of(coord, who, false).await?;
-            let (rows, next) = coord
-                .db()
-                .read(move |tx| status_rows(tx, &caller, &args, offset, limit as usize, now))
+            let kept = super::kept::of_answer(coord).await?;
+            let (rows, next) = kept
+                .read(coord.db(), move |tx, kept| {
+                    status_rows(tx, &caller, &args, offset, limit as usize, now, kept)
+                })
                 .await
                 .map_err(err)?;
             let mut out = serde_json::json!({ "plans": rows });

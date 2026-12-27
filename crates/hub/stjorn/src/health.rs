@@ -702,6 +702,7 @@ pub async fn recall_at_5(
                 tier: crate::recall::Tier::Records,
                 root: root.map(Path::to_path_buf),
                 scope: None,
+                kept: Default::default(),
             },
         )
         .await?;

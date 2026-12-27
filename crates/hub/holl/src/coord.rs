@@ -480,6 +480,7 @@ impl Hub for ToolHub {
     /// The memory layer's reads that need Hrafn (`crate::memory`).
     fn memory_op(
         &self,
+        class: Class,
         op: &str,
         args: Value,
         home: Option<std::path::PathBuf>,
@@ -487,7 +488,7 @@ impl Hub for ToolHub {
         let op = op.to_owned();
         Box::pin(async move {
             let front = self.front().ok_or_else(starting)?;
-            crate::memory::op(&front, &op, args, home)
+            crate::memory::op(&front, class, &op, args, home)
                 .await
                 .map_err(Fail::from)
         })
@@ -782,6 +783,23 @@ impl Hub for ToolHub {
         wait: Duration,
     ) -> BoxFuture<'_, runstav::methods::settings::EditorAnswer> {
         Box::pin(self.editors.propose(event, wait))
+    }
+
+    /// An agent's UI call: the hub's side checks the matrix's `ui.*` rows and routes it to the session's editor.
+    fn ui_call(
+        &self,
+        sid: &str,
+        command: String,
+        args: Value,
+        wait: Duration,
+    ) -> BoxFuture<'_, Result<Value, Fail>> {
+        let (front, sid) = (self.front(), sid.to_owned());
+        Box::pin(async move {
+            let f = front.ok_or_else(starting)?;
+            crate::ui_agent::call(&f, &sid, command, args, wait)
+                .await
+                .map_err(Fail::from)
+        })
     }
 
     fn explain(

@@ -112,6 +112,85 @@ fn two_panes_on_one_document_keep_independent_views() {
     .unwrap();
 }
 
+/// What is typed after an event of another writer names every event it stands on: with the other's alone, the hub would
+/// take the typing as concurrent with what the same editor typed before.
+#[test]
+fn an_edit_after_a_remote_event_names_both_heads() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello\n"), false).expect("open");
+        d.edit(b, ME, ins(0, "a")).expect("typing");
+        let mine = d.version().0[0];
+        let theirs = remote(d.id, YOU, 0, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "b".into(),
+        });
+        d.apply_remote(b, std::slice::from_ref(&theirs))
+            .expect("a concurrent event");
+        assert_eq!(d.version(), &Version::of(vec![mine, theirs.id]));
+        d.edit(b, ME, ins(0, "c")).expect("typing on both");
+        let last = d.version().clone();
+        assert_eq!(last.0.len(), 1, "one head again: {last:?}");
+        // an event that names the head takes its place
+        let mut next = remote(d.id, YOU, 1, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "d".into(),
+        });
+        next.parents = last;
+        d.apply_remote(b, std::slice::from_ref(&next))
+            .expect("an event after it");
+        assert_eq!(d.version(), &Version::of(vec![next.id]));
+    })
+    .unwrap();
+}
+
+/// The hub sends the editor its own events back, and may send one twice: the document takes each event once. It keeps
+/// the numbers it has, not the highest one, so an event with a lower number that it does not have is still taken.
+#[test]
+fn an_event_the_document_has_is_not_applied_again() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "x"), false).expect("open");
+        d.edit(b, ME, ins(1, "a")).expect("typing");
+        let mine = Event {
+            id: d.version().0[0],
+            parents: Version::default(),
+            task: None,
+            time_ms: 0,
+            op: Op::Insert {
+                doc: d.id,
+                pos: 1,
+                text: "a".into(),
+            },
+        };
+        d.apply_remote(b, std::slice::from_ref(&mine))
+            .expect("the echo");
+        assert_eq!(text(&d), "xa");
+        let insert = |seq, pos: usize| {
+            let mut ev = remote(d.id, YOU, seq, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: "y".into(),
+            });
+            ev.op = Op::Insert {
+                doc: d.id,
+                pos,
+                text: seq.to_string(),
+            };
+            ev
+        };
+        let (later, earlier) = (insert(1, 0), insert(0, 0));
+        d.apply_remote(b, &[later.clone(), later.clone()])
+            .expect("twice in one batch");
+        assert_eq!(text(&d), "1xa");
+        d.apply_remote(b, &[earlier, later]).expect("one new");
+        assert_eq!(text(&d), "01xa");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_remote_edit_moves_every_writers_cursors_by_anchor() {
     saman::entry(|b| {
@@ -275,7 +354,7 @@ fn undo_sends_and_returns_without_waiting() {
         )
         .expect("yours");
         assert_eq!(text(&d), "!!hello world");
-        let req = d.undo(ME, &port);
+        let req = d.undo(ME, &port).expect("the document has a stream");
         {
             let sent = skjal_lock(&port.undos);
             assert_eq!(sent.len(), 1, "the request was sent");

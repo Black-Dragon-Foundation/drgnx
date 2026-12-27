@@ -352,11 +352,11 @@ impl CoordTool for WorkNext {
         Box::pin(async move {
             who.me()?;
             let asked = a.task.or_else(|| who.task().map(str::to_owned));
-            let answer = coord
-                .db()
-                .read(move |c| {
-                    let id = match asked {
-                        Some(id) => id,
+            let kept = super::kept::of_answer(coord).await?;
+            let answer = kept
+                .read(coord.db(), move |c, kept| {
+                    let id = match &asked {
+                        Some(id) => id.clone(),
                         None => c
                             .query_row(
                                 "select id from entity where kind = 'task' and retired_tx is null \
@@ -371,6 +371,10 @@ impl CoordTool for WorkNext {
                                 ))
                             })?,
                     };
+                    // every field below is the task's text
+                    if kept.keeps(&id) {
+                        return Ok(json!({ "task": Value::Null }));
+                    }
                     let cur = stage::read(c, &id)?;
                     let kind = stage::kind_of(c, &id)?;
                     let met: Vec<GateName> = stage::gates_met(c, &id)?
@@ -386,7 +390,8 @@ impl CoordTool for WorkNext {
                             (&id, urdr::graph::schema::SENTINEL),
                             |r| r.get(0),
                         )
-                        .ok();
+                        .ok()
+                        .filter(|run| !kept.keeps(run));
                     let title: Option<String> = c
                         .query_row("select title from entity where id = ?1", [&id], |r| r.get(0))
                         .ok()
@@ -399,14 +404,15 @@ impl CoordTool for WorkNext {
                     let package: Option<Value> = match &cur {
                         Stage::Review { .. } | Stage::FinalReview => c
                             .query_row(
-                                "select p.data from link l join entity p on p.n = l.src join entity t on t.n = l.dst \
+                                "select p.id, p.data from link l join entity p on p.n = l.src join entity t on t.n = l.dst \
                                  where t.id = ?1 and l.kind = 'package_of' and l.tx_to = ?2 \
                                  and p.kind = 'review_package' and p.retired_tx is null order by p.n desc limit 1",
                                 (&id, urdr::graph::schema::SENTINEL),
-                                |r| r.get::<_, String>(0),
+                                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                             )
                             .ok()
-                            .and_then(|d| serde_json::from_str(&d).ok()),
+                            .filter(|(id, _)| !kept.keeps(id))
+                            .and_then(|(_, d)| serde_json::from_str(&d).ok()),
                         _ => None,
                     };
                     let word = cur.word();
@@ -416,6 +422,13 @@ impl CoordTool for WorkNext {
                         round.map(|r| format!(" round {r}")).unwrap_or_default(),
                         kind.word()
                     );
+                    // what the brief quotes of other records: each is judged, and the open task stays
+                    let mut brief = proc_::brief(c, &id)?;
+                    for part in ["depends", "rulings", "findings"] {
+                        if let Some(list) = brief[part].as_array_mut() {
+                            list.retain(|r| r["id"].as_str().is_none_or(|id| !kept.keeps(id)));
+                        }
+                    }
                     Ok(json!({
                         "task": id,
                         "stage": word,
@@ -424,7 +437,7 @@ impl CoordTool for WorkNext {
                         "skill": skill_of(&cur),
                         "package": package,
                         "recap": recap,
-                        "brief": proc_::brief(c, &id)?,
+                        "brief": brief,
                     }))
                 })
                 .await

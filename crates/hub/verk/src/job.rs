@@ -94,14 +94,24 @@ struct HeldBody {
 /// The answer of a held write (`drgnx-coord-mcp--answer`): nothing was written; the changes since the version the
 /// agent read.  An empty `changes` is `null`, as the Lisp's `--jsonable` has it (it cannot occur: every version bump
 /// inserts a decision).
-fn held_text(version: u64, changes: &[Decision]) -> String {
-    format!(
+async fn held_text(coord: &Coord, version: u64, changes: &[Decision]) -> Result<String, Fail> {
+    let kept = super::kept::of_answer(coord).await?;
+    let id = |d: &Decision| format!("decision:{}", d.n);
+    kept.judge(changes.iter().map(id).collect())
+        .await
+        .map_err(err)?;
+    let shown: Vec<Decision> = changes
+        .iter()
+        .filter(|d| !kept.keeps(&id(d)))
+        .cloned()
+        .collect();
+    Ok(format!(
         "HELD: the decision log moved on — read these changes, then retry with seen_version {version}.\n{}",
         json_text(&HeldBody {
             version,
-            changes: decisions_out(changes),
+            changes: decisions_out(&shown),
         })
-    )
+    ))
 }
 
 // ---- send_message ----
@@ -233,7 +243,7 @@ async fn send_text(
             state,
             cut,
         }),
-        SendResult::Held { version, .. } => held_text(version, &changes),
+        SendResult::Held { version, .. } => held_text(coord, version, &changes).await?,
     })
 }
 
@@ -449,7 +459,7 @@ async fn record_decision(
             status,
             version,
         }),
-        DecideResult::Held(h) => held_text(h.version, &h.changes),
+        DecideResult::Held(h) => held_text(coord, h.version, &h.changes).await?,
         DecideResult::Error(m) => return Err(Fail::refused(m)),
     })
 }
@@ -457,10 +467,10 @@ async fn record_decision(
 // ---- claim_task, update_task, complete_task ----
 
 /// A claim's or status change's answer (`drgnx-coord-claim`, `drgnx-coord-set-status`).
-fn claim_text(r: &ClaimResult) -> Result<String, Fail> {
+async fn claim_text(coord: &Coord, r: &ClaimResult) -> Result<String, Fail> {
     Ok(match r {
         ClaimResult::Ok => json!({"ok": true}).to_string(),
-        ClaimResult::Held(h) => held_text(h.version, &h.changes),
+        ClaimResult::Held(h) => held_text(coord, h.version, &h.changes).await?,
         ClaimResult::Taken(a) => json!({"taken": a}).to_string(),
         ClaimResult::NotReady(deps) => json!({"not-ready": deps}).to_string(),
         ClaimResult::Error(m) => return Err(Fail::refused(m.clone())),
@@ -489,7 +499,7 @@ async fn task_write(
         .await
         .map_err(err)?;
     coord.hub().notify();
-    claim_text(&result)
+    claim_text(coord, &result).await
 }
 
 /// The ops `job_claim`, `job_update` and `job_complete` move a job's task (`JOB#N`): for any other TASK, the refusal that

@@ -57,8 +57,10 @@ pub use pressure::{Slow, wire as store_pressure_wire};
 pub use track::{Doubt, TreeState, UnwatchedWhy};
 
 use super::caches::Caches;
+use super::engine_pool::{EnginePool, PoolTokens};
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
+use super::send::Gate;
 use super::sources::{
     ChainEntry, DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, run_pass_with,
 };
@@ -434,7 +436,7 @@ struct Live {
 }
 
 #[derive(Default)]
-struct Gate {
+struct Hold {
     hold_until: Option<stund::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
@@ -476,7 +478,7 @@ struct Inner {
     power_root: PathBuf,
     /// The hub's state directory: the disk floor is its filesystem's.
     state_dir: PathBuf,
-    gate: Mutex<Gate>,
+    gate: Mutex<Hold>,
     /// What is not a fact of tier 2's state: the failure count and the floor's backoff ([`tier2::Core`]).
     core: Mutex<tier2::Core>,
     /// The remote sources whose probe failed, each with its backoff.
@@ -567,7 +569,7 @@ struct Inner {
     /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
     history_new: std::sync::atomic::AtomicBool,
     /// `search.history-vectors`: off, no commit message is sent. Its one writer is [`Project::set_history_vectors`].
-    history_vectors: std::sync::atomic::AtomicBool,
+    history_vectors: Arc<std::sync::atomic::AtomicBool>,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -844,7 +846,7 @@ impl Project {
                 chains: Mutex::new(Vec::new()),
                 power_root: spec.power_root,
                 state_dir: spec.state.clone(),
-                gate: Mutex::new(Gate::default()),
+                gate: Mutex::new(Hold::default()),
                 core: Mutex::new(tier2::Core::new()),
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
@@ -886,7 +888,7 @@ impl Project {
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
                 history_new: std::sync::atomic::AtomicBool::new(false),
-                history_vectors: std::sync::atomic::AtomicBool::new(true),
+                history_vectors: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
@@ -1159,12 +1161,16 @@ impl Project {
     pub fn follow_list(&self, list: Arc<DenyList>) {
         if self.inner.sends.follow(list) {
             self.inner.wake.notify_one();
+            // tier 1's too: a pass that this list's arrival held (`StoreError::Held`) runs now
+            self.inner.arrived.send_modify(|n| *n += 1);
         }
     }
 
-    /// A look at the user's files has an answer again, and no other list: tier 2 goes on when it waited for that.
+    /// A look at the user's files has an answer again, and no other list: both tiers go on when they waited for that.
     pub fn list_answers(&self) {
         self.inner.wake.notify_one();
+        // tier 1's too: a pass that a slow look held (`StoreError::Held`) runs now
+        self.inner.arrived.send_modify(|n| *n += 1);
     }
 
     /// The state's own deletions freed disk space (a cache swept, a tree dropped, an index deleted): tier 2 looks at the
@@ -1286,8 +1292,17 @@ impl Project {
 
     /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
     /// bound alone). Applies to the files chunked from now on.
-    pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {
+    pub fn set_token_count(&self, engine: Option<Arc<EnginePool>>) {
+        let tokens = engine.map(|pool| {
+            let gate = self.gate();
+            Arc::new(PoolTokens { pool, gate }) as Arc<dyn hrafn::TokenCount>
+        });
         self.inner.store.set_token_count(tokens);
+    }
+
+    /// The gate of this project's files' texts: what each send of one asks ([`super::send`]).
+    pub fn gate(&self) -> Gate {
+        Gate::of_project(self.inner.sends.clone())
     }
 
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.

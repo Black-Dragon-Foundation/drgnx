@@ -672,6 +672,7 @@ impl muninn::host::Host for Front {
             let muninn::host::EditorTexts {
                 texts: held,
                 unplaced,
+                unknown,
             } = super::index::unsaved_texts(self, root).await?;
             let held = held
                 .into_iter()
@@ -679,6 +680,7 @@ impl muninn::host::Host for Front {
             Ok(texts::EditorHeld {
                 texts: texts::tell(held.collect(), known).await?,
                 unplaced,
+                unknown,
             })
         })
     }

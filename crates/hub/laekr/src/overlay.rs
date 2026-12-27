@@ -39,7 +39,7 @@ use self::check::{Changed, Commands, Verdict, check, texts_of};
 use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
 use crate::streams::Service;
 use crate::streams::door::tool_writer;
-use crate::streams::edit::{Agent, agent_writer, whole_text_events};
+use crate::streams::edit::{Agent, By, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
 
 /// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
@@ -417,15 +417,22 @@ fn edit_in<T>(
             None => {
                 // the first touch: the fork has the disk's text, and keeps it as the file's base
                 let on_disk = disk.get(path).and_then(|t| t.as_deref());
-                let evs = whole_text_events(b, st, s, disk_writer, None, rel, on_disk)?;
+                let evs = whole_text_events(b, st, s, By(disk_writer, None), rel, on_disk, None)?;
                 put(b, st, s, evs, &cause)?;
-                let evs =
-                    whole_text_events(b, st, s, disk_writer, None, &base_path(path), on_disk)?;
+                let evs = whole_text_events(
+                    b,
+                    st,
+                    s,
+                    By(disk_writer, None),
+                    &base_path(path),
+                    on_disk,
+                    None,
+                )?;
                 put(b, st, s, evs, &cause)?;
                 on_disk.map_or_else(|| ABSENT.to_owned(), text_hash)
             }
         };
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(after))?;
+        let evs = whole_text_events(b, st, s, By(agent, None), rel, Some(after), None)?;
         put(b, st, s, evs, &cause)?;
         touched.push((path.clone(), hash));
     }
@@ -983,6 +990,16 @@ impl Service {
             let mut verdict = check(b, &set, &view, &seen, &commands)?;
             verdict.unsaved =
                 unsaved_over(b, &Disk, &root, &texts, &unsaved.texts, &unsaved.unplaced);
+            // a file whose text in the editor is not known may hold unsaved text too
+            verdict.unsaved.extend(
+                unsaved
+                    .unknown
+                    .iter()
+                    .filter(|(path, _)| texts.contains_key(path))
+                    .map(|(path, _)| path.clone()),
+            );
+            verdict.unsaved.sort();
+            verdict.unsaved.dedup();
             villa::Result::Ok(verdict)
         })
         .await??;
@@ -1036,6 +1053,7 @@ impl Service {
                     base: &base,
                     unsaved: &unsaved.texts,
                     unplaced: &unsaved.unplaced,
+                    unknown: &unsaved.unknown,
                 },
             )
         })
@@ -1103,6 +1121,7 @@ impl Service {
                     base: &base,
                     unsaved: &unsaved.texts,
                     unplaced: &unsaved.unplaced,
+                    unknown: &unsaved.unknown,
                 },
             )
         })
@@ -1251,8 +1270,15 @@ impl Service {
             let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
             for path in &stayed {
                 let text = wrote.get(path).and_then(|t| t.as_deref());
-                let evs =
-                    whole_text_events(b, st, stream, disk_writer, None, &base_path(path), text)?;
+                let evs = whole_text_events(
+                    b,
+                    st,
+                    stream,
+                    By(disk_writer, None),
+                    &base_path(path),
+                    text,
+                    None,
+                )?;
                 put(b, st, stream, evs, &cause)?;
             }
             Ok(stayed)
@@ -1391,16 +1417,16 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
             continue;
         };
         let rel = Path::new(&c.path);
-        let evs = whole_text_events(b, st, s, agent, None, rel, Some(&merged))?;
+        let evs = whole_text_events(b, st, s, By(agent, None), rel, Some(&merged), None)?;
         put(b, st, s, evs, &cause)?;
         let evs = whole_text_events(
             b,
             st,
             s,
-            disk_writer,
-            None,
+            By(disk_writer, None),
             &base_path(&c.path),
             disk.as_deref(),
+            None,
         )?;
         put(b, st, s, evs, &cause)?;
         base.insert(c.path.clone(), hash);

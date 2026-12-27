@@ -2,6 +2,7 @@
 //! `ratatoskr search eval run --source …` embeds with. It is plain HTTP/1.1 on a TCP stream (the servers are on this
 //! machine or a trusted one; TLS is not spoken), one request per batch, no retry: a server that fails fails the run.
 
+use crate::search::send::{Gate, NotOfFiles};
 use http::Uri;
 use serde_json::json;
 use std::time::Duration;
@@ -89,6 +90,11 @@ impl Direct {
         let mut s = TcpStream::connect((self.host.as_str(), self.port))
             .await
             .map_err(|e| format!("{at} does not answer: {e}"))?;
+        // the eval's own corpus: named here so that the send is counted with every other one
+        let _permit = Gate::not_of_files(NotOfFiles::Eval)
+            .may()
+            .await
+            .map_err(|held| held.0)?;
         s.write_all(head.as_bytes())
             .await
             .map_err(|e| e.to_string())?;

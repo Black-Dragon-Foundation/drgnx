@@ -9,6 +9,7 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
+mod anchor;
 pub mod branches;
 mod disk;
 pub(crate) mod door;
@@ -239,6 +240,16 @@ impl Service {
         self.waits.set(max, limit);
     }
 
+    /// The intake reads no file above `max` bytes for the version that typing stands on.
+    pub fn set_anchor_limit(&self, max: u64) {
+        self.waits.set_limit(max);
+    }
+
+    /// `why` says why a file is on the deny list: the intake does not read such a file.
+    pub fn set_denied(&self, why: fn(&Path) -> Option<String>) {
+        self.waits.set_denied(why);
+    }
+
     pub fn set_hooks(&self, hooks: Hooks) {
         *saman::lock(&self.hooks) = hooks;
     }
@@ -324,16 +335,10 @@ impl Service {
     /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
     /// with no hub.
     pub fn journal_dir(&self, root: &Path) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        self.journals().join(key)
+        runstav::paths::journal_dir_in(&self.dir, root)
     }
 
-    /// The folder that has the journals of each project.
+    /// The folder that has the journals of each project ([`runstav::paths::journal_dir_in`]).
     fn journals(&self) -> PathBuf {
         self.dir.join("journals")
     }
@@ -380,10 +385,10 @@ impl Service {
     }
 
     /// The branch each project that an editor opened follows, as the journal folder of each.
-    pub(crate) fn projects(&self) -> Vec<(PathBuf, String)> {
+    pub(crate) fn projects(&self) -> Vec<(PathBuf, String, PathBuf)> {
         saman::lock(&self.opened)
             .iter()
-            .map(|(root, branch)| (self.journal_dir(root), branch.clone()))
+            .map(|(root, branch)| (self.journal_dir(root), branch.clone(), root.clone()))
             .collect()
     }
 }

@@ -2,8 +2,9 @@
 //! lists, presentations with a default command) that the last frame placed; the focus ring is a decoration of the
 //! focused block.
 
-use crate::block::{BlockId, BlockName, Kind};
+use crate::block::{BlockId, BlockName, InstanceId, Kind};
 use crate::host::Documents;
+use crate::input::Overlay;
 
 impl Documents {
     /// Window WINDOW's focused block.
@@ -20,6 +21,85 @@ impl Documents {
             .filter(|b| self.tree.get(*b).is_some())
     }
 
+    /// The command Enter runs in window WINDOW: the focused block's button or `press`, with its object. The app runs it (a
+    /// `bod` command is the app's), as it runs a click's. A list's selected row runs its type's default command inside
+    /// [`Documents::key`]. A disabled block, or one under a disabled one, runs nothing, as under a click.
+    pub fn focus_press(&self, window: u64) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
+        let b = self.focused(window)?;
+        let blocks = self.hit_of(b).blocks;
+        if blocks
+            .iter()
+            .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled))
+        {
+            return None;
+        }
+        self.press_of(&blocks)
+    }
+
+    /// The command of the innermost button or `press` among BLOCKS (innermost first), with its object.
+    pub(crate) fn press_of(
+        &self,
+        blocks: &[BlockId],
+    ) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
+        blocks.iter().find_map(|x| {
+            let n = self.tree.get(*x)?;
+            match &n.kind {
+                Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+                _ => n.mods.press.clone(),
+            }
+        })
+    }
+
+    /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).
+    pub fn clear_focus(&mut self, window: u64) {
+        self.inp.focus.remove(&window);
+    }
+
+    /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
+    /// back when it closes ([`Documents::close`]).
+    pub fn open_overlay(&mut self, window: u64, i: InstanceId) {
+        let back = self.focused(window);
+        self.inp.focus.remove(&window);
+        self.inp.hover.remove(&window);
+        self.inp
+            .overlay
+            .insert(window, Overlay { instance: i, back });
+    }
+
+    /// Instance I closes: when it was an overlay, the focus it took comes back.
+    pub(crate) fn end_overlay(&mut self, i: InstanceId) {
+        let Some(window) = self
+            .inp
+            .overlay
+            .iter()
+            .find_map(|(w, o)| (o.instance == i).then_some(*w))
+        else {
+            return;
+        };
+        let Some(o) = self.inp.overlay.remove(&window) else {
+            return;
+        };
+        match o.back.filter(|b| self.tree.get(*b).is_some()) {
+            Some(b) => self.inp.focus.insert(window, b),
+            None => self.inp.focus.remove(&window),
+        };
+    }
+
+    /// Whether instance I is one the window WINDOW's pointer and Tab reach: any, or the overlay only.
+    pub(crate) fn reaches(&self, window: u64, i: usize) -> bool {
+        self.inp
+            .overlay
+            .get(&window)
+            .is_none_or(|o| o.instance.0 as usize == i)
+    }
+
+    /// Whether window WINDOW's focus is a text field: a typed character is its text, whatever else the character would do.
+    pub fn text_focused(&self, window: u64) -> bool {
+        self.focused(window)
+            .and_then(|b| self.tree.get(b))
+            .is_some_and(|n| matches!(n.kind, Kind::Input { .. }))
+    }
+
     /// Focus block B in window WINDOW (a block that cannot take the focus is refused).
     pub fn set_focus(&mut self, window: u64, b: BlockId) -> bool {
         if !self.focusable(b) {
@@ -31,6 +111,10 @@ impl Documents {
 
     /// Whether B takes the focus: a field, a button, a list, or a presentation whose type has a default command.
     pub(crate) fn focusable(&self, b: BlockId) -> bool {
+        // a block that says what a click on it runs (a row with a `press`) takes the focus too: Enter runs it
+        if self.tree.get(b).is_some_and(|n| n.mods.press.is_some()) {
+            return true;
+        }
         match self.tree.get(b).map(|n| &n.kind) {
             Some(
                 Kind::Input { .. }
@@ -52,7 +136,9 @@ impl Documents {
         let order: Vec<BlockId> = self
             .instances
             .iter()
-            .flatten()
+            .enumerate()
+            .filter(|(i, _)| self.reaches(window, *i))
+            .filter_map(|(_, x)| x.as_ref())
             .filter(|x| x.at.window == window)
             .flat_map(|x| self.tree.subtree(x.root))
             .filter(|b| self.focusable(*b) && self.lay.placed.contains_key(b))

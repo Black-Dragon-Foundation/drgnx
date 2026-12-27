@@ -56,6 +56,11 @@ impl Project {
         })
     }
 
+    /// A project of ROOT that nothing was read of: a scene's (`drgnx scene`), where the listing is made up.
+    pub(crate) fn unread(root: PathBuf) -> Project {
+        Project { root, file: None }
+    }
+
     /// The project's folder.
     pub fn root(&self) -> &Path {
         &self.root
@@ -113,10 +118,19 @@ impl Recent {
         };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
         let _turn = self.write.enter(b);
+        let rows = crate::start::after(&read(b, file)?, &root, MAX_RECENT);
+        write(b, file, &rows)
+    }
+
+    /// ROOT is no longer in the list (a root that is not in it changes nothing). ROOT is a root as the list holds it, so a
+    /// folder that is gone can be forgotten too.
+    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let _turn = self.write.enter(b);
         let mut rows = read(b, file)?;
-        rows.retain(|r| *r != root);
-        rows.insert(0, root);
-        rows.truncate(MAX_RECENT);
+        rows.retain(|r| r != root);
         write(b, file, &rows)
     }
 }
@@ -139,7 +153,7 @@ bod::command! {
     title: "Open a project",
     doc: "Open the folder PATH as the project: its name is the window's title, and it is the newest recent project.",
     args: bod::ArgSpec::of(&[("path", "The project's folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| action("project", "path", Value::String(path_arg(&args, "project.open")?)),
 }
 
@@ -155,7 +169,7 @@ bod::command! {
             doc: "The place in the list of recent projects, 0 first.".into(),
         }],
     },
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let index = args["index"].as_u64().ok_or_else(|| {
             villa::Error::invalid("project.open-recent needs an `index`, a whole number.")
@@ -165,9 +179,20 @@ bod::command! {
 }
 
 bod::command! {
+    id: "project.forget-recent",
+    title: "Forget a recent project",
+    doc: "Take the recent project PATH out of the list. The folder is not touched; the project opens again from `project.open` and is then the newest.",
+    args: bod::ArgSpec::of(&[("path", "The project's folder.")]),
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, args| {
+        action("forget", "path", Value::String(path_arg(&args, "project.forget-recent")?))
+    },
+}
+
+bod::command! {
     id: "file.open",
     title: "Open a file",
-    doc: "Open the file PATH, read only. Its project is the nearest folder above it with a `.git`, else its folder.",
+    doc: "Open the file PATH in a tab, read only. The project stays as it is.",
     args: bod::ArgSpec::of(&[("path", "The file.")]),
     exposure: bod::Exposure::Palette,
     handler: |_cx, args| action("file", "path", Value::String(path_arg(&args, "file.open")?)),
@@ -180,6 +205,8 @@ pub enum Open {
     Path(PathBuf),
     /// The recent project at an index.
     Recent(usize),
+    /// Take a recent project out of the list. It is named by its folder: another editor may change the list between.
+    Forget(PathBuf),
 }
 
 impl Open {
@@ -195,6 +222,10 @@ impl Open {
                 .and_then(|i| usize::try_from(i).ok())
                 .map(Open::Recent)
                 .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
+            Some("forget") => v["path"]
+                .as_str()
+                .map(|p| Open::Forget(PathBuf::from(p)))
+                .ok_or_else(|| villa::Error::invalid("A forget action names no path.")),
             _ => Err(villa::Error::invalid("An open action names no kind.")),
         }
     }

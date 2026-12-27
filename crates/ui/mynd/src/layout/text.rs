@@ -49,3 +49,30 @@ pub fn ellipsize(
     }
     format!("{}{ELLIPSIS}", &text[..ends[lo - 1]])
 }
+
+/// TEXT in lines no wider than ROOM device px, broken at spaces. A word wider than ROOM is a line of its own (and is
+/// cut when it is drawn).
+pub fn wrap_lines(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> Vec<String> {
+    let room = room as f32;
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line)
+                if stafr::advance(b, fonts, role, &format!("{line} {word}"), None, scale)
+                    <= room =>
+            {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}

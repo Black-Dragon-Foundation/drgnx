@@ -49,6 +49,17 @@ fn app_at(
     app
 }
 
+/// The next request that is not the start page's read of the hub's status (`drgnx::embedder`), which the app sends
+/// once the link is ready.
+async fn next_call(stub: &mut Stub) -> serde_json::Value {
+    loop {
+        let request = stub.next().await;
+        if request["method"] != "status" {
+            return request;
+        }
+    }
+}
+
 /// Waits until the hub link has told the UI thread something.
 async fn woken(app: &App) {
     let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
@@ -113,11 +124,11 @@ fn the_editor_never_writes_a_settings_file(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
     assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
-    assert_eq!(rt.block_on(stub.next())["method"], "settings/set");
+    assert_eq!(rt.block_on(next_call(&mut stub))["method"], "settings/set");
     // with no hub: the change is the editor's own, in memory
     let none = dir.path().join("none.sock");
     let mut alone = app_at(b, &rt, dir.path(), none);
-    assert_eq!(alone.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    assert!(alone.command(b, W, "zoom.app-in").unwrap().redraws());
     alone
         .settings()
         .set_override(b, "font.code.size", json!(16.0), None, "test")
@@ -145,6 +156,37 @@ fn a_settings_bus_change_reloads_at_once(b) {
     (stub, app, rt)
 }
 
+fn a_burst_of_settings_changes_reads_the_settings_once(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    // bounded: a link that never subscribes fails here in seconds
+    let first = rt.block_on(async {
+        let stub = std::cell::RefCell::new(&mut stub);
+        skuld::wait_until_async("the first bus/subscribe", 5, || async {
+            stub.borrow_mut().try_next()
+        })
+        .await
+    });
+    assert_eq!(first["method"], "bus/subscribe");
+    // the first delivery of a new subscriber is a resync to the head; then 50 changes in one write: the link applies them
+    // together, and the reader wakes once
+    // the hub wrote the user's file before it says so: a read after the burst sees a change
+    eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 15.0\n").unwrap();
+    let mut burst = vec![json!({"event": "bus/resync", "data": {
+        "store": "settings", "reason": "instance_changed",
+        "head": {"store": "settings", "instance_id": "i1", "version": 0}}})];
+    burst.extend((1..=50).map(change));
+    stub.push_all(&burst);
+    rt.block_on(settings_told(b, &mut app));
+    skuld::window(std::time::Duration::from_millis(300), "the reader has no second wake to make");
+    let (_, more) = app.poll_hub_told(b).unwrap();
+    assert!(!more.contains(&Msg::Settings), "a burst is one read of the settings: {more:?}");
+    assert_eq!(app.fonts().generation(), 1, "one burst, one new generation");
+    (stub, app, rt)
+}
+
 fn a_zoom_change_goes_through_settings_set(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -154,7 +196,7 @@ fn a_zoom_change_goes_through_settings_set(b) {
     assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
     // the command asks the hub to write the user's file, and changes nothing here yet
     assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
-    let set = rt.block_on(stub.next());
+    let set = rt.block_on(next_call(&mut stub));
     assert_eq!(set["method"], "settings/set");
     assert_eq!(set["params"]["key"], "ui.zoom");
     assert_eq!(set["params"]["level"], "user");
@@ -174,7 +216,7 @@ fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, (1024, 768), 120);
     assert_eq!(app.notices().len(), 0);
-    assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    assert!(app.command(b, W, "zoom.app-in").unwrap().redraws());
     assert!(app.displays().scale(W).unwrap().app > 1.0);
     assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
     assert_eq!(app.notices().len(), 1);

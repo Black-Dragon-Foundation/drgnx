@@ -1011,7 +1011,13 @@ fn handle_with(
                 json!({"op": "recall", "home": cwd, "query": prompt, "k": 3}),
                 HOOK_SLICE,
             )?;
-            let text = events::recalled_text(&v["rows"][0]["hits"]);
+            let mut text = events::recalled_text(&v["rows"][0]["hits"]);
+            if let Some(note) = v["rows"][0]["kept_out"].as_str() {
+                text = Some(match text {
+                    Some(t) => format!("{t}\n{note}"),
+                    None => note.to_owned(),
+                });
+            }
             Ok(Done {
                 rule: "prompt-recall".into(),
                 fired: vec!["prompt-recall".into()],

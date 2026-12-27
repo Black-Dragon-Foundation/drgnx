@@ -25,6 +25,7 @@
 
 use super::DocEmbedder;
 use super::project::REQUEST_KEYS;
+use super::send::{Gate, Held};
 use crate::chain::{Chain, Change, Health};
 use hrafn::state::SkipReason;
 use hrafn::work::{Cursor, Files, Needs};
@@ -32,6 +33,7 @@ use hrafn::{CodeStore, KeyKind, QuantRow, StoreError, VectorCache};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use norn::deny::{DenyList, SharedDeny};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
@@ -96,20 +98,34 @@ pub trait Source: Send + Sync {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>>;
-    /// Vectors for ITEMS' texts, in order. OVERRIDING (`index now`) lets a local source run on battery.
+    /// Vectors for ITEMS' texts, in order. OVERRIDING (`index now`) lets a local source run on battery. GATE is asked
+    /// directly before each request that carries them ([`super::send`]).
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
     /// [`Source::embed`], which also says whether the failure can be a text's.
     fn embed_marked<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
-        Box::pin(async move { Ok(self.embed(items, overriding).await?) })
+        Box::pin(async move { Ok(self.embed(items, overriding, gate).await?) })
+    }
+    /// The vector of ITEM, the chain's control text: a new one under its own key, so that a source that keeps vectors by
+    /// key has to embed it.
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        self.embed(item, overriding, gate)
     }
     /// Asks it what its model is now.
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>>;
@@ -175,30 +191,44 @@ impl Source for Guarded {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        self.0.lookup(kind, keys)
+        self.0.lookup(kind, keys, gate)
     }
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         if !self.may_send_text() {
-            let id = self.0.id().to_owned();
-            return Box::pin(async move { Err(EmbedError(format!("{id} may not be sent text"))) });
+            let why = format!("{} may not be sent text", self.id());
+            return Box::pin(async move { Err(EmbedError(why)) });
         }
-        self.0.embed(items, overriding)
+        self.0.embed(items, overriding, gate)
     }
     fn embed_marked<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         if !self.may_send_text() {
-            let refused = self.embed(items, overriding);
+            let refused = self.embed(items, overriding, gate);
             return Box::pin(async move { refused.await.map_err(Failed::certain) });
         }
-        self.0.embed_marked(items, overriding)
+        self.0.embed_marked(items, overriding, gate)
+    }
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        if !self.may_send_text() {
+            return self.embed(item, overriding, gate);
+        }
+        self.0.control(item, overriding, gate)
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         self.0.probe()
@@ -240,8 +270,8 @@ impl Sends {
         other
     }
 
-    /// An error while nothing may go out: a look for each request to a source, because nothing that was sent can be taken back.
-    async fn may(&self) -> Result<(), Held> {
+    /// An error while nothing may go out ([`Gate::may`] asks it): nothing that was sent can be taken back.
+    pub(super) async fn may(&self) -> Result<(), Held> {
         let judged = self.judged();
         if judged.bypassed().is_some() {
             return Err(Held(
@@ -252,9 +282,6 @@ impl Sends {
         stands.map_err(|why| Held(why.to_string()))
     }
 }
-
-/// Nothing goes to a source now ([`Sends`]), and why. It is no fault of the source or of the text.
-struct Held(String);
 
 /// Why a request to a source gave no vectors.
 enum NoVectors {
@@ -291,6 +318,7 @@ pub struct SourceChain {
     fp: Fingerprint,
     sources: Vec<Arc<dyn Source>>,
     sends: Arc<Sends>,
+    setting: Option<Arc<AtomicBool>>,
     health: Chain,
     hold_local: bool,
     overriding: bool,
@@ -298,6 +326,10 @@ pub struct SourceChain {
     /// The keys a source refused alone since the last [`take_skipped`](Self::take_skipped), and why.
     skipped: Vec<(KeyKind, [u8; 32], SkipReason)>,
 }
+
+/// The most texts of one batch that are held against a source's model when it answered no text of the user's: the
+/// texts of a window of two, one bad one in each half.
+const BAD_WITH_NO_ANSWER: usize = 2;
 
 /// Why a source's failure on one text is: over the model's tokens when its error says so, else the text broke it.
 fn reason_of(why: &str) -> SkipReason {
@@ -335,6 +367,7 @@ impl SourceChain {
             fp,
             sources: Vec::new(),
             sends,
+            setting: None,
             health: Chain::default(),
             hold_local: false,
             overriding: false,
@@ -343,6 +376,25 @@ impl SourceChain {
         };
         c.sync(sources);
         c
+    }
+
+    /// The gate that goes with each request of this chain ([`super::send`]).
+    fn gate(&self) -> Gate {
+        let gate = Gate::of_project(self.sends.clone());
+        match &self.setting {
+            Some(setting) => gate.also(setting.clone()),
+            None => gate,
+        }
+    }
+
+    /// The texts that are filled from now on are the history's: SETTING has to allow them too. None: the files'.
+    pub fn set_setting(&mut self, setting: Option<Arc<AtomicBool>>) {
+        self.setting = setting;
+    }
+
+    /// Whether a failure can be one of the gate: then it says nothing of the source or of a text.
+    async fn still_may(&self) -> Result<(), NoVectors> {
+        self.gate().may().await.map(drop).map_err(NoVectors::Held)
     }
 
     /// The chain's sources are SOURCES now; one already known keeps its backoff.
@@ -370,6 +422,8 @@ impl SourceChain {
     pub fn set_gates(&mut self, hold_local: bool, overriding: bool) {
         self.hold_local = hold_local;
         self.overriding = overriding;
+        // a dropped history step leaves none behind
+        self.setting = None;
     }
 
     /// Why the last fill ended with keys left.
@@ -385,15 +439,21 @@ impl SourceChain {
 
     /// Whether S answers a short fixed text now: it is up, and a failure can be a text's.
     async fn control_answers(&self, s: &Arc<dyn Source>) -> bool {
-        let control = [(KeyKind::Chunk, [0; 32], "control".to_owned())];
-        let answer = s.embed(&control, self.overriding).await;
+        // no two alike: a server that has the text's vector answers it with no model running
+        static SENT: AtomicU64 = AtomicU64::new(0);
+        let n = SENT.fetch_add(1, Ordering::Relaxed);
+        let text = format!("control {} {n}", wall_ms());
+        let control = [(KeyKind::Chunk, hrafn::chunk_key(&text), text)];
+        let answer = s.control(&control, self.overriding, &self.gate()).await;
         answer.is_ok_and(|v| v.len() == 1)
     }
 
     /// BATCH to S, cut in halves while it fails (F6): one text a source breaks on is that text's failure, and the others
-    /// are filled by the same source. The source has failed (an error, the caller marks it down) when both halves of a
-    /// cut fail before it answered anything in this batch, unless each half's error says a text is over the model's
-    /// tokens (that is never the source's failure), and at once on a failure that is known to be no text's ([`Failed`]).
+    /// are filled by the same source. Both halves of a cut that fail before it answered anything in this batch can be a
+    /// bad text in each, or a source that is down: the control text says which. The source has failed (an error, the
+    /// caller marks it down) when it does not answer it, or when more than [`BAD_WITH_NO_ANSWER`] texts of the batch
+    /// fail alone and no text of the user is answered. A half that fails because a text is over the model's tokens is
+    /// never the source's failure; a failure that is known to be no text's ([`Failed`]) is the source's at once.
     ///
     /// A text is held against the model (poison) only on this proof, in this order: the source answers a control text,
     /// and the text, sent alone once more, fails again. The source may end at it then; its restart says whether it is
@@ -403,29 +463,37 @@ impl SourceChain {
     async fn embed_split(&self, s: &Arc<dyn Source>, batch: &[Item]) -> Result<Split, NoVectors> {
         let miscounted =
             |got: usize, of: usize| Err(NoVectors::Source(format!("{got} vectors for {of} texts")));
-        self.sends.may().await.map_err(NoVectors::Held)?;
-        let first = match s.embed_marked(batch, self.overriding).await {
+        let gate = self.gate();
+        let first = match s.embed_marked(batch, self.overriding, &gate).await {
             Ok(v) if v.len() == batch.len() => {
                 return Ok(Split::whole(v));
             }
             Ok(v) => return miscounted(v.len(), batch.len()),
             Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
-            Err(f) => f.error.0,
+            Err(f) => {
+                self.still_may().await?;
+                f.error.0
+            }
         };
         let (mut good, mut bad) = (Vec::new(), Vec::new());
         let mut answered = false;
+        // the control text's answer, asked once for the batch
+        let mut control: Option<bool> = None;
         let mut pending: Vec<(usize, usize, String)> = vec![(0, batch.len(), first.clone())];
         while let Some((a, b, why)) = pending.pop() {
             if b - a == 1 {
                 bad.push((a, reason_of(&why)));
+                let broke = bad.iter().filter(|(_, why)| *why == SkipReason::Poison);
+                if !answered && broke.count() > BAD_WITH_NO_ANSWER {
+                    return Err(NoVectors::Source(first));
+                }
                 continue;
             }
             let mid = a + (b - a) / 2;
             let mut failed = Vec::new();
             for (x, y) in [(a, mid), (mid, b)] {
                 // no fault of these texts: written down as one, they would never get a vector
-                self.sends.may().await.map_err(NoVectors::Held)?;
-                match s.embed_marked(&batch[x..y], self.overriding).await {
+                match s.embed_marked(&batch[x..y], self.overriding, &gate).await {
                     Ok(v) if v.len() == y - x => {
                         answered = true;
                         good.extend(v.into_iter().enumerate().map(|(i, v)| (x + i, v)));
@@ -433,33 +501,47 @@ impl SourceChain {
                     Ok(v) => return miscounted(v.len(), y - x),
                     // no fault of these texts: written down as one, they would never get a vector
                     Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
-                    Err(f) => failed.push((x, y, f.error.0)),
+                    Err(f) => {
+                        self.still_may().await?;
+                        failed.push((x, y, f.error.0));
+                    }
                 }
             }
             let texts = failed
                 .iter()
                 .all(|(_, _, w)| reason_of(w) == SkipReason::TooLong);
-            if failed.len() == 2 && !answered && !texts {
-                return Err(NoVectors::Source(first));
+            if failed.len() == 2 && !answered && !texts && control.is_none() {
+                let answers = self.control_answers(s).await;
+                self.still_may().await?;
+                if !answers {
+                    return Err(NoVectors::Source(first));
+                }
+                control = Some(answers);
             }
             pending.extend(failed);
         }
         let mut down = None;
         if bad.iter().any(|(_, why)| *why == SkipReason::Poison) {
-            self.sends.may().await.map_err(NoVectors::Held)?;
-            if self.control_answers(s).await {
+            let answers = match control {
+                Some(answers) => answers,
+                None => self.control_answers(s).await,
+            };
+            self.still_may().await?;
+            if answers {
                 let mut proved = Vec::new();
                 for (i, why) in bad {
                     if why != SkipReason::Poison {
                         proved.push((i, why));
                         continue;
                     }
-                    self.sends.may().await.map_err(NoVectors::Held)?;
-                    match s.embed_marked(&batch[i..=i], self.overriding).await {
+                    match s.embed_marked(&batch[i..=i], self.overriding, &gate).await {
                         Ok(v) if v.len() == 1 => good.extend(v.into_iter().map(|v| (i, v))),
                         Ok(v) => return miscounted(v.len(), 1),
                         Err(f) if f.not_the_text => return Err(NoVectors::Source(f.error.0)),
-                        Err(f) => proved.push((i, reason_of(&f.error.0))),
+                        Err(f) => {
+                            self.still_may().await?;
+                            proved.push((i, reason_of(&f.error.0)));
+                        }
                     }
                 }
                 bad = proved;
@@ -650,10 +732,7 @@ impl SourceChain {
                     continue;
                 }
                 // a key says which text a file has, to whoever has the same text
-                if let Err(held) = self.sends.may().await {
-                    return self.list_moved(held);
-                }
-                match s.lookup(kind, &keys).await {
+                match s.lookup(kind, &keys, &self.gate()).await {
                     Ok(rows) if rows.len() == keys.len() => {
                         let found: Vec<QuantRow> = rows.into_iter().flatten().collect();
                         if found.is_empty() {
@@ -674,6 +753,9 @@ impl SourceChain {
                         break;
                     }
                     Err(e) => {
+                        if let Err(held) = self.gate().may().await {
+                            return self.list_moved(held);
+                        }
                         self.failed(s.id(), e.0, now);
                         ok = false;
                         break;
@@ -761,6 +843,10 @@ impl SourceChain {
                     }
                     Err(NoVectors::Held(held)) => return self.list_moved(held),
                     Err(NoVectors::Source(why)) => {
+                        // a request that the gate refused is no failure of the source
+                        if let Err(held) = self.gate().may().await {
+                            return self.list_moved(held);
+                        }
                         self.failed(s.id(), why, now);
                         continue 'embedders;
                     }
@@ -1005,6 +1091,7 @@ impl Source for DocSource {
         &'a self,
         _kind: KeyKind,
         _keys: &'a [[u8; 32]],
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         Box::pin(async { Err(EmbedError("an embedder answers no lookups".into())) })
     }
@@ -1012,10 +1099,11 @@ impl Source for DocSource {
         &'a self,
         items: &'a [Item],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
             let texts: Vec<String> = items.iter().map(|(_, _, t)| t.clone()).collect();
-            self.inner.embed_docs(&texts, overriding).await
+            self.inner.embed_docs(&texts, overriding, gate).await
         })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {

@@ -13,6 +13,7 @@ use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::embed::is_loopback;
 use muninn::search::caches::Caches;
+use muninn::search::send::Gate;
 use norn::deny::SharedDeny;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
@@ -152,10 +153,12 @@ impl Source for Fake {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
         saman::lock(&self.lookups).push((kind, keys.len()));
         self.requested();
         Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -176,6 +179,7 @@ impl Source for Fake {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
         self.requested();
@@ -184,6 +188,7 @@ impl Source for Fake {
             .iter()
             .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -446,10 +451,16 @@ fn failure_falls_through_same_batch() {
             }
         );
         let texts: Vec<String> = ["text0", "text1", "text2"].map(String::from).to_vec();
+        let asked = e1.embeds();
         assert_eq!(
-            e1.embeds(),
+            asked[..3],
             [texts.clone(), texts[..1].to_vec(), texts[1..].to_vec()],
-            "asked once, then its two halves, and it failed"
+            "asked once, then its two halves"
+        );
+        assert_eq!(
+            texts_and_controls(&e1),
+            (3, 1),
+            "then the control text, which failed too"
         );
         assert_eq!(
             e2.embeds(),
@@ -535,7 +546,10 @@ fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
 /// How often FAKE was asked for the vectors of texts, and how often for the chain's control text.
 fn texts_and_controls(fake: &Fake) -> (usize, usize) {
     let asked = fake.embeds();
-    let controls = asked.iter().filter(|t| **t == ["control"]).count();
+    let controls = asked
+        .iter()
+        .filter(|t| t.len() == 1 && t[0].starts_with("control "))
+        .count();
     (asked.len() - controls, controls)
 }
 
@@ -921,8 +935,8 @@ fn builtin_fills_while_main_is_down() {
                 .await
                 .unwrap();
             assert!(out.filled, "{out:?}");
-            // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
-            assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
+            // a down source is asked four times: the batch, its two halves and the control text (F6)
+            assert_eq!((main.embeds().len(), builtin.embeds().len()), (4, 1));
             run_pass(
                 &mut slots,
                 p.store(),
@@ -932,7 +946,7 @@ fn builtin_fills_while_main_is_down() {
             )
             .await
             .unwrap();
-            assert_eq!(main.embeds().len(), 3, "waits its backoff");
+            assert_eq!(main.embeds().len(), 4, "waits its backoff");
             assert_eq!(builtin.embeds().len(), 2);
         })
     })
@@ -1126,6 +1140,7 @@ impl DocEmbedder for Wide {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.sizes).push(texts.len());
         Box::pin(async move { Ok(vec![vec![0.5; DIMS]; texts.len()]) })
