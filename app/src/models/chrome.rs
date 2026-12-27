@@ -1,9 +1,9 @@
 //! What the chrome's parts read: the title row, the status bar, the breadcrumb and the docks' headers. Each is one model
 //! object that is a view of data kept elsewhere (the project, the hub link's cell, the index's cell, the notices, the
-//! focused tab): nothing edits it, and [`Chrome`] is its one writer ([`Chrome::sync`], and [`Chrome::sync_crumbs`] for the
-//! groups' breadcrumbs). It runs in the same transition that
-//! changes the store a field comes from (a write-through copy, [[fresh-over-cached]]): `App::opened` for the project,
-//! `App::poll_hub` for the hub link and the index, the intents for the tabs. A part never reads the store twice.
+//! tabs): nothing edits it, and [`Chrome`] is its one writer ([`Chrome::sync`], and [`Chrome::sync_crumbs`] for the
+//! groups' breadcrumbs). It runs in the same transition that changes the store a field comes from (a write-through copy,
+//! [[fresh-over-cached]]): `App::opened` for the project, `App::poll_hub` for the hub link and the index, the intents
+//! for the tabs. A part never reads the store twice.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
