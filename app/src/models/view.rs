@@ -21,10 +21,9 @@ tafl::model! {
         pub axis: String,
         pub weight: u64,
         pub focused: bool,
-        /// The group the window's words are of, the one worked in last ([`crate::nav::shown_group`]): it keeps them
-        /// while a dock has the focus.
-        pub current: bool,
         pub group: Option<Obj<Group>>,
+        /// The group's own breadcrumb ([`super::chrome::Chrome::sync_crumbs`] writes it); none for a split.
+        pub crumbs: Option<Obj<Crumbs>>,
         pub kids: List<Slot>,
     }
 }
@@ -34,7 +33,6 @@ tafl::model! {
     pub struct WindowView {
         pub title: Obj<TitleRow>,
         pub status: Obj<StatusBar>,
-        pub crumbs: Obj<Crumbs>,
         /// The start page's model, for the `welcome` document the centre shows while the window has no project.
         pub start: Obj<Start>,
         pub left_header: Obj<DockHeader>,
@@ -69,7 +67,6 @@ pub enum SlotSpec {
     Group {
         id: u64,
         focused: bool,
-        current: bool,
     },
     Split {
         axis: &'static str,
@@ -98,18 +95,12 @@ pub struct ViewSpec {
     pub tree: SlotSpec,
 }
 
-/// The group GROUP of a window with FOCUS, whose words are those of CURRENT.
-fn spec_group(group: GroupId, focus: &Focus, current: Option<GroupId>) -> SlotSpec {
-    SlotSpec::Group {
-        id: group.0,
-        focused: *focus == Focus::Center(group),
-        current: current == Some(group),
-    }
-}
-
-fn spec_node(n: &Node, focus: &Focus, current: Option<GroupId>) -> SlotSpec {
+fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
     match n {
-        Node::Leaf(g) => spec_group(*g, focus.base(), current),
+        Node::Leaf(g) => SlotSpec::Group {
+            id: g.0,
+            focused: *focus.base() == Focus::Center(*g),
+        },
         Node::Split {
             axis,
             children,
@@ -122,24 +113,22 @@ fn spec_node(n: &Node, focus: &Focus, current: Option<GroupId>) -> SlotSpec {
             kids: children
                 .iter()
                 .zip(weights)
-                .map(|(c, w)| {
-                    (
-                        (*w * 1000.0).round().max(1.0) as u64,
-                        spec_node(c, focus, current),
-                    )
-                })
+                .map(|(c, w)| ((*w * 1000.0).round().max(1.0) as u64, spec_node(c, focus)))
                 .collect(),
         },
     }
 }
 
-/// The view of window W in DRAFT (none: no such window), whose words are those of the group CURRENT.
-pub fn spec_of(draft: &Draft, w: WinId, current: Option<GroupId>) -> Option<ViewSpec> {
+/// The view of window W in DRAFT (none: no such window).
+pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
     let win = draft.window(w)?;
     let focus = win.focus.base().clone();
     let tree = match win.center.full_size {
-        Some(g) => spec_group(g, &focus, current),
-        None => spec_node(&win.center.tree, &focus, current),
+        Some(g) => SlotSpec::Group {
+            id: g.0,
+            focused: focus == Focus::Center(g),
+        },
+        None => spec_node(&win.center.tree, &focus),
     };
     Some(ViewSpec {
         rail: draft.rail_shown(w),
@@ -174,7 +163,6 @@ pub fn spec_of(draft: &Draft, w: WinId, current: Option<GroupId>) -> Option<View
 pub struct ChromeObjs {
     pub title: Obj<TitleRow>,
     pub status: Obj<StatusBar>,
-    pub crumbs: Obj<Crumbs>,
     pub start: Obj<Start>,
     pub left: Obj<DockHeader>,
     pub right: Obj<DockHeader>,
@@ -256,6 +244,7 @@ impl Views {
         w: u64,
         spec: ViewSpec,
         objs: ChromeObjs,
+        crumbs: &BTreeMap<u64, Obj<Crumbs>>,
     ) -> bool {
         if let Some(v) = self.by_window.get(&w)
             && v.spec == spec
@@ -266,7 +255,6 @@ impl Views {
             tree_gen,
             title: objs.title,
             status: objs.status,
-            crumbs: objs.crumbs,
             start: objs.start,
             welcome: spec.welcome,
             left_header: objs.left,
@@ -292,7 +280,7 @@ impl Views {
                 let replaced = v.spec.tree != spec.tree;
                 let new = if replaced {
                     let gen_ = old.tree_gen + 1;
-                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree);
+                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, crumbs);
                     let old_slab = std::mem::replace(&mut v.tree_slab, slab);
                     (value(center, gen_), Some(old_slab))
                 } else {
@@ -305,7 +293,7 @@ impl Views {
                 v.spec = spec;
             }
             None => {
-                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree);
+                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree, crumbs);
                 let slab = e.slab(InstanceKey {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
@@ -342,6 +330,7 @@ fn write_tree(
     w: u64,
     gen_: u64,
     spec: &SlotSpec,
+    crumbs: &BTreeMap<u64, Obj<Crumbs>>,
 ) -> (Obj<Slot>, SlabId) {
     fn lists(e: &mut Engine, slab: SlabId, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
         match s {
@@ -376,28 +365,25 @@ fn write_tree(
             weight: u64,
             lists: &mut std::vec::IntoIter<List<Slot>>,
             groups: &BTreeMap<u64, Obj<Group>>,
+            crumbs: &BTreeMap<u64, Obj<Crumbs>>,
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
-                SlotSpec::Group {
-                    id,
-                    focused,
-                    current,
-                } => w.insert_in(
+                SlotSpec::Group { id, focused } => w.insert_in(
                     slab,
                     Slot {
                         axis: String::new(),
                         weight,
                         focused: *focused,
-                        current: *current,
                         group: groups.get(id).copied(),
+                        crumbs: crumbs.get(id).copied(),
                         kids: own,
                     },
                 ),
                 SlotSpec::Split { axis, kids } => {
                     let objs: Vec<Obj<Slot>> = kids
                         .iter()
-                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups))
+                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups, crumbs))
                         .collect();
                     let mut prev = None;
                     for o in &objs {
@@ -416,15 +402,15 @@ fn write_tree(
                             axis: (*axis).to_owned(),
                             weight,
                             focused: false,
-                            current: false,
                             group: None,
+                            crumbs: None,
                             kids: own,
                         },
                     )
                 }
             }
         }
-        put(w, slab, spec, 1000, &mut lists, &groups)
+        put(w, slab, spec, 1000, &mut lists, &groups, crumbs)
     });
     (center, slab)
 }

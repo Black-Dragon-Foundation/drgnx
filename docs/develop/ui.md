@@ -85,8 +85,7 @@ errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
-`-hc` split the centre in two groups and put the focus in the Explorer's list: the breadcrumb stays in the group worked in
-last.
+`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.
@@ -508,8 +507,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the
   file's words and the maximise button are that window's. The file that a window shows is the one of the centre group
   worked in last, also with the focus in a dock; when that group has no tab, of its first group
-  (`app::nav::shown_group`); never a file of another window. The breadcrumb stands in that group's card
-  (`Slot::current`), so it stays when a dock takes the focus; the ring of a split is where the focus is. The
+  (`app::nav::shown_tab`); never a file of another window. Each centre group has a breadcrumb of its own active tab,
+  whatever has the focus (`Chrome::sync_crumbs`, by the group's id), so the text of two groups starts at one height; the
+  ring of a split is where the focus is. The
   selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
   Explorer are one list for the project, so a closed folder is marked for the file of any window.
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never

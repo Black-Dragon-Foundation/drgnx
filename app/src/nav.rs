@@ -57,21 +57,14 @@ fn eol_of(buf: &vefr::Buffer) -> &'static str {
     }
 }
 
-/// The group whose tab the window's words are of, in window WIN of PARTS: the centre group the user worked in last (it
-/// stays when the focus goes to a dock), else, when that group is gone or has no tab, the window's first group in layout
-/// order, when that one has a tab. Never a group of another window.
-pub(crate) fn shown_group(parts: &Parts, win: WinId) -> Option<GroupId> {
-    let window = parts.windows.iter().find(|w| w.id == win)?;
-    let has_tab = |g: &GroupId| parts.groups.get(g).is_some_and(|g| g.active.is_some());
-    let first = || window.center.tree.leaves().first().copied().filter(has_tab);
-    Some(window.center.active_group)
-        .filter(has_tab)
-        .or_else(first)
-}
-
-/// The tab that shows in window WIN of PARTS: the active tab of [`shown_group`].
+/// The tab that shows in window WIN of PARTS: the active tab of the centre group the user worked in last (it stays when
+/// the focus goes to a dock), else, when that group is gone or has no tab, of the window's first group in layout order.
+/// Never a tab of another window.
 pub(crate) fn shown_tab(parts: &Parts, win: WinId) -> Option<TabId> {
-    parts.groups.get(&shown_group(parts, win)?)?.active
+    let window = parts.windows.iter().find(|w| w.id == win)?;
+    let tab_of = |g: &GroupId| parts.groups.get(g)?.active;
+    tab_of(&window.center.active_group)
+        .or_else(|| window.center.tree.leaves().first().and_then(tab_of))
 }
 
 impl App {

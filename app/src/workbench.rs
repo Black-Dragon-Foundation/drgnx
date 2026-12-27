@@ -299,6 +299,14 @@ impl App {
             self.chord_of("palette.open"),
         );
         self.welcome.set_keys(&mut self.engine, &open, &palette);
+        // each group's breadcrumb, in every window, before a window's view names it
+        let all = snap
+            .parts()
+            .groups
+            .keys()
+            .map(|g| (g.0, self.crumbs(snap.parts(), *g)))
+            .collect();
+        let crumbs = self.chrome.sync_crumbs(&mut self.engine, all);
         let wins: Vec<(u64, WinId)> = self.wins.iter().map(|(os, w)| (*os, *w)).collect();
         for (os, w) in wins {
             let parts = self.chrome_parts(os, w, snap.parts(), &draft);
@@ -308,12 +316,10 @@ impl App {
                 start: self.welcome.start(),
                 title: own.title.obj(),
                 status: own.status.obj(),
-                crumbs: own.crumbs.obj(),
                 left: self.chrome.left().obj(),
                 right: self.chrome.right().obj(),
             };
-            let current = crate::nav::shown_group(snap.parts(), w);
-            if let Some(mut spec) = spec_of(&draft, w, current) {
+            if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
@@ -321,7 +327,7 @@ impl App {
                     spec.left_view.clear();
                 }
                 self.views
-                    .sync(&mut self.engine, &self.workbench, os, spec, objs);
+                    .sync(&mut self.engine, &self.workbench, os, spec, objs, &crumbs);
             }
         }
         self.mark_open_row();
@@ -367,7 +373,6 @@ impl App {
                 language: file.language,
                 ..StatusBar::default()
             },
-            crumbs: self.crumbs(parts, win),
             left: DockHeader {
                 title: LEFT_TITLE.into(),
                 side: "left".into(),
@@ -379,9 +384,13 @@ impl App {
         }
     }
 
-    /// The breadcrumb of the file that shows in window WIN ([`crate::nav::shown_tab`]): its path under the project.
-    fn crumbs(&self, parts: &Parts, win: WinId) -> Crumbs {
-        let tab = crate::nav::shown_tab(parts, win).and_then(|t| parts.tabs.get(&t));
+    /// The breadcrumb of the file that shows in group GROUP: its path under the project.
+    fn crumbs(&self, parts: &Parts, group: GroupId) -> Crumbs {
+        let tab = parts
+            .groups
+            .get(&group)
+            .and_then(|g| g.active)
+            .and_then(|t| parts.tabs.get(&t));
         let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
             return Crumbs::default();
         };

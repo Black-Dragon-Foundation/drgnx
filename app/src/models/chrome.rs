@@ -1,6 +1,7 @@
 //! What the chrome's parts read: the title row, the status bar, the breadcrumb and the docks' headers. Each is one model
 //! object that is a view of data kept elsewhere (the project, the hub link's cell, the index's cell, the notices, the
-//! focused tab): nothing edits it, and [`Chrome::sync`] is its one writer. That writer runs in the same transition that
+//! focused tab): nothing edits it, and [`Chrome`] is its one writer ([`Chrome::sync`], and [`Chrome::sync_crumbs`] for the
+//! groups' breadcrumbs). It runs in the same transition that
 //! changes the store a field comes from (a write-through copy, [[fresh-over-cached]]): `App::opened` for the project,
 //! `App::poll_hub` for the hub link and the index, the intents for the tabs. A part never reads the store twice.
 
@@ -47,7 +48,7 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// The breadcrumb of the active tab: its path and the symbol the caret is in.
+    /// The breadcrumb of a group's active tab: its path and the symbol the caret is in.
     #[derive(Default, Debug)]
     pub struct Crumbs {
         pub path: String,
@@ -115,15 +116,18 @@ impl<T: tafl::Model + Clone + PartialEq + 'static> Cell<T> {
 pub struct Own {
     pub title: Cell<TitleRow>,
     pub status: Cell<StatusBar>,
-    pub crumbs: Cell<Crumbs>,
 }
 
-/// The chrome's view objects: each window has its own title row, status bar and breadcrumb (they say what that window
-/// shows); the docks' headers are the same words in every window. A handle is not state: it names the objects.
+/// The chrome's view objects: each window has its own title row and status bar (they say what that window shows), each
+/// centre group its own breadcrumb (by the group's id, which no two windows share); the docks' headers are the same words
+/// in every window. A handle is not state: it names the objects.
 pub struct Chrome {
     windows: BTreeMap<u64, Own>,
     /// The objects of closed windows, for the next ones.
     spare: Vec<Own>,
+    crumbs: BTreeMap<u64, Cell<Crumbs>>,
+    /// The breadcrumbs of groups that are gone, for new ones.
+    spare_crumbs: Vec<Cell<Crumbs>>,
     /// How many objects were made: each has a slab of its own.
     made: u64,
     left: Cell<DockHeader>,
@@ -139,6 +143,8 @@ impl Chrome {
         Chrome {
             windows: BTreeMap::new(),
             spare: Vec::new(),
+            crumbs: BTreeMap::new(),
+            spare_crumbs: Vec::new(),
             made: 0,
             left: Cell::new(e, "left", header("left")),
             right: Cell::new(e, "right", header("right")),
@@ -156,7 +162,6 @@ impl Chrome {
             Own {
                 title: Cell::new(e, &format!("title-{n}"), TitleRow::default()),
                 status: Cell::new(e, &format!("status-{n}"), StatusBar::default()),
-                crumbs: Cell::new(e, &format!("crumbs-{n}"), Crumbs::default()),
             }
         });
         self.windows.insert(os, own);
@@ -177,12 +182,39 @@ impl Chrome {
         self.right
     }
 
+    /// The one writer of the breadcrumbs: each group of ALL (by its id) has an object that holds what ALL says of it, and
+    /// a group that is not in ALL has none. The objects, by group.
+    pub fn sync_crumbs(
+        &mut self,
+        e: &mut Engine,
+        all: BTreeMap<u64, Crumbs>,
+    ) -> BTreeMap<u64, Obj<Crumbs>> {
+        let gone: Vec<u64> = self
+            .crumbs
+            .keys()
+            .copied()
+            .filter(|g| !all.contains_key(g))
+            .collect();
+        for g in gone {
+            self.spare_crumbs.extend(self.crumbs.remove(&g));
+        }
+        for (g, what) in all {
+            let cell = *self.crumbs.entry(g).or_insert_with(|| {
+                self.spare_crumbs.pop().unwrap_or_else(|| {
+                    self.made += 1;
+                    Cell::new(e, &format!("crumbs-{}", self.made), Crumbs::default())
+                })
+            });
+            cell.set(e, what);
+        }
+        self.crumbs.iter().map(|(g, c)| (*g, c.obj())).collect()
+    }
+
     /// The one writer: window OS's parts hold WHAT. True when any of them changed.
     pub fn sync(&mut self, e: &mut Engine, os: u64, what: Parts) -> bool {
         let own = self.window(e, os);
         let mut changed = own.title.set(e, what.title);
         changed |= own.status.set(e, what.status);
-        changed |= own.crumbs.set(e, what.crumbs);
         changed |= self.left.set(e, what.left);
         changed |= self.right.set(e, what.right);
         changed
@@ -194,7 +226,6 @@ impl Chrome {
 pub struct Parts {
     pub title: TitleRow,
     pub status: StatusBar,
-    pub crumbs: Crumbs,
     pub left: DockHeader,
     pub right: DockHeader,
 }
