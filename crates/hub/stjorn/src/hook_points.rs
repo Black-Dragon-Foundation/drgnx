@@ -498,11 +498,16 @@ pub async fn run(
             };
             let cleared = match roots {
                 Some(roots) => {
+                    // a step's path inside the session's folder starts there: it is judged as that one file
+                    let at = |p: &PathBuf| match &site.root {
+                        Some(dir) => dir.join(p),
+                        None => p.clone(),
+                    };
                     let facts = crate::cleared::Facts {
                         files: call
                             .paths
                             .iter()
-                            .map(|p| p.to_string_lossy().into_owned())
+                            .map(|p| at(p).to_string_lossy().into_owned())
                             .collect(),
                         roots,
                         ..Default::default()

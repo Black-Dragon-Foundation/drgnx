@@ -1589,8 +1589,9 @@ impl Session {
             Some(op) => self.history_changes(op).await,
             None => (String::new(), Vec::new()),
         };
-        let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
-        let first = wheel::give_allowed(self.front().as_deref(), &self.cwd, &diff).await;
+        let front = self.front();
+        let first =
+            wheel::give_allowed(front.as_deref(), &self.cwd, &history, &tracked, &snapshot).await;
         let stepped = {
             let mut l = self.locked();
             l.policy = self.policy();

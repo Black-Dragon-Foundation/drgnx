@@ -610,15 +610,21 @@ async fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
             .unwrap_or_default()
     );
     // the text names files of the session's tree: the deny list is asked about them
-    let roots = match f.agents().worktree(sid) {
-        Some(dir) => stjorn::cleared::roots(f, &dir).await,
+    let dir = f.agents().worktree(sid);
+    let roots = match &dir {
+        Some(dir) => stjorn::cleared::roots(f, dir).await,
         None => None,
     };
+    // the paths start at the session's folder
     let files = out
         .written
         .iter()
         .cloned()
         .chain(out.skipped.iter().map(|s| s.path.clone()))
+        .map(|p| match &dir {
+            Some(dir) => dir.join(&p).to_string_lossy().into_owned(),
+            None => p,
+        })
         .collect();
     let Some(roots) = roots else {
         stjorn::cleared::unplaced_card(f, sid).await;
