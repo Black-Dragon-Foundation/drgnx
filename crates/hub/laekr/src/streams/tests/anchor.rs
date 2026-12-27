@@ -493,6 +493,19 @@ case!(a_claim_leaves_out_a_file_whose_text_is_not_known, b, {
     assert_eq!(p.events().await.len(), before);
 });
 
+case!(a_write_to_a_file_whose_text_is_not_known_says_so, b, {
+    let (p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
+    let before = p.events().await.len();
+    p.session("by the agent\n", false).await.unwrap();
+    assert_eq!(p.events().await.len(), before);
+    assert_eq!(p.disk(b), "by the agent\n");
+    let told = p.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+    assert!(
+        format!("{told:?}").contains("is in the file, and not in the history"),
+        "{told:?}"
+    );
+});
+
 impl Proj {
     /// The hub takes the file as it is now, as the disk's change.
     async fn takes_the_file(&self, b: &saman::Blocking) {

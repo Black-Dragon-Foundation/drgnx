@@ -289,6 +289,9 @@ pub(crate) fn whole_text_events(
     Ok(evs)
 }
 
+/// The most that the line differences of one file's change take; the thread of the store waits for it.
+const DIFF_LIMIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The events that change the text `old` of `doc`, whose text events end at `parents`, into `text`.
 fn changed_lines(
     mk: &mut Maker,
@@ -310,7 +313,10 @@ fn changed_lines(
         start.push(start[start.len() - 1] + l.chars().count());
     }
     let mut edits: Vec<(usize, String, String)> = Vec::new();
-    for op in TextDiff::from_lines(old, text).ops() {
+    // a time limit: when it ends, the changes come out coarser and still give `text`
+    let mut by = TextDiff::configure();
+    by.timeout(DIFF_LIMIT);
+    for op in by.diff_lines(old, text).ops() {
         match *op {
             DiffOp::Equal { .. } => {}
             DiffOp::Delete {

@@ -215,7 +215,6 @@ impl Store {
             .collect()
     }
 
-    /// `version` of `doc` had the text with `hash` on disk: the newest such row, once.
     /// The version of `doc` that a change of its file to `new` (none: the file is gone) starts from, so that what the
     /// writer did not have stays beside its change: the newest one when it has that text already; else the version that
     /// was on disk last (the stream's own row, or the row of the stream it was forked from when the fork has that
@@ -244,6 +243,7 @@ impl Store {
         Ok(newest)
     }
 
+    /// `version` of `doc` had the text with `hash` on disk: the newest such row, once.
     pub fn put_on_disk(&mut self, stream: StreamId, doc: DocId, row: &OnDisk) -> villa::Result<()> {
         if self.on_disk(stream, doc)?.last() == Some(row) {
             return Ok(());
