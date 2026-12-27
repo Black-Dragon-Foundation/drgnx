@@ -14,7 +14,8 @@ killed run records nothing, so the next run runs the package again. `tooling/drg
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
 
 The `ship` stage builds what ships, the way the release build does: `xtask/runner-bundle.sh --check` runs clippy with
-`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl` and on `-p ratatoskr --bin drgnx`.
+`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl`, on `-p ratatoskr --bin drgnx`
+and on `-p drgnx --bin drgnx-editor`.
 These packages are built alone, so they get a feature set of their own, not the workspace's (`--all-features`, with
 `test-hooks`): code under `cfg(not(feature = "test-hooks"))` is compiled there and nowhere else. The stage has one
 record for the whole workspace, and `drgnx-green.sh` needs it, so a tree that cannot ship is never green.

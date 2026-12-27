@@ -1,3 +1,4 @@
+use super::super::plan::Row;
 use super::*;
 use crate::client::tests::{private, stub_at};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -427,4 +428,51 @@ fn the_wait_for_a_canary_ends_with_the_process_that_made_the_check() {
             }
         });
     }
+}
+
+// [D] after a roll back `streams.db` is of a newer version: an update with the older schema shows it as refused in its
+// plan, and its check counted the same refusal as a surprise, so no such version could be installed
+#[test]
+fn a_store_that_the_plan_shows_as_refused_is_no_surprise_after_the_start() {
+    let row = |act| Row {
+        file: "newer.db".into(),
+        path: "/s/hub/newer.db".into(),
+        found: Some(7),
+        target: 6,
+        act,
+        steps: 0,
+        backup: false,
+        refill: String::new(),
+        bytes: 0,
+        class: String::new(),
+    };
+    let plan = |act| StorePlan {
+        rows: vec![row(act)],
+        backup_bytes: 0,
+        free: Default::default(),
+        enough_space: true,
+    };
+    let end = |file: &str, outcome: &str| StoreOutcome {
+        file: file.into(),
+        outcome: outcome.into(),
+        from: Some(7),
+        to: 6,
+        why: None,
+        backup: None,
+    };
+    let refused = [end("newer.db", "refused")];
+    assert!(surprises(&plan(Act::RefusedNewer), &refused).is_empty());
+    assert!(surprises(&plan(Act::RefusedForeign), &refused).is_empty());
+    // one that the plan did not show as refused is one, and so is another store
+    let found = surprises(&plan(Act::Keep), &refused);
+    assert_eq!(found, ["newer.db refused"]);
+    let other = [end("work.db", "refused")];
+    assert_eq!(
+        surprises(&plan(Act::RefusedNewer), &other),
+        ["work.db refused"]
+    );
+    // a rebuild that the plan did not show is one as before
+    let rebuilt = [end("newer.db", "rebuilt")];
+    assert_eq!(surprises(&plan(Act::RefusedNewer), &rebuilt).len(), 1);
+    assert!(surprises(&plan(Act::RebuildDerived), &rebuilt).is_empty());
 }
