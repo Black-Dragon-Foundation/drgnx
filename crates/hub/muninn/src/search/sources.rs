@@ -319,9 +319,25 @@ fn reason_of(why: &str) -> SkipReason {
     }
 }
 
-/// What a source did with a batch, split when it failed: the vectors of the items it answered (by their place in the
-/// batch) and the items it refused alone, with why.
-type Split = (Vec<(usize, Vec<f32>)>, Vec<(usize, SkipReason)>);
+/// What a source did with a batch, split when it failed.
+struct Split {
+    /// The vectors of the items it answered, by their place in the batch.
+    good: Vec<(usize, Vec<f32>)>,
+    /// The items it refused alone, with why.
+    bad: Vec<(usize, SkipReason)>,
+    /// Why the source is down, when it answered a part and then no control text: the items in neither list are left.
+    down: Option<String>,
+}
+
+impl Split {
+    fn whole(good: Vec<Vec<f32>>) -> Split {
+        Split {
+            good: good.into_iter().enumerate().collect(),
+            bad: Vec::new(),
+            down: None,
+        }
+    }
+}
 
 impl SourceChain {
     pub fn new(fp: Fingerprint, sources: Vec<Arc<dyn Source>>) -> SourceChain {
@@ -394,7 +410,7 @@ impl SourceChain {
     async fn embed_split(&self, s: &Arc<dyn Source>, batch: &[Item]) -> Result<Split, String> {
         let first = match s.embed_marked(batch, self.overriding).await {
             Ok(v) if v.len() == batch.len() => {
-                return Ok((v.into_iter().enumerate().collect(), Vec::new()));
+                return Ok(Split::whole(v));
             }
             Ok(v) => return Err(format!("{} vectors for {} texts", v.len(), batch.len())),
             Err(f) if f.not_the_text => return Err(f.error.0),
@@ -430,6 +446,7 @@ impl SourceChain {
             }
             pending.extend(failed);
         }
+        let mut down = None;
         if bad.iter().any(|(_, why)| *why == SkipReason::Poison) {
             if self.control_answers(s).await {
                 let mut proved = Vec::new();
@@ -451,10 +468,11 @@ impl SourceChain {
                 if good.is_empty() && bad.is_empty() {
                     return Err(first);
                 }
+                down = Some(first);
             }
         }
         good.sort_by_key(|(i, _)| *i);
-        Ok((good, bad))
+        Ok(Split { good, bad, down })
     }
 
     /// The most keys a request to the chain's embedders carries.
@@ -677,7 +695,11 @@ impl SourceChain {
             while !left.is_empty() {
                 let n = left.len().min(s.max_batch().max(1));
                 match self.embed_split(&s, &left[..n]).await {
-                    Ok((vectors, refusals)) => {
+                    Ok(Split {
+                        good: vectors,
+                        bad: refusals,
+                        down,
+                    }) => {
                         // the fingerprint says how long a vector is: another length writes nothing of the batch
                         if let Some((_, v)) = vectors.iter().find(|(_, v)| v.len() != dims) {
                             let why = format!("{} dims, the fingerprint says {dims}", v.len());
@@ -711,8 +733,21 @@ impl SourceChain {
                         if !vectors.is_empty() {
                             from = s.id().to_owned();
                         }
-                        left.drain(..n);
-                        self.answered(s.id());
+                        // only what has a vector or a refusal is done: the rest goes to the next source
+                        let done: HashSet<usize> = vectors
+                            .iter()
+                            .map(|(i, _)| *i)
+                            .chain(refusals.iter().map(|(i, _)| *i))
+                            .collect();
+                        let mut at = 0..;
+                        left.retain(|_| at.next().is_none_or(|i| i >= n || !done.contains(&i)));
+                        match down {
+                            Some(why) => {
+                                self.failed(s.id(), why, now);
+                                continue 'embedders;
+                            }
+                            None => self.answered(s.id()),
+                        }
                     }
                     Err(why) => {
                         self.failed(s.id(), why, now);

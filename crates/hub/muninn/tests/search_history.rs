@@ -1873,6 +1873,49 @@ fn the_fill_goes_on_after_a_restart_with_no_question() {
     .unwrap()
 }
 
+/// A commit that is read after the fill ended is newer than the place the fill reached: its message is sent too.
+#[test]
+fn a_commit_read_after_the_fill_is_sent() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            p.history_sync().await.unwrap();
+            p.close().await;
+            drop(p);
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let message = "read after the fill";
+            git_plain(b, &root, &["commit", "-q", "--allow-empty", "-m", message]);
+            p.history_sync().await.unwrap();
+            let filled = async {
+                while p.history_status().await.unwrap().missing > 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            stund::real::timeout(LIMIT, filled)
+                .await
+                .expect("the new message is not sent");
+            assert!(tei.texts().iter().any(|t| t == message));
+        })
+    })
+    .unwrap()
+}
+
 /// With the setting off no message is sent, the vectors that exist stay, and the words still find a commit. On again,
 /// the fill goes on in the same project.
 #[test]
@@ -2313,8 +2356,12 @@ fn a_source_that_ends_in_a_batch_records_nothing() {
         let texts: Vec<String> = ["good a", "good b", "bad c", "bad d"]
             .map(String::from)
             .into();
-        let (out, skipped, _, requests) = faulty_fill(Fault::Ends, &texts).await;
+        let (out, skipped, ready, requests) = faulty_fill(Fault::Ends, &texts).await;
         assert!(skipped.is_empty(), "{skipped:?} {requests:?}");
+        assert!(
+            !ready,
+            "the source is down, and the rest is asked again later"
+        );
         assert!(matches!(out, FillOutcome::Filled { n: 2, .. }), "{out:?}");
     });
 }
