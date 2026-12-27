@@ -63,6 +63,23 @@ fn reached(gate: &Arc<eitri::fs::disk::Slow>) {
     }
 }
 
+/// Returns once the four threads of the looks are all busy.
+fn all_threads_taken() {
+    let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+    while saman::blocking::calls()
+        .iter()
+        .filter(|c| c.class == "open")
+        .count()
+        < 4
+    {
+        assert!(
+            stund::Instant::now() < bound,
+            "the four looks did not start"
+        );
+        std::thread::yield_now();
+    }
+}
+
 fn open(app: &mut App, window: u64, path: &Path) {
     app.open_command(window, "project.open", json!({ "path": path }))
         .unwrap();
@@ -279,6 +296,105 @@ fn opens_that_hang_are_said_and_not_asked_twice() {
         settle(&mut app, b);
         assert_eq!(waiting(&app), 0, "the wait is said after it ended");
         assert_eq!(root(&app), Some(dir));
+    })
+    .unwrap();
+}
+
+/// Proves: a window that asks again does not stay a waiter of its older asks, so after "Cancel" it asks a new look; a
+/// path has two looks at most, and the next ask joins the newer one.
+#[test]
+fn a_cancelled_look_is_not_joined_again_and_a_path_has_two_looks_at_most() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let p = folder(b, &d.path().join("p"));
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        open(&mut app, A, &p);
+        reached(&gate);
+        open(&mut app, B, &p);
+        open(&mut app, A, &p);
+        assert_eq!(app.open_looks(&p), 1, "the same path is asked once");
+        app.press(A, "open.cancel", None);
+        open(&mut app, A, &p);
+        assert_eq!(
+            app.open_looks(&p),
+            2,
+            "A's new ask got B's look, which A cancelled"
+        );
+        app.press(A, "open.cancel", None);
+        open(&mut app, A, &p);
+        assert_eq!(app.open_looks(&p), 2, "a third look for one path");
+        drop(release);
+        settle(&mut app, b);
+        assert_eq!(app.open_looks(&p), 0);
+        assert_eq!(root(&app), Some(p));
+    })
+    .unwrap();
+}
+
+/// Proves: an ask of another path takes the window out of its older look: a new ask of that path looks again; and so
+/// does an ask of another window after the window that waited closed.
+#[test]
+fn a_look_that_nobody_waits_for_is_not_joined() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (p, q) = (
+            folder(b, &d.path().join("p")),
+            folder(b, &d.path().join("q")),
+        );
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        open(&mut app, A, &p);
+        reached(&gate);
+        open(&mut app, A, &q);
+        open(&mut app, A, &p);
+        assert_eq!(app.open_looks(&p), 2, "P, Q, P joined the first look");
+        app.window_closed(A);
+        open(&mut app, B, &p);
+        assert_eq!(app.open_looks(&p), 2);
+        drop(release);
+        settle(&mut app, b);
+        assert_eq!(root(&app), Some(p));
+    })
+    .unwrap();
+}
+
+/// Proves: a look that was cancelled before a thread took it gives its place back.
+#[test]
+fn a_cancelled_look_that_has_not_started_gives_its_place_back() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let dir = folder(b, &d.path().join("p"));
+        let files: Vec<PathBuf> = (0..5).map(|i| dir.join(format!("f{i}"))).collect();
+        for f in &files {
+            eitri::fs::write(b, f, "x").unwrap();
+        }
+        // the open of a file looks for `.git` in its folder: every open of these files hangs there
+        let gate = Arc::new(eitri::fs::disk::slow(&dir.join(".git")));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        // four windows, so that none takes the look of another one out
+        for (window, f) in (10..).zip(&files[..4]) {
+            app.add_window(window, (1024, 768), 120);
+            open(&mut app, window, f);
+        }
+        reached(&gate);
+        all_threads_taken();
+        open(&mut app, B, &files[4]);
+        assert_eq!(app.open_looks(&files[4]), 1);
+        app.press(B, "open.cancel", None);
+        assert_eq!(
+            app.open_looks(&files[4]),
+            0,
+            "a look nobody waits for kept its place"
+        );
+        drop(release);
+        settle(&mut app, b);
     })
     .unwrap();
 }

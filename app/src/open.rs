@@ -231,6 +231,15 @@ impl App {
         }
     }
 
+    /// The looks of PATH that are on their way (a test reads it).
+    pub fn open_looks(&self, path: &std::path::Path) -> usize {
+        self.opens
+            .flights
+            .iter()
+            .filter(|f| matches!(&f.wanted, Wanted::Path(p) if p == path))
+            .count()
+    }
+
     /// Wait until every file job sent before this call has run and every open has its answer in the inbox (a test or a
     /// tool; never the UI thread).
     pub fn flush_io(&mut self) {
