@@ -93,7 +93,8 @@ fn drgnx_returns_when_the_window_is_open_and_the_editor_has_its_own_session() {
         assert_eq!(code, Some(0), "drgnx waited for the editor: {out}\n{err}");
         assert_eq!(out, "", "{err}");
         let editor = eitri::read_string(b, &d.path().join("session"), 64).unwrap();
-        let mine = eitri::read_string(b, Path::new("/proc/self/stat"), 4096).unwrap();
+        let stat = format!("/proc/{}/stat", std::process::id());
+        let mine = eitri::read_string(b, Path::new(&stat), 4096).unwrap();
         assert_ne!(editor.trim(), session(&mine));
     })
     .unwrap();

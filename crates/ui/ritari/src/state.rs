@@ -95,6 +95,9 @@ pub struct Profile {
     /// first configure; none: no bounds are sent.
     #[serde(default)]
     pub bounds: Option<[i32; 2]>,
+    /// The states of a top-level's first configure, by the names of the `configure` command; none: no state.
+    #[serde(default)]
+    pub first_states: Vec<String>,
     /// Globals whose version is below the real compositor's, with the reason (documentation only).
     #[serde(default)]
     #[allow(dead_code)]
@@ -206,6 +209,8 @@ pub struct State {
     pub toplevels: Vec<ToplevelSurface>,
     /// The bounds the profile gives ([`Profile::bounds`]).
     pub bounds: Option<[i32; 2]>,
+    /// The states of the first configure ([`Profile::first_states`]).
+    pub first_states: Vec<String>,
     pub popups: Vec<PopupSurface>,
     /// Newest configure serial sent, and newest acked since the last commit, by surface object (protocol ids are
     /// per client and reused); an entry goes when its surface is destroyed.
@@ -552,6 +557,7 @@ impl State {
             present_seq: 0,
             pacing: crate::clock::Pacing::from_profile(profile, refresh_mhz),
             bounds: profile.bounds,
+            first_states: profile.first_states.clone(),
             renderer: PixmanRenderer::new().expect("the pixman renderer"),
             handle,
             restart: crate::restart::Restart {

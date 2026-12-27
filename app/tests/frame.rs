@@ -122,7 +122,8 @@ mod window {
     /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
     const HANG: Duration = Duration::from_secs(60);
 
-    /// A recorder (nh-recorder) on a manual clock: frames only on `present`.
+    /// A recorder (nh-recorder) on a manual clock (frames only on `present`), or on its own clock, which answers each
+    /// frame at its next tick as a real compositor does.
     struct Recorder {
         /// Killed when the recorder is dropped.
         _child: raun::proc::TestChild,
@@ -130,7 +131,18 @@ mod window {
     }
 
     impl Recorder {
+        /// On a manual clock.
         fn start(profile: &str) -> Recorder {
+            Recorder::start_on(profile, "manual")
+        }
+
+        /// On its own clock: a row that needs every frame shown waits for events only, and presents nothing by hand. A
+        /// commit that asked for no frame callback gets none, on this clock too.
+        fn start_auto(profile: &str) -> Recorder {
+            Recorder::start_on(profile, "auto")
+        }
+
+        fn start_on(profile: &str, clock: &str) -> Recorder {
             let bin = stig::var_os("NH_RECORDER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
@@ -147,7 +159,7 @@ mod window {
                     "--socket".as_ref(),
                     "wl".as_ref(),
                     "--clock".as_ref(),
-                    "manual".as_ref(),
+                    clock.as_ref(),
                     "--control".as_ref(),
                     control.as_ref(),
                     "--profile".as_ref(),
@@ -561,7 +573,7 @@ mod window {
     }
 
     /// The window size the editor starts at (the approved look, 1440 x 900).
-    const START: (i32, i32) = (1440, 900);
+    const START: (i64, i64) = (1440, 900);
 
     /// The middle (logical px) of the block that says TEXT in a window at the start size, with a project open that has
     /// the folder `src`: the editor draws the same window, so this is where the pointer goes.
@@ -600,7 +612,7 @@ mod window {
             let rt = crate::explorer::pool();
             let stub = rt.drive(erindi::stub::Stub::start_at(&socket, false));
             stub.hold("explorer/list");
-            let rec = Recorder::start(profile);
+            let rec = Recorder::start_auto(profile);
             let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
             rec.wait_buffer_commits(b, 1);
             Started {
@@ -744,7 +756,7 @@ mod window {
     #[test]
     fn an_editor_that_is_waited_for_keeps_its_stderr() {
         saman::entry(|b| {
-            let rec = Recorder::start("mutter");
+            let rec = Recorder::start_auto("mutter");
             let home = tempfile::tempdir().unwrap();
             let args: [&OsStr; 1] = ["--announce-window".as_ref()];
             let mut ed = editor(&rec, home.path(), &[], &args);
@@ -767,7 +779,7 @@ mod window {
 
     #[test]
     fn the_window_starts_at_the_looks_size() {
-        saman::entry(|b| assert_eq!(first_size(b, "mutter"), (1440, 900))).unwrap();
+        saman::entry(|b| assert_eq!(first_size(b, "mutter"), START)).unwrap();
     }
 
     #[test]
