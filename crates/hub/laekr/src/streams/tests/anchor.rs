@@ -848,6 +848,65 @@ case!(
     }
 );
 
+/// A journal of an installed version has no `Base`, and here its event has no parent and fits no text: the hub keeps it
+/// in the quarantine, and the journal goes on.
+async fn an_old_event_that_fits_no_text(b: &saman::Blocking) -> (Proj, EventId, Event) {
+    let mut p = proj("v0\n", b).await;
+    let old = Event {
+        id: EventId {
+            writer: run_writer(9),
+            seq: 0,
+        },
+        parents: Version::default(),
+        task: None,
+        time_ms: 1,
+        op: Op::Insert {
+            doc: p.doc(),
+            pos: 3,
+            text: "o".into(),
+        },
+    };
+    journal_events(b, &p.root, p.doc().0, std::slice::from_ref(&old));
+    p.intake().await;
+    let mut r = p.open(b, 7);
+    let new = p.type_text(b, &mut r, "1");
+    p.intake().await;
+    (p, old.id, new)
+}
+
+case!(
+    an_old_event_that_fits_no_text_leaves_the_text_readable,
+    b,
+    {
+        let (p, _, _) = an_old_event_that_fits_no_text(b).await;
+        let got = p.read().await;
+        assert!(
+            matches!(&got, Ok(Some(_))) || matches!(&got, Err(why) if why.contains("not known")),
+            "{got:?}"
+        );
+    }
+);
+
+case!(
+    an_old_event_that_fits_no_text_does_not_stop_its_journal,
+    b,
+    {
+        let (p, old, new) = an_old_event_that_fits_no_text(b).await;
+        let (events, rows) = (p.events().await, p.rows().await);
+        let held = |id: EventId| {
+            events.iter().any(|e| e.id == id)
+            || rows.iter().any(|k| {
+                matches!(&k.why, BadWhy::Unanchored { event } | BadWhy::Clash { event } if event.id == id)
+            })
+        };
+        assert!(
+            held(new.id),
+            "the later typing arrived: {events:?} {rows:?}"
+        );
+        assert!(held(old), "the old event is kept: {events:?} {rows:?}");
+    }
+);
+
 // ---- the model ----
 //
 // Two projects on one branch name, each with `a.txt`, over one service. Each typed, outside or agent piece is one
