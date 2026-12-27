@@ -1011,6 +1011,17 @@ fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own
         docs.text_input(b2, &mut e, 1, TextEv::Commit("cd".into()));
         let done = draw(&mut docs, &mut e, &mut w, 1);
         assert_eq!(underlines_and_caret(&done, ink).0, [], "after the commit");
+
+        // a composed text longer than the field shows its end, with the caret after it
+        docs.text_input(b2, &mut e, 1, TextEv::Preedit("x".repeat(100)));
+        let long = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&long, ink);
+        let line = lines.first().expect("the underline");
+        assert!(
+            line.x < before,
+            "the start of the text still shows: {line:?}"
+        );
+        assert_eq!(caret, Some(line.x + line.w), "the end does not show");
     })
     .unwrap();
 }
