@@ -29,20 +29,21 @@ type Cols = (
     Option<i64>,
 );
 
-/// The `turn` column: the mark alone, or, where the mark does not say it, with [`Row::told`].
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Turn {
-    Mark(TurnMark),
-    Told { mark: TurnMark, told: bool },
+/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent. The
+/// version before this one reads the queue and ignores the word. A column without it is of a session that was told, or
+/// of a version that did not say, and what is not known must not end a session.
+#[derive(Serialize)]
+struct Kept<'a> {
+    #[serde(flatten)]
+    queue: &'a Queue,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    never_told: bool,
 }
 
-/// The mark and `told` of the column's value.
-fn turn_of(column: &str) -> Result<(TurnMark, bool), serde_json::Error> {
-    Ok(match serde_json::from_str::<Turn>(column)? {
-        Turn::Mark(mark) => (mark, says_told(mark)),
-        Turn::Told { mark, told } => (mark, told || says_told(mark)),
-    })
+#[derive(Default, Deserialize)]
+struct KeptWord {
+    #[serde(default)]
+    never_told: bool,
 }
 
 /// Whether MARK alone says that a prompt reached the agent.
@@ -61,15 +62,20 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
         return Row { rev, ..Row::new() };
     };
     let parsed = (|| -> Result<Row, serde_json::Error> {
-        let (turn, told) = match turn {
-            Some(t) => turn_of(&t)?,
-            None => (TurnMark::Idle, false),
+        let turn = match turn {
+            Some(t) => serde_json::from_str::<TurnMark>(&t)?,
+            None => TurnMark::Idle,
         };
+        let never_told = match &queue {
+            Some(q) => serde_json::from_str::<KeptWord>(q)?,
+            None => KeptWord::default(),
+        }
+        .never_told;
         Ok(Row {
             life: serde_json::from_str::<Life>(&life)?,
             since,
             turn,
-            told,
+            told: !never_told || says_told(turn),
             holds: match holds {
                 Some(h) => serde_json::from_str::<Holds>(&h)?,
                 None => Holds::new(),
@@ -137,15 +143,12 @@ pub async fn write(
     let cols = (
         json(&row.life)?,
         row.since as i64,
-        match row.told && !says_told(row.turn) {
-            true => json(&Turn::Told {
-                mark: row.turn,
-                told: true,
-            })?,
-            false => json(&row.turn)?,
-        },
+        json(&row.turn)?,
         json(&row.holds)?,
-        json(&row.queue)?,
+        json(&Kept {
+            queue: &row.queue,
+            never_told: !row.told,
+        })?,
         json(&row.relaunches)?,
         row.rev as i64,
         ended_at,

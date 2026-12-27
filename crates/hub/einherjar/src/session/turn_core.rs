@@ -204,7 +204,7 @@ pub struct TurnCore {
     turn: u64,
     /// The prompt of the turn running while the shell has not handed it to the agent.
     unsent: Option<Queued>,
-    /// A prompt of this session has reached an agent: its conversation holds something ([`TurnCore::told`]).
+    /// A prompt of this session has reached an agent: its conversation holds something ([`TurnCore::was_ever_told`]).
     told: bool,
     /// The agent was told to cancel this turn.
     cancelling: bool,
@@ -271,12 +271,12 @@ impl TurnCore {
     }
 
     /// Whether a prompt of this session ever reached an agent, over every process and hub that served it.
-    pub fn told(&self) -> bool {
+    pub fn was_ever_told(&self) -> bool {
         self.told
     }
 
     /// The row of the session says that a prompt of it reached an agent.
-    pub fn was_told(&mut self) {
+    pub fn mark_told(&mut self) {
         self.told = true;
     }
 
