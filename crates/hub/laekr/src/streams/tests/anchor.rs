@@ -629,6 +629,33 @@ case!(a_session_writes_to_the_branch_that_head_names_now, b, {
     assert!(p.has("a.txt").await, "the opened branch");
 });
 
+// what was changed outside before a runner's patch is the disk's, not the runner's
+case!(a_returned_patch_takes_the_disk_first, b, {
+    let p = proj("v0\n", b).await;
+    p.tool_text("v0\n").await;
+    p.write(b, "v0\nX\n");
+    let (dir, s) = (p.dir.clone(), p.trunk);
+    p.svc
+        .call(move |b, st| {
+            let key = crate::streams::sessions::repo_branch(b, &dir, "main");
+            let writes = [("a.txt".to_owned(), Some(b"v0\nX\nA\n".to_vec()))];
+            crate::streams::returned::record_returned(b, st, &key, &dir, &writes, None, "desk")
+                .unwrap();
+        })
+        .await
+        .unwrap();
+    let disk = p.disk_events().await;
+    let has = |c: char| {
+        disk.iter()
+            .any(|e| matches!(&e.op, Op::Insert { text, .. } if text.contains(c)))
+    };
+    assert!(has('X') && !has('A'), "{disk:?}");
+    assert_eq!(
+        read_of(&p.svc, s, "a.txt").await,
+        Ok(Some(b"v0\nX\nA\n".to_vec()))
+    );
+});
+
 fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ran = crate::proc::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])

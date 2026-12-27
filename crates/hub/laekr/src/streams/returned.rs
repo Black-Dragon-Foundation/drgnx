@@ -14,7 +14,8 @@ use super::edit::{Agent, agent_writer};
 pub const STEP: &str = "returned";
 
 /// The files `writes` (path and new bytes; none: removed) of the checkout `root`, taken into the trunk of `branch` as one take.
-/// The text a file held on disk before is the base of a file the trunk lacks. The events the trunk took.
+/// What the files hold on disk before is taken first, as the disk's. The caller has read the editors' journals
+/// ([`super::Service::read_journals`]). The events the trunk took.
 pub fn record_returned(
     b: &saman::Blocking,
     st: &mut Store,
@@ -32,18 +33,10 @@ pub fn record_returned(
         .iter()
         .map(|(rel, bytes)| (prefix.join(rel), bytes.clone()))
         .collect();
-    for (p, _) in &writes {
-        if st.paths(b, s)?.contains_key(p) {
-            continue;
-        }
-        let old = eitri::fs::read(b, top.join(p)).unwrap_or_default();
-        if old.is_empty() {
-            continue;
-        }
-        let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
-        let files = BTreeMap::from([(p.clone(), Some(old))]);
-        bru::take_disk_files(b, st, s, files, disk, &Cause::default())?;
-    }
+    // the files as they are come first, as the disk's: an outside change before the patch is not the runner's
+    let paths: Vec<PathBuf> = writes.iter().map(|(p, _)| p.clone()).collect();
+    let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
+    bru::take_disk_dir(b, st, s, &top, &paths, disk, &Cause::default())?;
     let writer = match session {
         Some(sid) => agent_writer(
             st,

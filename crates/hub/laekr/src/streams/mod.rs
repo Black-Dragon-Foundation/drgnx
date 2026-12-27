@@ -372,6 +372,12 @@ impl Service {
         on.map(|(root, _)| root.clone()).collect()
     }
 
+    /// Takes the typing that waits in the editors' journals, on this thread: before a change that is measured from what
+    /// the files hold.
+    pub fn read_journals(&self, b: &saman::Blocking) -> villa::Result<()> {
+        self.intake_here(b, self.projects()).map(|_| ())
+    }
+
     /// The branch the checkout at `root` follows now: the one its `HEAD` names (read on a blocking thread), else (a
     /// detached head, no git) the one the editor opened it on.
     pub async fn branch_at(&self, root: &Path) -> Option<String> {
