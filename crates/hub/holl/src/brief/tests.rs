@@ -65,13 +65,24 @@ fn worker() -> Who {
 async fn gathered(db: &CoordDb, task: &'static str) -> (Vec<(BriefPart, String)>, String) {
     let at = db.read(move |c| where_of(c, task)).await.unwrap();
     let files = saman::blocking::FS
-        .run("test-brief-files", move |b| Files::read(b, &at))
+        .run("test-brief-files", move |b| Files::read(b, &at, None))
         .await
         .unwrap();
     let gate = MatrixGate::default();
-    db.read(move |c| gather(c, &gate, task, (worker(), ActionCtx::default()), 1.0, files))
-        .await
-        .unwrap()
+    db.read(move |c| {
+        let kept = norn::kept::KeptOut::nothing();
+        gather(
+            c,
+            &gate,
+            task,
+            (worker(), ActionCtx::default()),
+            1.0,
+            files,
+            &kept,
+        )
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
@@ -107,7 +118,10 @@ fn a_brief_says_what_the_gate_will_do_for_its_session() {
         };
         let (g, w, x) = (gate.clone(), who.clone(), ctx.clone());
         let (parts, _) = db
-            .read(move |c| gather(c, &g, "J#1", (w, x), 1.0, Files::default()))
+            .read(move |c| {
+                let kept = norn::kept::KeptOut::nothing();
+                gather(c, &g, "J#1", (w, x), 1.0, Files::default(), &kept)
+            })
             .await
             .unwrap();
         let m = &parts
@@ -362,4 +376,45 @@ fn cap_cuts_at_a_heading() {
     assert!(section[body.len()..].trim_start().starts_with("####"));
     assert!(kept.contains("[cut here to fit the brief: see the plan]"));
     assert!(text.contains("run it"));
+}
+
+#[test]
+fn a_brief_for_an_agent_takes_nothing_from_a_denied_plan() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (d, db, plan) = setup().await;
+        let config = d.path().join("config");
+        let home = d.path().to_path_buf();
+        let list = saman::blocking::FS
+            .run("test-brief-deny", move |b| {
+                let text = json!({"version": 1, "entries": [{"kind": "file", "path": plan}]});
+                eitri::fs::create_dir_all(b, &config).unwrap();
+                eitri::replace_file(
+                    b,
+                    &config.join(norn::deny::DENY_FILE),
+                    text.to_string().as_bytes(),
+                )
+                .unwrap();
+                std::sync::Arc::new(norn::deny::DenyList::load(b, &home, &config))
+            })
+            .await
+            .unwrap();
+        let at = db.read(move |c| where_of(c, "J#1")).await.unwrap();
+        let l = list.clone();
+        let files = saman::blocking::FS
+            .run("test-brief-files", move |b| Files::read(b, &at, Some(&l)))
+            .await
+            .unwrap();
+        let kept = norn::kept::kept_by(&db, list).await.unwrap();
+        let gate = MatrixGate::default();
+        let (parts, _) = db
+            .read(move |c| {
+                let ctx = ActionCtx::default();
+                gather(c, &gate, "J#1", (worker(), ctx), 1.0, files, &kept)
+            })
+            .await
+            .unwrap();
+        let text: String = parts.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(!text.contains("Do one."), "{text}");
+        assert!(text.contains("be kind"), "{text}");
+    })
 }
