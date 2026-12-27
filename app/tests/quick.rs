@@ -98,10 +98,9 @@ fn names(files: &[&str]) -> Vec<String> {
 
 /// The tab of the file NAME is open: the centre says the name a second time.
 fn opened(app: &mut App, name: &str) -> bool {
-    app.window_text(1).contains(name)
-        && app
-            .window_text(1)
-            .contains("The text view is not built yet.")
+    app.project()
+        .is_some_and(|p| app.pane_state(&p.root().join(name)).is_some())
+        && app.window_text(1).matches(name).count() > 1
 }
 
 /// Take what the link tells until WANT accepts a message.

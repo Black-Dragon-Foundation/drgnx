@@ -56,4 +56,5 @@ pub use store::DocStore;
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use value::Icon;
+pub use view::Highlighting;
 pub use why::{Why, WhyLine};

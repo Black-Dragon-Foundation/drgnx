@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub enum Msg {
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
+    /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
+    Pane,
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.

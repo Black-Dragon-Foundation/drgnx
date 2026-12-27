@@ -260,3 +260,34 @@ async fn the_installed_grammars_highlight_a_real_file(tok) {
     assert!(kw, "a keyword token in the visible lines");
 }
 }
+
+#[test]
+fn segments_follow_the_later_span_and_cover_the_row() {
+    let spans = [(1..6, Token::Fn), (3..5, Token::Kw)];
+    assert_eq!(
+        skuggsja::highlight::segments(&spans, 8),
+        [
+            (0..1, None),
+            (1..3, Some(Token::Fn)),
+            (3..5, Some(Token::Kw)),
+            (5..6, Some(Token::Fn)),
+            (6..8, None),
+        ]
+    );
+}
+
+tests! {
+
+async fn a_finished_parse_calls_the_wake(tok) {
+    let g = grammars(tok);
+    let buf = Buffer::from_bytes(SRC.as_bytes());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake: skuggsja::highlight::Wake = std::sync::Arc::new(move || {
+        saman::delivered(tx.send(()), "the wake");
+    });
+    let mut h = Highlighter::start_waking(&buf, "rust", &g, &pool(), LIMIT, Some(wake));
+    settle(&mut h, &buf, "the parse").await;
+    rx.try_recv().expect("the parse never called the wake");
+}
+
+}

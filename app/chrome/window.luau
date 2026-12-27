@@ -21,20 +21,16 @@ local function centre(ui, s, axis, v)
     ui.card(opts, function(ui)
       ui.show(group)
       if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end
-      -- there is no text view yet: a file's tab says the file's name and that, never a blank card
-      local function title()
+      -- the place of the tab that shows: the document `source:<tab>` (`app/src/pane.rs`)
+      local function place()
         for i = 1, #group.tabs do
           local t = group.tabs[i]
-          if t.id == group.active then return t.title end
+          if t.id == group.active then return "source:" .. t.id end
         end
         return ""
       end
-      ui.switch(title, function(ui, name)
-        if name == "" then return end
-        ui.column({ width = "fill", height = "fill", center = true, gap = 8 }, function(ui)
-          ui.text(name, { style = "label" })
-          ui.text("The text view is not built yet.", { colour = "muted" })
-        end)
+      ui.switch(place, function(ui, name)
+        if name ~= "" then ui.embed(name) end
       end)
       -- a window with no project and no document: its editor area is the start page
       if ui.field(s, "focused") then

@@ -68,6 +68,7 @@
 - [The display](develop/display.md)
 - [The UI's reactive engine](develop/engine.md)
 - [The UI's documents](develop/ui.md)
+- [The text pane](develop/text-pane.md)
 - [The design system](develop/design-system.md)
 - [The dock (`smidja`)](kit/dock.md)
 - [Documents and views](develop/documents.md)

@@ -11,7 +11,8 @@ use kvardi::{Lp, Px};
 use mot::Token;
 use skjal::{Docs, View};
 use skra::WriterId;
-use skuggsja::{DisplayCfg, DisplayMap, NoHighlights, Window, layout_visible};
+use skuggsja::highlight::{Highlighter, segments};
+use skuggsja::{DisplayCfg, DisplayMap, Highlights, NoHighlights, Window, layout_visible};
 use stafr::Role;
 use tafl::AnyObj;
 use vefr::Buffer;
@@ -51,12 +52,28 @@ const WRITERS: [Token; 6] = [
 
 /// The id of display item SUB of row ROW of view block NAME: the top bit set, so it never meets a block's own items.
 pub(crate) fn row_id(name: BlockName, row: u64, sub: u64) -> u64 {
+    piece_id(name, row, 0, sub)
+}
+
+/// [`row_id`] for piece PIECE of a row: a row's text is drawn as one item for each colour, and its number is the piece
+/// [`NUMBER`]. A row's number is kept modulo 2^21, far more than the rows of one window.
+fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
     (1 << 63)
         | ((u64::from(name.instance.0) & 0xffff) << 47)
         | ((u64::from(name.part) & 0xffff) << 31)
-        | ((row & 0x1fff_ffff) << 2)
+        | ((row & 0x1f_ffff) << 10)
+        | ((piece & 0xff) << 2)
         | (sub & 3)
 }
+
+/// The piece of a row that is its line number.
+const NUMBER: u64 = 0xff;
+
+/// The gutter of a view with line numbers, logical px (the look's `.ln`): the change bar, the number's column, and the
+/// room between the number and the text.
+const GUTTER_BAR: f32 = 5.0;
+const NUMBER_WIDTH: f32 = 48.0;
+const NUMBER_GAP: f32 = 18.0;
 
 /// One background range of a view: what it is drawn as, its chars, its colour, and its object (a presented item's).
 struct Back {
@@ -83,7 +100,7 @@ impl Emit<'_> {
         let Kind::View(vk) = &n.kind else {
             return Ok(());
         };
-        let (name, src) = (n.key, vk.src);
+        let (name, src, numbers) = (n.key, vk.src, vk.numbers);
         let empty = ViewIn::default();
         let views = self.views;
         let vin = views.get(&b).unwrap_or(&empty);
@@ -96,7 +113,10 @@ impl Emit<'_> {
             }
         };
         let drawn = match src {
-            Source::View(v) => self.view_rows(b2, name, v.key(), Placed { r, clip }, vin, float)?,
+            Source::View(v) => {
+                let at = Placed { r, clip };
+                self.view_rows(b2, (name, numbers), v.key(), at, vin, float)?
+            }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
         self.text.drawn.insert(b, drawn);
@@ -112,7 +132,7 @@ impl Emit<'_> {
             .max(1)
     }
 
-    /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP.
+    /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP, in the colour COLOUR; the x after it.
     fn row_text(
         &mut self,
         b: &saman::Blocking,
@@ -120,9 +140,10 @@ impl Emit<'_> {
         text: &str,
         row_r: Rect,
         clip: Rect,
-    ) -> villa::Result<()> {
+        colour: Token,
+    ) -> villa::Result<i32> {
         if text.is_empty() {
-            return Ok(());
+            return Ok(row_r.x);
         }
         let run = self
             .cache
@@ -134,9 +155,53 @@ impl Emit<'_> {
         let mut run = (*run).clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = self.theme.colour(Token::Fg).to_argb();
+        run.color = self.theme.colour(colour).to_argb();
+        // a line that runs past the view is cut at its edge, with no ellipsis
+        run.ellipsis = None;
         run.clip = row_r.intersect(&clip);
+        let end = row_r.x + run.width();
         self.push_content(Prim::Text { id, run });
+        Ok(end)
+    }
+
+    /// Row ROW's text in the colours of SPANS (its chars): one item for each piece of one colour, each after the one
+    /// before it. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour.
+    fn coloured_row(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        (row, text, spans): (u64, &str, &[(std::ops::Range<usize>, Token)]),
+        row_r: Rect,
+        clip: Rect,
+    ) -> villa::Result<()> {
+        let chars: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        let mut pieces = segments(spans, chars.len() - 1);
+        let last = NUMBER as usize - 1;
+        if pieces.len() > last + 1 {
+            let end = chars.len() - 1;
+            pieces.truncate(last);
+            let from = pieces.last().map_or(0, |p| p.0.end);
+            pieces.push((from..end, None));
+        }
+        let mut x = row_r.x;
+        for (i, (r, token)) in pieces.into_iter().enumerate() {
+            let at = Rect::new(Px(x), Px(row_r.y), Px(row_r.x + row_r.w - x), Px(row_r.h));
+            x = self.row_text(
+                b,
+                piece_id(name, row, i as u64, 1),
+                &text[chars[r.start]..chars[r.end]],
+                at,
+                clip,
+                token.unwrap_or(Token::Fg),
+            )?;
+            if x >= clip.x + clip.w {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -163,7 +228,7 @@ impl Emit<'_> {
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
-        name: BlockName,
+        (name, numbers): (BlockName, bool),
         pane: tafl::Key,
         Placed { r, clip }: Placed,
         vin: &ViewIn,
@@ -176,21 +241,56 @@ impl Emit<'_> {
             .cache
             .get(b, self.fonts, Role::Code, "0", None, s)
             .width() as f32;
-        let cfg = DisplayCfg {
-            tab_width: TAB,
-            width: Lp(r.w as f32 / eff),
-            cell: Lp(cell_px / eff),
-        };
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
         let store = self.text.store.clone();
         let st = store.state();
-        let Texts { panes, names, .. } = &mut *self.text;
+        let Texts {
+            panes,
+            names,
+            colour,
+            highlights,
+            ..
+        } = &mut *self.text;
         let (me, names) = (st.me, &*names);
         let Some(p) = panes.get_mut(&pane) else {
             return Ok(Drawn::default());
         };
         let view = st.view(p.n)?;
-        let buf = st.docs.get(view.doc)?.buffer();
+        let doc = st.docs.get(view.doc)?;
+        let buf = doc.buffer();
+        // the gutter is as wide as the look's, or as the last line's number needs
+        let gutter = if numbers {
+            let digits = buf.lines().to_string().len() as f32;
+            let number = (digits * cell_px).ceil() as i32 + Lp(NUMBER_GAP).to_px(s).0;
+            (Lp(GUTTER_BAR).to_px(s).0 + number.max(Lp(NUMBER_WIDTH).to_px(s).0)).min(r.w)
+        } else {
+            0
+        };
+        let whole = r;
+        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter), Px(r.h));
+        let cfg = DisplayCfg {
+            tab_width: TAB,
+            width: Lp(r.w as f32 / eff),
+            cell: Lp(cell_px / eff),
+        };
+        // this version's colours: a parse of another version colours nothing (`Highlighter::sync` decides here)
+        let hl: &dyn Highlights = match colour {
+            Some(c) if doc.language.0 != "text" => {
+                let h = highlights.entry(view.doc).or_insert_with(|| {
+                    Highlighter::start_waking(
+                        buf,
+                        &doc.language.0,
+                        &c.grammars,
+                        &c.pool,
+                        c.limit,
+                        Some(c.wake.clone()),
+                    )
+                });
+                h.sync(buf);
+                h
+            }
+            _ => &NoHighlights,
+        };
         let caret = view
             .cursors
             .get(me, buf)
@@ -206,7 +306,7 @@ impl Emit<'_> {
             height: Lp(r.h as f32 / eff),
             scale: s,
         };
-        let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, &NoHighlights)?;
+        let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
         let top = map.row_of_line(view.scroll.top_line);
         let y_of = |row: u64| r.y + (row as i64 - top as i64) as i32 * lh;
         let shown = |row: u64| {
@@ -353,21 +453,36 @@ impl Emit<'_> {
                 }
             }
         }
-        // the rows' text (only the rows in the view are kept as drawn)
-        let mut texts: Vec<(u64, String, Rect)> = Vec::new();
+        // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
+        let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>)> = Vec::new();
         for (line, _) in &vis.lines {
             if !shown(line.row) {
                 continue;
             }
             let row_r = Rect::new(Px(r.x), Px(y_of(line.row)), Px(r.w), Px(lh));
-            texts.push((line.row, line.text.clone(), row_r));
+            let number = (numbers && map.row_of_line(line.buffer_line) == line.row)
+                .then(|| (line.buffer_line + 1).to_string());
+            texts.push((line, row_r, number));
         }
         for q in quads {
             self.push_content(q);
         }
-        for (row, text, row_r) in &texts {
-            self.row_text(b, row_id(name, *row, 1), text, *row_r, r.intersect(&clip))?;
-            drawn.rows.push((*row, text.clone(), self_lp(*row_r, eff)));
+        for (line, row_r, number) in &texts {
+            if let Some(number) = number {
+                let w = self
+                    .cache
+                    .get(b, self.fonts, Role::Code, number, None, s)
+                    .width();
+                let right = whole.x + gutter - Lp(NUMBER_GAP).to_px(s).0;
+                let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
+                let id = piece_id(name, line.row, NUMBER, 1);
+                self.row_text(b, id, number, at, whole.intersect(&clip), Token::Subtle)?;
+            }
+            let row = (line.row, line.text.as_str(), line.spans.as_slice());
+            self.coloured_row(b, name, row, *row_r, r.intersect(&clip))?;
+            drawn
+                .rows
+                .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
         }
         for p in overlay {
             self.push_float(float, p);
@@ -549,6 +664,7 @@ impl Emit<'_> {
                 &text,
                 row_r,
                 r.intersect(&clip),
+                Token::Fg,
             )?;
             drawn.rows.push((row as u64, text, self_lp(row_r, eff)));
         }

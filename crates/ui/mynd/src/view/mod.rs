@@ -23,6 +23,7 @@ use kvardi::Lp;
 use skjal::{Document, Excerpts, Sel};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
+use skuggsja::highlight::{Highlighter, Wake};
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
@@ -87,6 +88,20 @@ pub(crate) struct Texts {
     pub saves: Vec<crate::save::Pending>,
     /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
     pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// What colours the views' text ([`crate::Documents::set_highlighting`]); none: plain text.
+    pub colour: Option<Highlighting>,
+    /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
+    pub highlights: HashMap<DocId, Highlighter>,
+}
+
+/// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
+/// text, and what a finished parse calls so that a frame is drawn.
+#[derive(Clone)]
+pub struct Highlighting {
+    pub grammars: std::sync::Arc<skald::registry::Grammars>,
+    pub pool: saman::Handle,
+    pub limit: u64,
+    pub wake: Wake,
 }
 
 impl Texts {
@@ -102,6 +117,8 @@ impl Texts {
             drawn: HashMap::new(),
             saves: Vec::new(),
             save_wake: None,
+            colour: None,
+            highlights: HashMap::new(),
         }
     }
 }
@@ -126,6 +143,8 @@ pub(crate) type DecoSet = (Deco, Formula<Vec<deco::Range>>);
 pub(crate) struct ViewKind {
     pub src: Source,
     pub read_only: bool,
+    /// A gutter with each line's number stands left of the text.
+    pub numbers: bool,
     pub decos: Vec<DecoSet>,
     /// Whether the view has its window's focus (the frame writes it).
     pub focus: State<bool>,
@@ -164,6 +183,14 @@ impl ViewBlock<'_> {
     pub fn read_only(mut self) -> Self {
         if let Some(v) = self.kind() {
             v.read_only = true;
+        }
+        self
+    }
+
+    /// A gutter with each line's number stands left of the text.
+    pub fn line_numbers(mut self) -> Self {
+        if let Some(v) = self.kind() {
+            v.numbers = true;
         }
         self
     }
@@ -213,6 +240,27 @@ impl Documents {
     /// F over document ID, read under the store's lock (one read: F must not call the store).
     pub fn text_doc<R>(&self, id: DocId, f: impl FnOnce(&Document) -> R) -> villa::Result<R> {
         Ok(f(self.text.store.state().docs.get(id)?))
+    }
+
+    /// The text of the views is coloured with H from the next frame on.
+    pub fn set_highlighting(&mut self, h: Highlighting) {
+        self.text.highlights.clear();
+        self.text.colour = Some(h);
+    }
+
+    /// View V is gone.
+    pub fn close_view(&mut self, v: Obj<ViewModel>) {
+        if let Some(p) = self.text.panes.remove(&v.key()) {
+            self.text.store.remove_view(p.n);
+        }
+    }
+
+    /// Document DOC is gone, with its views and its highlighting.
+    pub fn close_text(&mut self, doc: DocId) {
+        self.text.store.remove_doc(doc);
+        self.text.highlights.remove(&doc);
+        let st = self.text.store.state();
+        self.text.panes.retain(|_, p| st.view(p.n).is_ok());
     }
 
     /// A new view of document DOC: its model object, which `Ui::view` shows.
@@ -499,6 +547,7 @@ impl<'a> Ui<'a> {
             Kind::View(ViewKind {
                 src,
                 read_only: false,
+                numbers: false,
                 decos: Vec::new(),
                 focus,
                 blink,

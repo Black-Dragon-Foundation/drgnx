@@ -139,6 +139,9 @@ impl App {
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
         self.install_explorer();
         install_documents(self.docs.documents(), &self.welcome, &self.palette);
+        // the views were the old documents': each tab's place and view is made again
+        self.reset_panes();
+        self.sync_panes();
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -242,6 +245,8 @@ impl App {
     /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a
     /// source (`open_path`, `poll_hub`, an intent): the view models are write-through copies, never a source.
     pub(crate) fn sync_chrome(&mut self) {
+        // a tab's place is registered before a window's view names it
+        self.sync_panes();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
@@ -563,6 +568,16 @@ impl App {
             }
             None => String::new(),
         }
+    }
+
+    /// The rows of text that window ID's views drew in the last frame (a test reads them).
+    pub fn window_rows(&mut self, id: u64) -> Vec<String> {
+        let Some(root) = self.docs.window_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root)
+            .map_or_else(Vec::new, |b| docs.rows_under(b))
     }
 
     /// The boxes of the palette over window ID (a test reads them).

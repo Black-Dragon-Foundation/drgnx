@@ -687,3 +687,109 @@ fn a_selection_highlight_is_inset_and_rounded() {
     })
     .unwrap();
 }
+
+/// The text items of COMMITS: (colour, x, width).
+fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
+    content_prims(commits)
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => Some((run.color, run.x, run.width())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd\n"));
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (fg, subtle) = (
+            w.theme.colour(mot::Token::Fg).to_argb(),
+            w.theme.colour(mot::Token::Subtle).to_argb(),
+        );
+        // the gutter of one digit is the look's: 5 px of bar and a 48 px column, its number 18 px before the text
+        let numbers: Vec<i32> = runs
+            .iter()
+            .filter(|r| r.0 == subtle)
+            .map(|r| r.1 + r.2)
+            .collect();
+        assert_eq!(numbers, [35, 35, 35], "{runs:?}");
+        let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
+        assert_eq!(text, [53, 53], "{runs:?}");
+    })
+    .unwrap();
+}
+
+/// One turn of the current runtime: a task that waits runs before this returns.
+async fn a_turn() {
+    let mut turned = false;
+    std::future::poll_fn(|cx| {
+        if turned {
+            return std::task::Poll::Ready(());
+        }
+        turned = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
+}
+
+#[test]
+fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_parse_old() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        let grammars = skald::registry::Grammars::load_lock(
+            b2,
+            std::path::Path::new(&lock),
+            std::path::Path::new(&dir),
+        )
+        .expect("the pack job's grammars");
+        // the parses run on this thread's runtime: a turn of it ends one
+        saman::block_on_current(async {
+            let (tx, rx) = std::sync::mpsc::channel();
+            docs.set_highlighting(mynd::Highlighting {
+                grammars: Arc::new(grammars),
+                pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                limit: 1 << 20,
+                wake: Arc::new(move || {
+                    saman::delivered(tx.send(()), "the wake");
+                }),
+            });
+            let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() {}\n"));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+            let kw = w.theme.colour(mot::Token::Kw).to_argb();
+            let first = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(first.iter().all(|r| r.0 != kw), "{first:?}");
+            a_turn().await;
+            rx.try_recv().expect("the parse never ended");
+            let coloured = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(coloured.iter().any(|r| r.0 == kw), "{coloured:?}");
+            docs.edit(
+                b2,
+                &mut e,
+                v,
+                ME,
+                Edit {
+                    at: 0,
+                    del: 0,
+                    ins: "x".into(),
+                },
+            )
+            .expect("the edit");
+            let old = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            assert!(!old.is_empty() && old.iter().all(|r| r.0 != kw), "{old:?}");
+        });
+    })
+    .unwrap();
+}

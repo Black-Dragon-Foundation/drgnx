@@ -20,6 +20,7 @@ pub mod link;
 pub mod markup;
 pub mod models;
 pub mod palette;
+pub mod pane;
 pub mod project;
 pub mod quick;
 pub mod raster;

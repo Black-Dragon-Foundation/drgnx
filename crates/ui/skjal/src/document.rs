@@ -95,6 +95,11 @@ impl Docs {
             .ok_or_else(|| villa::Error::not_found("This document is not open."))
     }
 
+    /// Takes document ID out of the set (its tab is closed).
+    pub fn remove(&mut self, id: DocId) {
+        self.docs.remove(&id);
+    }
+
     /// The open documents, in id order.
     pub fn iter(&self) -> impl Iterator<Item = &Document> {
         self.docs.values()
@@ -328,14 +333,38 @@ impl Document {
         // no typed event is ever in the journal before what it stands on
         let base = skra::content_hash_of(buffer.rope().chunks());
         buffer.rope().check()?;
-        Ok(Document {
-            base: Some(base),
+        let ro = read_only.then_some(ReadOnlyWhy::Mapped);
+        Ok(Document::of_file(path, buffer, ro, Some(base)))
+    }
+
+    /// Opens the file at the absolute path `path` to be read only: mapped, with no journal and no hash of its text (no
+    /// edit is ever made, so nothing needs the text the edits would stand on).
+    pub fn view_file(b: &saman::Blocking, path: &Path) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped(b, path)?;
+        buffer.rope().check()?;
+        Ok(Document::of_file(
+            path,
+            buffer,
+            Some(ReadOnlyWhy::Mapped),
+            None,
+        ))
+    }
+
+    /// The document of the file PATH whose text is BUFFER.
+    fn of_file(
+        path: &Path,
+        buffer: Buffer,
+        read_only: Option<ReadOnlyWhy>,
+        base: Option<[u8; 32]>,
+    ) -> Document {
+        Document {
+            base,
             id: skra::doc_id_of(path),
             stream: None,
             stream_name: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
-            state: DocState::loaded(read_only.then_some(ReadOnlyWhy::Mapped)),
+            state: DocState::loaded(read_only),
             buffer,
             journal: None,
             journal_root: None,
@@ -345,7 +374,7 @@ impl Document {
             writers: BTreeSet::new(),
             had: Had::default(),
             next_req: 0,
-        })
+        }
     }
 
     /// A document with no file and no text.

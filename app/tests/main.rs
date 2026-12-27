@@ -22,6 +22,7 @@ mod markup;
 mod models;
 mod no_c_abi;
 mod palette;
+mod pane;
 mod pool_io;
 mod project;
 mod quick;

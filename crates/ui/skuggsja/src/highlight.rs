@@ -106,6 +106,29 @@ struct Pending {
     _task: saman::Task<()>,
 }
 
+/// What a finished parse calls, from the pool: the owner's wake, so that a frame is drawn with the colours.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The colours of a row of LEN chars from SPANS (chars of the row, in the order they paint, so a later one is over an
+/// earlier one): the pieces of the row in order, each with its token (none: the text's own colour). The pieces cover the
+/// row with no gap.
+pub fn segments(spans: &[(Range<usize>, Token)], len: usize) -> Vec<(Range<usize>, Option<Token>)> {
+    let mut paint: Vec<Option<Token>> = vec![None; len];
+    for (r, t) in spans {
+        for p in paint.iter_mut().take(r.end.min(len)).skip(r.start) {
+            *p = Some(*t);
+        }
+    }
+    let mut out: Vec<(Range<usize>, Option<Token>)> = Vec::new();
+    for (i, t) in paint.into_iter().enumerate() {
+        match out.last_mut() {
+            Some((r, last)) if *last == t => r.end = i + 1,
+            _ => out.push((i..i + 1, t)),
+        }
+    }
+    out
+}
+
 /// The highlighting of one document.
 pub struct Highlighter {
     language: String,
@@ -122,6 +145,7 @@ pub struct Highlighter {
     broken: bool,
     stats: HlStats,
     off: Option<HighlightOff>,
+    wake: Option<Wake>,
 }
 
 impl Highlighter {
@@ -133,6 +157,18 @@ impl Highlighter {
         grammars: &Grammars,
         pool: &saman::Handle,
         limit: u64,
+    ) -> Highlighter {
+        Highlighter::start_waking(buf, language, grammars, pool, limit, None)
+    }
+
+    /// [`Highlighter::start`] with WAKE: each parse that ends calls it.
+    pub fn start_waking(
+        buf: &Buffer,
+        language: &str,
+        grammars: &Grammars,
+        pool: &saman::Handle,
+        limit: u64,
+        wake: Option<Wake>,
     ) -> Highlighter {
         let mut h = Highlighter {
             language: language.to_string(),
@@ -147,6 +183,7 @@ impl Highlighter {
             broken: false,
             stats: HlStats::default(),
             off: None,
+            wake,
         };
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
@@ -248,10 +285,14 @@ impl Highlighter {
         let rope = buf.rope().clone();
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
         let (compiled, source) = (self.compiled.clone(), self.source);
+        let wake = self.wake.clone();
         let task = self.pool.spawn("highlight:parse", async move {
             // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
             let result = parse_job(&grammar, compiled, source, old, rope, version);
             saman::delivered(tx.send(result), "the highlight parse");
+            if let Some(wake) = wake {
+                wake();
+            }
         });
         self.pending = Some(Pending {
             version,

@@ -28,8 +28,8 @@ An agent cannot run them.
 `xdg-desktop-portal` and a backend for your desktop, or open a folder with `drgnx PATH`. On macOS the chooser is not
 built yet.
 
-**Files.** A click on a file in the Explorer shows it in the preview tab. There is no text view yet: the tab shows the
-file's name and says so.
+**Files.** A click on a file in the Explorer shows it in the preview tab. The tab shows the file's text with line numbers and
+syntax colour. You can only read it: the editor does not change files yet. `drgnx PATH` with a file opens that file's tab.
 
 **Filter.** The filter button of the Explorer (or `explorer.filter`) opens a field over the rows. The rows follow what
 you type, the first file that matches is selected, and `Enter` shows it. `Up` and `Down` move the selection. `Esc` ends

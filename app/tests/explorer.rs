@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use skel::event::{PointerEv, Record, ShellEvent};
 
 use crate::common;
+use crate::pane::read_done;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
@@ -112,10 +113,15 @@ fn key_named(b: &saman::Blocking, app: &mut App, n: lykill::Named) {
     );
 }
 
-/// The centre shows the tab of the file NAME.
+/// The centre shows the tab of the file NAME, a file of the project's root.
 fn tab_shows(app: &mut App, name: &str) -> bool {
-    let text = app.window_text(1);
-    text.contains("The text view is not built yet.") && text.matches(name).count() > 1
+    holds(app, name) && app.window_text(1).matches(name).count() > 1
+}
+
+/// A tab shows the file NAME of the project's root.
+fn holds(app: &App, name: &str) -> bool {
+    app.project()
+        .is_some_and(|p| app.pane_state(&p.root().join(name)).is_some())
 }
 
 /// Answer the next `explorer/list` of DIR with ANSWER (none: an error), and let the editor take it.
@@ -467,7 +473,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     (stub, app, rt)
 }
 
-fn a_click_on_a_file_shows_it_in_the_preview_tab_and_the_centre_says_there_is_no_text_view(b) {
+fn a_click_on_a_file_shows_it_in_the_preview_tab(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let stub = Wire::start(&rt);
@@ -482,14 +488,12 @@ fn a_click_on_a_file_shows_it_in_the_preview_tab_and_the_centre_says_there_is_no
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
 
-    let said = "The text view is not built yet.";
     let mut y = 40.0;
-    while !app.window_text(1).contains(said) && y < 800.0 {
+    while !holds(&app, "only.rs") && y < 800.0 {
         common::click(&mut app, b, 1, (120.0, y));
         y += 6.0;
     }
-    let text = app.window_text(1);
-    assert!(text.contains(said) && text.matches("only.rs").count() > 1, "{text}");
+    assert!(tab_shows(&mut app, "only.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
 
@@ -625,7 +629,7 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     let press = |n| lykill::KeyEvent::plain(lykill::KeyCode::Named(n));
     // Enter shows the first match
     common::key(&mut app, b, 1, press(lykill::Named::Enter));
-    assert!(app.window_text(1).contains("The text view is not built yet."));
+    assert!(tab_shows(&mut app, "frame.rs"), "{}", app.window_text(1));
     // Esc ends the filter: every row is back and the field goes
     common::key(&mut app, b, 1, press(lykill::Named::Escape));
     assert_eq!(lines(&mut app), ["> fresh", "  gateway.rs", "  frame.rs"]);
@@ -678,7 +682,7 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
     let rows = app.explorer_objects();
     let a = rows.iter().find(|(_, f)| f.name == "a.rs").unwrap().0;
     common::press(&mut app, b, 1, "file.preview", Some(a.erase()));
-    assert!(app.window_text(1).contains("The text view is not built yet."));
+    assert!(tab_shows(&mut app, "a.rs"), "{}", app.window_text(1));
     // "Show all" on the row that says how many are left asks for the folder whole
     let more = rows.iter().find(|(_, f)| f.kind == "more").unwrap().0;
     common::press(&mut app, b, 1, "file.show-all", Some(more.erase()));
@@ -728,7 +732,7 @@ fn a_lit_folder_is_not_a_file_and_does_not_become_the_project(b) {
     click_row(b, &mut app, "sub");
     assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(root));
     assert!(
-        !app.window_text(1).contains("The text view is not built yet."),
+        !holds(&app, "sub"),
         "a tab opened for a folder: {}",
         app.window_text(1)
     );
@@ -832,7 +836,7 @@ fn enter_in_the_filter_opens_a_file_that_is_outside_the_built_rows(b) {
     common::wheel(&mut app, b, 1, at, -100_000.0, 0);
     assert!(!app.window_text(1).contains("x-file.rs"), "{}", app.window_text(1));
     key_named(b, &mut app, lykill::Named::Enter);
-    assert!(app.window_text(1).contains("The text view is not built yet."), "{}", app.window_text(1));
+    assert!(holds(&app, "x-file.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
 
@@ -849,25 +853,20 @@ fn after_esc_the_list_has_the_focus(b) {
     (stub, app, rt)
 }
 
-fn the_words_of_a_file_with_no_text_view_are_in_the_middle_of_its_card(b) {
+fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
-    click_row(b, &mut app, "a.rs");
-    let boxes = app.window_boxes(1);
-    let at = |t: &str| {
-        boxes
-            .iter()
-            .rfind(|x| x.text == t)
-            .unwrap_or_else(|| panic!("no {t}"))
-            .rect
-    };
-    let (name, words) = (at("a.rs"), at("The text view is not built yet."));
-    let middle = |r: mynd::LpRect| (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
-    assert!((middle(words).0 - middle(name).0).abs() < 2.0, "{name:?} {words:?}");
-    // the centre card is from x 260 to 1036: its words are as wide as they are, in the middle of it
-    assert!(words.w.0 < 400.0 && (middle(words).0 - 648.0).abs() < 4.0, "{words:?}");
-    assert!((middle(words).1 - 460.0).abs() < 80.0, "{words:?}");
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (one, two) = (root.join("one.rs"), root.join("two.rs"));
+    eitri::fs::write(b, &one, "one").unwrap();
+    eitri::fs::write(b, &two, "two").unwrap();
+    click_row(b, &mut app, "one.rs");
+    rt.block_on(read_done(b, &mut app, &one));
+    assert_eq!(app.window_rows(1), ["one"]);
+    click_row(b, &mut app, "two.rs");
+    rt.block_on(read_done(b, &mut app, &two));
+    assert_eq!(app.window_rows(1), ["two"]);
+    assert_eq!(app.pane_state(&one), None, "the first file is still held");
     (stub, app, rt)
 }
 

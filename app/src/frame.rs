@@ -191,6 +191,8 @@ pub struct App {
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
     pub(crate) lines: stafr::LineCache,
+    /// The files the tabs show, and each tab's place (`app::pane`).
+    pub(crate) panes: crate::pane::Panes,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -393,6 +395,7 @@ impl App {
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
+            panes: crate::pane::Panes::new(),
         };
         app.check_recent();
         Ok(app)
@@ -653,6 +656,10 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Pane => {
+                    self.take_read();
+                    shown = true;
+                }
                 Msg::Gone(told) => {
                     self.welcome.set_gone(told);
                     shown = true;
