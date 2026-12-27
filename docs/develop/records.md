@@ -666,8 +666,10 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   that names it says where its path lies.
 - **The judgement errs on the side of the list.** A path is asked as written and without each `:`, `@` or `#` suffix
   (`norn::checkout::forms`), for every record. A pattern is asked by its folder, and stays out when the list names
-  anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A path of the whole org also stays out when
-  an entry of the list at or below the records' folder ends as the path does (`DenyList::names_ending`): no walk of the
+  anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A locator is a path when it has a `/`, or is
+  one word whose name has a dot (`write::research::names_a_file`). A path of the whole org also stays out when an entry
+  of the list at or below the records' folder, or below a repository of it that is a link out of it, ends as the path
+  or a leading part of it does (`DenyList::names_ending`; a pattern's folder too, `DenyList::names_within`): no walk of the
   disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
   (`records_folder::worktrees`), and one that lies outside the records' folder is judged as a checkout of its own. One
   below the folder is not: there are often hundreds, and the entries below the folder are compared already. Limits: a

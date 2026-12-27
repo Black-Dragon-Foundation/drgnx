@@ -491,8 +491,7 @@ fn ties(r: &Row) -> Vec<Tied> {
         }
     }
     if let Some(at) = r.data.get("locator").and_then(Value::as_str)
-        && !at.contains("://")
-        && at.contains('/')
+        && crate::write::research::names_a_file(at)
     {
         paths.push(PathBuf::from(at));
     }
@@ -524,10 +523,11 @@ fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
     }
 }
 
-/// The records' folders, each with the checkouts below which a path of it is judged (the repositories directly below
-/// it and their linked worktrees outside it; none when the folder cannot be read) and whether it is certainly the
-/// records' folder.
-type Folders = Vec<(PathBuf, Option<Vec<PathBuf>>, bool)>;
+/// A records' folder: its path; the checkouts below which a path of it is judged (the repositories directly below it
+/// and their linked worktrees outside it; none when the folder cannot be read); whether it is certainly the records'
+/// folder; and the resolved places whose entries of the list can mean its files.
+type Folder = (PathBuf, Option<Vec<PathBuf>>, bool, Vec<PathBuf>);
+type Folders = Vec<Folder>;
 
 /// The judgement of the ties of one call, on a blocking thread.
 struct Judged {
@@ -586,11 +586,14 @@ impl Judged {
             .get_or_insert_with(|| records.iter().map(|r| listed(b, r)).collect())
             .clone();
         // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
-        let known = folders.iter().any(|(_, _, certain)| *certain)
-            && folders.iter().all(|(_, checkouts, _)| checkouts.is_some());
+        // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
+        let known = folders.iter().any(|(_, _, certain, _)| *certain)
+            && folders
+                .iter()
+                .all(|(_, checkouts, _, _)| checkouts.is_some());
         let out = (!known).then_some(Why::NoPlace);
-        for (folder, checkouts, certain) in &folders {
-            if *certain && self.named(b, folder, rel) {
+        for (folder, checkouts, certain, places) in &folders {
+            if *certain && self.named(places, rel) {
                 return Some(Why::Denied);
             }
             let checkouts = checkouts.as_deref().unwrap_or_default();
@@ -606,15 +609,15 @@ impl Judged {
         out
     }
 
-    /// Whether the list names, at or below the records' folder FOLDER, a file that REL can end.
-    fn named(&self, b: &saman::Blocking, folder: &Path, rel: &Path) -> bool {
-        let folder = crate::deny::resolve(b, folder).unwrap_or_else(|| folder.to_owned());
-        crate::checkout::forms(rel)
-            .iter()
-            .any(|form| match crate::checkout::pattern_folder(form) {
-                Some(prefix) => self.list.names_within(&folder, &prefix),
-                None => self.list.names_ending(&folder, form),
+    /// Whether the list names, at or below one of PLACES, a file that REL can end.
+    fn named(&self, places: &[PathBuf], rel: &Path) -> bool {
+        crate::checkout::forms(rel).iter().any(|form| {
+            let prefix = crate::checkout::pattern_folder(form);
+            places.iter().any(|place| match &prefix {
+                Some(prefix) => self.list.names_within(place, prefix),
+                None => self.list.names_ending(place, form),
             })
+        })
     }
 
     /// Whether the list keeps the file PATH from agents, under any name it can mean: as written and without a suffix
@@ -642,7 +645,7 @@ impl Judged {
 
 /// The records' folder FOLDER as [`Folders`] holds it. A linked worktree below FOLDER is no checkout of its own here:
 /// there can be hundreds, and [`Judged::named`] compares the list's entries below FOLDER with no look at the disk.
-fn listed(b: &saman::Blocking, folder: &Path) -> (PathBuf, Option<Vec<PathBuf>>, bool) {
+fn listed(b: &saman::Blocking, folder: &Path) -> Folder {
     let repos = records_folder::repos(b, folder);
     let certain = repos
         .as_deref()
@@ -659,7 +662,15 @@ fn listed(b: &saman::Blocking, folder: &Path) -> (PathBuf, Option<Vec<PathBuf>>,
         all.extend(outside);
         all
     });
-    (folder.to_owned(), checkouts, certain)
+    // a repository that is a link out of the folder holds its files where it lies, and so do the list's entries
+    let mut places: Vec<PathBuf> = checkouts
+        .iter()
+        .flatten()
+        .map(|checkout| resolved(checkout.clone()))
+        .filter(|checkout| !checkout.starts_with(&below))
+        .collect();
+    places.push(below);
+    (folder.to_owned(), checkouts, certain, places)
 }
 
 /// The judgement of one answer from DB, with LIST.

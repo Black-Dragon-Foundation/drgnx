@@ -995,8 +995,8 @@ impl DenyList {
                             return false;
                         };
                         let pattern = pattern.to_string_lossy();
-                        // a pattern of wildcards alone matches the first part of every path
-                        (k > 1 || pattern.chars().any(|c| !matches!(c, '*' | '?' | '.')))
+                        // a pattern of `*` and `?` alone matches the first part of every path
+                        (k > 1 || pattern.chars().any(|c| !matches!(c, '*' | '?')))
                             && wildcard(&pattern, &last.to_string_lossy())
                             && dir.ends_with(&head)
                     }
@@ -1005,9 +1005,12 @@ impl DenyList {
         })
     }
 
-    /// Whether a user entry at or below FOLDER, resolved, names something at or below a folder of the relative path
-    /// PREFIX.
+    /// Whether a user entry at or below FOLDER, resolved, can hold a file below the relative folder PREFIX: one that ends
+    /// with a leading part of PREFIX, as [`DenyList::names_ending`] has it, or one that has all of PREFIX in it.
     pub(crate) fn names_within(&self, folder: &Path, prefix: &Path) -> bool {
+        if self.names_ending(folder, prefix) {
+            return true;
+        }
         let (folder, prefix) = (fold(folder), fold(prefix));
         let parts: Vec<Component<'_>> = prefix.components().collect();
         !parts.is_empty()
