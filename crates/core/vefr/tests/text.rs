@@ -286,6 +286,20 @@ fn a_view_of_a_file_that_grows_is_not_stale() {
     .expect("entry");
 }
 
+/// A log that is cut and written again to a larger size is not the old one with more added.
+#[test]
+fn a_file_written_again_to_a_larger_size_is_stale_for_a_growing_view() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("log");
+        eitri::fs::write(b, &path, "one\n").expect("write");
+        let view = Buffer::open_mapped_view(b, &path, &saman::Cancel::new()).expect("view");
+        eitri::fs::write_in_place(b, &path, b"three\nfour\n").expect("written again");
+        assert!(view.rope().check().is_err(), "other bytes at the old end");
+    })
+    .expect("entry");
+}
+
 /// A stopped indexing ends with an error.
 #[test]
 fn a_cancelled_indexing_ends() {

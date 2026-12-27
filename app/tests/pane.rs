@@ -339,7 +339,9 @@ fn a_tab_that_closes_while_its_file_is_read_takes_no_answer(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    let stop = app.pane_stop(&file).expect("the file is read");
     app.close_file_tab(1, &file).unwrap();
+    assert!(stop.is_cancelled(), "the read of a closed tab goes on");
     common::draw(&mut app, b, 1);
     // the answer of the read that ran comes now, or its thread ended without one
     let next = file.with_file_name("b.txt");
@@ -383,6 +385,25 @@ fn a_large_file_shows_its_start_and_then_its_whole(b) {
         common::draw(app, b, 1);
         app.window_rows(1).contains(&"line 4999".to_owned())
     });
+    (stub, app, rt)
+}
+
+fn a_file_read_before_the_grammars_came_is_told_why_it_has_no_colour(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let too_large = |app: &App| {
+        let entries = app.notices().window(0, 50).entries;
+        entries
+            .iter()
+            .filter(|e| e.notice.text.contains("too large for syntax colours"))
+            .count()
+    };
+    assert_eq!(too_large(&app), 0);
+    app.colour_now(skald::registry::Grammars::default(), 1).unwrap();
+    common::draw(&mut app, b, 1);
+    assert_eq!(too_large(&app), 1);
     (stub, app, rt)
 }
 

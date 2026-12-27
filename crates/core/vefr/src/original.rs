@@ -185,6 +185,20 @@ pub struct Original {
     file: File,
     /// A longer file is not a changed one.
     grows: bool,
+    /// For a file that may grow: the last bytes it had when it was mapped. A file that was cut and written again does
+    /// not hold them at the same place.
+    tail: Vec<u8>,
+}
+
+/// How many of the last bytes show that a longer file is the old one with more added.
+const TAIL: usize = 64;
+
+/// The bytes of FILE before byte END, at most [`TAIL`] of them; none when the file does not hold them.
+fn tail_at(file: &File, end: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; end.min(TAIL)];
+    let from = (end - bytes.len()) as u64;
+    std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, from).ok()?;
+    Some(bytes)
 }
 
 impl Original {
@@ -192,6 +206,8 @@ impl Original {
     pub fn open_growing(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
         let mut orig = Original::open(b, path)?;
         orig.grows = true;
+        // a file that changed since it was mapped has no tail to compare, and a later change then makes it stale
+        orig.tail = tail_at(&orig.file, orig.len).unwrap_or_default();
         Ok(orig)
     }
 
@@ -238,6 +254,7 @@ impl Original {
             path: path.into(),
             file,
             grows: false,
+            tail: Vec::new(),
         })
     }
 
@@ -296,13 +313,8 @@ impl Original {
                 .map(|m| m.len() != *len || m.modified().ok() != *mtime)
                 .unwrap_or(true),
         };
-        if changed
-            && self.grows
-            && self
-                .file
-                .metadata()
-                .is_ok_and(|m| m.len() >= self.len as u64)
-        {
+        // the file only grew: it still holds, at the old end, what it held there
+        if changed && self.grows && tail_at(&self.file, self.len).is_some_and(|t| t == self.tail) {
             return false;
         }
         if changed {

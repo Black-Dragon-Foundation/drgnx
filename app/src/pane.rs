@@ -40,8 +40,13 @@ const HUGE: u64 = 64 * 1024 * 1024;
 /// How much of a file is read at a time: a read stops between two parts when its tab is closed.
 const PART: usize = 1024 * 1024;
 
-/// The least time from the start of one read of a file to the start of the next.
+/// The least time from the end of one read of a file to the start of the next.
 const GAP: Duration = Duration::from_millis(500);
+
+/// How long a file is left alone after a read that took TOOK: a large file that grows is not indexed all the time.
+fn pause_after(took: Duration) -> Duration {
+    GAP.max(took)
+}
 
 /// How many times a read is made again when the file changed under it and no watch said so.
 const TRIES: u8 = 3;
@@ -76,8 +81,10 @@ struct File {
     watches: Vec<eitri::watch::Watch>,
     /// Ends the read that runs, when no tab shows the file any more.
     stop: saman::Cancel,
-    /// When the last read started (or will start).
-    read_at: Option<stund::Instant>,
+    /// When the read that runs starts its work (after its wait).
+    started: Option<stund::Instant>,
+    /// Before this time no read of the file starts.
+    not_before: Option<stund::Instant>,
     /// The reads in a row that ended because the file changed under them.
     tries: u8,
 }
@@ -91,7 +98,8 @@ impl File {
             gone: false,
             watches: Vec::new(),
             stop: saman::Cancel::new(),
-            read_at: None,
+            started: None,
+            not_before: None,
             tries: 0,
         }
     }
@@ -647,6 +655,12 @@ impl App {
         self.panes.huge = bytes;
     }
 
+    /// The token that ends the read of the file PATH: for a test.
+    #[doc(hidden)]
+    pub fn pane_stop(&self, path: &Path) -> Option<saman::Cancel> {
+        self.panes.files.get(path).map(|f| f.stop.clone())
+    }
+
     /// How many reads were started: a test counts the reads of a file that changes all the time.
     #[doc(hidden)]
     pub fn pane_reads(&self) -> u64 {
@@ -723,15 +737,16 @@ impl App {
         file.again = false;
         let first = matches!(file.shows, Shows::Nothing);
         let (stop, huge) = (file.stop.clone(), self.panes.huge);
+        let now = stund::Instant::now();
         let wait = file
-            .read_at
-            .map_or(Duration::ZERO, |t| GAP.saturating_sub(t.elapsed()));
-        file.read_at = stund::Instant::now().checked_add(wait);
+            .not_before
+            .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        file.started = now.checked_add(wait);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         let started = saman::spawn_thread("app:open-file", move |b| {
             if !wait.is_zero() {
-                // a file that changes all the time (a log) is read once in a GAP. No event says that its writer is
-                // done, so this is a one-time wait, on the reading thread
+                // a file that changes all the time (a log) is left alone for a pause after each read. No event says that
+                // its writer is done, so this is a one-time wait, on the reading thread
                 stund::sleep_blocking(wait);
                 if stop.is_cancelled() {
                     return;
@@ -766,12 +781,21 @@ impl App {
         });
         match started {
             Ok(thread) => drop(thread),
-            Err(e) => {
-                if let Some(file) = self.panes.files.get_mut(&path) {
-                    file.reading = None;
-                    file.shows = Shows::Why(format!("The file could not be read: {e}"));
-                }
-            }
+            Err(e) => self.no_reader(&path, &e),
+        }
+    }
+
+    /// No thread could be started to read the file PATH: a text that shows stays, and a notice says why it is old.
+    fn no_reader(&mut self, path: &Path, e: &dyn std::fmt::Display) {
+        let Some(file) = self.panes.files.get_mut(path) else {
+            return;
+        };
+        file.reading = None;
+        let why = format!("The file could not be read: {e}");
+        if matches!(file.shows, Shows::Text(_)) {
+            self.file_notice(path, "failed", Some(format!("{why} The last text stays.")));
+        } else {
+            file.shows = Shows::Why(why);
         }
     }
 
@@ -863,6 +887,11 @@ impl App {
         }
         if !head {
             file.reading = None;
+            let now = stund::Instant::now();
+            let took = file
+                .started
+                .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+            file.not_before = now.checked_add(pause_after(took));
         }
         let mut again = !head && std::mem::take(&mut file.again);
         let (old, was_gone) = match file.shows {
@@ -1035,6 +1064,26 @@ impl App {
             .settings()
             .get::<i64>("view.highlight-above")
             .map_or(0, |n| u64::try_from(n).unwrap_or(0));
+        self.colour_under(grammars, pool, limit, wake);
+    }
+
+    /// Colours by GRAMMARS from now on, for a test: files above LIMIT bytes show none.
+    #[doc(hidden)]
+    pub fn colour_now(&mut self, grammars: Grammars, limit: u64) -> villa::Result<()> {
+        let parsers = Arc::new(saman::Executor::new(1)?);
+        let pool = parsers.handle();
+        self.panes.parsers = Some(parsers);
+        self.colour_under(grammars, pool, limit, Arc::new(|| {}));
+        Ok(())
+    }
+
+    fn colour_under(
+        &mut self,
+        grammars: Grammars,
+        pool: saman::Handle,
+        limit: u64,
+        wake: mynd::view::Wake,
+    ) {
         let h = mynd::Highlighting {
             grammars: Arc::new(grammars),
             pool,
@@ -1043,6 +1092,19 @@ impl App {
         };
         self.panes.highlighting = Some(h.clone());
         self.docs.documents().set_highlighting(h);
+        // a file that was read before the grammars came has not been told why it has no colour
+        let shown: Vec<(PathBuf, DocId)> = self
+            .panes
+            .files
+            .iter()
+            .filter_map(|(path, f)| match f.shows {
+                Shows::Text(doc) => Some((path.clone(), doc)),
+                Shows::Nothing | Shows::Why(_) => None,
+            })
+            .collect();
+        for (path, doc) in shown {
+            self.say_no_colours(&path, doc);
+        }
     }
 }
 
@@ -1067,6 +1129,20 @@ mod tests {
         let mut file = Counted(0);
         assert!(text_head(&mut file).is_err());
         assert!(file.0 <= SNIFF as u64, "{} bytes read", file.0);
+    }
+
+    #[test]
+    fn a_read_whose_tab_is_closed_ends_without_reading_on() {
+        let mut file = tempfile::tempfile().expect("a file");
+        let stop = saman::Cancel::new();
+        stop.cancel();
+        assert!(read_to_limit(&mut file, Vec::new(), 10, &stop).is_err());
+    }
+
+    #[test]
+    fn a_read_that_took_long_is_followed_by_a_long_pause() {
+        assert_eq!(pause_after(Duration::ZERO), GAP);
+        assert_eq!(pause_after(Duration::from_secs(7)), Duration::from_secs(7));
     }
 
     /// A value that says on which thread it is dropped.

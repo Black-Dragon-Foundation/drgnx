@@ -81,9 +81,12 @@ is empty for a moment keeps the place. Colours of the parts that did not change 
 **Limit:** a link whose target is in a folder that is removed and made again is not heard: only the link's own folder is
 watched then. A change of the link itself, or opening the tab again, reads the file again.
 
-A file that changes all the time is read once in 500 ms at most: no event says that its writer is done, so the reading
-thread waits. A file of a huge size may grow while it is read: what it had at the open is shown, and the next read has
-the rest.
+After a read the file is left alone for 500 ms, or for as long as the read took when that is more, so a large file that
+grows is not indexed all the time. No event says that its writer is done, so the reading thread waits, and it reads
+after the pause: the last change shows. A file of a huge size may grow while it is read: what it had at the open is
+shown, and the next read has the rest. A file that may grow is taken for the old one with more added when the 64 bytes
+before its old end are the same; a log that is cut and written again with those bytes at the same place shows mixed
+lines until the next change that differs there.
 
 | What happens | What the user sees |
 |---|---|
