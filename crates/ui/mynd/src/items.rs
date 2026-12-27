@@ -641,21 +641,24 @@ impl Emit<'_> {
                         .get(b2, me.fonts, TextRole::Ui, words, None, me.scale)
                         .width()
                 };
+                let end = wide(self, &shown);
+                // a composed text longer than the field shows its end, with the caret: the text moves to the left
+                let moved = if preedit.is_some() {
+                    (pad + end + hairline(s) as i32 - r.w).max(0)
+                } else {
+                    0
+                };
+                let at = Placed {
+                    r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
+                    clip: clip.intersect(&r),
+                };
                 match n.mods.hint.as_deref() {
                     Some(hint) if shown.is_empty() => {
                         let muted = (TextRole::Ui, Token::Muted);
                         self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
                     }
-                    _ => self.text(
-                        b2,
-                        name.item(1),
-                        (TextRole::Ui, Token::Fg),
-                        &shown,
-                        Placed { r, clip },
-                        pad,
-                    )?,
+                    _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
                 }
-                let end = wide(self, &shown);
                 let line = self
                     .fonts
                     .metrics(b2, TextRole::Ui, self.scale)
@@ -669,7 +672,7 @@ impl Emit<'_> {
                     self.push(Prim::Quad {
                         id: name.item(2),
                         rect: Rect::new(
-                            Px(r.x + pad + from),
+                            Px(r.x + pad + from - moved),
                             Px(baseline + Lp(3.0).to_px(s).0),
                             Px(end - from),
                             Px(hairline(s) as i32),
@@ -681,7 +684,7 @@ impl Emit<'_> {
                 }
                 // the caret, after the text: a field's cursor is at its end
                 if focused {
-                    let x = (r.x + pad + end).min(r.x + r.w - hairline(s) as i32);
+                    let x = (r.x + pad + end - moved).min(r.x + r.w - hairline(s) as i32);
                     let caret = Rect::new(
                         Px(x),
                         Px(r.y + (r.h - line) / 2),
