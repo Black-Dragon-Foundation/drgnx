@@ -616,13 +616,29 @@ fn the_start_pass_leaves_a_session_that_is_starting() {
             serde_json::from_value(json!({"profile": "mock-gated", "cwd": fx.work()})).unwrap();
         let agents = &fx.front.core.agents;
         let user = crate::runner::user();
-        let pass = async {
-            // ends when the first agent runs: the start's row is written and its launch waits
-            eitri::fs::read_to_string_async(&reached).await.unwrap();
-            agents.resume_all(&fx.front).await;
-            eitri::fs::write_async(&release, "").await.unwrap();
+        // a fifo is not a regular file, so the crate's own file calls refuse it: a shell opens it
+        let sh = |line: String| {
+            crate::clock::blocking(move |b| {
+                let ran = crate::proc::Command::new("sh").args(["-c", &line]).status(b);
+                assert!(ran.unwrap().success(), "{line}");
+            })
         };
-        let (started, ()) = tokio::join!(agents.start(&fx.front, p, &user), pass);
+        let mut start = std::pin::pin!(agents.start(&fx.front, p, &user));
+        // ends when the first agent runs: the start's row is written and its launch waits
+        let mut runs = std::pin::pin!(sh(format!("cat {reached:?} >/dev/null")));
+        tokio::select! {
+            ended = &mut start => {
+                // nobody else opens it: the reader above ends too
+                sh(format!(": >{reached:?}")).await.unwrap();
+                panic!("the start ended before its agent ran: {:?}", ended.err());
+            }
+            ran = &mut runs => ran.unwrap(),
+        }
+        let pass = async {
+            agents.resume_all(&fx.front).await;
+            sh(format!(": >{release:?}")).await.unwrap();
+        };
+        let (started, ()) = tokio::join!(start, pass);
         started.expect("a session");
         let made = fx.logged("gated.log", "session/new").await;
         let resumed = fx.logged("gated.log", "session/resume").await;
