@@ -231,7 +231,7 @@ fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
     crate::common::settle(&mut app, b);
     assert!(app.start_rows().is_empty());
     assert!(listed(b).is_empty());
-    let by_command = app;
+    let first = app;
 
     let mut app = app_with(b, &rt, dir.path(), &[&odd], &[]);
     let (row, _) = app.start_rows().remove(0);
@@ -240,7 +240,7 @@ fn a_root_whose_name_is_not_utf8_opens_and_is_forgotten_from_the_start_page(b) {
     crate::common::settle(&mut app, b);
     assert_eq!(app.project().map(|p| p.root()), Some(odd.as_path()));
 
-    let mut typed = by_command;
+    let mut typed = first;
     let path = runstav::path_text::encode(&odd);
     typed
         .open_command(W, "project.open", serde_json::json!({ "path": path }))
