@@ -656,6 +656,27 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
   checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
   when an anchor's path ends the file's.
+- **A relative path of a record, and the deny list.** `norn::records_folder` is the one owner of what such a path means
+  below the records' folder (the folder above the `kb/` or `docs/` of a mirror that is not detached): its own file, or
+  that of a repository directly below it. `muninn::anchored` takes the first file that is there; the deny list's
+  judgement (`norn::kept`) takes every one, and a denied one keeps the record out. That meaning is for a record of the
+  hub itself. A record of one project lies under that project's checkout, and a record with neither has no place, so it
+  stays out and the answer says so. The judgement is made at the read, from the store and the disk: a record that is in
+  the store already needs no new import. A `file:` or `symbol:` record is a name that many records share, so the record
+  that names it says where its path lies.
+- **The judgement errs on the side of the list.** A path is asked as written and without each `:`, `@` or `#` suffix
+  (`norn::checkout::forms`), for every record. A pattern is asked by its folder, and stays out when the list names
+  anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A locator is a path when it has a `/`, or is
+  one word whose name has a dot (`write::research::names_a_file`). A path of the whole org also stays out when an entry
+  of the list at or below the records' folder, or below a repository of it that is a link out of it, ends as the path
+  or a leading part of it does (`DenyList::names_ending`; a pattern's folder too, `DenyList::names_within`): no walk of the
+  disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
+  (`records_folder::worktrees`), and one that lies outside the records' folder is judged as a checkout of its own. One
+  below the folder is not: there are often hundreds, and the entries below the folder are compared already. Limits: a
+  folder entry that holds a whole worktree below the records' folder does not hide a note that names a file only that
+  worktree has; and a worktree outside the folder that no repository directly below it lists (one of a nested
+  repository, or of a repository elsewhere) is not judged. The mirrors' folder is taken as the records' folder only when it is certain
+  (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
