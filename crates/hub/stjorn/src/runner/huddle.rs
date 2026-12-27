@@ -209,16 +209,16 @@ pub struct Facts {
     pub who: BTreeMap<String, (String, Option<String>)>,
 }
 
-/// Send each side of huddle H its brief; false when none went. The facts name files and tasks: with one of them kept
+/// Send each side of huddle H its brief; the error says why none went. The facts name files and tasks: with one of them kept
 /// from agents, no brief goes out. A file is judged under the folder of each participant and under its main checkout.
-async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) -> bool {
+async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) -> Result<(), &'static str> {
     let mut roots = Vec::new();
     for s in front.agents().snapshots() {
         if h.participants.contains(&s.id)
             && let Some(cwd) = s.cwd
         {
             let Some(more) = crate::cleared::roots(front, Path::new(&cwd)).await else {
-                return false;
+                return Err("git does not say where their files are");
             };
             roots.extend(more);
         }
@@ -236,11 +236,11 @@ async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) -> bool {
     for p in &h.participants {
         let text = brief(h, facts, p);
         let Some(out) = crate::cleared::judged(front, from.clone(), text).await else {
-            return false;
+            return Err("your deny list keeps something in it from agents, or it cannot be asked");
         };
         tell(front, &h.id, p, out);
     }
-    true
+    Ok(())
 }
 
 /// The brief session TO gets when huddle H opens: the facts, the other agent, how to reply.
@@ -428,13 +428,12 @@ impl Huddles {
     /// The briefs of huddle H; held, the huddle asks the user again, and the card's `open` sends them when the list
     /// lets them go.
     async fn send_briefs(&self, front: &dyn Host, h: &mut Huddle, facts: &Facts) {
-        if open_briefs(front, h, facts).await {
+        let Err(why) = open_briefs(front, h, facts).await else {
             return;
-        }
+        };
         h.state = HuddleState::Asked;
         let title = format!(
-            "The huddle between sessions {} was not sent: your deny list keeps something in it from agents, or it \
-             cannot be asked. Open sends it again; dismiss closes it.",
+            "The huddle between sessions {} was not sent: {why}. Open sends it again; dismiss closes it.",
             h.participants.join(" and ")
         );
         let data = json!({"huddle": h.id, "ask": true, "sessions": h.participants, "clash": h.clash,

@@ -620,18 +620,16 @@ async fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
         .cloned()
         .chain(out.skipped.iter().map(|s| s.path.clone()))
         .collect();
-    let cleared = match roots {
-        Some(roots) => {
-            let facts = stjorn::cleared::Facts {
-                files,
-                roots,
-                ..Default::default()
-            };
-            stjorn::cleared::judged(f, facts, text).await
-        }
-        None => None,
+    let Some(roots) = roots else {
+        stjorn::cleared::unplaced_card(f, sid).await;
+        return;
     };
-    let Some(cleared) = cleared else {
+    let facts = stjorn::cleared::Facts {
+        files,
+        roots,
+        ..Default::default()
+    };
+    let Some(cleared) = stjorn::cleared::judged(f, facts, text).await else {
         stjorn::cleared::held_card(f, sid).await;
         return;
     };

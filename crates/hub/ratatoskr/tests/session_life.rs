@@ -565,7 +565,11 @@ impl Model {
                         1 => LaunchFail::ProfileGone { name: "p".into() },
                         _ => LaunchFail::Unrestorable {
                             why: "no such conversation".into(),
-                            notice: "[restarted]".into(),
+                            notice: Some(Box::new(stjorn::cleared::Draft::new(
+                                Default::default(),
+                                "[restarted]".into(),
+                                None,
+                            ))),
                         },
                     };
                     let unrestorable = kind == 2;

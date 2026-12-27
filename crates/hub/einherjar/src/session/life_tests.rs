@@ -14,6 +14,11 @@ use crate::queue::{Origin, Queued};
 
 const NOW: Stamp = 1_000_000;
 
+/// The notice of a conversation that could not be restored.
+fn restarted() -> stjorn::cleared::Draft {
+    stjorn::cleared::Draft::new(Default::default(), "[restarted]".into(), None)
+}
+
 fn user(text: &str) -> Queued {
     Queued {
         text: text.into(),
@@ -227,11 +232,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         epoch,
         why: LaunchFail::Unrestorable {
             why: "no such conversation".into(),
-            notice: Some(Box::new(stjorn::cleared::Draft::new(
-                Default::default(),
-                "[restarted]".into(),
-                None,
-            ))),
+            notice: Some(Box::new(restarted())),
         },
     };
     // a late failure of an older epoch changes nothing
@@ -247,7 +248,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         "{fx:?}"
     );
     assert!(
-        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 0, retry_at: None, .. } if n == "[restarted]"),
+        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 0, retry_at: None, .. } if **n == restarted()),
         "{:?}",
         r.life
     );
@@ -277,7 +278,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         "{fx:?}"
     );
     assert!(
-        matches!(&r.life, Life::Resuming { epoch: 4, how: How::Fresh(n), .. } if n == "[restarted]"),
+        matches!(&r.life, Life::Resuming { epoch: 4, how: How::Fresh(n), .. } if **n == restarted()),
         "a retry keeps its how: {:?}",
         r.life
     );

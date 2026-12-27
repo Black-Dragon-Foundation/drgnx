@@ -231,3 +231,42 @@ fn a_held_file_is_left_dirty_and_the_others_are_cut() {
         assert_eq!(dirty, ["big.el"]);
     })
 }
+
+/// The new stamps of a rebuild say that every row is new: a file that is held keeps none of its old ones, and stays
+/// dirty.
+#[test]
+fn a_rebuild_keeps_no_old_row_of_a_held_file() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
+        let mut files = listed();
+        files.push(Listed {
+            path: "small.el".into(),
+            blob: "b2".into(),
+            ..files[0].clone()
+        });
+        let long = source();
+        let read = hrafn::read_with(move |_, path| {
+            Ok(if path == "small.el" {
+                b"(a)".to_vec()
+            } else {
+                long.clone().into_bytes()
+            })
+        });
+        refresh(&s, &files, &read, &[]).await.unwrap();
+        assert!(texts(&s).await.len() > 1);
+        s.set_token_count(Some(Arc::new(Holds)));
+        s.meta_set("chunker_version", "1").await.unwrap();
+        let refreshed = refresh(&s, &files, &read, &[]).await;
+        assert!(refreshed.is_err(), "{refreshed:?}");
+        assert_ne!(
+            s.meta_get("chunker_version").await.unwrap().as_deref(),
+            Some("1")
+        );
+        let stored = texts(&s).await;
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert!(stored[0].contains("(a)"), "{stored:?}");
+    })
+}

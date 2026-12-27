@@ -668,6 +668,10 @@ async fn refresh_files(
             at: pass.at,
         })
         .collect();
+    // on a rebuild the new stamps say that every base row is new: a held file keeps no old one
+    if rebuild {
+        gone.extend(held.iter().map(|(p, _)| p.clone()));
+    }
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {

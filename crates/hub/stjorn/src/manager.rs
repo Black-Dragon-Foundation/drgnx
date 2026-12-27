@@ -342,7 +342,28 @@ fn fit(lines: Vec<String>) -> String {
 
 /// The digest for manager SID since its last look; marks it looked at.  (Text, whether there is anything.)
 async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> (String, Vec<String>) {
-    digest_for(f, sid, sid, back).await
+    let (text, records, look) = digest_for(f, sid, sid, back).await;
+    if let Some(look) = look {
+        looked(f, sid, look);
+    }
+    (text, records)
+}
+
+/// What a digest has looked at, to be marked ([`looked`]) when its text goes out.
+struct Look {
+    kids: HashSet<String>,
+    upto: i64,
+}
+
+/// Mark the changes of LOOK as looked at by manager SID: the next digest starts after them.
+fn looked(f: &dyn Host, sid: &str, look: Look) {
+    let mut st = f.manager().st();
+    st.ends
+        .retain(|(s, _)| !(look.kids.contains(s) || s == sid));
+    if let Some(m) = st.seen.get_mut(sid) {
+        m.since_tx = look.upto;
+        m.last = Some(stund::Pace::sent_at(crate::clock::now()));
+    }
 }
 
 /// [`digest_now`] for the manager KEY whose own writes carry SKIP in their session (a binding's key is its id, its writes
@@ -352,7 +373,7 @@ async fn digest_for(
     sid: &str,
     skip: &str,
     back: Option<i64>,
-) -> (String, Vec<String>) {
+) -> (String, Vec<String>, Option<Look>) {
     let since = {
         let mut st = f.manager().st();
         let m = st.seen.entry(sid.to_owned()).or_insert(Mgr {
@@ -376,14 +397,14 @@ async fn digest_for(
     let skip = skip.to_owned();
     // the digest goes into a manager agent's context: judged by the deny list, and empty when it cannot be asked
     let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
-        return (String::new(), Vec::new());
+        return (String::new(), Vec::new(), None);
     };
     let number = deny.number();
     let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
         Ok(kept) => kept,
         Err(e) => {
             tracing::warn!("a manager's digest was not made: {e}");
-            return (String::new(), Vec::new());
+            return (String::new(), Vec::new(), None);
         }
     };
     let read = kept
@@ -401,21 +422,13 @@ async fn digest_for(
         .await;
     // not marked as looked at: the next look makes it under the new list
     if deny.moved_since(number).await {
-        return (String::new(), Vec::new());
+        return (String::new(), Vec::new(), None);
     }
     match read {
-        Ok((text, upto)) => {
-            let mut st = f.manager().st();
-            st.ends.retain(|(s, _)| !(kids.contains(s) || s == sid));
-            if let Some(m) = st.seen.get_mut(sid) {
-                m.since_tx = upto;
-                m.last = Some(stund::Pace::sent_at(crate::clock::now()));
-            }
-            (text, kept.passed())
-        }
+        Ok((text, upto)) => (text, kept.passed(), Some(Look { kids, upto })),
         Err(e) => {
             tracing::warn!(sid, "no digest: {e}");
-            (String::new(), Vec::new())
+            (String::new(), Vec::new(), None)
         }
     }
 }
@@ -490,16 +503,21 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
             wait = Some(wait.map_or(d, |w| w.min(d)));
             continue;
         }
-        let (text, records) = digest_now(f, s.id(), None).await;
+        let (text, records, look) = digest_for(f, s.id(), s.id(), None).await;
         if !text.is_empty() {
             let facts = crate::cleared::Facts {
                 records,
                 ..Default::default()
             };
             let text = format!("[graph changes since your last turn]\n{text}");
-            if let Some(out) = crate::cleared::judged(f, facts, text).await {
-                annall::done(s.prompt(out, Origin::Hub), "manager");
-            }
+            // held, the changes are not marked as looked at: the next look makes them again
+            let Some(out) = crate::cleared::judged(f, facts, text).await else {
+                continue;
+            };
+            annall::done(s.prompt(out, Origin::Hub), "manager");
+        }
+        if let Some(look) = look {
+            looked(f, s.id(), look);
         }
     }
     wait
@@ -1303,7 +1321,10 @@ pub async fn end_orphan_workers(f: &dyn Host, gone: Gone<'_>) -> Vec<(String, Wo
 /// the manager tools, or when nothing changed. The digest is made now, when it asks: the hub cannot start its turn.
 pub async fn outside_digest(f: &dyn Host, sid: &str) -> Option<String> {
     let owner = outside_owner(f, sid).await.ok()?;
-    let (text, _) = digest_for(f, owner.id(), sid, None).await;
+    let (text, _, look) = digest_for(f, owner.id(), sid, None).await;
+    if let Some(look) = look {
+        looked(f, owner.id(), look);
+    }
     (!text.is_empty()).then_some(text)
 }
 
