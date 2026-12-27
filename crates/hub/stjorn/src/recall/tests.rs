@@ -76,6 +76,7 @@ fn q(query: &str, root: &Path) -> RecallQuery {
         tier: Tier::Records,
         root: Some(root.to_path_buf()),
         scope: None,
+        kept: Default::default(),
     }
 }
 
@@ -605,6 +606,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             5,
             None,
             None,
+            Default::default(),
         )
         .await
         .unwrap();
@@ -619,6 +621,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             5,
             Some(Grade::Secondhand),
             None,
+            Default::default(),
         )
         .await
         .unwrap();
@@ -631,9 +634,54 @@ fn research_recall_ranks_findings_with_grade_and_source() {
             5,
             Some(Grade::Vendor),
             None,
+            Default::default(),
         )
         .await
         .unwrap();
         assert!(none_.is_empty());
     })
+}
+
+#[test]
+fn a_memory_that_the_deny_list_keeps_out_is_in_no_answer_and_is_counted() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let kept_id = write_mem(
+            &f,
+            "secret-rule",
+            "Never force a push of the secret release branch.",
+            Authority::Rule,
+        )
+        .await;
+        write_mem(
+            &f,
+            "open-rule",
+            "Never force a push of the open release branch.",
+            Authority::Rule,
+        )
+        .await;
+        let kept = std::sync::Arc::new(norn::kept::KeptOut::of(&[kept_id.as_str()]));
+        let mut asked = q("force push release", &f.root);
+        asked.kept = kept.clone();
+        let hits = recall(&f.db, &none(), asked).await.unwrap();
+        assert!(hits.iter().all(|h| h.id != kept_id), "{hits:?}");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(kept.left_out(), 1);
+
+        let kept = std::sync::Arc::new(norn::kept::KeptOut::of(&[kept_id.as_str()]));
+        let text = brief(
+            &f.db,
+            &none(),
+            BriefQuery {
+                root: Some(f.root.clone()),
+                kept: kept.clone(),
+                ..BriefQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(text.contains("open-rule"), "{text}");
+        assert!(!text.contains("secret-rule"), "{text}");
+        assert_eq!(kept.left_out(), 1);
+    });
 }

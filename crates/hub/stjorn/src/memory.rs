@@ -412,7 +412,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
             .await
         }
         MemoryRead::Why { id } => {
-            let tree = crate::why::why(db, &id)
+            let tree = crate::why::why(db, &id, Default::default())
                 .await
                 .map_err(villa_wire)?
                 .ok_or_else(|| refused("no such record"))?;

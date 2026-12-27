@@ -15,6 +15,7 @@ use crate::deny::{DenyList, SharedDeny};
 use crate::store::{CoordDb, CoordError};
 
 /// The records an answer must not carry.
+#[derive(Debug, Default)]
 pub struct KeptOut {
     ids: HashSet<String>,
     met: Mutex<BTreeSet<String>>,
@@ -23,8 +24,14 @@ pub struct KeptOut {
 impl KeptOut {
     /// For the user's own answers: the list is for agents.
     pub fn nothing() -> KeptOut {
+        KeptOut::default()
+    }
+
+    /// IDS kept out, for a test of a door: the product judges ([`kept_by`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn of(ids: &[&str]) -> KeptOut {
         KeptOut {
-            ids: HashSet::new(),
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
             met: Mutex::default(),
         }
     }

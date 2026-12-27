@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hattr::host::Boxed;
+use norn::kept::KeptOut;
 use serde_json::{Value, json};
 use stjorn::host::Host as _;
 use stjorn::recall::{BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall};
@@ -130,6 +131,14 @@ pub async fn weekly(front: &Arc<Front>) {
     }
 }
 
+/// VALUE as text, with `kept_out` naming how many records the answer lacks.
+fn noted(mut value: Value, kept: &KeptOut) -> String {
+    if let Some(note) = kept.note() {
+        value["kept_out"] = json!(note);
+    }
+    value.to_string()
+}
+
 /// OP asked for the caller working in HOME: the answer as text (JSON, or the brief's lines).
 pub async fn op(
     front: &Arc<Front>,
@@ -146,6 +155,17 @@ pub async fn op(
         front: front.clone(),
     };
     let scope = crate::clock::blocking(move |b| scope_of(b, &home)).await?;
+    // what comes from here goes into an agent's prompt or answer: the deny list is asked at the answer
+    let deny = front
+        .tools()
+        .graph()
+        .map(|g| g.deny.clone())
+        .ok_or_else(|| villa::Error::internal("the graph store is not open"))?;
+    let kept = Arc::new(
+        norn::kept::kept_out(&db, &deny)
+            .await
+            .map_err(|e| villa::Error::internal(e.to_string()))?,
+    );
     let text = |k: &str| args[k].as_str().map(str::to_owned);
     match op {
         "recall" => {
@@ -168,26 +188,32 @@ pub async fn op(
                     tier,
                     root,
                     scope,
+                    kept: kept.clone(),
                 },
             )
             .await?;
-            Ok(
-                json!({"hits": hits.iter().map(stjorn::recall::Hit::to_json).collect::<Vec<_>>()})
-                    .to_string(),
-            )
+            Ok(noted(
+                json!({"hits": hits.iter().map(stjorn::recall::Hit::to_json).collect::<Vec<_>>()}),
+                &kept,
+            ))
         }
         "brief" => {
             let task = text("task");
             let title = match &task {
                 Some(t) => {
                     let t = t.clone();
-                    db.read(move |c| Ok(urdr::graph::entity::by_id(c, &t)?.and_then(|e| e.title)))
-                        .await
-                        .map_err(|e| villa::Error::internal(e.to_string()))?
+                    let k = kept.clone();
+                    db.read(move |c| {
+                        Ok(urdr::graph::entity::by_id(c, &t)?
+                            .filter(|e| !k.keeps(&e.id))
+                            .and_then(|e| e.title))
+                    })
+                    .await
+                    .map_err(|e| villa::Error::internal(e.to_string()))?
                 }
                 None => None,
             };
-            brief(
+            let text = brief(
                 &db,
                 &search,
                 BriefQuery {
@@ -196,9 +222,11 @@ pub async fn op(
                     task,
                     task_title: title,
                     first_message: text("first_message"),
+                    kept: kept.clone(),
                 },
             )
-            .await
+            .await?;
+            Ok(kept.noted(text))
         }
         "research-recall" => {
             let grade = match text("grade") {
@@ -216,16 +244,27 @@ pub async fn op(
                 args["k"].as_u64().unwrap_or(5).clamp(1, 20) as usize,
                 grade,
                 args["since"].as_f64(),
+                kept.clone(),
             )
             .await?;
-            Ok(json!({"findings": hits.iter().map(stjorn::recall::FindingHit::to_json).collect::<Vec<_>>()}).to_string())
+            Ok(noted(
+                json!({"findings": hits.iter().map(stjorn::recall::FindingHit::to_json).collect::<Vec<_>>()}),
+                &kept,
+            ))
         }
         "why" => {
             let id = text("id").ok_or_else(|| villa::Error::invalid("why needs a record's id"))?;
-            let tree = stjorn::why::why(&db, &id)
-                .await?
-                .ok_or_else(|| villa::Error::not_found("no such record"))?;
-            Ok(json!({"tree": tree.to_json(), "text": tree.text()}).to_string())
+            match stjorn::why::why(&db, &id, kept.clone()).await? {
+                Some(tree) => Ok(noted(
+                    json!({"tree": tree.to_json(), "text": tree.text()}),
+                    &kept,
+                )),
+                // the record itself is kept out: said, so that it does not read as "there is none"
+                None => kept
+                    .note()
+                    .ok_or_else(|| villa::Error::not_found("no such record"))
+                    .map(|note| json!({"text": note}).to_string()),
+            }
         }
         "recall-set" => {
             let file =
