@@ -395,13 +395,20 @@ struct FromStreams {
 }
 
 /// Whether the user is asked about a file before a revert writes it: the streams fail (`None`), or they have it and
-/// cannot say that its change is the agent's alone, or their text is not the disk's (typing that is in no file, or a
-/// change that they have not seen).  Line ends are not a difference: the streams hold LF.
-fn asks(entry: Option<Option<&crate::streams::revert::Kept>>, disk: Option<&str>) -> bool {
+/// cannot say that its change is the agent's alone, or their text is neither the disk's nor the one of the agent's last
+/// step (typing that is in no file beside a change on disk, or a change that they have not seen). A change on disk after
+/// the agent's last step, with the streams still at that step, is the user's: the merge below keeps it. Line ends are not
+/// a difference: the streams hold LF.
+fn asks(
+    entry: Option<Option<&crate::streams::revert::Kept>>,
+    disk: Option<&str>,
+    last: Option<&str>,
+) -> bool {
+    let differs = |t: Option<&str>, now: &str| t.unwrap_or_default().replace("\r\n", "\n") != now;
     match entry {
         None => true,
         Some(None) => false,
-        Some(Some(k)) => k.unsure || disk.unwrap_or_default().replace("\r\n", "\n") != k.now,
+        Some(Some(k)) => k.unsure || (differs(disk, &k.now) && differs(last, &k.now)),
     }
 }
 
@@ -505,7 +512,8 @@ fn classify(
         };
         // where the streams cannot say that the change is the agent's alone, the user decides
         let entry = kept.as_ref().ok().map(|k| k.get(&prefix.join(&c.path)));
-        if asks(entry, text(Some(&now), &p).as_deref()) {
+        let last = text(agent_last.as_deref(), &p);
+        if asks(entry, text(Some(&now), &p).as_deref(), last.as_deref()) {
             cards.push(w::RevertOverlap {
                 path: p.clone(),
                 users: text(Some(&now), &p),

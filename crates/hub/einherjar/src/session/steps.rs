@@ -175,6 +175,8 @@ pub async fn write_steps(
     };
     let mut local = 0u64;
     let mut turn_start = true;
+    // the history's place from before the turn's tree: never after a tree of the turn, however late its step is written
+    let mut turn_mark = None;
     while let Some(first) = rx.recv().await {
         let mut batch = vec![first];
         while batch.len() < STEP_BATCH {
@@ -250,9 +252,15 @@ pub async fn write_steps(
             )
             .await;
             turn_start = c.turn_id.is_some();
+            turn_mark = c.mark.or(turn_mark);
             // the tree after this step: what a later call that told the hub too late is measured from
-            if let Some(tree) = &snapshot {
-                after_step(&sink, &ctx, tree).await;
+            if let (Some(snap), Some(tree), Some(mark)) = (&sink.snap, &snapshot, turn_mark) {
+                ctx.flow.starts.after(crate::history::Start {
+                    checkpoints: snap.root().to_path_buf(),
+                    tree: tree.to_owned(),
+                    mark,
+                    before_run: false,
+                });
             }
             let step = Step {
                 id,
@@ -505,31 +513,6 @@ pub(super) async fn anchor(
     (snapshot, head, history_op)
 }
 
-/// Keeps TREE, the one after a step, with the history's place then.
-async fn after_step(sink: &StepSink, ctx: &StepCtx, tree: &str) {
-    let (Some(snap), Some(hubs)) = (&sink.snap, ctx.history.clone()) else {
-        return;
-    };
-    let cause = spor::Cause {
-        session: Some(ctx.session.clone()),
-        task: ctx.task.clone(),
-        ..Default::default()
-    };
-    let cwd = ctx.cwd.clone();
-    let mark = crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
-        .await
-        .ok()
-        .flatten();
-    if let Some(mark) = mark {
-        ctx.flow.starts.after(crate::history::Start {
-            checkpoints: snap.root().to_path_buf(),
-            tree: tree.to_owned(),
-            mark,
-            before_run: false,
-        });
-    }
-}
-
 /// The most a call waits for the tree before it: a shell step must not get slow.
 const CALL_TREE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -569,12 +552,16 @@ impl super::Session {
         snap: &crate::timeline::Snap,
         hubs: Arc<dyn crate::history::EditHistory>,
     ) -> Option<crate::history::Start> {
-        let (cwd, cause) = (self.cwd.clone(), self.call_cause());
+        // `RATATOSKR_TEST_CALL_TREE_DELAY_MS` (test-hooks): the tree before a call comes that late, as from a slow git,
+        // for a scenario that stops the turn meanwhile
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_CALL_TREE_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         // the history's place first: what comes after it is newer than the tree
-        let mark = crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
-            .await
-            .ok()
-            .flatten()?;
+        let mark = self.mark_of(hubs).await?;
         let (checkpoints, tree) = snap.call_tree(&self.id, &self.cwd).await?;
         Some(crate::history::Start {
             checkpoints,
@@ -582,6 +569,28 @@ impl super::Session {
             mark,
             before_run: true,
         })
+    }
+
+    /// The history's place now ([`crate::history::TreeHistory::mark`]); none without a history, or when it does not
+    /// answer in time.
+    pub(super) async fn history_mark(&self) -> Option<i64> {
+        let hubs = self.history.clone()?;
+        // timer: deadline: a store that waits on a slow or lost disk tells nobody, so only the clock can end this wait
+        match crate::clock::timeout(CALL_TREE_WITHIN, self.mark_of(hubs)).await {
+            Ok(mark) => mark,
+            Err(late) => {
+                tracing::warn!(sid = %self.id, "no place of the history before a turn in time ({late})");
+                None
+            }
+        }
+    }
+
+    async fn mark_of(&self, hubs: Arc<dyn crate::history::EditHistory>) -> Option<i64> {
+        let (cwd, cause) = (self.cwd.clone(), self.call_cause());
+        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
+            .await
+            .ok()
+            .flatten()
     }
 
     /// What names the stream of this session's claims.

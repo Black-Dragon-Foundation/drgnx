@@ -174,11 +174,17 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   permission question and at `_drgnx/before_tool`; at most 2 s). The claim takes what a file held then as the disk's,
   unless the stream has a later event for it, so a change made outside before the call is not the session's. Editors'
   journals are read and `HEAD` is read first.
+  A call that asked no permission is measured from the tree after an earlier step. That tree goes with the history's
+  place from before its turn's prompt, never with a later one: a later place could cover a write that the tree lacks,
+  and the claim would then write the old text back as the disk's and take the agent's write a second time, with no
+  reason.
 - **Unsure, for each file.** A file is the agent's alone where the edit tool's report is the whole change (the text
   that the stream had, with the report's old and new text put in, is the text on disk; no tree is necessary), or where
   the call named the file, the tree from before the call has it and the stream has not moved. A call names a file with an
   edit tool's path, a returned patch or a write through the hub; no name is taken from the text of a shell command. Every
   other file of the claim is marked `unsure`: keep mine and the revert of a hunk then ask, with both texts.
+  Keep mine also asks where the stream's text is neither the text on disk nor the one of the agent's last step. A
+  change on disk after that step, with the stream still at it, is the user's: it is merged, with no question.
 - **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
 - **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
   never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.

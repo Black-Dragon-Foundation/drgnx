@@ -135,6 +135,21 @@ fn newest(
     )))
 }
 
+/// Whether the stream's newest text of `doc` is the text that the file at `path` has now. A window that holds another
+/// text of it, with no typing on it, holds nothing that the stream lacks.
+pub(super) fn holds_file(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    doc: &Doc<'_>,
+    path: &Path,
+) -> villa::Result<bool> {
+    let Some((_, text)) = newest(b, st, s, doc.id)? else {
+        return Ok(false);
+    };
+    Ok(matches!(doc.files.get(path), Some(Read::Text(file)) if *file == text))
+}
+
 /// The versions that had their text on disk, the oldest first: a fork with none of its own has the trunk's.
 fn on_disk(
     st: &mut Store,

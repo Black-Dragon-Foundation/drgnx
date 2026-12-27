@@ -412,7 +412,8 @@ impl TreeHistory for InTree {
                     && before_run
                     && started.contains_key(&p)
                     && !moved_on.contains(&p);
-                if !alone && by_name.contains(&p) {
+                // the stream has no text to compare a report with for a file with a mark; the take below leaves it out
+                if !alone && by_name.contains(&p) && !st.not_known_at(s, &p)? {
                     let before = st.text(b, s, &p)?.and_then(|t| String::from_utf8(t).ok());
                     let now = eitri::fs::read_to_string(b, top.join(&p)).ok();
                     alone = reports
