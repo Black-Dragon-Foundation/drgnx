@@ -174,11 +174,15 @@ pub fn numbered(text: &str, first: u32) -> String {
 }
 
 /// The one line that answers an unchanged part: the lines, the call, the handle and the way back to the text.
-pub fn unchanged_text(start: u32, end: u32, call: u64, handle: &Handle, at: &Checkout) -> String {
-    format!(
-        "{start}-{end} unchanged since call {call} ({}); read fresh=true for the text",
-        handle.text(at)
-    )
+pub fn unchanged_text(
+    start: u32,
+    end: u32,
+    call: u64,
+    handle: &Handle,
+    at: Option<&Checkout>,
+) -> String {
+    let named = at.map_or_else(String::new, |at| format!(" ({})", handle.text(at)));
+    format!("{start}-{end} unchanged since call {call}{named}; read fresh=true for the text")
 }
 
 /// The unified diff of OLD to NEW with no context lines; FIRST is the line of the range's first line in the file.

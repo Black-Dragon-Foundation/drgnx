@@ -10,17 +10,19 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use hefill::handle::Checkout;
-use laekr::overlay::serve::By;
+use laekr::overlay::serve::{By, Call};
 use muninn::index::{AnswerOp as Question, CanAnswer as Asked};
-use runstav::methods::workbench::{AnswerOp, CanAnswer, CanAnswerParams};
-use runstav::wire::Error;
+use runstav::methods::workbench::{
+    AnswerOp, CanAnswer, CanAnswerParams, WorkbenchAnswer, WorkbenchParams,
+};
+use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use stjorn::host::Host as _;
 
 use crate::front::Front;
 
 /// The checkout that holds AT: the git top level of the nearest folder that exists.
-async fn top_of(f: &Arc<Front>, at: &Path) -> Option<PathBuf> {
+async fn top_of(f: &Front, at: &Path) -> Option<PathBuf> {
     let mut dir = at.to_path_buf();
     loop {
         let asked = dir.clone();
@@ -60,22 +62,44 @@ async fn real(p: &Path) -> PathBuf {
     .unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// The checkout that a call for PATH is of, for the handles of its answer. Refused when git cannot say: a linked
-/// worktree is never taken for a main checkout.
+/// The checkout that a call for PATH is of, for the handles of its answer. Refused, with why, when git cannot say: a
+/// linked worktree is never taken for a main checkout.
 pub(crate) async fn checkout_of(path: &Path) -> Result<Checkout, String> {
-    match crate::search_mcp::code_root_found(path.to_path_buf()).await {
-        Some((_, Some(_))) => {
+    let found = crate::search_mcp::code_root_found(path.to_path_buf()).await;
+    checkout_from(path, &found).await
+}
+
+/// [`checkout_of`] PATH, when git answered FOUND about it already.
+pub(crate) async fn checkout_from(path: &Path, found: &Found) -> Result<Checkout, String> {
+    match found {
+        Ok((_, Some(_))) => {
             let real = real(path).await;
             Ok(Checkout::linked(hefill::handle::checkout_tag(
                 &real.to_string_lossy(),
             )))
         }
-        Some((_, None)) => Ok(Checkout::main()),
-        None if in_git(path).await => Err(format!(
-            "{}: git cannot say which checkout this is, so no handle of it is taken or given: call again",
-            path.display()
-        )),
-        None => Ok(Checkout::main()),
+        Ok((_, None)) => Ok(Checkout::main()),
+        Err(no) if in_git(path).await => {
+            let again = if no.lasting { "" } else { ": call again" };
+            Err(format!(
+                "{}: git cannot say which checkout this is, so no handle of it is taken or given: {}{again}",
+                path.display(),
+                no.why
+            ))
+        }
+        Err(_) => Ok(Checkout::main()),
+    }
+}
+
+/// What git said about a folder ([`crate::search_mcp::code_root_found`]).
+pub(crate) type Found = Result<(PathBuf, Option<String>), crate::search_mcp::NoCheckout>;
+
+/// A `worktree` that is null is no `worktree`: taken out of ARGS before `code`, `change` or `tx` looks at it.
+pub(crate) fn no_null_worktree(args: &mut Value) {
+    if let Some(o) = args.as_object_mut()
+        && o.get("worktree").is_some_and(Value::is_null)
+    {
+        o.remove("worktree");
     }
 }
 
@@ -124,10 +148,15 @@ fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
 }
 
 /// Takes the tag off every handle and place of ARGS, for a call for the checkout tagged CALL.
-fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
+pub(super) fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
     if let Some(changes) = args.get_mut("changes").and_then(Value::as_array_mut) {
         for change in changes {
-            if let Some(handle) = change.get_mut("handle") {
+            if let Some(handle) = change.get_mut("handle")
+                // what is no handle is refused further on, in the words that the caller gave
+                && handle.as_str().is_none_or(|text| {
+                    hefill::handle::Handle::parse(hefill::handle::untagged(text).0).is_some()
+                })
+            {
                 take_handle(handle, call)?;
             }
         }
@@ -173,6 +202,45 @@ pub(crate) async fn code_args(
         }
     }
     Ok(())
+}
+
+/// Takes the tag off the handle of a `code` call whose checkout git cannot name: a read shows only text that the
+/// handle's proof names.
+pub(crate) fn untag_code(args: &mut Value) {
+    for key in CODE_PLACE_KEYS {
+        if let Some(handle) = args.get_mut(key)
+            && let Some(text) = handle.as_str()
+        {
+            *handle = Value::String(hefill::handle::untagged(text).0.to_owned());
+        }
+    }
+}
+
+/// The user's call of `change/*` or `tx/*` (FAMILY, OP): the tags of its handles are compared with the checkout of its
+/// `root` and taken off, and the answer's handles are of that checkout.
+pub(crate) async fn user_call(
+    f: &Front,
+    family: &str,
+    op: &str,
+    p: WorkbenchParams,
+) -> Result<WorkbenchAnswer, Error> {
+    let refused = |text: String| WorkbenchAnswer {
+        text,
+        refused: true,
+    };
+    let root = PathBuf::from(&p.root);
+    let top = top_of(f, &root).await.unwrap_or(root);
+    let checkout = match checkout_of(&top).await {
+        Ok(checkout) => checkout,
+        Err(why) => return Ok(refused(why)),
+    };
+    let unread = |e: serde_json::Error| Error::new(ErrorCode::Internal, e.to_string());
+    let mut args = serde_json::to_value(p).map_err(unread)?;
+    if let Err(why) = take_handles(&mut args, checkout.tag()) {
+        return Ok(refused(why));
+    }
+    let p = serde_json::from_value(args).map_err(unread)?;
+    laekr::overlay::serve::wire(f, family, op, p, checkout).await
 }
 
 /// The paths that the arguments of a `change` name.
@@ -286,10 +354,11 @@ pub(crate) async fn agent_call(
     {
         return refused(why);
     }
+    no_null_worktree(&mut args);
     let worktree = args.as_object_mut().and_then(|o| o.remove("worktree"));
     let agent = top_of(f, &home).await.unwrap_or_else(|| home.clone());
     let root = match worktree {
-        None | Some(Value::Null) => agent.clone(),
+        None => agent.clone(),
         Some(Value::String(w)) => {
             let ctx = context_of(f, home).await;
             match crate::search_mcp::checkout_of_worktree(&ctx, &w).await {
@@ -311,7 +380,15 @@ pub(crate) async fn agent_call(
             return refused(why);
         }
     }
-    laekr::overlay::serve::serve(&**f, By::Agent, root, checkout, session, tool, op, args).await
+    let call = Call {
+        root,
+        checkout,
+        session,
+        tool,
+        op,
+        args,
+    };
+    laekr::overlay::serve::serve(&**f, By::Agent, call).await
 }
 
 /// The checkout that PATHS (absolute) are all in, and each of them relative to it.

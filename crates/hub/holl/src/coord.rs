@@ -689,45 +689,74 @@ impl Hub for ToolHub {
                 ));
             };
             // the index is the project's: a caller in a linked worktree asks the main worktree's root, as that worktree
-            let home = root.clone();
-            let (root, worktree) = crate::search_mcp::code_root(root).await;
+            let home = root;
             let mut args = args;
-            // the questions take a `worktree`; the two that list the indexes do not
-            let asks = !matches!(op.as_str(), "index" | "status");
-            if let (true, Some(w), Some(o)) = (asks, worktree, args.as_object_mut()) {
-                o.entry("worktree").or_insert(serde_json::Value::String(w));
-            }
-            // the handles of the answer are of the checkout that the question is about
-            let asked = args
-                .get("worktree")
-                .and_then(|w| w.as_str())
-                .map_or_else(|| home.clone(), std::path::PathBuf::from);
-            let checkout = match crate::workbench::tree::checkout_of(&asked).await {
-                Ok(checkout) => checkout,
-                Err(why) => return mimir::ToolResult::Err(mimir::Fail::refused(why)),
+            crate::workbench::tree::no_null_worktree(&mut args);
+            let found = crate::search_mcp::code_root_found(home.clone()).await;
+            let (root, worktree) = match &found {
+                Ok(found) => found.clone(),
+                Err(_) => (home.clone(), None),
             };
-            if let Err(why) = crate::workbench::tree::code_args(
-                &f,
-                session.as_deref(),
-                &mut args,
-                &asked,
-                &checkout,
-            )
-            .await
-            {
-                return mimir::ToolResult::Err(mimir::Fail::refused(why));
+            // the questions take a `worktree`; the two that list the indexes do not, and give no handle
+            let (mut handles, mut unknown) = (None, None);
+            if !matches!(op.as_str(), "index" | "status") {
+                if let (Some(w), Some(o)) = (&worktree, args.as_object_mut()) {
+                    o.entry("worktree")
+                        .or_insert_with(|| serde_json::Value::String(w.clone()));
+                }
+                // the handles of the answer are of the checkout that the question is about
+                let asked = args
+                    .get("worktree")
+                    .and_then(|w| w.as_str())
+                    .map_or_else(|| home.clone(), std::path::PathBuf::from);
+                // git answered about the caller's folder and its worktree already
+                let known = asked == home
+                    || worktree.as_deref().map(std::path::Path::new) == Some(asked.as_path());
+                let checkout = if known {
+                    crate::workbench::tree::checkout_from(&asked, &found).await
+                } else {
+                    crate::workbench::tree::checkout_of(&asked).await
+                };
+                match checkout {
+                    Ok(checkout) => {
+                        if let Err(why) = crate::workbench::tree::code_args(
+                            &f,
+                            session.as_deref(),
+                            &mut args,
+                            &asked,
+                            &checkout,
+                        )
+                        .await
+                        {
+                            return mimir::ToolResult::Err(mimir::Fail::refused(why));
+                        }
+                        handles = Some(checkout);
+                    }
+                    Err(why) => {
+                        crate::workbench::tree::untag_code(&mut args);
+                        unknown = Some(why);
+                    }
+                }
             }
             let ctx = crate::search_mcp::SearchCtx {
                 root,
                 home: Some(home),
-                backend: std::sync::Arc::new(crate::search_mcp::HubBackend(
-                    std::sync::Arc::downgrade(&f),
-                )),
-                handles: Some(checkout),
+                backend: std::sync::Arc::new(crate::search_mcp::Asking {
+                    hub: crate::search_mcp::HubBackend(std::sync::Arc::downgrade(&f)),
+                    at: handles.clone(),
+                }),
+                handles,
                 session,
             };
             let tools = crate::search_mcp::code_tools();
-            crate::search_mcp::code_op(&ctx, &tools, &op, args).await
+            let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
+            match (answer, unknown) {
+                (mimir::ToolResult::Ok { text, structured }, Some(why)) => mimir::ToolResult::Ok {
+                    text: format!("{}\n\nno handles: {why}", text.trim_end()),
+                    structured,
+                },
+                (answer, _) => answer,
+            }
         })
     }
 

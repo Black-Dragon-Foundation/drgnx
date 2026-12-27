@@ -213,7 +213,8 @@ that drgnx runs): commit or discard first.
     files leave the overlay: they are on the disk, and no later commit writes them again. Commit them with git. Then
     repair the cause, and check and commit the files that stayed.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
-    disk and NOT committed, and gives git's words; these files leave the overlay then.
+    disk and NOT committed, and gives git's words; these files leave the overlay then. Commit them with git: a
+    `tx check` sees only a file that stayed in the overlay.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
   merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. The
@@ -242,6 +243,12 @@ its key. So use one writing agent for each worktree: give each agent that edits 
   `changes[].handle`, `handles`, `def`, `include`, `skip` and `code read` take it. A call for another checkout refuses
   it, and `change` for a worktree refuses a handle of the base checkout. `code read` changes nothing: in a call for a
   worktree it takes a handle of the base checkout when its proof fits the worktree's text.
+- `"worktree": null` is the same as no `worktree`.
+- Your own `drgnx change` and `tx` compare the tag of a handle with the checkout of `--root`, so you can give them a
+  handle from an agent's answer.
+- In a folder where git cannot say which checkout it is (a broken or pruned `.git`, a bare repository named by `.git`,
+  a repository of another owner, no `git` on the PATH), `code` answers with no handles and ends with one line
+  `no handles:` and git's words; `code read` by path works. `change` and `tx` refuse with git's words.
 
 ### Binding
 

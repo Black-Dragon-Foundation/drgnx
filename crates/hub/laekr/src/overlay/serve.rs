@@ -43,17 +43,29 @@ pub enum By {
     User,
 }
 
-/// The op OP of the tool TOOL for the overlay of SESSION in the project at ROOT, with ARGS.
-pub async fn serve(
-    f: &dyn Host,
-    by: By,
-    root: PathBuf,
-    checkout: Checkout,
-    session: Option<String>,
-    tool: &str,
-    op: &str,
-    args: Value,
-) -> WorkbenchAnswer {
+/// One call of a workbench op.
+pub struct Call<'a> {
+    /// The folder of the project that it is about.
+    pub root: PathBuf,
+    /// The checkout that the answer's handles are for.
+    pub checkout: Checkout,
+    /// The session whose overlay it is; none is refused.
+    pub session: Option<String>,
+    pub tool: &'a str,
+    pub op: &'a str,
+    pub args: Value,
+}
+
+/// CALL, made by BY.
+pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
+    let Call {
+        root,
+        checkout,
+        session,
+        tool,
+        op,
+        args,
+    } = call;
     let Some(key) = session else {
         return refused("a change belongs to a session, and this call has none");
     };
@@ -152,6 +164,7 @@ pub async fn wire(
     tool: &str,
     op: &str,
     p: WorkbenchParams,
+    checkout: Checkout,
 ) -> Result<WorkbenchAnswer, Error> {
     // the tool's own arguments: the keys that this op takes
     let args = match op {
@@ -217,8 +230,15 @@ pub async fn wire(
         );
     }
     // the user's own method has no door that takes a tag off, so its answers give none
-    let checkout = Checkout::main();
-    Ok(serve(f, By::User, root, checkout, Some(p.session), tool, op, args).await)
+    let call = Call {
+        root,
+        checkout,
+        session: Some(p.session),
+        tool,
+        op,
+        args,
+    };
+    Ok(serve(f, By::User, call).await)
 }
 
 async fn check(
@@ -652,21 +672,18 @@ async fn commit(
                 ))
             }
             // the files are on the disk: they are reported as an edit, and the answer says that they are not committed
-            Err(Refusal::GitFailed { files, why }) => {
-                report_edit(f, seat, &files).await;
-                refused(format!(
-                    "these files are written to the disk and are NOT committed: {}. They left the overlay (a file that changed during the commit stays). git said: {why}",
-                    files.join(", ")
-                ))
+            Err(why @ Refusal::GitFailed { .. }) => {
+                if let Refusal::GitFailed { files, .. } = &why {
+                    report_edit(f, seat, files).await;
+                }
+                refused(refusal_words(&why, true, ""))
             }
             // the files are or can be on the disk: they are reported as an edit, and the answer names them
             Err(why @ (Refusal::Unsure { .. } | Refusal::NotRecorded { .. })) => {
                 if let Refusal::Unsure { files, .. } | Refusal::NotRecorded { files, .. } = &why {
                     report_edit(f, seat, files).await;
                 }
-                refused(format!(
-                    "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
-                ))
+                refused(refusal_words(&why, true, ""))
             }
             Err(why) => {
                 // the files that were written before another one failed are edits all the same
@@ -682,25 +699,55 @@ async fn commit(
 /// The answer to a commit that wrote nothing, or not all.
 async fn not_committed(svc: &Service, seat: &Seat, why: Refusal) -> villa::Result<WorkbenchAnswer> {
     let kept = !svc.overlay_files(seat).await?.is_empty();
+    // the same words as `check`: a rebase helps only where the changes merge
     let way = match &why {
-        Refusal::Denied(why) => {
-            return Ok(refused(format!(
-                "nothing is written: {why}. Your overlay is kept."
-            )));
+        Refusal::DiskDiffers { files } if kept => svc.overlay_way_on(seat, files).await?.join(". "),
+        _ => String::new(),
+    };
+    Ok(refused(refusal_words(&why, kept, &way)))
+}
+
+/// What the answer says for WHY: what is on the disk, what the overlay holds (KEPT: it still holds files) and the step
+/// that goes on. DISK_WAY is that step for a disk that differs.
+fn refusal_words(why: &Refusal, kept: bool, disk_way: &str) -> String {
+    let way = match why {
+        Refusal::Denied(why) => return format!("nothing is written: {why}. Your overlay is kept."),
+        // these files are written: they left the overlay, so no `tx check` sees them
+        Refusal::GitFailed { files, why } => {
+            return format!(
+                "these files are written to the disk and are NOT committed: {}. They left the overlay: commit them with \
+                 git. `tx check` again only for a file that stayed in the overlay, as one that changed during the commit \
+                 does. git said: {why}",
+                files.join(", ")
+            );
         }
-        _ if !kept => {
-            return Ok(refused(format!(
-                "nothing is committed: {why}. The overlay is empty."
-            )));
+        // the files are or can be on the disk
+        Refusal::Unsure { .. } | Refusal::NotRecorded { .. } => {
+            return format!(
+                "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
+            );
         }
-        // the same words as `check`: a rebase helps only where the changes merge
-        Refusal::DiskDiffers { files } => svc.overlay_way_on(seat, files).await?.join(". "),
+        Refusal::NotWritten { written, .. } if !written.is_empty() => {
+            let rest = if kept {
+                "`tx check` again for the files that were not written, which your overlay still holds."
+            } else {
+                "The overlay is empty."
+            };
+            return format!(
+                "nothing is committed: {why}. The written files left the overlay: commit them with git. {rest}"
+            );
+        }
+        _ if !kept => return format!("nothing is committed: {why}. The overlay is empty."),
+        Refusal::DiskDiffers { .. } => disk_way,
         // its own words say the check
-        Refusal::StaleToken => String::new(),
-        _ => "Then `tx check` again.".to_owned(),
+        Refusal::StaleToken => "",
+        Refusal::Running => "Wait for it to end: `tx status` shows when.",
+        Refusal::Unsaved { .. } | Refusal::NotKnown { .. } | Refusal::NotWritten { .. } => {
+            "Then `tx check` again."
+        }
     };
     let said = format!("nothing is committed: {why}. Your overlay is kept. {way}");
-    Ok(refused(said.trim_end().to_owned()))
+    said.trim_end().to_owned()
 }
 
 /// [`super::door::paths`] of the files that the overlay of SEAT holds, or of the ones of ONLY among them.
@@ -743,3 +790,6 @@ async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {
     }
     Ok(ok(out))
 }
+
+#[cfg(test)]
+mod tests;

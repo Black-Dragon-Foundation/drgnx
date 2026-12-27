@@ -49,11 +49,31 @@ fn whole(path: &str, start: u32, end: u32) -> Target {
 
 fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<u32>) -> String {
     let asked = Asked {
-        at: &MAIN,
+        at: Some(&MAIN),
         fresh,
         whole: false,
     };
     through(c, "k", t, file, asked, limit, MAX).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// A checkout that git cannot name: the lines, and no handle.
+#[test]
+fn a_read_for_a_checkout_that_is_not_known_names_no_handle() {
+    let t = Target {
+        path: "a.rs".to_owned(),
+        symbol: None,
+        start: 1,
+        end: 2,
+    };
+    let asked = Asked {
+        fresh: true,
+        whole: true,
+        at: None,
+    };
+    let said = read(&[], &t, "one\ntwo\n", asked, None, 1, 100)
+        .map(|o| o.text)
+        .unwrap_or_default();
+    assert!(said.contains("two") && !said.contains("handle:"), "{said}");
 }
 
 /// A key that more than one agent asks under (a session and its subagents): every line each time, never "unchanged" and
@@ -64,7 +84,7 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
     let file = source();
     let shared = |file: &str| {
         let asked = Asked {
-            at: &MAIN,
+            at: Some(&MAIN),
             fresh: false,
             whole: true,
         };
@@ -231,7 +251,7 @@ fn an_entry_past_the_bound_is_sent_again() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         2,
@@ -246,7 +266,7 @@ fn an_entry_past_the_bound_is_sent_again() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         2,
@@ -261,7 +281,7 @@ fn an_entry_past_the_bound_is_sent_again() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         2,
@@ -282,7 +302,7 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         MAX,
@@ -304,7 +324,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         1,
@@ -318,7 +338,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
         Asked {
             fresh: false,
             whole: false,
-            at: &MAIN,
+            at: Some(&MAIN),
         },
         None,
         2,

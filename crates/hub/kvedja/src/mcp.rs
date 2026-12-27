@@ -2759,40 +2759,74 @@ pub async fn code_root(dir: PathBuf) -> (PathBuf, Option<String>) {
     code_root_found(dir).await.unwrap_or((fallback, None))
 }
 
-/// [`code_root`] that says when git gave no answer for DIR: none for a folder that is no git work tree, and for one that
-/// git could not read.
-pub async fn code_root_found(dir: PathBuf) -> Option<(PathBuf, Option<String>)> {
+/// Why git gave no checkout for a folder, in git's own words or the system's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoCheckout {
+    pub why: String,
+    /// Whether the same call gets the same answer until the user changes something. False for a git that was stopped or
+    /// that the system could not start just now.
+    pub lasting: bool,
+}
+
+/// [`code_root`] that says why git gave no checkout for DIR.
+pub async fn code_root_found(dir: PathBuf) -> Result<(PathBuf, Option<String>), NoCheckout> {
     eykt::clock::blocking(move |b| {
-        let git = |args: &[&str]| -> Option<String> {
+        let git = |args: &[&str]| -> Result<String, NoCheckout> {
             let out = stofn::proc::Command::new("git")
                 .arg("-C")
                 .arg(&dir)
                 .args(args)
                 .env("GIT_OPTIONAL_LOCKS", "0")
                 .output(b)
-                .ok()?;
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+                .map_err(|e| NoCheckout {
+                    why: format!("git did not run: {e}"),
+                    lasting: matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ),
+                })?;
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            let said = String::from_utf8_lossy(&out.stderr);
+            let said = said.lines().map(str::trim).find(|l| !l.is_empty());
+            Err(match (out.status.code(), said) {
+                (Some(_), Some(said)) => NoCheckout {
+                    why: said.to_owned(),
+                    lasting: true,
+                },
+                _ => NoCheckout {
+                    why: format!("git ended with {}", out.status),
+                    lasting: out.status.code().is_some(),
+                },
+            })
         };
         let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim());
         let list = git(&["worktree", "list", "--porcelain"])?;
         let main = list
             .lines()
             .find_map(|l| l.strip_prefix("worktree "))
-            .map(PathBuf::from)?;
+            .map(PathBuf::from)
+            .ok_or_else(|| NoCheckout {
+                why: "`git worktree list` names no checkout".to_owned(),
+                lasting: true,
+            })?;
         let same = |a: &Path, b2: &Path| {
             matches!((eitri::fs::canonicalize(b, a), eitri::fs::canonicalize(b, b2)), (Ok(x), Ok(y)) if x == y)
         };
-        Some(if same(&top, &main) {
+        Ok(if same(&top, &main) {
             (main, None)
         } else {
             (main, Some(top.display().to_string()))
         })
     })
     .await
-    .ok()
-    .flatten()
+    .unwrap_or_else(|e| {
+        Err(NoCheckout {
+            why: format!("git did not answer: {e}"),
+            lasting: false,
+        })
+    })
 }
 
 /// The op OP of the `code` tool with ARGS, answered by the search tool it names on CTX: the arguments are checked as the

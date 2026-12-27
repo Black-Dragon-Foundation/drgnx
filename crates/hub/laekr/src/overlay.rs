@@ -1219,14 +1219,14 @@ impl Service {
         let mut held = self.overlay_files(seat).await?;
         held.retain(|c| files.contains(&c.path));
         let root = seat.root.clone();
-        Ok(crate::clock::blocking(move |b| {
+        crate::clock::blocking(move |b| {
             let found: Vec<(String, Since)> = held
                 .iter()
                 .filter_map(|c| Some((c.path.clone(), since(b, &root, c, &base, &diverged)?)))
                 .collect();
             way_on(&found)
         })
-        .await?)
+        .await
     }
 
     /// The files that a commit with TOKEN would write, or why it writes nothing.

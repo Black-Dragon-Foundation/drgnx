@@ -290,3 +290,26 @@ fn the_refusal_says_what_happened_to_the_file() {
         try_check(&svc, &s, None).await.unwrap();
     });
 }
+
+/// A commit that the disk refuses where the changes merge says the rebase, in the words of `check`.
+#[test]
+fn a_refused_commit_of_changes_that_merge_says_the_rebase() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = try_check(&svc, &s, None).await.unwrap();
+        disk(&root, "a.rs", APART).await;
+        let Err(Refusal::DiskDiffers { files }) = commit_of(&svc, &s, &token).await else {
+            panic!("the commit wrote over the disk's change");
+        };
+        assert_eq!(files, ["a.rs"]);
+        let way = svc.overlay_way_on(&s, &files).await.unwrap().join(". ");
+        assert!(
+            way.contains("`tx rebase`") && way.contains("merges"),
+            "{way}"
+        );
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(APART));
+    });
+}

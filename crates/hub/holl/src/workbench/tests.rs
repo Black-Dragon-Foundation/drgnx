@@ -561,3 +561,16 @@ fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
         }
     }
 }
+
+/// A tag of the call's own checkout is taken off; what is no handle stays as the caller gave it.
+#[test]
+fn a_tag_is_taken_off_a_handle_and_not_off_what_is_none() {
+    let handle = "H:src/a.rs:1-1@2c8b08da5ce6";
+    let mut args = serde_json::json!({"changes": [
+        {"handle": format!("{handle}~0123456789ab")},
+        {"handle": "nothing~0123456789ab"},
+    ]});
+    super::tree::take_handles(&mut args, Some("0123456789ab")).unwrap();
+    assert_eq!(args["changes"][0]["handle"], handle);
+    assert_eq!(args["changes"][1]["handle"], "nothing~0123456789ab");
+}

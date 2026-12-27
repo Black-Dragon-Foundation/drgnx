@@ -2,7 +2,8 @@
 //! re-exports them under the old path and holds `HubBackend`, the backend that asks the hub in this process.
 
 use crate::front::Front;
-use crate::front::index::{for_an_agent, serve};
+use crate::front::index::{At, for_an_agent, read_at, serve};
+use hefill::handle::Checkout;
 use mimir::BoxFuture;
 use mimir::Fail;
 use runstav::methods::search as w;
@@ -16,17 +17,30 @@ pub use kvedja::mcp::*;
 /// The hub in this process.
 pub struct HubBackend(pub Weak<Front>);
 
+/// [`HubBackend`] for one `code` question, whose checkout the hub asked git about already.
+pub(crate) struct Asking {
+    pub hub: HubBackend,
+    /// None when git cannot name it: a read then names no handle.
+    pub at: Option<Checkout>,
+}
+
 impl HubBackend {
-    async fn structural(&self, method: &str, params: Value) -> Result<Value, Fail> {
+    async fn structural(&self, method: &str, params: Value, at: At) -> Result<Value, Fail> {
         let front = self.0.upgrade().ok_or_else(ending)?;
         // the wire's own dispatch: one place answers a method, whoever asks it
         let m = runstav::registry::find(method)
             .ok_or_else(|| Fail::failed(format!("no tool method {method}")))?;
         let asked = front.clone();
         let answer = for_an_agent(&front, m.writes, move || {
-            let (front, params) = (asked.clone(), params.clone());
+            let (front, params, at) = (asked.clone(), params.clone(), at.clone());
             Box::pin(async move {
                 let (p, _) = (m.decode)(&params)?;
+                let p = match p {
+                    runstav::methods::Params::SearchRead(p) => {
+                        return read_at(&front, p, at).await;
+                    }
+                    p => p,
+                };
                 let nobody = |_| {
                     let none = format!("no tool method {}", m.name);
                     Error::new(ErrorCode::NoMethod, none)
@@ -52,7 +66,7 @@ impl Backend for HubBackend {
         if !mcp_may_call(method) {
             return Box::pin(async move { Err(Fail::refused(not_for_mcp(method))) });
         }
-        Box::pin(self.structural(method, params))
+        Box::pin(self.structural(method, params, At::Ask))
     }
 
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
@@ -83,6 +97,33 @@ impl Backend for HubBackend {
             };
             muninn::workbench::hashes_of(root, &overlay, ranges).await
         })
+    }
+}
+
+impl Backend for Asking {
+    fn call<'a>(
+        &'a self,
+        method: &'static str,
+        params: Value,
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
+        if method != "search/read" {
+            return self.hub.call(method, params);
+        }
+        let at = At::Known(self.at.clone());
+        Box::pin(self.hub.structural(method, params, at))
+    }
+
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
+        self.hub.query(p)
+    }
+
+    fn hashes<'a>(
+        &'a self,
+        root: &'a Path,
+        session: Option<&'a str>,
+        ranges: Vec<(String, u32, u32)>,
+    ) -> BoxFuture<'a, Hashes> {
+        self.hub.hashes(root, session, ranges)
     }
 }
 

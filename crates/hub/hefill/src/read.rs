@@ -115,7 +115,9 @@ pub fn read(
     let mut puts = Vec::new();
     if !every_part_unchanged {
         let handle = handle_of(&sent, file);
-        out.push(format!("handle: {}", handle.text(at)));
+        if let Some(at) = at {
+            out.push(format!("handle: {}", handle.text(at)));
+        }
         puts.push(Put {
             text: lines(file, sent.start, sent.end),
             handle,
@@ -147,8 +149,8 @@ pub struct Asked<'a> {
     /// More than one agent can ask under the key and the request does not say which, so every line of the range is
     /// answered ([`crate::ledger::may_serve_many`]).
     pub whole: bool,
-    /// The checkout that the answer's handle is for.
-    pub at: &'a Checkout,
+    /// The checkout that the answer's handle is for; none when it is not known, and the answer then names no handle.
+    pub at: Option<&'a Checkout>,
 }
 
 /// [`read`] for the agent KEY, over its ledger in the store: the ledger is read, the read is judged, and what it sent is

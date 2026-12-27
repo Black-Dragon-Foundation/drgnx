@@ -34,7 +34,7 @@ use std::time::Duration;
 use straumr::Cursor;
 
 pub(crate) use muninn::search::kept::take_over as take_over_kept;
-pub(crate) use read::fits;
+pub(crate) use read::{At, fits};
 
 /// What the hub knows once it has its folders.
 struct Doors {
@@ -237,10 +237,19 @@ impl Search {
 pub(crate) async fn serve(f: &Front, p: Params) -> Asked {
     match p {
         // a read is noted in the agent's ledger, so it is never asked twice: it looks at the deny-list itself
-        Params::SearchRead(p) => Ok(read::read(f, p).await.map(|text| json!(text))),
+        Params::SearchRead(p) => Ok(read_at(f, p, At::Ask).await),
         Params::SearchBypassDeny(p) => Ok(f.search.bypass_deny(&p).await.map(|is| json!(is))),
         p => f.search.index().ask(p).await,
     }
+}
+
+/// `search/read` for the checkout AT.
+pub(crate) async fn read_at(
+    f: &Front,
+    p: runstav::methods::search::ReadParams,
+    at: At,
+) -> Result<serde_json::Value, Error> {
+    read::read(f, p, at).await.map(|text| json!(text))
 }
 
 /// The most time that an agent's question waits for a search that starts again: a new process has 30 s for its hello, and

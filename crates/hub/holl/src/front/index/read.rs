@@ -3,6 +3,7 @@
 //! to the search.
 
 use crate::front::Front;
+use hefill::handle::Checkout;
 use hefill::read::{Failure, Target};
 use hrafn::aside::Body;
 use muninn::workbench::file_text;
@@ -23,9 +24,18 @@ fn invalid(path: &str, message: impl ToString) -> Error {
     Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
+/// The checkout that the handle of a read is for.
+#[derive(Clone, Debug)]
+pub(crate) enum At {
+    /// Ask git about the read's root.
+    Ask,
+    /// The caller asked already; none when git cannot name it.
+    Known(Option<Checkout>),
+}
+
 /// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told. A file on the
 /// deny-list is refused, for every caller.
-pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
+pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer, Error> {
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
     let (target, limit) = target_of(f, &p).await?;
@@ -35,9 +45,11 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
     let notice = f.search.refuse_denied(path, "path").await?;
     let file = file?;
     let max_calls = f.settings.workbench_seen_max_calls();
-    let at = crate::workbench::tree::checkout_of(&root)
-        .await
-        .map_err(|why| invalid("root", why))?;
+    // a checkout that git cannot name: the lines are read all the same, with no handle
+    let at = match at {
+        At::Ask => crate::workbench::tree::checkout_of(&root).await.ok(),
+        At::Known(known) => known,
+    };
     let text = match p.session {
         // an agent with a ledger: judged, answered and recorded in one transaction
         Some(key) => {
@@ -59,7 +71,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
                         hefill::read::Asked {
                             fresh,
                             whole,
-                            at: &at,
+                            at: at.as_ref(),
                         },
                         limit,
                         max_calls,
@@ -82,7 +94,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
             hefill::read::Asked {
                 fresh: true,
                 whole: true,
-                at: &at,
+                at: at.as_ref(),
             },
             limit,
             1,

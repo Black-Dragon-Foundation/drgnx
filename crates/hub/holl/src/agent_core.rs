@@ -323,44 +323,44 @@ pub async fn serve(
         Params::StreamsEdit(p) => arm!(answer(laekr::streams::methods::edit(f, c, p).await)),
         // the workbench (`change/*`, `tx/*`): the user's door to a session's overlay
         Params::ChangeEdit(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "edit", p).await
+            crate::workbench::tree::user_call(f, "change", "edit", p).await
         )),
         Params::ChangeReplace(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "replace", p).await
+            crate::workbench::tree::user_call(f, "change", "replace", p).await
         )),
         Params::ChangeRename(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "rename", p).await
+            crate::workbench::tree::user_call(f, "change", "rename", p).await
         )),
         Params::ChangeImports(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "imports", p).await
+            crate::workbench::tree::user_call(f, "change", "imports", p).await
         )),
         Params::ChangeSignature(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "signature", p).await
+            crate::workbench::tree::user_call(f, "change", "signature", p).await
         )),
         Params::ChangeMove(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "move", p).await
+            crate::workbench::tree::user_call(f, "change", "move", p).await
         )),
         Params::ChangePatch(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "change", "patch", p).await
+            crate::workbench::tree::user_call(f, "change", "patch", p).await
         )),
         Params::TxCheck(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "tx", "check", p).await
+            crate::workbench::tree::user_call(f, "tx", "check", p).await
         )),
         Params::TxCommit(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "tx", "commit", p).await
+            crate::workbench::tree::user_call(f, "tx", "commit", p).await
         )),
         Params::TxDiscard(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "tx", "discard", p).await
+            crate::workbench::tree::user_call(f, "tx", "discard", p).await
         )),
         Params::TxRebase(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "tx", "rebase", p).await
+            crate::workbench::tree::user_call(f, "tx", "rebase", p).await
         )),
         Params::TxHolds(p) => arm!(answer(laekr::overlay::serve::holds(f, p).await)),
         Params::AgentsCanAnswer(p) => {
             arm!(answer(crate::workbench::tree::can_answer(f, p).await))
         }
         Params::TxStatus(p) => arm!(answer(
-            laekr::overlay::serve::wire(f, "tx", "status", p).await
+            crate::workbench::tree::user_call(f, "tx", "status", p).await
         )),
         other => return Err(Box::new(other)),
     })
