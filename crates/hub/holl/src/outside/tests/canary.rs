@@ -1398,6 +1398,7 @@ fn no_agent_reads_a_past_session() {
                 texts.push(text.unwrap());
             }
             assert!(texts.iter().all(|t| !t.contains("apples")), "{texts:?}");
+            w.f.end_now().await;
         })
     })
     .unwrap();
