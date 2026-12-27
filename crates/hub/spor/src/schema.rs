@@ -75,7 +75,7 @@ create table writer_top(writer blob primary key, next integer not null);\
 insert into writer_top(writer, next) select id, 1099511627776 from writers;\
 create table seq_folded(\
  stream integer not null, writer blob not null, first integer not null, last integer not null, exact integer not null,\
- primary key(stream, writer, first));\
+ primary key(stream, writer, exact, first));\
 insert into seq_folded(stream, writer, first, last, exact) select stream, writer, 0, seq - 1, 0 from seq_floor \
 where seq > 0;\
 drop table seq_floor;";

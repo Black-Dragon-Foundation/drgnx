@@ -169,6 +169,24 @@ impl Author {
         )
     }
 
+    /// An insert after `parents`: the document as a stream has it, whatever this author saw.
+    pub fn insert_after(
+        &mut self,
+        doc: DocId,
+        pos: usize,
+        text: &str,
+        parents: Vec<EventId>,
+    ) -> Event {
+        self.emit(
+            parents,
+            Op::Insert {
+                doc,
+                pos,
+                text: text.into(),
+            },
+        )
+    }
+
     pub fn delete(&mut self, doc: DocId, pos: usize, len: usize, text: &str) -> Event {
         let parents = self.front.get(&doc).cloned().unwrap_or_default();
         self.emit(

@@ -172,7 +172,8 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   (over `similar`); it is an `Op::Conflict` event of the hub writer until `resolve` keeps one side. Above
   `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so. A merge never leaves an event out without a word: it compares each event that both
   streams have, and two events under one id (streams that an older drgnx wrote) refuse the merge, as does an event that
-  only an old floor covers. A stream with folded events of its own is not merged: the merge would leave them behind.
+  only an old floor covers. A stream is also not merged when a compaction folded an event of it, or of a stream above it, that the target
+  does not have: the merge would leave it behind.
   Nothing changes on a refusal, and both texts stay readable.
 - **The user's undo** (`streams/undo`) takes back the last change of any of the editor's writers in the stream's order,
   also of an earlier run or a second window; `undo_by` writes the inverse as a writer of kind `Hub` named `user`, which
@@ -194,7 +195,9 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   `reverts_running` and goes on from `step`.
 - **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
   a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
-  event after the fold sees of a document.
+  event after the fold sees of a document. A fork that is
+  open, or has an open fork below it, is refused: a merge reads the events of its list and does not find what was folded
+  out of them.
 - **Redaction.** `redact` zeroes the text of one event in every event record that holds it (the later deletes' copies, the
   forks' logs) and replaces it in every snapshot; the touched batches are sealed again. The secret is read from a record
   that is still in a log.

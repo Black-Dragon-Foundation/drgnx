@@ -1,7 +1,7 @@
 //! streams.db's schema chain: the generated tests, and a newer file refused untouched.
 
 use super::common::{Author, bus, key, open, take, writer};
-use spor::Store;
+use spor::{Cause, Store, TakeFrom};
 
 urdr::schema_tests!(spor::SCHEMA_CHAIN);
 
@@ -37,7 +37,7 @@ fn the_store_file_opens_only_through_its_schema() {
 fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
-        let (s, w, held) = {
+        let (s, w, held, x) = {
             let mut st = open(b, d.path(), &bus());
             let s = st.trunk("main").expect("a trunk");
             let w = writer(&mut st, "a");
@@ -47,7 +47,7 @@ fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
                 evs.push(au.insert(doc, 1 + i, "y"));
             }
             take(b, &mut st, s, &evs);
-            (s, w, au.seq())
+            (s, w, au.seq(), writer(&mut st, "folded away"))
         };
         {
             let c = urdr::open_fixture(&d.path().join("streams.db")).expect("the file");
@@ -60,6 +60,12 @@ fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
             ] {
                 c.execute(sql, []).expect("back to version 5");
             }
+            // a floor that the version before left: the numbers below 5 of a writer were folded, or were never there
+            c.execute(
+                "insert into seq_floor(stream, writer, seq) values (?1, ?2, 5)",
+                (s.0 as i64, &x.0[..]),
+            )
+            .expect("a floor");
         }
         let mut st = open(b, d.path(), &bus());
         let next = st.next_seq(w).expect("seq");
@@ -70,6 +76,12 @@ fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
         take(b, &mut st, s, &au.create("b.txt", "after the step").1);
         assert_eq!(st.next_seq(w).expect("seq"), next + 2);
         st.verify(b, s).expect("the seals");
+        // what only the old floor covers is not dropped as a duplicate with no word
+        let mut under = Author::new(x);
+        under.number_from(3);
+        let under = under.create("c.txt", "c").1;
+        st.take(b, s, &under, &Cause::default(), TakeFrom::Tool)
+            .expect_err("a number that the old floor covers");
     })
     .unwrap();
 }

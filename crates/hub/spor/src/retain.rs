@@ -14,6 +14,7 @@ use skra::{DocId, Event, EventId, Op, Snapshot, StreamId, Version, WriterId};
 use crate::db;
 use crate::store::{Crash, PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::stream_state::{RewriteWrite, StreamEvent, parse_version};
+use crate::types::{Stream, StreamState};
 
 /// What a compaction keeps: the versions that must stay readable. The base of every fork of the stream is kept as well.
 pub struct Keep {
@@ -132,6 +133,33 @@ fn fold_ok(list: &[Arc<Event>], upto: usize, versions: &[Version]) -> bool {
     true
 }
 
+/// A fork that can still be merged, or that has one below it, is not compacted: a merge reads the events of its list, and
+/// does not find what a compaction has folded out of them. A trunk is: each fork's base is kept.
+fn refuse_forks(st: &Store, s: StreamId) -> villa::Result<()> {
+    let row = st.stream(s)?;
+    if row.parent.is_none() {
+        return Ok(());
+    }
+    let all = st.streams()?;
+    let parent: HashMap<StreamId, Option<StreamId>> =
+        all.iter().map(|r| (r.id, r.parent)).collect();
+    let under = |mut at: StreamId| loop {
+        match parent.get(&at).copied().flatten() {
+            Some(p) if p == s => return true,
+            Some(p) => at = p,
+            None => return false,
+        }
+    };
+    let open = |r: &Stream| matches!(r.state, StreamState::Open { .. });
+    if open(&row) || all.iter().any(|r| open(r) && under(r.id)) {
+        return Err(villa::Error::conflict(format!(
+            "stream {} is a fork that is open or has an open fork: it is not compacted",
+            s.0
+        )));
+    }
+    Ok(())
+}
+
 /// Folds some of the first segments of stream `s`'s log into its snapshot: at most `max_events` events, in whole segments (one
 /// segment at least). `Done` when there is nothing more to fold.
 pub fn compact_step(
@@ -141,6 +169,7 @@ pub fn compact_step(
     keep: &Keep,
     max_events: u32,
 ) -> villa::Result<Step> {
+    refuse_forks(st, s)?;
     st.ensure_view(b, s)?;
     let list = st.list(b, s)?;
     let (pn, counts): (usize, Vec<usize>) = {

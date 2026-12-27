@@ -26,7 +26,7 @@ CREATE TABLE quarantine(root text not null, doc integer not null, segment intege
 CREATE TABLE overlay(stream integer primary key, key text not null, worktree text not null, state text not null, data text not null);
 CREATE INDEX overlay_key on overlay(key, worktree);
 CREATE TABLE writer_top(writer blob primary key, next integer not null);
-CREATE TABLE seq_folded(stream integer not null, writer blob not null, first integer not null, last integer not null, exact integer not null,primary key(stream, writer, first));
+CREATE TABLE seq_folded(stream integer not null, writer blob not null, first integer not null, last integer not null, exact integer not null,primary key(stream, writer, exact, first));
 CREATE TABLE outbox(effect_id integer primary key autoincrement, store text not null, kind text not null, payload text not null, delivery text not null, state text not null default 'pending', at integer not null);
 CREATE INDEX outbox_state on outbox(store, state);
 CREATE TABLE version(store text primary key, value integer not null) without rowid;

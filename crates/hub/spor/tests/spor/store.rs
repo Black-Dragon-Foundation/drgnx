@@ -2,7 +2,7 @@
 
 use super::common::{Author, bus, editor, open, seg_path, take, text_of, writer};
 use skra::{DocId, JournalPos, TaskId, Version};
-use spor::{Cause, Keep, Step, TakeFrom, WriterKind, WriterSpec};
+use spor::{Cause, Crash, Keep, Step, TakeFrom, WriterKind, WriterSpec};
 
 #[test]
 fn writer_registry_survives_restart() {
@@ -374,6 +374,63 @@ fn a_take_that_stops_before_its_commit_registers_no_writer() {
         st.take(b, s, &evs, &Cause::default(), from())
             .expect("a take");
         assert_eq!(st.writer_of(w).expect("registered").machine, "editor");
+    })
+    .unwrap();
+}
+
+/// The top of a writer is raised by the take that commits, not by one that fails.
+#[test]
+fn a_take_that_fails_does_not_use_up_a_number() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let (_, evs) = Author::new(w).create("a.txt", "x");
+        st.inject_crash(Some(Crash::InWrite));
+        st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+            .expect_err("the crash");
+        assert_eq!(st.next_seq(w).expect("seq"), 0);
+    })
+    .unwrap();
+}
+
+/// Two compactions of numbers with no gap between them keep one range.
+#[test]
+fn folded_runs_that_touch_are_one() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        st.set_segment_events(2);
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let mut au = Author::new(w);
+        for round in 0..2 {
+            for n in 0..4 {
+                take(
+                    b,
+                    &mut st,
+                    s,
+                    &au.create(&format!("{round}-{n}.txt"), "x").1,
+                );
+            }
+            let keep = Keep {
+                versions: vec![st.stream_version(b, s).expect("a version")],
+            };
+            while let Step::More { .. } =
+                spor::compact_step(b, &mut st, s, &keep, 65_536).expect("a step")
+            {}
+        }
+        drop(st);
+        let c = urdr::open_fixture(&d.path().join("streams.db")).expect("the file");
+        let (rows, first): (i64, i64) = c
+            .query_row(
+                "select count(*), min(first) from seq_folded where stream = ?1",
+                [s.0 as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("the ranges");
+        assert_eq!((rows, first), (1, 0));
     })
     .unwrap();
 }

@@ -180,6 +180,15 @@ impl Folded {
             .map(|(_, _, exact)| *exact)
     }
 
+    /// Each folded event's id.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.0.iter().flat_map(|(w, runs)| {
+            runs.iter().flat_map(|(first, last, _)| {
+                (*first..=*last).map(|seq| EventId { writer: *w, seq })
+            })
+        })
+    }
+
     /// Whether the event of `id` was folded away, as far as the ranges know.
     pub(crate) fn holds(&self, id: &EventId) -> bool {
         self.covering(id).next().is_some()
@@ -848,18 +857,6 @@ impl Store {
             at = self.stream(s)?.parent;
         }
         Ok(out)
-    }
-
-    /// Whether a compaction has folded events out of stream `s` itself.
-    pub(crate) fn folded_in(&self, s: StreamId) -> villa::Result<bool> {
-        self.owned
-            .conn()
-            .query_row(
-                "select exists(select 1 from seq_folded where stream = ?1)",
-                [s.0 as i64],
-                |r| r.get(0),
-            )
-            .map_err(db)
     }
 
     /// The next free number of `w`, in all streams: an event's id is one in the whole store. A number is used up when a

@@ -1492,3 +1492,26 @@ fn a_clash_is_set_aside_with_its_text_and_the_journal_goes_on() {
     })
     .unwrap();
 }
+
+/// A number that JSON does not hold exactly is set aside, not taken.
+#[test]
+fn a_journal_number_of_2_to_the_53_is_quarantined() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            journal_events(
+                b,
+                &root,
+                1,
+                &[event(run_writer(7), 1 << 53, &[], create(1, "a.txt"))],
+            );
+            svc.intake_once().await.unwrap();
+            assert_eq!(count_events(&svc, trunk).await, 0);
+            assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1);
+        })
+    })
+    .unwrap();
+}

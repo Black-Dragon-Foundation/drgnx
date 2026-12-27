@@ -190,16 +190,20 @@ impl Store {
                 id.seq
             ))
         };
-        // what a compaction folded out of `from` is no event of its list: a merge would leave it behind
-        if self.folded_in(from)? {
-            return Err(villa::Error::conflict(format!(
-                "stream {} is not merged into stream {}: a compaction has folded events of it, which a merge would leave \
-                 behind",
-                from.0, into.0
-            )));
-        }
         let held: HashMap<EventId, &Event> = list_into.iter().map(|e| (e.id, &**e)).collect();
         let folded = self.folded(into, None)?;
+        // what a compaction folded out of `from`, or out of a stream above it, is no event of its list: `into` must have
+        // it, else the merge would leave it behind
+        if let Some(id) = self
+            .folded(from, None)?
+            .ids()
+            .find(|id| !folded.holds(id) && !held.contains_key(id))
+        {
+            return Err(refuse(
+                &id,
+                "a compaction has folded an event of the second, which the first has not",
+            ));
+        }
         let own = &self.parts(from)?.1.known;
         let mut new = Vec::new();
         for ev in list_from {
