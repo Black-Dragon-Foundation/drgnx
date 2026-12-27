@@ -361,6 +361,10 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     app.press(W, "welcome.open-recent", Some(row.erase()));
     app.run_start().unwrap();
     let frame = app.commit(b).expect("a frame for the ask");
+    assert!(
+        frame.layers.iter().any(|c| !c.damage.is_empty()),
+        "no damage: the compositor sends no FrameDone for this frame"
+    );
     assert!(!says(&mut app, W), "said before the first frame of the ask was shown");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -381,6 +385,10 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     app.open_command(2, "project.open", serde_json::json!({ "path": path }))
         .unwrap();
     let frame = app.commit(b).expect("a frame for the ask");
+    assert!(
+        frame.layers.iter().any(|c| !c.damage.is_empty()),
+        "no damage: the compositor sends no FrameDone for this frame"
+    );
     assert!(!says(&mut app, 2), "said before the first frame of the ask was shown");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -427,6 +435,21 @@ fn enter_two_times_on_a_waiting_row_never_opens_another_row(b) {
     app.run_start().unwrap();
     assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
     let enter = || lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    // a key that repeats because it is held runs nothing
+    app.step(Record::new(
+        ShellEvent::Key(skel::event::KeyEv {
+            keysym: 0xff0d,
+            pressed: 1,
+            repeat: 1,
+            ..Default::default()
+        }),
+        W,
+        0,
+    ))
+    .expect("the held key");
+    crate::common::turn(&mut app, b, W);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "a held Enter cancelled the open");
     crate::common::key(&mut app, b, W, enter());
     app.run_start().unwrap();
     assert!(!says_opening(&mut app, b, W, "one"), "Enter on the waiting row cancels");

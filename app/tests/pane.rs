@@ -1130,6 +1130,62 @@ fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     read_done(b, &rt, &mut app, &file);
     (stub, app, rt)
 }
+
+// Proves: a tab that moves to another window while its wait is not said yet says it after a frame of that window.
+fn a_tab_that_moves_says_its_wait_in_the_window_that_has_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let tab = app
+        .intent(1, |d, w| {
+            Ok(d.active_group(w)
+                .and_then(|g| d.group(g))
+                .and_then(|g| g.active))
+        })
+        .unwrap()
+        .expect("the new tab");
+    let there = app
+        .intent(2, |d, w| Ok(d.active_group(w)))
+        .unwrap()
+        .expect("a group in window 2");
+    app.intent(1, |d, _| {
+        d.move_tab(tab, smidja::MoveTarget::Group(there), smidja::Origin::User)
+    })
+    .unwrap();
+    // only window 2 shows frames: window 1 has no say any more
+    loop {
+        let mut shown = false;
+        while let Some(frame) = app.commit(b) {
+            if frame.window == 2 {
+                app.step(Record::new(
+                    ShellEvent::FrameDone(FrameDoneEv::default()),
+                    2,
+                    0,
+                ))
+                .expect("the frame done");
+                shown = true;
+            }
+        }
+        if !shown {
+            break;
+        }
+    }
+    assert!(
+        app.window_boxes(2).iter().any(|x| x.text == "Try again"),
+        "window 2 does not say the wait"
+    );
+    gate.release();
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.

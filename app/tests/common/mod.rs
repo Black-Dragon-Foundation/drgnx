@@ -28,7 +28,7 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
     assert!(changed.redraws(), "a configure asks for a frame");
 }
 
-/// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
+/// Every frame that is due now, each shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
 /// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
 /// whichever changed: each frame drawn on the way is shown too, for its own window.
@@ -37,6 +37,8 @@ pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
         !app.frame_in_flight(id),
         "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
     );
+    // until no frame is left: showing one may ask for the next
+    let mut drawn = false;
     while let Some(frame) = app.commit(b) {
         app.step(Record::new(
             ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -44,11 +46,9 @@ pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
             0,
         ))
         .expect("the frame done");
-        if frame.window == id {
-            return true;
-        }
+        drawn |= frame.window == id;
     }
-    false
+    drawn
 }
 
 /// What the tests' desktop was asked, on this test's thread.
