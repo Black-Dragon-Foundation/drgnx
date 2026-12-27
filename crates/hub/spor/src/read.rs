@@ -169,7 +169,7 @@ impl Store {
         doc: DocId,
         v: &Version,
     ) -> villa::Result<DocAt> {
-        self.known_text(doc, &format!("document {}", doc.0))?;
+        self.known_text(b, s, doc)?;
         let list = self.list(b, s)?;
         let past = past_of(&list, v);
         let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
@@ -301,15 +301,32 @@ impl Store {
         Ok(marked)
     }
 
-    /// Refuses a document that is [`Store::not_known`]. NAME is what the refusal calls it.
-    fn known_text(&self, doc: DocId, name: &str) -> villa::Result<()> {
-        if self.not_known(doc)? {
-            return Err(villa::Error::invalid(format!(
-                "The text of {name} is not known: the file changed outside the editor, and the hub has no record of \
-                 that change yet."
-            )));
+    /// Refuses a document that is [`Store::not_known`], by its file's path in stream `s`.
+    fn known_text(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<()> {
+        if !self.not_known(doc)? {
+            return Ok(());
         }
-        Ok(())
+        let mut name = self
+            .paths(b, s)?
+            .into_iter()
+            .find(|(_, d)| *d == doc)
+            .map(|(p, _)| p);
+        // a file that the stream removed since: the path it was made at
+        if name.is_none() {
+            name = self.list(b, s)?.iter().find_map(|e| match &e.op {
+                Op::Create { doc: d, path, .. } if *d == doc => Some(path.clone()),
+                _ => None,
+            });
+        }
+        let name = name.map_or_else(
+            || format!("document {}", doc.0),
+            |p| p.display().to_string(),
+        );
+        // not `Refused`: an agent's write takes that kind for a file held as bytes and goes on without a word
+        Err(villa::Error::invalid(format!(
+            "The text of {name} is not known: the file changed outside the editor, and the hub has no record of that \
+             change yet. Save the file in the editor, or choose in the strip above it."
+        )))
     }
 
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
@@ -327,7 +344,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        self.known_text(doc, &path.display().to_string())?;
+        self.known_text(b, s, doc)?;
         let bytes = self.doc_is_bytes(b, s, doc)?;
         let eng = self.engine(b, s, doc)?;
         Ok(Some(chars_to_bytes(eng.text(), bytes)?))

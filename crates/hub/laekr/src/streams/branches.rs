@@ -204,6 +204,14 @@ pub(crate) fn seed_fork(
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
+        // the user asked for this: a refusal that says what to do, not a fault
+        if st.not_known(doc)? {
+            return Err(villa::Error::refused(format!(
+                "{}: the hub does not know the editor's text of this file, so no branch starts from it yet. Save the \
+                 file in the editor, or choose in the strip above it, then start again.",
+                path.display()
+            )));
+        }
         let text: String = st.doc_at(b, s, doc, &version)?.text.into_iter().collect();
         if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
@@ -259,7 +267,8 @@ pub(crate) fn take(
         .find(|h| ua.contains(Path::new(&h.path)) || ub.contains(Path::new(&h.path)))
     {
         return Err(villa::Error::refused(format!(
-            "{}: the hub does not know the editor's text of this file",
+            "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the strip \
+             above it, then take again.",
             h.path
         )));
     }
