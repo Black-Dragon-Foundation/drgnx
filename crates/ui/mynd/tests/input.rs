@@ -15,7 +15,7 @@ use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, PointerEv, Present, TextEv, Ui,
 };
-use tafl::{AnyObj, Engine, Origin, Splice};
+use tafl::{AnyObj, Engine, InstanceKey, Origin, Splice};
 
 impl Present for File {
     fn present(ui: &mut Ui, it: Obj<Self>) {
@@ -774,6 +774,77 @@ fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_
         let moved = first(&docs);
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(first(&docs), moved);
+    })
+    .unwrap();
+}
+
+/// Proves: after a list is built again the focus is on the block that runs the same command, else on the arm's
+/// `autofocus` block, else nowhere, and a lost focus is not taken by a later frame.
+#[test]
+fn after_a_rebuild_the_focus_is_on_the_same_block_or_nowhere() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // 0: three rows; 1: the same three; 2: without the third; 3: with an asking row in its place
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.one", "x.two"] {
+                            ui.row(|ui| {
+                                ui.label(cmd);
+                            })
+                            .press(cmd, None);
+                        }
+                        if n < 2 {
+                            ui.row(|ui| {
+                                ui.label("x.three");
+                            })
+                            .press("x.three", None);
+                        }
+                        if n == 3 {
+                            ui.row(|ui| {
+                                ui.label("x.ask");
+                            })
+                            .press("x.ask", None)
+                            .autofocus();
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "strip", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let on = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        for _ in 0..3 {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        assert_eq!(on(&docs).as_deref(), Some("x.three"));
+        for (value, want) in [(1, Some("x.three")), (2, None), (0, None)] {
+            e.write(Origin::User, |wr| n.set(wr, value));
+            docs.sync(&mut e);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert_eq!(on(&docs).as_deref(), want, "arm {value}");
+        }
+        // the focused row goes, and the new arm asks with an `autofocus` block
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        while on(&docs).as_deref() != Some("x.three") {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        e.write(Origin::User, |wr| n.set(wr, 3));
+        docs.sync(&mut e);
+        assert_eq!(on(&docs).as_deref(), Some("x.ask"));
     })
     .unwrap();
 }
