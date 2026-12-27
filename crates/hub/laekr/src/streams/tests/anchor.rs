@@ -1900,14 +1900,19 @@ impl Model {
             _ => None,
         });
         let quarantined: Vec<&Event> = quarantined.collect();
-        // typing that found no place: when the save of it comes in as the disk's change, the disk is its author
-        let aside: String = quarantined
-            .iter()
-            .filter_map(|e| match &e.op {
-                Op::Insert { text, .. } => Some(&**text),
-                _ => None,
-            })
-            .collect();
+        // the disk can be the author of typing for a time, when a file that holds it is found before the typing is
+        // placed: the text that the save takes back again, and that of typing that found no place
+        let mut not_live = String::new();
+        for e in &events {
+            if let Op::Delete { text, .. } = &e.op {
+                not_live.push_str(text);
+            }
+        }
+        for e in &quarantined {
+            if let Op::Insert { text, .. } = &e.op {
+                not_live.push_str(text);
+            }
+        }
         let mut held = String::new();
         for e in events.iter().chain(quarantined.iter().copied()) {
             if let Op::Insert { text, .. } | Op::Delete { text, .. } = &e.op {
@@ -1936,7 +1941,7 @@ impl Model {
             let agent = !tool
                 && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
             let theirs = |c: char| {
-                let typed = self.typed.contains(c) && !(disk && aside.contains(c));
+                let typed = self.typed.contains(c) && !(disk && not_live.contains(c));
                 c != '\n' && (typed || (!disk && self.outside.contains(c)))
             };
             if agent && text.chars().any(theirs) {
@@ -2214,9 +2219,9 @@ case!(
 
 // orders that the random test found, or that reading found, held here so that they do not depend on the seed
 case!(the_orders_that_failed_give_a_right_text, b, {
-    use Act::{Branch, NewRun, Outside, Overwrite, RemadeSame, Save, SessionWrite, Type};
+    use Act::{Branch, NewRun, Outside, Overwrite, RemadeSame, Restart, Save, SessionWrite, Type};
     use Step::{Intake, On};
-    let orders: [&[Step]; 8] = [
+    let orders: [&[Step]; 9] = [
         // the intake that was to stop had no disk take to stop after
         &[Intake(false), On(0, Outside), Intake(true)],
         // a file made again with the same text, with a window that the hub was not told of yet
@@ -2226,6 +2231,14 @@ case!(the_orders_that_failed_give_a_right_text, b, {
             Intake(false),
             On(1, Overwrite(0)),
             On(0, Type(0)),
+        ],
+        // the hub finds a saved file before it places the typing
+        &[
+            On(1, Outside),
+            On(1, Restart(0)),
+            On(0, Type(0)),
+            On(1, Type(0)),
+            On(1, Save(0)),
         ],
         // a tool makes a file again that holds saved typing
         &[On(0, Type(0)), On(0, Save(0)), On(0, RemadeSame)],
