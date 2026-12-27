@@ -27,9 +27,9 @@ impl Session {
         // the tree is taken when the user has answered, not when the card was shown: the user can work meanwhile
         if allowed {
             let (s, tool, resp) = (self.clone(), p.public.tool.clone(), p.resp);
+            let turn = lock(&self.state).core().turn();
             crate::clock::spawn("session:start-tree", async move {
-                s.note_start(tool.as_ref()).await;
-                reply(resp, answer);
+                s.allow_after_tree(turn, tool.as_ref(), resp, answer).await;
             });
         } else {
             reply(p.resp, answer);
@@ -70,6 +70,20 @@ impl Session {
         if id.is_some_and(|id| lock(&self.state).call_refused(id)) {
             self.changed();
         }
+    }
+
+    /// The tree before the call, then the allow ANSWER of a request of TURN. A Stop while the tree was taken wins: the
+    /// request is answered as cancelled, never left without an answer.
+    async fn allow_after_tree(
+        &self,
+        turn: u64,
+        tool: Option<&Value>,
+        resp: hermod::Responder<RequestPermissionResponse>,
+        answer: Option<String>,
+    ) {
+        self.note_start(tool).await;
+        let runs = lock(&self.state).core().asks_in(turn);
+        reply(resp, answer.filter(|_| runs));
     }
 
     pub(super) fn permission_request(
@@ -159,8 +173,8 @@ impl Session {
                 .await
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
-                    s.note_start(req.get("toolCall")).await;
-                    reply(resp, option);
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, option)
+                        .await;
                     return;
                 }
                 // a deny (or a turn no longer asking): the call is refused
@@ -194,8 +208,8 @@ impl Session {
                     if pick_allow(&options).is_some()
                         && !s.grants.revoked_covers(req.get("toolCall")) =>
                 {
-                    s.note_start(req.get("toolCall")).await;
-                    reply(resp, pick_allow(&options))
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
+                        .await
                 }
                 gate => {
                     // held for the user: an edit it asks for is pending meanwhile
