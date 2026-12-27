@@ -444,6 +444,30 @@ case!(no_text_for_the_hash_keeps_the_events_out, b, {
     assert_eq!(kept, [one, two], "each with its full text");
 });
 
+case!(
+    a_file_made_again_with_the_text_that_the_stream_has_is_known,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        // the window's journal is not read yet: the hub never had the window's text under this document
+        let mut r = p.open(b, 7);
+        p.write(b, "v0\nX\n");
+        p.tool("a.txt", None).await;
+        p.write(b, "v0\nX\n");
+        p.tool_text("v0\nX\n").await;
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("v0\nX\n".to_owned())));
+        // typing on that window's text is typing on a text that the hub does not know
+        p.type_text(b, &mut r, "1");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("not known")),
+            "{got:?}"
+        );
+    }
+);
+
 case!(a_claim_keeps_typing_that_is_in_no_file, b, {
     let mut p = proj("v0\n", b).await;
     let mut r = p.open(b, 7);

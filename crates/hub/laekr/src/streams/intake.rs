@@ -358,7 +358,10 @@ fn intake_doc(
                 st.mark_unknown(root, doc, "an event of the typing has the id of another")?;
             }
             if let Some(row) = &mut base
-                && row.why.is_none()
+                && row
+                    .why
+                    .as_deref()
+                    .is_none_or(|why| why == spor::CHANGED_OUTSIDE)
                 && bad[before..]
                     .iter()
                     .any(|k| matches!(k.why, BadWhy::Unanchored { .. }))
@@ -558,7 +561,15 @@ fn intake_doc(
                     });
                 }
                 // before the row: a pass that finds the row does not look at this record again
-                if let Some(why) = &row.why {
+                // a `Base` of a text that the hub never saw loses nothing while no typing stands on it and the stream holds
+                // the file: the typing that comes later is set aside above, and marks the document then
+                if let Some(why) = &row.why
+                    && !(why == spor::CHANGED_OUTSIDE
+                        && match &path {
+                            Some(path) => anchor::holds_file(b2, st, s, &of, path)?,
+                            None => false,
+                        })
+                {
                     st.mark_unknown(root, doc, why)?;
                 }
                 st.put_journal_base(root, doc, &row)?;
