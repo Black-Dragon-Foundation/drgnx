@@ -2,7 +2,7 @@
 //! window's newest number is the only one whose answer counts, and the answer of a closed window counts for nobody. A
 //! path that is being opened already is not asked a second time: the window waits for the answer that is on its way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tidindi::{DedupTag, Level, Notice};
@@ -31,6 +31,11 @@ struct Flight {
     task: Option<saman::Task<()>>,
 }
 
+/// What makes window WINDOW's notice of a waiting open the same notice again.
+fn wait_key(window: u64) -> DedupTag {
+    DedupTag(format!("open-waits:{window}"))
+}
+
 /// The requests that have no answer yet. [`App::ask_open`], [`App::open_answered`] and [`Opens::window_closed`] are its
 /// writers.
 #[derive(Default)]
@@ -39,6 +44,8 @@ pub(crate) struct Opens {
     /// The number of each window's newest request, until its answer is taken.
     newest: BTreeMap<u64, u64>,
     flights: Vec<Flight>,
+    /// The windows whose notice says that their open waits.
+    said: BTreeSet<u64>,
 }
 
 impl Opens {
@@ -50,8 +57,13 @@ impl Opens {
 
 impl App {
     /// Ask to open WANTED for window WINDOW; a failure is told under the command COMMAND. It reads no file: the project
-    /// opens when the answer comes ([`Msg::Opened`]). A newer request of the window ends this one.
+    /// opens when the answer comes ([`Msg::Opened`]). A newer request of the window ends this one. A window that is not
+    /// there asks nothing: what it was asked to do in the step before it closed goes with it.
     pub(crate) fn ask_open(&mut self, window: u64, command: &str, wanted: Wanted) -> Changed {
+        if !self.windows.contains_key(&window) {
+            return Changed::Nothing;
+        }
+        self.unsay_wait(window);
         self.opens.last += 1;
         let number = self.opens.last;
         self.opens.newest.insert(window, number);
@@ -88,13 +100,14 @@ impl App {
             task: Some(task),
         });
         if running >= OPENS.threads() {
-            return self.open_waits(command, running);
+            return self.open_waits(window, command, running);
         }
         Changed::Nothing
     }
 
     /// The notice of a request that waits for a thread.
-    fn open_waits(&mut self, command: &str, running: usize) -> Changed {
+    fn open_waits(&mut self, window: u64, command: &str, running: usize) -> Changed {
+        self.opens.said.insert(window);
         let title = self
             .registry
             .get(command)
@@ -104,13 +117,25 @@ impl App {
             level: Level::Warning,
             title: format!("{title} has not started"),
             text: format!(
-                "{running} opens have not ended yet: a drive or a network folder may not answer. This one starts when \
-                 one of them ends."
+                "{running} opens have not ended yet: a drive or a network folder may not answer. This one waits for \
+                 its turn."
             ),
-            key: Some(DedupTag(format!("command:{command}"))),
+            key: Some(wait_key(window)),
             ..Notice::default()
         });
         self.all_dirty()
+    }
+
+    /// Window WINDOW's open waits no more, or it is not the window's newest request any more.
+    pub(crate) fn unsay_wait(&mut self, window: u64) {
+        if self.opens.said.remove(&window) {
+            self.notices.post(Notice {
+                source: "command".into(),
+                key: Some(wait_key(window)),
+                clear: true,
+                ..Notice::default()
+            });
+        }
     }
 
     /// The look FLIGHT ended with PROJECT: it counts for the windows whose newest request waits for it, and for nobody
@@ -127,6 +152,7 @@ impl App {
         for w in self.opens.flights.remove(at).waiters {
             if self.opens.newest.get(&w.window) == Some(&w.number) {
                 self.opens.newest.remove(&w.window);
+                self.unsay_wait(w.window);
                 commands.push(w.command);
             }
         }

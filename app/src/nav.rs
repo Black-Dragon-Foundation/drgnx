@@ -57,17 +57,15 @@ fn eol_of(buf: &vefr::Buffer) -> &'static str {
     }
 }
 
-/// The tab that shows in the group that has the focus of window WIN of PARTS, else in the first group that has one.
-pub(crate) fn shown_tab(parts: &Parts, win: Option<WinId>) -> Option<TabId> {
-    let window = match win {
-        Some(id) => parts.windows.iter().find(|w| w.id == id),
-        None => parts.windows.first(),
+/// The tab that shows in window WIN of PARTS: the active tab of the centre group that has the focus, else (the focus is
+/// in a dock) of the window's first group in layout order. Never a tab of another window.
+pub(crate) fn shown_tab(parts: &Parts, win: WinId) -> Option<TabId> {
+    let window = parts.windows.iter().find(|w| w.id == win)?;
+    let group = match window.focus.base() {
+        Focus::Center(g) => *g,
+        _ => *window.center.tree.leaves().first()?,
     };
-    let focused = window.and_then(|w| match w.focus.base() {
-        Focus::Center(g) => parts.groups.get(g)?.active,
-        _ => None,
-    });
-    focused.or_else(|| parts.groups.values().find_map(|g| g.active))
+    parts.groups.get(&group)?.active
 }
 
 impl App {
@@ -78,7 +76,7 @@ impl App {
 
     /// The view of the file that shows in window OS.
     fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
-        let win = self.wins.get(&os).copied();
+        let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;
         Some((tab, self.view_of_tab(tab)?))

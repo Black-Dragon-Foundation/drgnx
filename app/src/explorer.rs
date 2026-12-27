@@ -1378,7 +1378,7 @@ impl App {
             .wins
             .iter()
             .filter_map(|(os, win)| {
-                let tab = crate::nav::shown_tab(parts, Some(*win))?;
+                let tab = crate::nav::shown_tab(parts, *win)?;
                 match &parts.tabs.get(&tab)?.r {
                     smidja::Ref::File { path, .. } => Some((*os, PathBuf::from(path))),
                     _ => None,
@@ -1394,7 +1394,7 @@ impl App {
             if let Some(key) = x.key_of(&mut self.engine, &path) {
                 if x.marked.get(&os) != Some(&path) {
                     // the selection is the group's, so it holds also before the list is drawn
-                    docs.select_in_group("explorer", key);
+                    docs.select_in_group(os, "explorer", key);
                     docs.reveal_selection(&mut self.engine, os, "explorer");
                     x.marked.insert(os, path);
                 }
@@ -1407,7 +1407,7 @@ impl App {
                 x.marked.remove(&os);
             }
             if other {
-                docs.clear_group("explorer");
+                docs.clear_group(os, "explorer");
             }
             holds.extend(holder);
         }

@@ -290,7 +290,7 @@ impl App {
         if let Some(i) = digit_row(&ev)
             && !text_focus
             && self.palette.at.is_none()
-            && self.start_state().shown
+            && self.shows_start(os)
         {
             if let Some((row, _)) = self.start_rows().into_iter().nth(i) {
                 self.welcome_press(os, "welcome.open-recent", Some(row.erase()));
@@ -336,6 +336,15 @@ impl App {
 
     /// The notice of a command that did not run: ERR's message under the command's title, one per command.
     pub(crate) fn command_failed(&mut self, id: &str, err: &villa::Error) -> Changed {
+        self.say_failed(id, err, format!("command:{id}"))
+    }
+
+    /// [`App::command_failed`] for a reason that is window OS's alone: its notice is not another window's.
+    pub(crate) fn command_failed_in(&mut self, os: u64, id: &str, err: &villa::Error) -> Changed {
+        self.say_failed(id, err, format!("command:{id}:{os}"))
+    }
+
+    fn say_failed(&mut self, id: &str, err: &villa::Error, key: String) -> Changed {
         let title = self
             .registry
             .get(id)
@@ -349,7 +358,7 @@ impl App {
             level,
             title: format!("{title} did not run"),
             text: err.to_string(),
-            key: Some(DedupTag(format!("command:{id}"))),
+            key: Some(DedupTag(key)),
             ..Notice::default()
         });
         self.all_dirty()

@@ -496,6 +496,11 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
   mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
   thread (`App::open_now`).
+- **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the
+  file's words and the maximise button are that window's. The file that a window shows is the one of its focused centre
+  group; with the focus in a dock, of its first group (`app::nav::shown_tab`); never a file of another window. The
+  selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
+  Explorer are one list for the project, so a closed folder is marked for the file of any window.
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never
   what the card shows.
 - The hub link has one owner for the documents, the cell `models::hub::Link`, and `Msg::Hub` is its one writer. Every

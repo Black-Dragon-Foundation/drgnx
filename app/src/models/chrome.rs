@@ -4,6 +4,7 @@
 //! changes the store a field comes from (a write-through copy, [[fresh-over-cached]]): `App::opened` for the project,
 //! `App::poll_hub` for the hub link and the index, the intents for the tabs. A part never reads the store twice.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tafl::{Engine, Formula, InstanceKey, Obj, Origin, Stage};
@@ -109,12 +110,22 @@ impl<T: tafl::Model + Clone + PartialEq + 'static> Cell<T> {
     }
 }
 
-/// The chrome's view objects. A handle is not state: it names the objects.
+/// The view objects of one window's own words.
 #[derive(Clone, Copy)]
+pub struct Own {
+    pub title: Cell<TitleRow>,
+    pub status: Cell<StatusBar>,
+    pub crumbs: Cell<Crumbs>,
+}
+
+/// The chrome's view objects: each window has its own title row, status bar and breadcrumb (they say what that window
+/// shows); the docks' headers are the same words in every window. A handle is not state: it names the objects.
 pub struct Chrome {
-    title: Cell<TitleRow>,
-    status: Cell<StatusBar>,
-    crumbs: Cell<Crumbs>,
+    windows: BTreeMap<u64, Own>,
+    /// The objects of closed windows, for the next ones.
+    spare: Vec<Own>,
+    /// How many objects were made: each has a slab of its own.
+    made: u64,
     left: Cell<DockHeader>,
     right: Cell<DockHeader>,
 }
@@ -126,23 +137,39 @@ impl Chrome {
             side: side.to_owned(),
         };
         Chrome {
-            title: Cell::new(e, "title", TitleRow::default()),
-            status: Cell::new(e, "status", StatusBar::default()),
-            crumbs: Cell::new(e, "crumbs", Crumbs::default()),
+            windows: BTreeMap::new(),
+            spare: Vec::new(),
+            made: 0,
             left: Cell::new(e, "left", header("left")),
             right: Cell::new(e, "right", header("right")),
         }
     }
 
-    pub fn title(&self) -> Cell<TitleRow> {
-        self.title
+    /// Window OS's own objects, made when it has none.
+    pub fn window(&mut self, e: &mut Engine, os: u64) -> Own {
+        if let Some(own) = self.windows.get(&os) {
+            return *own;
+        }
+        let own = self.spare.pop().unwrap_or_else(|| {
+            self.made += 1;
+            let n = self.made;
+            Own {
+                title: Cell::new(e, &format!("title-{n}"), TitleRow::default()),
+                status: Cell::new(e, &format!("status-{n}"), StatusBar::default()),
+                crumbs: Cell::new(e, &format!("crumbs-{n}"), Crumbs::default()),
+            }
+        });
+        self.windows.insert(os, own);
+        own
     }
-    pub fn status(&self) -> Cell<StatusBar> {
-        self.status
+
+    /// Window OS is gone.
+    pub fn close(&mut self, os: u64) {
+        if let Some(own) = self.windows.remove(&os) {
+            self.spare.push(own);
+        }
     }
-    pub fn crumbs(&self) -> Cell<Crumbs> {
-        self.crumbs
-    }
+
     pub fn left(&self) -> Cell<DockHeader> {
         self.left
     }
@@ -150,11 +177,12 @@ impl Chrome {
         self.right
     }
 
-    /// The one writer: the parts hold WHAT. True when any of them changed.
-    pub fn sync(&self, e: &mut Engine, what: Parts) -> bool {
-        let mut changed = self.title.set(e, what.title);
-        changed |= self.status.set(e, what.status);
-        changed |= self.crumbs.set(e, what.crumbs);
+    /// The one writer: window OS's parts hold WHAT. True when any of them changed.
+    pub fn sync(&mut self, e: &mut Engine, os: u64, what: Parts) -> bool {
+        let own = self.window(e, os);
+        let mut changed = own.title.set(e, what.title);
+        changed |= own.status.set(e, what.status);
+        changed |= own.crumbs.set(e, what.crumbs);
         changed |= self.left.set(e, what.left);
         changed |= self.right.set(e, what.right);
         changed

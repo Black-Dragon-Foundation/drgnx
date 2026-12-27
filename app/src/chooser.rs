@@ -72,9 +72,13 @@ impl App {
     /// Ask for a path for PURPOSE over window OS. While the window has a request open it asks nothing and says so: the desktop's
     /// dialog cannot be raised from here.
     pub(crate) fn choose(&mut self, os: u64, purpose: Purpose, dir: Option<&Path>) -> Changed {
+        // a window that closed asks nothing
+        if !self.windows.contains_key(&os) {
+            return Changed::Nothing;
+        }
         if self.chooser.open.contains_key(&os) {
             let open = villa::Error::refused("A file dialog is open already.");
-            return self.command_failed(purpose.command(), &open);
+            return self.command_failed_in(os, purpose.command(), &open);
         }
         let ask = match purpose {
             Purpose::OpenFolder => Ask::Folder,

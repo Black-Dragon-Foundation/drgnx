@@ -909,6 +909,7 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
+        self.unsay_wait(id);
         self.opens.window_closed(id);
         self.end_composition(id);
         if self.palette.at == Some(id) {

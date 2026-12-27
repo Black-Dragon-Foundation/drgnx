@@ -16,8 +16,8 @@ editor has found it. When you ask to open another folder in the same window befo
 you close a window, its requests end with it. A folder that cannot be opened is a notice.
 
 A drive or a network folder that does not answer does not freeze the window. The editor does not ask for the same path
-a second time while it still waits for it. Four opens can wait at one time; a further open says that it has not started,
-and starts when one of them ends. A new file that you make in such a folder holds the file changes that come after it,
+a second time while it still waits for it. Four opens can run at one time; a further open says that it has not started
+and waits for its turn. A new file that you make in such a folder holds the file changes that come after it,
 until the folder answers.
 
 ## Commands
@@ -89,8 +89,8 @@ part above its results.
 
 ## The start page
 
-A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
-and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
+A window with no project and no file in a tab shows the start page in its editor area, and only then: once you open a
+project the page is gone and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
 and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
 (`project.forget-recent`). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
 ("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in

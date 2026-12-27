@@ -209,6 +209,7 @@ impl App {
     pub(crate) fn close_window_docs(&mut self, id: u64) {
         self.docs.close_window(&mut self.engine, id);
         self.views.close(&mut self.engine, id);
+        self.chrome.close(id);
         self.wins.remove(&id);
     }
 
@@ -223,6 +224,20 @@ impl App {
         if let Err(e) = self.intent(id, |d, w| d.set_window_size(w, size, scale.output)) {
             tracing::warn!("window {id}: its workbench did not follow its size: {e:?}");
         }
+    }
+
+    /// Whether window OS shows the start page: no project is open and the window has no document of its own.
+    pub(crate) fn shows_start(&mut self, os: u64) -> bool {
+        let Some(&w) = self.wins.get(&os) else {
+            return false;
+        };
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        self.project.is_none()
+            && !draft
+                .groups(w)
+                .iter()
+                .any(|g| !draft.tabs_of(*g).is_empty())
     }
 
     /// The workbench window of OS window ID.
@@ -260,17 +275,16 @@ impl App {
         self.mark_file_tabs();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
-        let parts = self.chrome_parts(snap.parts(), &draft);
-        self.chrome.sync(&mut self.engine, parts);
         // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
         // never covers a document
-        let no_project = self.project.is_none()
-            && !self.wins.values().any(|w| {
-                draft
-                    .groups(*w)
-                    .iter()
-                    .any(|g| !draft.tabs_of(*g).is_empty())
-            });
+        let nothing_open = self.project.is_none();
+        let empty = |w: WinId| {
+            !draft
+                .groups(w)
+                .iter()
+                .any(|g| !draft.tabs_of(*g).is_empty())
+        };
+        let start = nothing_open && (self.wins.is_empty() || self.wins.values().any(|w| empty(*w)));
         // an app with no link has no hub to say anything of
         let away = self
             .link
@@ -278,25 +292,28 @@ impl App {
             .map(|_| self.hub_state.words(&self.engine).away)
             .unwrap_or_default();
         let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
-        self.welcome
-            .sync(&mut self.engine, !no_project, &away, &gpu);
+        self.welcome.sync(&mut self.engine, !start, &away, &gpu);
         let (open, palette) = (
             self.chord_of("file.open-folder"),
             self.chord_of("palette.open"),
         );
         self.welcome.set_keys(&mut self.engine, &open, &palette);
-        let objs = ChromeObjs {
-            start: self.welcome.start(),
-            title: self.chrome.title().obj(),
-            status: self.chrome.status().obj(),
-            crumbs: self.chrome.crumbs().obj(),
-            left: self.chrome.left().obj(),
-            right: self.chrome.right().obj(),
-        };
-        for (&os, &w) in &self.wins {
+        let wins: Vec<(u64, WinId)> = self.wins.iter().map(|(os, w)| (*os, *w)).collect();
+        for (os, w) in wins {
+            let parts = self.chrome_parts(os, w, snap.parts(), &draft);
+            self.chrome.sync(&mut self.engine, os, parts);
+            let own = self.chrome.window(&mut self.engine, os);
+            let objs = ChromeObjs {
+                start: self.welcome.start(),
+                title: own.title.obj(),
+                status: own.status.obj(),
+                crumbs: own.crumbs.obj(),
+                left: self.chrome.left().obj(),
+                right: self.chrome.right().obj(),
+            };
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
-                spec.welcome = no_project;
+                spec.welcome = nothing_open && empty(w);
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
                 if !self.docs.documents().has(&spec.left_view) {
                     spec.left_view.clear();
@@ -308,8 +325,9 @@ impl App {
         self.mark_open_row();
     }
 
-    /// What the chrome's view models hold: the project, the hub link, the index, the attention count and the focused tab.
-    fn chrome_parts(&mut self, parts: &Parts, draft: &Draft) -> ChromeParts {
+    /// What window OS's chrome holds: the project, the hub link, the index, the attention count, and what that window (WIN
+    /// in the workbench) shows.
+    fn chrome_parts(&mut self, os: u64, win: WinId, parts: &Parts, draft: &Draft) -> ChromeParts {
         let project = self
             .project
             .as_ref()
@@ -322,14 +340,14 @@ impl App {
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
-        let file = crate::nav::shown_tab(parts, None)
+        let file = crate::nav::shown_tab(parts, win)
             .map(|tab| self.file_status(tab))
             .unwrap_or_default();
         ChromeParts {
             title: TitleRow {
                 project,
                 needs_you: attention,
-                maximised: self.windows.values().any(|w| w.maximised),
+                maximised: self.windows.get(&os).is_some_and(|w| w.maximised),
                 quick_open_key: self.chord_of("palette.quick-open"),
                 ..TitleRow::default()
             },
@@ -347,7 +365,7 @@ impl App {
                 language: file.language,
                 ..StatusBar::default()
             },
-            crumbs: self.crumbs(parts),
+            crumbs: self.crumbs(parts, win),
             left: DockHeader {
                 title: LEFT_TITLE.into(),
                 side: "left".into(),
@@ -359,9 +377,9 @@ impl App {
         }
     }
 
-    /// The breadcrumb of the active tab of the first window's focused group: its file's path under the project.
-    fn crumbs(&self, parts: &Parts) -> Crumbs {
-        let tab = parts.windows.first().and_then(|win| {
+    /// The breadcrumb of the active tab of window WIN's focused group: its file's path under the project.
+    fn crumbs(&self, parts: &Parts, win: WinId) -> Crumbs {
+        let tab = parts.windows.iter().find(|w| w.id == win).and_then(|win| {
             let smidja::Focus::Center(g) = win.focus.base() else {
                 return None;
             };
