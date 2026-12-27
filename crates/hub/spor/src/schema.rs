@@ -71,7 +71,8 @@ create index overlay_key on overlay(key, worktree);";
 /// starts at 2^40: far above each number it has used (no segment is read), and exact in JSON (below 2^53). A floor that
 /// is there does not know its gaps: it is a range with `exact` 0.
 ///
-/// The same step, for typed text from an editor's journal: `quarantine.event` is the whole event of a row that has one.
+/// The same step, for typed text from an editor's journal: `quarantine.event` is the whole event of a row that has one, or
+/// the payload of a record that does not decode.
 /// `journal_base` has a row for each `Base` record that the intake took: the version (`anchor`) that the typed events
 /// after it stand on, why the document's text is not known (`why`), and whether events taken under it are in no saved
 /// file (`unsaved`); `rel` is the file's path below its project, and `replaces` an event that was kept out of the stream,

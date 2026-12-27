@@ -46,8 +46,8 @@ pub struct TakeWrite {
     pub quarantined: Vec<BadRecord>,
 }
 
-/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and the whole event of a reason that
-/// has one (the `event` column, as a journal record holds it).
+/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and in the `event` column the whole
+/// event of a reason that has one (as a journal record holds it), or the payload of a record that does not decode.
 pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
     let kept = |word: &str, event: &skra::Event| {
         let mut out = Vec::new();
@@ -55,8 +55,14 @@ pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
         (format!("{word}:{}", id_str(&event.id)), Some(out))
     };
     match why {
-        BadWhy::Undecodable(m) => (format!("undecodable:{m}"), None),
-        BadWhy::MissingParent(id) => (format!("missing-parent:{}", id_str(id)), None),
+        BadWhy::Undecodable { why, bytes } => (
+            format!("undecodable:{why}"),
+            (!bytes.is_empty()).then(|| bytes.clone()),
+        ),
+        BadWhy::MissingParent { parent, event } => (
+            format!("missing-parent:{}", id_str(parent)),
+            event.as_ref().and_then(|e| kept("", e).1),
+        ),
         BadWhy::Clash { event } => kept("clash", event),
         BadWhy::Unanchored { event } => kept("unanchored", event),
         BadWhy::Diverged => (DIVERGED.to_owned(), None),
@@ -73,8 +79,14 @@ pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
         _ => None,
     };
     match s.split_once(':')? {
-        ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
-        ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        ("undecodable", m) => Some(BadWhy::Undecodable {
+            why: m.to_owned(),
+            bytes: event.unwrap_or_default().to_vec(),
+        }),
+        ("missing-parent", id) => parse_id(id).map(|parent| BadWhy::MissingParent {
+            parent,
+            event: kept(),
+        }),
         ("diverged", _) => Some(BadWhy::Diverged),
         ("clash", _) => kept().map(|event| BadWhy::Clash { event }),
         ("unanchored", _) => kept().map(|event| BadWhy::Unanchored { event }),
@@ -871,4 +883,26 @@ pub(crate) fn query_ids(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
     Ok(rows.into_iter().map(|i| i as u64).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BadWhy, parse_why};
+
+    #[test]
+    fn a_row_that_an_older_version_wrote_still_reads() {
+        let parent = "07070707070707070707070707070707:3";
+        let got = parse_why(&format!("missing-parent:{parent}"), None);
+        assert!(
+            matches!(got, Some(BadWhy::MissingParent { event: None, .. })),
+            "{got:?}"
+        );
+        assert_eq!(
+            parse_why("undecodable:x", None),
+            Some(BadWhy::Undecodable {
+                why: "x".to_owned(),
+                bytes: Vec::new()
+            })
+        );
+    }
 }
