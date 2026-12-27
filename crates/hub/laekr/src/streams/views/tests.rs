@@ -326,6 +326,7 @@ fn keep_mine_in_one_project_gives_no_text_of_another() {
         let svc = f.svc.clone();
         let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a2", 1))
             .await
+            .unwrap()
             .unwrap();
         let file = kept.get(Path::new("b.txt")).expect("the file of the step");
         assert_eq!(

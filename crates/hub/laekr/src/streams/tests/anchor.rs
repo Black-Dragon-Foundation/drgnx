@@ -723,6 +723,7 @@ case!(a_claim_measures_from_the_tree_before_its_call, b, {
     let svc = p.svc.clone();
     let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
         .await
+        .unwrap()
         .unwrap();
     let k = &kept[Path::new("a.txt")];
     assert!(!k.unsure);
@@ -736,6 +737,7 @@ case!(a_claim_with_no_tree_before_its_call_is_unsure, b, {
     let svc = p.svc.clone();
     let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
         .await
+        .unwrap()
         .unwrap();
     assert!(kept[Path::new("a.txt")].unsure);
 });
@@ -751,6 +753,7 @@ case!(an_old_trunk_gives_nothing_to_a_revert, b, {
     let svc = p.svc.clone();
     let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
         .await
+        .unwrap()
         .unwrap();
     assert!(kept.is_empty());
 });

@@ -77,14 +77,14 @@ fn scope_of(
     Ok(out)
 }
 
-/// The keep-mine text over the takes of `sid` after its step `after`, by path: empty without takes or when the store cannot
-/// say. The typing that is in an editor's journal is taken first, so it counts.
+/// The keep-mine text over the takes of `sid` after its step `after`, by path: empty without takes, an error when the store
+/// cannot say. The typing that is in an editor's journal is taken first, so it counts.
 pub(crate) fn kept(
     b: &saman::Blocking,
     svc: &Service,
     sid: &str,
     after: i64,
-) -> HashMap<PathBuf, Kept> {
+) -> villa::Result<HashMap<PathBuf, Kept>> {
     let owned = sid.to_owned();
     let found = svc.call_sync(b, move |b, st| -> villa::Result<HashMap<PathBuf, Kept>> {
         let user = user_writer(st)?;
@@ -112,13 +112,7 @@ pub(crate) fn kept(
         }
         Ok(out)
     });
-    match found {
-        Ok(Ok(m)) => m,
-        Ok(Err(e)) | Err(e) => {
-            tracing::info!(sid, "the keep mine of the streams is not used: {e}");
-            HashMap::new()
-        }
-    }
+    found?
 }
 
 /// A revert planned for `sid`'s step `seq` in the trunk of `branch`: its card kept under a new id.
