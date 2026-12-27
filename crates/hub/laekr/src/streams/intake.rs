@@ -119,20 +119,36 @@ impl Aside {
         known: &[BadRecord],
     ) -> villa::Result<Aside> {
         let mut aside = Aside::default();
+        // the clashed events of each stream: the store is asked once for each, however many rows there are
+        let mut clashed: BTreeMap<u64, Vec<Event>> = BTreeMap::new();
+        let mut streams: BTreeMap<Option<TaskId>, StreamId> = BTreeMap::new();
         for k in known {
             match &k.why {
                 BadWhy::Clash { event } => {
-                    let s = st.stream_for(b, event.task, branch)?;
-                    if st.clashes(b, s, std::slice::from_ref(event))?.is_empty() {
-                        aside.stood.insert(event.id);
-                    } else {
-                        aside.reused.insert(event.id);
-                    }
+                    let s = match streams.get(&event.task) {
+                        Some(s) => *s,
+                        None => {
+                            let s = st.stream_for(b, event.task, branch)?;
+                            streams.insert(event.task, s);
+                            s
+                        }
+                    };
+                    clashed.entry(s.0).or_default().push(event.clone());
                 }
                 BadWhy::Unanchored { event } => {
                     aside.unanchored.insert(event.id);
                 }
                 _ => {}
+            }
+        }
+        for (s, events) in clashed {
+            let held: BTreeSet<usize> = st.clashes(b, StreamId(s), &events)?.into_iter().collect();
+            for (i, event) in events.iter().enumerate() {
+                if held.contains(&i) {
+                    aside.reused.insert(event.id);
+                } else {
+                    aside.stood.insert(event.id);
+                }
             }
         }
         Ok(aside)
