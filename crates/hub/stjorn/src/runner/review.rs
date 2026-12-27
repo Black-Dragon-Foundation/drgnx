@@ -1691,20 +1691,7 @@ async fn start_clash_reviewer(
         None => false,
     };
     if task_held || crate::brief::held_files(front, l.job.repo.clone(), files).await {
-        // the reason goes on the clash's own card, once: its task goes on, and the next pass asks again
-        let held = c.data.as_ref().is_some_and(|d| d.get("held").is_some());
-        if !held {
-            patch_card(front, card, |m| {
-                m.insert(
-                    "held".into(),
-                    json!(
-                        "no clash reviewer: the deny list keeps this clash from agents, or it cannot be asked"
-                    ),
-                );
-            })
-            .await?;
-        }
-        return Ok(());
+        return held_clash(front, &c, DENIED_CLASH).await;
     }
     let git = front.runs().git();
     // the job's tree sits beside the task trees: any started task shows where
@@ -1742,6 +1729,24 @@ async fn start_clash_reviewer(
         .into_iter()
         .next()
         .unwrap_or_else(|| "claude".into());
+    // the prompt is judged before a session starts: a reviewer that is given nothing would wait for ever. The card's
+    // files lie under the job's checkout and under the reviewer's tree
+    let Some(mut roots) = crate::cleared::roots(front, &cwd).await else {
+        return held_clash(front, &c, "git does not say where its files are").await;
+    };
+    roots.extend(l.job.repo.clone());
+    let facts = crate::cleared::Facts {
+        records: c
+            .task
+            .iter()
+            .map(|t| crate::brief::record_of_task(t))
+            .collect(),
+        files: card_files(&c),
+        roots,
+    };
+    let Some(out) = crate::cleared::judged(front, facts, clash_prompt(&c, asks)).await else {
+        return held_clash(front, &c, DENIED_CLASH).await;
+    };
     let starts = d.get("starts").and_then(Value::as_i64).unwrap_or(0) + 1;
     let started = front
         .agents()
@@ -1781,35 +1786,33 @@ async fn start_clash_reviewer(
         m.remove("held");
     })
     .await?;
-    // the card's files lie under the job's checkout and under the reviewer's tree
-    let facts = match crate::cleared::roots(front, &cwd).await {
-        Some(mut roots) => {
-            roots.extend(l.job.repo.clone());
-            Some(crate::cleared::Facts {
-                records: c
-                    .task
-                    .iter()
-                    .map(|t| crate::brief::record_of_task(t))
-                    .collect(),
-                files: card_files(&c),
-                roots,
-            })
-        }
-        None => None,
-    };
-    let out = match facts {
-        Some(facts) => crate::cleared::judged(front, facts, clash_prompt(&c, asks)).await,
-        None => None,
-    };
-    match out {
-        Some(out) => front.agents().prompt(&sid, out, Origin::Hub)?,
-        None => crate::cleared::held_card(front, &sid).await,
-    }
+    front.agents().prompt(&sid, out, Origin::Hub)?;
     changed(front, job).await;
     Ok(())
 }
 
-/// Clash card C as its reviewer reads it.
+const DENIED_CLASH: &str = "the deny list keeps this clash from agents, or it cannot be asked";
+
+/// No reviewer for clash card C, for the reason WHY. The reason goes on the clash's own card, once; its task goes on,
+/// and the next pass asks again.
+async fn held_clash(front: &dyn Host, c: &Card, why: &str) -> Result<(), Error> {
+    if c.data.as_ref().is_some_and(|d| d.get("held").is_some()) {
+        return Ok(());
+    }
+    let held = format!("no clash reviewer: {why}");
+    let title = format!("clash {} has {held}", c.id);
+    patch_card(front, c.id, |m| {
+        m.insert("held".into(), json!(held));
+    })
+    .await?;
+    // a card of its own: no view shows the reason on the clash's card
+    crate::cleared::say_held(front, title, json!({"clash": c.id})).await;
+    if let Some(job) = c.job.as_deref() {
+        changed(front, job).await;
+    }
+    Ok(())
+}
+
 /// The files that CARD names.
 fn card_files(card: &Card) -> Vec<String> {
     card.data
@@ -1822,6 +1825,7 @@ fn card_files(card: &Card) -> Vec<String> {
         .collect()
 }
 
+/// Clash card C as its reviewer reads it.
 fn clash_prompt(c: &Card, asks: Option<&str>) -> String {
     let d = c.data.clone().unwrap_or(Value::Null);
     let sides = d

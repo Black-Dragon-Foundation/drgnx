@@ -2,6 +2,7 @@
 //! the shutdown.
 
 use super::*;
+use runstav::methods::matrix::Role;
 use stjorn::cleared::Out;
 
 impl Session {
@@ -516,6 +517,23 @@ impl Session {
                     self.flush_transcript();
                     if let Some(f) = front {
                         stjorn::cleared::held_card(f.as_ref(), &self.id).await;
+                        // a message goes back to the queue of its sender: a list that only could not be asked loses
+                        // no text
+                        crate::deliver::put_back(f.writer(), std::slice::from_ref(&item)).await;
+                        // a runner's session that was given nothing would wait for ever: it ends, and the runner
+                        // goes on
+                        let message = item
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("message:"));
+                        if !message
+                            && item.origin == Origin::Hub
+                            && self.job_id().is_some()
+                            && self.cell().role() != Role::Manager
+                            && let Err(e) = f.agent_hub().kill(&self.id).await
+                        {
+                            tracing::warn!(sid = self.id, "not ended: {}", e.message);
+                        }
                     }
                 }
                 return;
