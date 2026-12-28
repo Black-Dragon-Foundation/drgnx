@@ -189,6 +189,9 @@ run!(
         // and a deletion of a closed text can go
         command(&mut app, b, 1, "clipboard.filter-deleted");
         keys(&mut app, b, &["shift+delete"]);
+        // a screen reader says only that it is gone: it cannot come back
+        shows(&mut app, 1, "Deleted.");
+        hides(&mut app, 1, "Enter brings it back");
         shows(&mut app, 1, "Nothing deleted yet.");
         assert!(app.pieces().left().is_empty());
     }

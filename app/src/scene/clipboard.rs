@@ -296,7 +296,21 @@ fn made(scene: &str) -> Made {
         "full" => out.no_disk = Some(NoDisk::Trouble(Trouble::DiskFull)),
         "other" => out.no_disk = Some(NoDisk::OtherProgram),
         "newer" => out.no_disk = Some(NoDisk::Newer { version: 2 }),
-        "nodeleted" => out.left.clear(),
+        // the scene deletes a line of the open file
+        "nodeleted" | "undo" => out.left.clear(),
+        "nocopied" => out.pieces.clear(),
+        "nooutside" => out
+            .pieces
+            .retain(|p| !matches!(p.used.origin, Origin::Outside { .. })),
+        "nohere" => {
+            out.left.clear();
+            out.pieces.retain(|p| match &p.used.origin {
+                Origin::File { project, .. } | Origin::Terminal { project } => {
+                    project != Path::new(ROOT)
+                }
+                _ => true,
+            });
+        }
         _ => {}
     }
     out
@@ -308,7 +322,7 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
     let down = |n| vec![key(Named::Down); n];
     match scene {
         "search" => "ret".chars().map(KeyEvent::ch).collect(),
-        "nohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
+        "nohit" | "deletednohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
         "empty" | "on" | "many" | "asks" => Vec::new(),
         // back over the projects to the filters
         "deleted" => vec![
@@ -318,7 +332,7 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
             };
             2
         ],
-        "nodeleted" => Vec::new(),
+        "nodeleted" | "nocopied" | "nooutside" | "nohere" | "undo" => Vec::new(),
         "secret" | "large" => down(3),
         "asked" | "ignored" | "failed" | "medium" => down(4),
         "narrow" | "open" => down(7),
@@ -369,6 +383,7 @@ pub(super) fn draw(
     }
     let beside = !matches!(scene, "empty" | "on" | "alone");
     let mut parses = None;
+    let mut file_view = None;
     if beside {
         let file = format!("{ROOT}/src/gateway.rs");
         open_typed(b, app, &file, &gateway(), (0, 15, "."))?;
@@ -378,10 +393,30 @@ pub(super) fn draw(
         app.keys_to(WINDOW, tab);
         app.scene_frame(b, WINDOW, theme)?;
         if let Some((_, view)) = app.shown_view(WINDOW) {
+            file_view = Some(view);
             let docs = app.docs.documents();
             docs.scroll_view(view, ScrollBy::Top);
-            docs.scroll_view(view, ScrollBy::Lines(99));
-            docs.goto_line(&mut app.engine, view, 117, 0);
+            if scene == "bottom" {
+                // a page less one line: how many rows the view has. The cursor has two rows below it
+                docs.scroll_view(view, ScrollBy::Pages(1));
+                let rows = docs.top_line(view).unwrap_or_default() as i64 + 1;
+                docs.scroll_view(view, ScrollBy::Lines(121 - 2 * rows));
+            } else {
+                docs.scroll_view(view, ScrollBy::Lines(99));
+            }
+            let line = if scene == "undo" { 118 } else { 117 };
+            docs.goto_line(&mut app.engine, view, line, 0);
+        }
+        if scene == "undo" {
+            // the user deletes the line
+            let key = |n| KeyEvent::plain(KeyCode::Named(n));
+            let to_end = KeyEvent {
+                shift: true,
+                ..key(Named::End)
+            };
+            for key in [to_end, key(Named::Delete)] {
+                app.key(b, WINDOW, key);
+            }
         }
         app.note_targets();
     }
@@ -389,21 +424,34 @@ pub(super) fn draw(
     if beside {
         let group = app.group_ids(WINDOW).first().copied();
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
-        let wide = match scene {
-            "narrow" | "text" | "open" => 400.0,
-            "medium" => 450.0,
-            _ => 732.0,
+        // the Clipboard is at the right, or below the file
+        let (side, sizes) = match scene {
+            "narrow" | "text" | "open" => (Side::Right, [1022.0, 400.0]),
+            "medium" => (Side::Right, [972.0, 450.0]),
+            "low" => (Side::Down, [532.0, 300.0]),
+            _ => (Side::Right, [690.0, 732.0]),
         };
         app.intent(WINDOW, |d, w| {
-            d.split(group, Side::Right, smidja::Origin::User)?;
-            d.resize_split(w, &[], &[1422.0 - wide, wide], smidja::Origin::User)
+            d.split(group, side, smidja::Origin::User)?;
+            d.resize_split(w, &[], &sizes, smidja::Origin::User)
         })
         .map_err(refused)?;
     }
     // the list is there after the first frame, and has the keys
     show(b, app, theme)?;
-    if matches!(scene, "deleted" | "nodeleted") {
-        app.clip_command(b, WINDOW, "clipboard.filter-deleted")?;
+    if let Some(view) = file_view.filter(|_| scene == "low") {
+        // the file is low now too, and has the whole preview
+        app.docs.documents().scroll_view(view, ScrollBy::Lines(10));
+    }
+    let filter = match scene {
+        "deleted" | "nodeleted" | "deletednohit" | "undo" => Some("clipboard.filter-deleted"),
+        "nocopied" => Some("clipboard.filter-copied"),
+        "nooutside" => Some("clipboard.filter-outside"),
+        "nohere" => Some("clipboard.this-project"),
+        _ => None,
+    };
+    if let Some(id) = filter {
+        app.clip_command(b, WINDOW, id)?;
         show(b, app, theme)?;
     }
     for key in keys(scene) {
@@ -411,7 +459,7 @@ pub(super) fn draw(
         app.sync_clipboard(b);
     }
     let last: &[&str] = match scene {
-        "asks" => &["clipboard.delete"],
+        "asks" | "undo" => &["clipboard.delete"],
         "open" => &["clipboard.filters", "clipboard.more"],
         _ => &[],
     };
@@ -426,6 +474,10 @@ pub(super) fn draw(
         "open",
         "medium",
         "nohit",
+        "deletednohit",
+        "nocopied",
+        "nooutside",
+        "nohere",
         "nodeleted",
         "secret",
         "large",
@@ -436,7 +488,13 @@ pub(super) fn draw(
         "many",
     ];
     if let Some(parses) = parses.filter(|_| !other.contains(&scene)) {
-        parsed(&parses, 2);
+        let n = match scene {
+            "low" => 1,
+            // the text of the file too, after its edit
+            "undo" => 3,
+            _ => 2,
+        };
+        parsed(&parses, n);
     }
     Ok(())
 }

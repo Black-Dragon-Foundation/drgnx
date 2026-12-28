@@ -104,9 +104,14 @@ fn renders_at_s1_and_s2(n: usize) {
                 {
                     3
                 } else if name.starts_with("clipboard")
-                    && !["clipboard-empty", "clipboard-on", "clipboard-alone"]
-                        .iter()
-                        .any(|p| name.starts_with(p))
+                    && ![
+                        "clipboard-empty",
+                        "clipboard-on",
+                        "clipboard-alone",
+                        "clipboard-low",
+                    ]
+                    .iter()
+                    .any(|p| name.starts_with(p))
                 {
                     2
                 } else {
@@ -125,7 +130,9 @@ fn renders_at_s1_and_s2(n: usize) {
                 }
                 assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
                 assert_eq!(at(0, "y"), 38 * m, "below the title row");
-                assert_eq!(at(0, "y") + at(0, "h"), (900 - 24) * m);
+                // the low Clipboard is below the file
+                let low = usize::from(name.starts_with("clipboard-low"));
+                assert_eq!(at(low, "y") + at(low, "h"), (900 - 24) * m);
             }
         }
     })
@@ -611,14 +618,35 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-open-dark", "From outside"),
             ("clipboard-open-dark", "Show the place"),
             ("clipboard-medium-dark", "This project"),
+            (
+                "clipboard-deletednohit-dark",
+                "Deletions below 20 characters are not in this list.",
+            ),
+            ("clipboard-nocopied-dark", "Nothing copied yet."),
+            ("clipboard-nooutside-dark", "Nothing from outside yet."),
+            ("clipboard-nohere-dark", "Nothing from this project yet."),
+            (
+                "clipboard-undo-dark",
+                "This text is in the undo steps of gateway.rs.",
+            ),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");
             assert!(text.contains(said), "{name}: {text}");
         }
         // the deleted function shows below the list and as a preview in the file
-        let rows = render(b, "clipboard-dark", 1, None).unwrap().facts["rows"].to_string();
-        assert_eq!(rows.matches("fn retry_after(").count(), 2, "{rows}");
+        let rows = |name: &str| render(b, name, 1, None).unwrap().facts["rows"].to_string();
+        let (first, last) = ("fn retry_after(", "Some(Duration::from_secs(");
+        let normal = rows("clipboard-dark");
+        assert_eq!(normal.matches(first).count(), 2, "{normal}");
+        assert_eq!(normal.matches(last).count(), 2, "{normal}");
+        // at the bottom of the pane the preview has only its first lines
+        let bottom = rows("clipboard-bottom-dark");
+        assert_eq!(bottom.matches(first).count(), 2, "{bottom}");
+        assert_eq!(bottom.matches(last).count(), 1, "{bottom}");
+        // a low tile has no text of the piece below its list
+        let low = rows("clipboard-low-dark");
+        assert_eq!(low.matches(first).count(), 1, "{low}");
     })
     .unwrap();
 }

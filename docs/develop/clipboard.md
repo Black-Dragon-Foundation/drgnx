@@ -161,5 +161,7 @@ real keys. `clipboard-<theme>`, `-narrow-`, `-empty-` and `-deleted-` (the keys 
 has a search with marked words, the text in the place of the list (`text`), and each state: `nohit`, `secret`, `large`,
 `asked` (not known yet if the file is private), `ignored` (git ignores the file), `failed` (could not be deleted), `asks` (a
 pinned piece), `full` (the disk), `other` (another drgnx has the log), `newer` (a newer drgnx wrote it), `alone` (no text for
-a paste), `many` (1,000 pieces), `on` (empty, with the switch for outside copies on), `nodeleted` (a filter with no row),
-`open` (a narrow tile with its filters and its `…` open) and `medium` (450 wide: two rows of choices).
+a paste), `many` (1,000 pieces), `on` (empty, with the switch for outside copies on), `nodeleted`, `nocopied`, `nooutside`
+and `nohere` (a filter with no row), `deletednohit` (a search with no hit in the deletions), `undo` (a deletion of the open
+file, which cannot go), `open` (a narrow tile with its filters and its `…` open), `medium` (450 wide: two rows of choices),
+`low` (300 high, below the file: no text below the list) and `bottom` (the preview at the lower edge of the file's pane).
