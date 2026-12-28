@@ -191,7 +191,6 @@ files = ["runtime.db"]
 names = ["RUNTIME_DB", "SCHEMA.file"]
 makers = ["Places::at"]
 made_in = ["crates/hub/stately/src/store_path_start.rs"]
-copies_in = ["crates/hub/stately/src/store_path_copy.rs"]
 
 [[store_paths.folder]]
 name = "logs"

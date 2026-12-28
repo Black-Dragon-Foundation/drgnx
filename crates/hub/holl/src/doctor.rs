@@ -512,7 +512,14 @@ use stund::parse_rfc3339;
 fn derived_nocow(b: &saman::Blocking, env: &Env, stores: &Stores) -> Vec<Value> {
     let mut out = Vec::new();
     for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
-        for path in crate::update::plan::files_at(b, env, stores, s) {
+        let paths = match crate::update::plan::files_at(b, env, stores, s) {
+            Ok(paths) => paths,
+            Err(e) => {
+                out.push(json!({"file": s.file, "error": e.message()}));
+                continue;
+            }
+        };
+        for path in paths {
             // a file that is not made yet has no flag to tell
             let Ok(flag) = eitri::nocow_of(b, &path) else {
                 continue;

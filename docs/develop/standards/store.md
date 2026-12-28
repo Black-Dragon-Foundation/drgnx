@@ -75,8 +75,12 @@ The folder of a kept store has a number, so that an update can give one store a 
 
 The rule `store-path` refuses a path that another file builds. It also refuses `Stores::at`, `Stores::of` and the makers of
 `Numbers` (`makers`) outside a short list of files (`made_in`): the start of the hub, the start of its processes, and the
-commands. `copies_in` are the files that give such a name to a copy in a folder of its own. A schema's `place` is a fact of the schema, and a test holds
-each one equal to the owner's number 0. The derived stores (`code/`, `vectors/`, the history indexes) have no number.
+commands. A schema's `place` is a fact of the schema, and a test holds each one equal to the owner's number 0. The derived
+stores (`code/`, `vectors/`, the history indexes) have no number.
+
+Limits of the rule: it sees a path only when a literal name, or one of the constants in `names`, is the argument of
+`join`, `push`, `with_file_name` or `set_file_name`. It does not see a name that `format!` makes, a name that a variable
+holds, or a whole path in `Path::new` or `PathBuf::from`. A review must catch these.
 
 ## Records
 

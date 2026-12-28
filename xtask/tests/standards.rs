@@ -1580,12 +1580,7 @@ fn a_store_path_is_built_only_by_the_owner_of_the_paths() {
             "{out}"
         );
         assert_eq!(found("store_path_maker_bad.rs"), ["3", "6", "9"], "{out}");
-        for pass in [
-            "paths.rs",
-            "store_path_kit.rs",
-            "store_path_start.rs",
-            "store_path_copy.rs",
-        ] {
+        for pass in ["paths.rs", "store_path_kit.rs", "store_path_start.rs"] {
             assert!(found(pass).is_empty(), "{out}");
         }
         assert_eq!(found("logs.rs"), ["5"], "the folder itself: {out}");

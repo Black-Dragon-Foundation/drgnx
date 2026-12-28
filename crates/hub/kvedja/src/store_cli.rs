@@ -99,6 +99,7 @@ fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), Str
     };
     let stores = runstav::stores::Stores::of(env).map_err(|e| e.to_string())?;
     crate::update::plan::one_file(env, &stores, s)
+        .map_err(|e| e.to_string())?
         .map(|file| (s, file))
         .ok_or_else(|| {
             format!(

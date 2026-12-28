@@ -722,8 +722,7 @@ impl State<'_> {
             return;
         };
         let (paths, rel) = (self.ctx.store_paths, self.ctx.rel);
-        let copies = paths.copies_in.iter().any(|f| f == rel);
-        if paths.owner.is_empty() || paths.owner == rel || copies || self.ctx.test_module {
+        if paths.owner.is_empty() || paths.owner == rel || self.ctx.test_module {
             return;
         }
         let what = match bare(&m.args[0]) {

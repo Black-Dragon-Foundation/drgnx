@@ -66,6 +66,24 @@ fn the_store_moves_to_its_number_and_the_journals_and_worktrees_do_not() {
             assert!(Service::open_at(b, places.clone(), bus, &disks).is_err());
             assert!(!eitri::fs::present(b, &folder), "no folder is made");
             eitri::fs::rename(b, &away, &folder).unwrap();
+            // the file alone goes away between the look and the open, and the key stays: the open makes none
+            let gone: Vec<&str> = ["streams.db", "streams.db-wal", "streams.db-shm"]
+                .into_iter()
+                .filter(|f| eitri::fs::present(b, folder.join(f)))
+                .collect();
+            eitri::fs::create_dir_all(b, &away).unwrap();
+            for file in &gone {
+                eitri::fs::rename(b, folder.join(file), away.join(file)).unwrap();
+            }
+            let bus = Bus::new(straumr::Limits::default());
+            assert!(Service::open_at(b, places.clone(), bus, &disks).is_err());
+            assert!(
+                !eitri::fs::present(b, folder.join("streams.db")),
+                "no file is made"
+            );
+            for file in &gone {
+                eitri::fs::rename(b, away.join(file), folder.join(file)).unwrap();
+            }
             let at = places.clone();
             let svc = crate::clock::blocking(move |b| {
                 let disks = urdr::disk::Disks::default();

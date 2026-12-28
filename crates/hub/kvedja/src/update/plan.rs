@@ -155,21 +155,22 @@ fn expand(b: &saman::Blocking, base: &Path, pattern: &str) -> Vec<PathBuf> {
 /// [`files_at`] where ENV has the stores.
 #[cfg(any(test, feature = "test-support"))]
 pub fn files_of(b: &saman::Blocking, env: &Env, s: &Schema) -> Vec<PathBuf> {
-    files_at(
-        b,
-        env,
-        &Stores::of(env).expect("the numbers of the stores"),
-        s,
-    )
+    let stores = Stores::of(env).expect("the numbers of the stores");
+    files_at(b, env, &stores, s).expect("a schema that the owner of the paths knows")
 }
 
 /// Where a file kind's files are under ENV, with the kept ones where STORES has them: its one file (even when it is not
 /// made yet), or each file its pattern finds.
-pub fn files_at(b: &saman::Blocking, env: &Env, stores: &Stores, s: &Schema) -> Vec<PathBuf> {
-    match s.place {
-        Place::One(..) => one_file(env, stores, s).into_iter().collect(),
+pub fn files_at(
+    b: &saman::Blocking,
+    env: &Env,
+    stores: &Stores,
+    s: &Schema,
+) -> villa::Result<Vec<PathBuf>> {
+    Ok(match s.place {
+        Place::One(..) => one_file(env, stores, s)?.into_iter().collect(),
         Place::Pattern(root, pattern) => expand(b, &base(env, root), pattern),
-    }
+    })
 }
 
 fn base(env: &Env, root: Root) -> PathBuf {
@@ -179,24 +180,35 @@ fn base(env: &Env, root: Root) -> PathBuf {
     }
 }
 
-/// The store of [`Stores`] that S is the schema of; none for a store that has no number.
-fn kept(s: &Schema) -> Option<Kind> {
-    match s.place {
-        Place::One(root, rel) => Kind::placed(root == Root::Data, rel),
-        Place::Pattern(..) => None,
+/// The store of [`Stores`] that S is the schema of; none for a store that has no number. A schema of a numbered store's
+/// file that has another place than the owner of the paths is an error: number 0 of that place would be used with no word.
+fn kept(s: &Schema) -> villa::Result<Option<Kind>> {
+    let Place::One(root, rel) = s.place else {
+        return Ok(None);
+    };
+    if let Some(kind) = Kind::placed(root == Root::Data, rel) {
+        return Ok(Some(kind));
+    }
+    let named = s.file.strip_suffix(".db");
+    match Kind::ALL.into_iter().find(|k| named == Some(k.name())) {
+        Some(k) => Err(villa::Error::invalid(format!(
+            "the {} store: its schema places it at {rel}, where the owner of the store paths does not have it",
+            k.name()
+        ))),
+        None => Ok(None),
     }
 }
 
 /// The one file of S under ENV, also when it is not made yet; none for a kind with a file for each project. A store whose
 /// folder has a number is where STORES has it.
-pub fn one_file(env: &Env, stores: &Stores, s: &Schema) -> Option<PathBuf> {
+pub fn one_file(env: &Env, stores: &Stores, s: &Schema) -> villa::Result<Option<PathBuf>> {
     let Place::One(root, rel) = s.place else {
-        return None;
+        return Ok(None);
     };
-    Some(match kept(s) {
+    Ok(Some(match kept(s)? {
         Some(kind) => stores.file(kind),
         None => base(env, root).join(rel),
-    })
+    }))
 }
 
 /// The free bytes of the file system that holds DIR (0 when it cannot be read).
@@ -230,7 +242,7 @@ pub fn plan_with(
     let stores = Stores::of(env)?;
     let mut rows = Vec::new();
     for s in schemas {
-        for path in files_at(b, env, &stores, s) {
+        for path in files_at(b, env, &stores, s)? {
             let r = urdr::schema::plan(b, s, &path)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             let (act, steps) = match r.action {
@@ -381,15 +393,17 @@ pub fn apply_with(
     let mut out = Vec::new();
     let stores = Stores::of(env)?;
     // with a state file, each kept store must be there: looked at before the first one is opened
-    for kind in schemas.iter().filter_map(|s| kept(s)) {
-        stores.to_open(b, kind)?;
+    for s in schemas {
+        if let Some(kind) = kept(s)? {
+            stores.to_open(b, kind)?;
+        }
     }
     for s in schemas {
         let cfg = urdr::schema::Cfg {
-            must_exist: kept(s).is_some() && stores.must_exist(),
+            must_exist: kept(s)?.is_some() && stores.must_exist(),
             ..urdr::schema::Cfg::default()
         };
-        for path in files_at(b, env, &stores, s) {
+        for path in files_at(b, env, &stores, s)? {
             if !cfg.must_exist && !eitri::fs::present(b, &path) {
                 continue;
             }
@@ -445,5 +459,20 @@ pub fn run_apply(b: &saman::Blocking, env: &Env, accept_loss: bool, json: bool) 
             annall::err_line(&format!("drgnx store apply: {e}"));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_store_that_its_schema_places_elsewhere_is_an_error() {
+        let env = Env::new(&[(stig::HOME_VAR, "/hm")], 1);
+        let stores = Stores::of(&env).expect("the stores");
+        // the owner of the paths has jobs.db in the hub's folder, not at the root of the state folder
+        let wrong = Schema::once("jobs.db", String::new);
+        let e = one_file(&env, &stores, &wrong).expect_err("number 0 is not used with no word");
+        assert!(e.message().contains("the jobs store"), "{e}");
     }
 }

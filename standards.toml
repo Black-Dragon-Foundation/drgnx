@@ -1058,7 +1058,6 @@ writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 # The stores whose folder has a number (docs/develop/standards/store.md, "One owner of the paths"): `owner` is the one file
 # that builds their paths. `names` are the constants that hold a file name of theirs. `makers` say where the stores of an
 # install are, and only the files of `made_in` use one: the start of the hub, the start of its processes, and the commands.
-# `copies_in` are the files that give such a name to a copy, in a folder of its own.
 [store_paths]
 owner = "crates/hub/runstav/src/stores.rs"
 files = ["work.db", "jobs.db", "runtime.db", "decisions.db", "search.db"]
@@ -1080,11 +1079,6 @@ made_in = [
     "crates/hub/kvedja/src/update/plan.rs",
     "crates/hub/muninn/src/process.rs",
 ]
-copies_in = [
-    "crates/hub/ratatoskr/examples/records_org_scale.rs",
-    "crates/hub/stjorn/src/records.rs",
-]
-
 # The streams are a folder: spor names the database in the folder that it was given
 [[store_paths.folder]]
 name = "streams"

@@ -78,9 +78,6 @@ pub struct StorePaths {
     pub makers: Vec<String>,
     #[serde(default)]
     pub made_in: Vec<String>,
-    /// The files that give such a file name to a copy, in a folder that is not a store's.
-    #[serde(default)]
-    pub copies_in: Vec<String>,
     #[serde(default)]
     pub folder: Vec<StoreFolder>,
 }
@@ -379,7 +376,6 @@ pub fn check(
         .into_iter()
         .chain(paths.folder.iter().map(|f| &f.inside))
         .chain(&paths.made_in)
-        .chain(&paths.copies_in)
     {
         if !exists(b, root, p) {
             out.push(table_finding(format!(
