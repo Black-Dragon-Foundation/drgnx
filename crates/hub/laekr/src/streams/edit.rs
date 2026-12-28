@@ -122,18 +122,22 @@ pub(crate) fn take_disk(
 ) -> villa::Result<u32> {
     let Some(doc) = st.paths(b, s)?.get(rel).copied() else {
         // what the user typed in this new file is nowhere: no text of it is put in the stream beside that
-        if st.not_known_at(s, rel)? {
+        if st.not_known_for_disk_at(s, rel)? {
             return Ok(0);
         }
         let (_, added) = take_at(b, st, s, rel, text, by, None, cause)?;
+        st.disk_taken(s, rel)?;
         return Ok(added);
     };
     let new: Option<Vec<char>> = text.map(|t| t.chars().collect());
     let at = st.disk_base(b, s, doc, new.as_deref())?;
-    // a text that is not known is refused, as for every tool
-    st.doc_at(b, s, doc, &at)?;
+    // a text that the file is not the full truth of is refused, as for every tool
+    if st.not_known_for_disk(doc)? {
+        st.doc_at(b, s, doc, &at)?;
+    }
     let onto = Some(Onto { at: Some(&at), doc });
     let (_, added) = take_at(b, st, s, rel, text, by, onto, cause)?;
+    st.disk_taken(s, rel)?;
     Ok(added)
 }
 

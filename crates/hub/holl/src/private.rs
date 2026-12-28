@@ -66,8 +66,8 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     Ok(files)
 }
 
-/// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Each
-/// name is judged from the top of its checkout, where it has one.
+/// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Where a
+/// name is in a checkout, it is judged from the checkout's own folder.
 fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
     let mut all = vec![path.to_path_buf()];
     all.extend(names(b, path).unwrap_or_default());
@@ -75,7 +75,8 @@ fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
         let whole = stig::secret::named(&name.to_string_lossy());
         let file = name.file_name().unwrap_or_default().to_string_lossy();
         let configured = stig::secret::CONFIGURED.contains(&file.to_lowercase().as_str());
-        match top_of(b, name).and_then(|top| name.strip_prefix(top).ok()) {
+        let above = top_of(b, name).and_then(Path::parent);
+        match above.and_then(|above| name.strip_prefix(above).ok()) {
             // the folders above the checkout say nothing of a project's own `auth.json`
             Some(rel) => stig::secret::named(&rel.to_string_lossy()) || (whole && !configured),
             // in no checkout: nothing says that it is a project's data
@@ -90,6 +91,8 @@ fn top_of<'a>(b: &saman::Blocking, name: &'a Path) -> Option<&'a Path> {
         .skip(1)
         .find(|d| eitri::fs::present(b, d.join(".git")))
 }
+
+/// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
 /// does not say.
 fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {

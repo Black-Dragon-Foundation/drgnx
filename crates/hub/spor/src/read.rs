@@ -36,6 +36,19 @@ fn unknown_text(name: &str, why: &str) -> villa::Error {
     ))
 }
 
+/// Which `journal_base` rows `j` make a text not known. `?2`, `?3`, `?4`: the reasons [`NO_LIST`], [`UNASKED`] and
+/// [`WITHHELD`], as patterns. `?5`: the question is whether a take of the disk is refused.
+///
+/// The stream's text of a file with a withheld row is never known until a version of the file stands after the row (a
+/// `Base` or a take of the disk, from a time when the file was normal). A take of the disk is such a version, so it is
+/// refused only while the file is not the full truth (`unsaved`), as for the newest row of the other two reasons.
+const STANDS: &str = "((why like ?2 or why like ?3 or (why like ?4 and unsaved)) and not exists(\
+     select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+     and (k.segment, k.offset) > (j.segment, j.offset)) \
+     or (why like ?4 and not ?5 and not exists(\
+     select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+     and (k.segment, k.offset) > (j.segment, j.offset) and k.why is null and k.anchor is not null)))";
+
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocAt {
@@ -324,49 +337,67 @@ impl Store {
     }
 
     /// Why the text of `doc` is not known, or none: an editor's journal of it has a mark (`unknown`,
-    /// [`Store::mark_unknown`]), or its newest `Base` row says that the hub cannot say now whether the file is private
-    /// ([`NO_LIST`], [`UNASKED`]) or that unsaved typing of it is kept nowhere in the store ([`WITHHELD`]).
+    /// [`Store::mark_unknown`]), a `Base` row says that the hub cannot say now whether the file is private ([`NO_LIST`],
+    /// [`UNASKED`]), or a row says that typing was kept out of the store ([`WITHHELD`]).
     pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
+        self.why_of(doc, false)
+    }
+
+    /// Whether a take of the disk into `doc` is refused: the file is not the full truth of its text.
+    pub fn not_known_for_disk(&self, doc: DocId) -> villa::Result<bool> {
+        Ok(self.why_of(doc, true)?.is_some())
+    }
+
+    fn why_of(&self, doc: DocId, disk: bool) -> villa::Result<Option<String>> {
         // the mark is keyed by the journal's document, which its `Base` rows tie to the stream's
         self.first_why(
-            "select why from unknown u where u.doc = ?1 or exists(\
-             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
-             union all select why from journal_base j where stream_doc = ?1 \
-             and (why like ?2 or why like ?3 or (why like ?4 and unsaved)) and not exists(\
-             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
-             and (k.segment, k.offset) > (j.segment, j.offset))",
+            &format!(
+                "select why from unknown u where u.doc = ?1 or exists(\
+                 select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
+                 union all select why from journal_base j where stream_doc = ?1 and {STANDS}"
+            ),
             (
                 doc.0 as i64,
                 format!("{NO_LIST}%"),
                 format!("{UNASKED}%"),
                 format!("{WITHHELD}%"),
+                disk,
             ),
         )
     }
 
     /// Whether the text of the file at `rel`, which stream `s` has no document for, is not known.
     pub fn not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
-        Ok(self.why_not_known_at(stream, rel)?.is_some())
+        Ok(self.why_not_known_at(stream, rel, false)?.is_some())
+    }
+
+    /// [`Store::not_known_for_disk`] for the file at `rel`, which no document of the store has.
+    pub fn not_known_for_disk_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
+        Ok(self.why_not_known_at(stream, rel, true)?.is_some())
     }
 
     /// [`Store::why_not_known`] for the file at `rel`, which no document of the store has.
-    fn why_not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<Option<String>> {
+    fn why_not_known_at(
+        &self,
+        stream: StreamId,
+        rel: &Path,
+        disk: bool,
+    ) -> villa::Result<Option<String>> {
         // a journal's rows name its stream: a file at this path in another repository is not this one
         let parent = self.stream(stream)?.parent.unwrap_or(stream);
         self.first_why(
-            "select why from unknown u where exists(\
-             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
-             and j.stream in (?5, ?6)) \
-             union all select why from journal_base j where rel = ?1 \
-             and (why like ?2 or why like ?3 or (why like ?4 and unsaved)) and stream in (?5, ?6) \
-             and not exists(\
-             select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
-             and (k.segment, k.offset) > (j.segment, j.offset))",
+            &format!(
+                "select why from unknown u where exists(\
+                 select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
+                 and j.stream in (?6, ?7)) \
+                 union all select why from journal_base j where rel = ?1 and stream in (?6, ?7) and {STANDS}"
+            ),
             (
                 rel.to_string_lossy().into_owned(),
                 format!("{NO_LIST}%"),
                 format!("{UNASKED}%"),
                 format!("{WITHHELD}%"),
+                disk,
                 stream.0 as i64,
                 parent.0 as i64,
             ),
@@ -425,7 +456,7 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
-            return match self.why_not_known_at(s, path)? {
+            return match self.why_not_known_at(s, path, false)? {
                 Some(why) => Err(unknown_text(&path.display().to_string(), &why)),
                 None => Ok(None),
             };

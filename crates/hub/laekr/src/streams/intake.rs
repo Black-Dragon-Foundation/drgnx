@@ -368,7 +368,10 @@ fn intake_doc(
         marks,
     } = Journal::read_checked(b2, p.root, doc, from)?;
     let mut sum = Taken::default();
-    if events.is_empty() && marks.is_empty() && pos == from {
+    let nothing_new = events.is_empty() && marks.is_empty() && pos == from;
+    if nothing_new {
+        // an older hub moves the position and leaves the row of an unanswered question behind
+        st.drop_unasked(p.root, doc)?;
         return Ok(sum);
     }
     // asked at each intake, before anything of the news is written anywhere
@@ -447,6 +450,15 @@ fn intake_doc(
             None => None,
         };
         let here = typed_on.as_ref().unwrap_or(branch);
+        // typing on a withheld row: from now on the file is not the full truth of the text
+        if let Some(row) = &mut base
+            && !row.unsaved
+            && row.why.as_deref().is_some_and(|w| w.starts_with(WITHHELD))
+            && part.iter().any(|e| is_text(&e.op))
+        {
+            row.unsaved = true;
+            st.put_journal_base(root, doc, row)?;
+        }
         if !part.is_empty() || last {
             let (anchored, out) = match &base {
                 Some(row) => anchor::stand(row, &mut part),

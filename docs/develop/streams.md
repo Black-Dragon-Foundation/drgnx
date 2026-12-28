@@ -105,16 +105,20 @@ the store drops the events it has by id. A job that panics on the store's thread
 - `denied` and `ignored`: it moves the position past the events and puts no event into a stream: the typing is in the
   editor's journal until the save, and then in the file. One quarantine row (`BadWhy::Private`) says why, with no text;
   it is no loss and raises no notice. A `journal_base` row with the same reason (`spor::WITHHELD`) stands for the text.
-  While some of that typing is in no file, every reader of the text says "not known" (`Store::why_not_known`, the one
-  place that decides it); a save ends that. Later typing has no version to stand on until a save brings the file's text
-  in. A file that becomes private later keeps what the stream had; nothing of it is removed.
+  The stream's text of the file is then never known (`Store::why_not_known`, the one place that decides it) until a
+  version of the file stands after the row: a `Base` or a take of the disk, from a time when the file was normal. The
+  row's `unsaved` says only if the file on the disk is the full truth. While it is, a take of the disk is that version
+  (`Store::not_known_for_disk`). While it is not, the take is refused too, and a save brings the file's text in. Typing
+  that stands on such a row has no version and stays out, and it sets `unsaved`. A file that becomes private later
+  keeps what the stream had; nothing of it is removed.
 - `not-known`, or nobody to ask: it takes nothing and does not move the position. A `journal_base` row
-  (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next event (typing, a change of the deny
-  list, a new connection) asks again and drops the row; there is no timer. The row has segment `u32::MAX`, which no
-  record has, so it never replaces the row of a record and it is the newest row while it stands. It is no place in the
-  journal: the readers of a row's place look only below the position of the store (the `Base` that the events stand
-  on) or at a record's own place, and the pass that has an answer drops the row before it does either.
-
+  (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next typing, save, agent claim or
+  `unsaved_texts` asks again and drops the row, and so does a change of the deny list or a look at it that has an answer
+  again. There is no timer. An answer from git that comes again gives no event, so a view that only reads does not ask.
+  The row has segment `u32::MAX`, which no record has, so it never replaces the row of a record and it is the newest row
+  while it stands. It is no place in the journal: the readers of a row's place look only below the position of the store
+  (the `Base` that the events stand on) or at a record's own place, and the pass that has an answer drops the row before
+  it does either.
 The warning for a skipped record names the reason, the event and its length, never the text
 (`BadWhy::without_text`): a log is a copy that nobody removes. The typing of agents' tools does not ask this yet.
 **One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It

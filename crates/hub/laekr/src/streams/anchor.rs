@@ -210,6 +210,7 @@ fn disk_take(
     let by = By(w, None);
     let (version, _) = take_at(b, st, s, rel, Some(text), by, onto, &Cause::default())?;
     let version = version.ok_or_else(|| villa::Error::internal("a taken file has no version"))?;
+    st.disk_taken(s, rel)?;
     st.crash_point(Crash::AfterDiskTake)?;
     Ok(version)
 }

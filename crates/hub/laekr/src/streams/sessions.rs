@@ -359,7 +359,10 @@ impl TreeHistory for InTree {
                     if moved {
                         moved_on.insert(p.clone());
                     }
-                    if !moved && (doc.is_some() || text.is_some()) && !st.not_known_at(s, &p)? {
+                    if !moved
+                        && (doc.is_some() || text.is_some())
+                        && !st.not_known_for_disk_at(s, &p)?
+                    {
                         let disk = tool_writer(st, DISK_BASE, top.dir())?;
                         let by = By(disk, None);
                         match take_disk(b, st, s, &p, text.as_deref(), by, &Cause::default()) {
@@ -374,7 +377,7 @@ impl TreeHistory for InTree {
                     continue;
                 }
                 // a file with a mark gets no base either: the take below leaves it out and says so
-                if !st.paths(b, s)?.contains_key(&p) && !st.not_known_at(s, &p)? {
+                if !st.paths(b, s)?.contains_key(&p) && !st.not_known_for_disk_at(s, &p)? {
                     let base = if before {
                         eitri::fs::open(b, top.dir()).ok().and_then(|dir| {
                             eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
@@ -575,7 +578,7 @@ impl TreeHistory for InTree {
             });
             // the text of a file with a mark takes no change, also not one of the disk: the check below says so
             if let Some(was) = was
-                && !st.not_known_at(s, &rel)?
+                && !st.not_known_for_disk_at(s, &rel)?
                 && was != text
                 && (!was.is_empty() || st.paths(b, s)?.contains_key(&rel))
             {
@@ -595,7 +598,7 @@ impl TreeHistory for InTree {
                 return Ok(());
             }
             // the file holds the write, the stream does not: the session's write says so
-            if st.not_known_at(s, &rel)? {
+            if st.not_known_for_disk_at(s, &rel)? {
                 st.notice(
                     s,
                     &format!("not-taken:{}", rel.display()),

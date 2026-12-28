@@ -178,6 +178,22 @@ impl Store {
         Ok(())
     }
 
+    /// The stream `s` took the file at `rel` from the disk: the text that a withheld row of it stood for is there now.
+    /// The row stays as the place in the journal, with no version, so typing on it stays out of the stream.
+    pub fn disk_taken(&mut self, s: StreamId, rel: &Path) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "update journal_base set why = null where stream = ?1 and rel = ?2 and why like ?3",
+                (
+                    s.0 as i64,
+                    rel.to_string_lossy().into_owned(),
+                    format!("{}%", crate::WITHHELD),
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
     /// Removes the rows of records before `pos` (the journal is taken past them), but the newest row, which the events
     /// after it stand on.
     pub fn prune_journal_bases(

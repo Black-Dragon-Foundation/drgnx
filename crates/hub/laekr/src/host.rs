@@ -35,7 +35,8 @@ pub trait Host: einherjar::host::Host {
     /// What each of PATHS is, asked anew at each call: the user's list, the names of secret files and git. The hub
     /// keeps no text of a file that is not [`Privacy::Normal`].
     fn private<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Vec<Privacy>>>;
-    /// Moves when another deny list is in force, or the list got a problem or lost it. None: this host has no word of it.
+    /// Moves when another deny list is in force, the list got a problem or lost it, or a look at it has an answer again.
+    /// None: this host has no word of it.
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>>;
     /// The texts under ROOT that the user's editor holds and has not saved: `tx` does not write over them.
     fn editor_unsaved<'a>(

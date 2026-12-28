@@ -251,6 +251,26 @@ fn a_link_has_the_secret_name_of_the_file_that_it_leads_to() {
     });
 }
 
+/// The folder of a checkout counts in the names of its files: a tool's own `auth.json` in a repository that is such a
+/// tool's settings folder is secret.
+#[test]
+fn a_checkout_folder_that_begins_with_a_dot_counts() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, root.join(".tool/.git")).unwrap();
+            eitri::fs::create_dir_all(b, root.join(".tool/composer")).unwrap();
+            eitri::fs::write(b, root.join(".tool/composer/auth.json"), "made up\n").unwrap();
+        })
+        .await
+        .unwrap();
+        let path = w.root.join(".tool/composer/auth.json");
+        assert_eq!(w.f.private(vec![path]).await.unwrap(), [Privacy::Denied]);
+        w.f.end_now().await;
+    });
+}
+
 /// A git that gives no answer makes a file not known, never normal.
 #[test]
 fn a_git_that_gives_no_answer_keeps_the_typing_out() {

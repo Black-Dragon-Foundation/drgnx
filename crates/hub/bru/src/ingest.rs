@@ -221,12 +221,13 @@ fn apply(
     let mut out = Ingested::default();
     // for a take of the disk: each file's text, and the version it is when it has no event of this batch
     let mut held: Vec<(DocId, [u8; 32], Version)> = Vec::new();
+    let mut from_disk: Vec<PathBuf> = Vec::new();
     for (path, content) in files {
         // what the user typed there is in no file and not in the stream: no change of the file is put beside it
         let marked = disk
             && match docs.get(&path).copied() {
-                Some(doc) => st.not_known(doc)?,
-                None => st.not_known_at(s, &path)?,
+                Some(doc) => st.not_known_for_disk(doc)?,
+                None => st.not_known_for_disk_at(s, &path)?,
             };
         if marked {
             st.notice(
@@ -241,6 +242,9 @@ fn apply(
             out.not_known.push(path);
             continue;
         }
+        if disk {
+            from_disk.push(path.clone());
+        }
         match (docs.get(&path).copied(), content) {
             (None, None) => {}
             (None, Some(bytes)) => {
@@ -250,7 +254,11 @@ fn apply(
                 out.files += 1;
             }
             (Some(doc), None) => {
-                if st.doc_at(b, s, doc, seen)?.exists {
+                let was = match disk {
+                    true => st.doc_at_any(b, s, doc, seen)?,
+                    false => st.doc_at(b, s, doc, seen)?,
+                };
+                if was.exists {
                     let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
                     front = vec![id];
                     out.files += 1;
@@ -277,7 +285,10 @@ fn apply(
                 } else {
                     seen.clone()
                 };
-                let at = st.doc_at(b, s, doc, &base)?;
+                let at = match disk {
+                    true => st.doc_at_any(b, s, doc, &base)?,
+                    false => st.doc_at(b, s, doc, &base)?,
+                };
                 held.push((doc, content_hash(&bytes), Version::of(at.parents.clone())));
                 let edits = char_edits(&at.text, &new);
                 if edits.is_empty() {
@@ -331,6 +342,9 @@ fn apply(
     } else {
         let taken = st.take_on_disk(b, s, &e.evs, cause, from, rows)?;
         out.events = taken.added;
+    }
+    for path in &from_disk {
+        st.disk_taken(s, path)?;
     }
     Ok(out)
 }

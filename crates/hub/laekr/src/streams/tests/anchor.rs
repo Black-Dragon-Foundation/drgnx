@@ -544,15 +544,20 @@ case!(a_write_to_a_file_whose_text_is_not_known_says_so, b, {
 impl Proj {
     /// The hub takes the file as it is now, as the disk's change.
     async fn takes_the_file(&self, b: &saman::Blocking) {
+        self.tries_the_file(b).await.unwrap();
+    }
+
+    /// [`Proj::takes_the_file`], which the hub can refuse.
+    async fn tries_the_file(&self, b: &saman::Blocking) -> villa::Result<u32> {
         let (s, root, text) = (self.trunk, self.dir.clone(), self.disk(b));
         self.svc
             .call(move |b, st| {
                 let w = tool_writer(st, crate::streams::sessions::DISK_BASE, &root).unwrap();
                 let path = Path::new("a.txt");
-                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default()).unwrap();
+                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default())
             })
             .await
-            .unwrap();
+            .unwrap()
     }
 }
 
@@ -1608,9 +1613,75 @@ case!(a_read_of_a_private_file_says_not_known_until_the_save, b, {
         matches!(p.read().await, Err(why) if why.contains("git ignores it")),
         "the hub's text is behind the editor's"
     );
+    assert!(
+        p.tries_the_file(b).await.is_err(),
+        "the file is behind, too"
+    );
     p.save(b, &mut r);
     p.intake().await;
-    assert_eq!(p.read().await, Ok(Some("v0\n".to_owned())));
+    let got = p.read().await;
+    assert!(got.is_err(), "never the older text: {got:?}");
+});
+
+// the file is the full truth: a take of the disk is the version that the stream has again
+case!(a_take_of_the_disk_after_a_private_save_ends_not_known, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.save(b, &mut r);
+    p.intake().await;
+    p.takes_the_file(b).await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
+});
+
+case!(
+    typing_after_a_private_save_is_not_known_until_its_own_save,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.takes_the_file(b).await;
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Ignored));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.save(b, &mut r);
+        p.intake().await;
+        *saman::lock(&word) = Privacy::Normal;
+        p.type_text(b, &mut r, "b");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(got.is_err(), "not known, not an older text: {got:?}");
+        assert!(
+            p.tries_the_file(b).await.is_err(),
+            "the file is not the full truth"
+        );
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("v0\nxb".to_owned())));
+    }
+);
+
+// an older hub moves the position and leaves the row of an unanswered question behind
+case!(a_row_of_an_unanswered_question_ends_with_no_news_too, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "a");
+    p.intake().await;
+    let mut row = p.bases().await.pop().unwrap();
+    (row.segment, row.offset) = (u32::MAX, 0);
+    row.why = Some(spor::UNASKED.to_owned());
+    let (root, doc) = (p.root.clone(), p.doc());
+    p.svc
+        .call(move |_b, st| st.put_journal_base(&root, doc, &row))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(p.read().await.is_err());
+    p.intake().await;
+    let got = p.read().await;
+    assert!(got.is_ok(), "{got:?}");
 });
 
 // the typing in a private file is no change from outside
@@ -1640,13 +1711,6 @@ case!(
         p.write(b, "v1\n");
         let mut r = p.open(b, 8);
         p.intake().await;
-        let rows = p.bases().await;
-        assert!(
-            rows.last()
-                .and_then(|r| r.why.as_deref())
-                .is_some_and(|w| w.starts_with(spor::WITHHELD)),
-            "the opening has its row: {rows:?}"
-        );
         *saman::lock(&word) = Privacy::Normal;
         p.type_text(b, &mut r, "b");
         p.intake().await;
@@ -1654,7 +1718,6 @@ case!(
         assert!(got.is_err(), "not known, not an older text: {got:?}");
     }
 );
-
 // ---- the model ----
 //
 // Two projects on one branch name, each with `a.txt`, over one service. Each typed, outside or agent piece is one
