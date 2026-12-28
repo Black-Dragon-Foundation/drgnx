@@ -290,15 +290,28 @@ pub(crate) fn take(
         )));
     };
     let ((ours, ua), (theirs, ub)) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
-    if let Some(h) = hunks
-        .iter()
-        .find(|h| ua.contains(Path::new(&h.path)) || ub.contains(Path::new(&h.path)))
-    {
-        return Err(villa::Error::refused(format!(
-            "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the strip \
-             above it, then take again.",
-            h.path
-        )));
+    for h in hunks {
+        let path = Path::new(&h.path);
+        let sides = [(&ua, st_to), (&ub, sf)];
+        let not_known = sides.into_iter().filter(|(of, _)| of.contains(path));
+        let sides: Vec<StreamId> = not_known.map(|(_, s)| s).collect();
+        for s in &sides {
+            // a save brings no text of such a file into the history
+            if st.kept_out_of_history(b2, *s, path)? {
+                return Err(villa::Error::refused(format!(
+                    "{}: drgnx keeps no history of this file, because it is private or ignored, so there is no change \
+                     of it to take. Copy the lines in the editor instead.",
+                    h.path
+                )));
+            }
+        }
+        if !sides.is_empty() {
+            return Err(villa::Error::refused(format!(
+                "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the \
+                 strip above it, then take again.",
+                h.path
+            )));
+        }
     }
     // the replacements of each file, by the offsets in the target's text
     let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
