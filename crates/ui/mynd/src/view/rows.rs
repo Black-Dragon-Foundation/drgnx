@@ -232,12 +232,12 @@ impl Emit<'_> {
         let run = self
             .cache
             .get(b, self.fonts, role_of(colour), text, None, self.scale);
-        self.place(b, id, &run, row_r, clip, colour)?;
+        self.place_run(b, id, &run, row_r, clip, colour)?;
         Ok(row_r.x + run.width())
     }
 
     /// The shaped text RUN as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour COLOUR.
-    fn place(
+    fn place_run(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -280,7 +280,7 @@ impl Emit<'_> {
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
             let Some((from, to)) = selected else {
-                self.place(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
+                self.place_run(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
                 continue;
             };
             let parts = [
@@ -294,7 +294,7 @@ impl Emit<'_> {
                 }
                 let part = Rect::new(Px(a), Px(row_r.y), Px(z - a), Px(row_r.h));
                 let id = piece_id(name, row, i as u64, sub);
-                self.place(b, id, run, at, clip.intersect(&part), colour)?;
+                self.place_run(b, id, run, at, clip.intersect(&part), colour)?;
             }
         }
         Ok(())
