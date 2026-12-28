@@ -280,6 +280,17 @@ pub fn locator_of(rest: &str) -> String {
         .or_else(|| words.iter().find(|w| w.contains('/') && w.contains('.')))
         .map_or_else(|| rest.trim().to_owned(), |w| (*w).to_owned())
 }
+/// Whether LOCATOR may name a file (`path@commit`): a path, or one word whose name, before a line, commit or section
+/// suffix, has a dot (`notes.md:12`). Not a URL, not a whole line of words (a book), not a `scheme:number` (`isbn:…`).
+pub(crate) fn names_a_file(locator: &str) -> bool {
+    !locator.contains("://")
+        && (locator.contains('/')
+            || (!locator.contains(char::is_whitespace)
+                && locator
+                    .split([':', '@', '#'])
+                    .next()
+                    .is_some_and(|name| name.contains('.'))))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResearchFields {

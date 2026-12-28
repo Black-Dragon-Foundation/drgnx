@@ -4,7 +4,6 @@
 use drgnx::frame::{App, Changed};
 use mynd::LpRect;
 use serde_json::json;
-use skel::event::{FrameDoneEv, Record, ShellEvent};
 
 use crate::common;
 use crate::explorer::{Wire, app_at, listing, pool, told_listed, until, woken};
@@ -130,12 +129,7 @@ fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
                     _ => None,
                 }));
             }
-            app.step(Record::new(
-                ShellEvent::FrameDone(FrameDoneEv::default()),
-                frame.window,
-                0,
-            ))
-            .expect("the frame done");
+            common::shown(app, frame.window);
         }
     }
     let cards = app.cards(window);
@@ -1164,12 +1158,7 @@ fn the_status_bar_keeps_its_room_while_a_file_is_read(b) {
     app.pin_file_tab(1, &file).unwrap();
     gate.reached();
     let frame = app.commit(b).expect("a frame for the new tab");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        frame.window,
-        0,
-    ))
-    .expect("the frame done");
+    common::shown(&mut app, frame.window);
     assert_eq!(bar(&mut app), read, "a part of the status bar moved");
 
     let all = app.window_boxes(1);
@@ -1201,20 +1190,10 @@ fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     let says = |app: &mut App| app.window_boxes(1).iter().any(|x| x.text == "Try again");
     let frame = app.commit(b).expect("a frame for the new tab");
     assert!(!says(&mut app), "said before the first frame of the ask was shown");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        frame.window,
-        0,
-    ))
-    .expect("the frame done");
+    common::shown(&mut app, frame.window);
     let words = app.commit(b).expect("no frame with the words");
     assert!(says(&mut app), "not said after the frame");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        words.window,
-        0,
-    ))
-    .expect("the frame done");
+    common::shown(&mut app, words.window);
     gate.release();
     read_done(b, &rt, &mut app, &file);
     (stub, app, rt)
@@ -1255,12 +1234,7 @@ fn a_tab_that_moves_says_its_wait_in_the_window_that_has_it(b) {
         let mut shown = false;
         while let Some(frame) = app.commit(b) {
             if frame.window == 2 {
-                app.step(Record::new(
-                    ShellEvent::FrameDone(FrameDoneEv::default()),
-                    2,
-                    0,
-                ))
-                .expect("the frame done");
+                common::shown(&mut app, 2);
                 shown = true;
             }
         }

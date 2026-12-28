@@ -138,3 +138,19 @@ fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
     let ends = |l: &str| l.starts_with(&place) && l.contains("~0123456789ab: ");
     assert!(why.lines().any(ends), "{place}: {why}");
 }
+
+/// A handle of the function, which is more than one line, names it.
+#[test]
+fn a_handle_of_the_function_names_it() {
+    let a = "/// Does it.\npub fn helper(x: u8) -> u8 {\n    x\n}\n";
+    let def = hefill::handle::Handle::in_file("src/a.rs", Some("helper"), a, 1, 4)
+        .text(&hefill::handle::Checkout::main());
+    let args =
+        json!({"def": def, "edits": [{"add": {"at": 0, "decl": "loud: bool", "value": "false"}}]});
+    let (got, _) = run(&[("src/a.rs", a)], args).unwrap();
+    assert!(
+        got["src/a.rs"].contains("helper(loud: bool, x: u8)"),
+        "{}",
+        got["src/a.rs"]
+    );
+}

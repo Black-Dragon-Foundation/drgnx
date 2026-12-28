@@ -455,7 +455,7 @@ params! {
     SearchScopeBases(search::RootParams),
     SearchExport(search::ExportParams),
     SearchImport(search::ImportParams),
-    SearchList(Empty),
+    SearchList(search::ListParams),
     SearchPause(search::ManageParams),
     SearchExtraGpus(search::ExtraGpusParams),
     SearchBypassDeny(search::BypassDenyParams),

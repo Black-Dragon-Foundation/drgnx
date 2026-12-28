@@ -561,6 +561,30 @@ impl StateFrame {
         (self.ceiling_mib > 0).then(|| self.ceiling_mib.saturating_sub(self.used_mib()))
     }
 
+    /// What counts here of NEED_MIB, a job's estimate and its cache margin. While no job holds or owes memory here, no
+    /// job's end gives more room, so the need is at most what an empty machine admits ([`largest_admitted`]): a job whose
+    /// need is over that starts alone and does not wait for ever (the desktop, 2026-12-27: one build of 27,650 MiB, and no
+    /// build started for the night). An estimate over the ceiling itself is not cut: the job's cap here would end it.
+    pub fn need_here(&self, need_mib: u64) -> u64 {
+        let c = self.ceiling_mib;
+        // the need of a job whose estimate is the whole ceiling
+        let whole = c + c.div_ceil(10).max(self.cache_margin_mib);
+        if c > 0 && self.used_mib() == 0 && need_mib <= whole {
+            need_mib.min(largest_admitted(c, self.cache_margin_mib))
+        } else {
+            need_mib
+        }
+    }
+
+    /// This frame for a machine that has a job which the frame does not count yet (admitted after the look that made it):
+    /// the machine is not empty, so no need is cut ([`StateFrame::need_here`]).
+    pub fn beside_a_job(&self) -> StateFrame {
+        StateFrame {
+            need_mib: self.need_mib.max(1),
+            ..self.clone()
+        }
+    }
+
     /// Whether the runner that said this frame holds, slows, sheds or freezes for a pressure over its target.
     pub fn over_target(&self) -> bool {
         match &self.state {
@@ -677,9 +701,10 @@ fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64, pause_swap_mib: u64) 
 /// The one room formula (the manager's call, 2026-12-20): whether a job with estimate EST, which declares at least
 /// MIN_MIB, fits a runner whose controller said FRAME, when FREE_MIB MiB are free for jobs: the memory terms of the start
 /// rule (5.3.3, rules 2 and 3 and the ceiling). The controller's start rule, the runner's admission ([`admit_room`]) and
-/// the hub's answer to a pull read this one function. A frame with no ceiling (0: none told yet) checks no ceiling. Err:
-/// what stops it: the memory (`NoRoom`, with the job's need and its cache margin), or, where the memory is free, the
-/// ceiling alone (`OverCeiling`).
+/// the hub's answer to a pull read this one function. A frame with no ceiling (0: none told yet) checks no ceiling. On a
+/// machine where no job holds memory the need counts up to what an empty machine admits ([`StateFrame::need_here`]);
+/// MIN_MIB always counts whole. Err: what stops it: the memory (`NoRoom`, with the job's need and its cache margin), or,
+/// where the memory is free, the ceiling alone (`OverCeiling`).
 pub fn fits(
     est: &KeyEstimate,
     min_mib: u64,
@@ -693,7 +718,8 @@ pub fn fits(
         frame.mode
     };
     let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
-    let need = e + e.div_ceil(10).max(frame.cache_margin_mib);
+    let margin = e.div_ceil(10).max(frame.cache_margin_mib);
+    let need = frame.need_here(e + margin).max(min_mib);
     if free_mib <= need as i64 {
         return Err(WaitReason::NoRoom {
             need_mib: need,

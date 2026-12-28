@@ -43,6 +43,7 @@ use crate::streams::Service;
 use crate::streams::door::tool_writer;
 use crate::streams::edit::{Agent, By, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
+use stofn::user_env::UserEnv;
 
 /// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
 pub(crate) const BASE_DIR: &str = ".drgnx-overlay-base";
@@ -84,6 +85,8 @@ pub struct Committed {
     pub git: GitDone,
     /// Those of FILES that changed while the commit ran: they stay in the overlay.
     pub stayed: Vec<String>,
+    /// What the user is told of how git ran, when the commit is made all the same.
+    pub notice: Option<String>,
 }
 
 /// What git did of a commit.
@@ -1287,15 +1290,16 @@ impl Service {
         Ok(ready)
     }
 
-    /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given); the other
+    /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given, with the
+    /// environment of its user); the other
     /// files stay in the overlay. A refusal leaves the overlay as it was, except that a disk that differs makes it
     /// `Diverged`.
     pub async fn overlay_commit<D: Future<Output = Result<(), String>>>(
         &self,
         seat: &Seat,
         token: String,
-        message: Option<String>,
-        unsaved: muninn::host::EditorTexts,
+        message: Option<(String, stofn::shell_env::ShellEnv)>,
+        unsaved: impl Future<Output = villa::Result<muninn::host::EditorTexts>>,
         door: impl FnOnce(Vec<String>) -> D,
     ) -> villa::Result<Result<Committed, Refusal>> {
         // one step of the store's writer: no change of this session goes in between the check of the token, the texts
@@ -1314,6 +1318,45 @@ impl Service {
         } = match started {
             Ok(x) => x,
             Err(refusal) => return Ok(Err(refusal)),
+        };
+        // a git commit runs with the user's environment: read before anything is written, so that a shell that cannot
+        // be read leaves the disk as it is
+        let mut notice = None;
+        let user = match &message {
+            Some((message, shell)) => {
+                let (shell, root) = (shell.clone(), seat.root.clone());
+                let read =
+                    crate::clock::blocking(move |b| UserEnv::read(b, &shell, &root, None)).await;
+                let env = read
+                    .map_err(|e| e.to_string())
+                    .and_then(|env| match env.refusal() {
+                        Some(why) => Err(why.to_owned()),
+                        None => Ok(env),
+                    });
+                match env {
+                    Ok(env) => {
+                        notice = env.notice();
+                        Some((message.clone(), env))
+                    }
+                    Err(why) => {
+                        self.end_commit(stream, OverlayEvent::CommitFailed).await;
+                        return Ok(Err(Refusal::Denied(format!(
+                            "the login shell's variables were not read ({why}): repair the shell's startup files, or \
+                             commit without a message"
+                        ))));
+                    }
+                }
+            }
+            None => None,
+        };
+        // the editor's text as it is now, after the shell's read and a user's card: what was typed meanwhile is not
+        // written over
+        let unsaved = match unsaved.await {
+            Ok(unsaved) => unsaved,
+            Err(e) => {
+                self.end_commit(stream, OverlayEvent::CommitFailed).await;
+                return Err(e);
+            }
         };
         // the door is asked here, after every wait and after a card of the user: the deny list may have changed since the
         // first question. Nothing that waits lies between its answer and the write
@@ -1374,12 +1417,11 @@ impl Service {
             }
         };
         // the files are on the disk now: they leave the overlay, whether or not git takes the commit
-        let committed = match &message {
-            Some(message) => {
-                let (root, paths, message) =
-                    (seat.root.clone(), written.files.clone(), message.clone());
+        let committed = match user {
+            Some((message, env)) => {
+                let (root, paths) = (seat.root.clone(), written.files.clone());
                 // a step that panicked is git's failure too: the files are on the disk, and the state must say so
-                crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message))
+                crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message, &env))
                     .await
                     .and_then(|done| done)
                     .map(Some)
@@ -1417,6 +1459,7 @@ impl Service {
                 files: written.files,
                 git,
                 stayed,
+                notice,
             })),
         }
     }

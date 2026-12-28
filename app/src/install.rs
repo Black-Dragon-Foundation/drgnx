@@ -3,19 +3,23 @@
 //!
 //! - at the start, one for an update that was rolled back, read from `<data>/last-update.toml` (`update` is the file's
 //!   one writer; the editor only reads it);
-//! - when the hub's `hello` names another version than the editor's own, one with "Restart now". The editor never
+//! - when the hub's `hello` names another version than the editor's own, one that says to restart the editor. The editor never
 //!   restarts by itself. The link's state is the trigger, so a hub that came back with a new version is seen at once.
 
 use crate::link::Link;
 use std::path::Path;
 use std::sync::Arc;
-use tidindi::{Action, DedupTag, Level, Life, Notice, Notices};
+use tidindi::{DedupTag, Level, Life, Notice, Notices};
 
-/// The commit this editor was built from (`DRGNX_BUILD_COMMIT`); none when the builder did not say.
-pub const OWN_COMMIT: Option<&str> = option_env!("DRGNX_BUILD_COMMIT");
-
-/// The command that the notice's button runs.
-pub const RESTART: &str = "app.restart";
+/// The commit of the build that EXE, this editor's program, is a part of: the one in `manifest.json` of its version folder
+/// (EXE is `versions/ID/bin/drgnx-editor` there; the hub's own program writes the file). None for an editor that is in no
+/// install. It is not compiled in, so a new commit compiles nothing again.
+pub fn own_commit(b: &saman::Blocking, exe: &Path) -> Option<String> {
+    let manifest = exe.parent()?.parent()?.join("manifest.json");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&eitri::fs::read(b, manifest).ok()?).ok()?;
+    doc["commit"].as_str().map(str::to_owned)
+}
 
 /// The notice for the last update of the install under DATA, when that update was rolled back.
 pub fn rolled_back(b: &saman::Blocking, data: &Path) -> Option<Notice> {
@@ -55,10 +59,6 @@ pub fn restart_notice(own: Option<&str>, hub: Option<&str>) -> Option<Notice> {
         text:
             "The hub runs another version than this editor. Restart the editor to use the new one."
                 .into(),
-        actions: vec![Action {
-            id: RESTART.into(),
-            label: "Restart now".into(),
-        }],
         key: Some(DedupTag("hub-version".into())),
         ..Notice::default()
     })
@@ -106,10 +106,28 @@ mod tests {
         // the same key: one notice, posted three times
         assert_eq!(notices.len(), 1);
         let n = restart_notice(Some("aaa"), Some("bbb")).unwrap();
-        assert_eq!(n.actions[0].label, "Restart now");
+        // no button: nothing serves a restart yet, and a button that does nothing is worse than the text
+        assert!(n.actions.is_empty());
         assert!(restart_notice(Some("aaa"), Some("aaa")).is_none());
         assert!(restart_notice(None, Some("bbb")).is_none());
         assert!(restart_notice(Some("aaa"), Some("unknown")).is_none());
+    }
+
+    #[test]
+    fn the_editors_commit_is_its_version_folders() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let exe = d.path().join("bin/drgnx-editor");
+            assert_eq!(own_commit(b, &exe), None, "an editor in no install");
+            eitri::fs::write(
+                b,
+                d.path().join("manifest.json"),
+                r#"{"commit": "aaa", "build_id": "1"}"#,
+            )
+            .unwrap();
+            assert_eq!(own_commit(b, &exe).as_deref(), Some("aaa"));
+        })
+        .unwrap();
     }
 
     #[test]

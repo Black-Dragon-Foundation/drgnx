@@ -33,6 +33,7 @@ pub mod privacy;
 pub mod project;
 pub mod read;
 pub mod recorded;
+pub mod records_folder;
 pub mod schema;
 pub mod scope;
 pub mod store;

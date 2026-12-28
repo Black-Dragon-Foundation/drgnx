@@ -46,8 +46,8 @@ was the editor.
 
 - A command word (`drgnx jobs`, `drgnx update`) runs that command. `drgnx --help` and `drgnx --version` print the
   usage and the version.
-- No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`). A build that ships no
-  editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
+- No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`), and `drgnx` returns when the
+  window is open ([projects and files](projects.md)). A build that ships no editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
   `drgnx ./search`.
 - **The first install of this build** is different. The installed old program asks the new build for a program with
   the old name, `ratatoskr`. It finds none, stops and changes nothing. Run the new program one time:
@@ -85,6 +85,14 @@ The steps, in order:
    Both files are in your data folder, which must be yours alone (mode 700). The update and `ensure` correct its mode
    when others can read it, and print one line. The folders above it keep theirs. A lock that cannot be read ends
    `ensure` at once with exit 1 and the reason: it starts no hub beside an update that may run.
+   The update also asks each source and live store who holds it (`FILE.writer`). When this shell reaches no hub but a
+   program holds a store, the update changes nothing, exits 3 and names the file and the process. It is a hub that was
+   started with another `XDG_RUNTIME_DIR`, or a process that a hub left. After the update has stopped the hub, it asks
+   again and waits 60 s at most: then it ends with exit 1, no store is changed, and the hub that it stopped starts again. A
+   `FILE.writer` that a dead program left stops nothing. A roll back that finds a store held after 60 s changes no version
+   and no store, and the hub stays stopped. End the process that the text names (`kill PID`). Then `drgnx update --back`
+   puts the stores back and starts the old version, or `drgnx ensure` starts the new one, which did not pass its check. An
+   `update` to the version that is current and did not pass says the same and exits 1.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
@@ -167,6 +175,12 @@ The steps, in order:
     that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
     in a WARNING line. A list that cannot be read is named there too, by its table and key: nothing on it is allowed
     until you set it again, also when the backup has an older list for it. The other lists are kept.
+    `streams.db` is not put back when the update changed its schema: its event log is in files beside it, and the backup
+    has no copy of them. The store stays whole, as the newer version left it. The older hub does not open it, so the edit
+    history, the undo and the agents' edit tools are off until an update to a version that knows this store; nothing is
+    lost. The update says this, and `drgnx doctor` says it as long as it is so. An update to another version with the older
+    schema works: its plan names the store as refused. When the update did not change that schema, the older hub opens the store as
+    before.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
@@ -225,19 +239,31 @@ jobs from `runtime.db`, and then compacts the file while the hub is stopped. The
 
 A build may hold the editor too: `bin/drgnx-editor`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to
 1024 px). The manifest lists them like every other file, so `drgnx version --manifest` hashes them. A build with no
-`bin/drgnx-editor` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
+`bin/drgnx-editor` is a hub-only build: `xtask/runner-bundle.sh --install DIR --no-editor` makes one, and the checks below
+do nothing for it. `version --manifest DIR` takes a relative `DIR`
 from the folder you run the command in, as `update --from DIR` does.
 
 - After the hub's own check, the update runs `drgnx-editor --self-check` of the new version (15 s at most). It needs no
   window and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in
   one line which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the
   message.
-- After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
-  `current/bin/drgnx-editor`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
-  a second update of the same editor writes nothing.
+- A failure rolls back only when the editor of the version before works on this machine: then the new build is at fault.
+  Where no editor worked before, you lose none and the hub is good. The update stays, with a warning, and `drgnx doctor`
+  says it until the editor works. This is so on a first install, and on a machine without what the editor needs from the
+  system: fontconfig, FreeType, xkbcommon and the Wayland client library, not too old, and a font (every Fedora desktop has
+  them). An editor that does not answer in time counts as not known, never as one that works. `doctor` says that in a plain
+  line, not a warning, and it writes nothing (`doctor --json`: `editor`).
+- The program that is installed judges the update. One from before this rule rolls back on a machine without a library.
+  There, run the new program one time: `DIR/bin/drgnx update --from DIR` (DIR is the build).
+- A machine that is only a runner gets no editor: the runner bundle has none.
+- Then the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
+  `current/bin/drgnx-editor` with one file) and the icons (`<XDG data>/icons/hicolor/`), each only when it differs. The
+  update keeps a record of what it wrote (`<data>/editor-files.json`). A file that is not in the record, or that you
+  changed, is yours: the update names it once, with a warning, and does not change it. To have drgnx's file there, remove yours and
+  run the update again. An update or `--back` to a hub-only build removes the files of the record, and the command's link.
 - The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
   the editor reads it and says one notice for an update that was rolled back: the version and the step.
-- When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
+- When the hub says another version than the editor's own, the editor says one notice that asks you to restart it. It never
   restarts by itself, and it looks at the version only when the hub link becomes ready.
 
 ## Going back: `drgnx update --back`
@@ -254,6 +280,14 @@ read is not carried, and the last lines of `--back` name it.
 `--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
 with exit code 1. No file and no version has changed, but the hub is stopped: `drgnx ensure` starts it again when the
 lock is free.
+
+`--back` leaves `streams.db` as it is when the update changed its schema and there is an event log, as a roll back does
+(step 10). It says this before it asks.
+
+Each update makes its own backup set. `pre-COMMIT` is the state directly before the last update to that commit; the set of
+an earlier try gets a number (`pre-COMMIT.1`). After a way back, `previous` is the newer version, and a second `--back`
+puts no store back. When the newer version changes stores, the second `--back` stops with exit 2 and names the command
+that installs it again with a new backup: `drgnx update --from <data>/versions/ID`.
 
 ## What is kept
 

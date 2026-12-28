@@ -1222,3 +1222,232 @@ fn a_limit_over_the_maximum_gives_the_maximum_and_says_so() {
         assert!(ok.is_ok(), "{tool}: {ok:?}");
     }
 }
+
+/// A `worktree` of a repository with many of them is judged with no git process, from git's own files.
+#[test]
+fn a_worktree_is_judged_with_no_git_process() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let home = dir.join("org");
+        let main = home.join("repo");
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&home, &["init", "-q"]);
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        for i in 0..30 {
+            let at = format!("../../w{i}");
+            git(&main, &["worktree", "add", "-q", "--detach", at.as_str()]);
+        }
+        let linked = dir.join("w7");
+        let ctx = |root: &std::path::Path, agent: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(agent.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": [{"root": main}]}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let before = draugr::spawn::started();
+        for ctx in [ctx(&main, &main), ctx(&home, &home)] {
+            let found = exec.block_on(super::checkout_of_worktree(&ctx, &linked.to_string_lossy()));
+            assert_eq!(found.unwrap(), linked);
+        }
+        // the folder of an agent that does not hold the main checkout reads nothing there
+        let other = ctx(&dir.join("w1"), &dir.join("w1"));
+        let ours = exec.block_on(super::checkout_of_worktree(&other, &main.to_string_lossy()));
+        assert_eq!(ours.unwrap(), main, "the same repository");
+        let out = ctx(&dir, &dir.join("elsewhere"));
+        let refused = exec.block_on(super::checkout_of_worktree(&out, &linked.to_string_lossy()));
+        assert!(refused.is_err());
+        assert_eq!(draugr::spawn::started(), before, "no process is started");
+    })
+    .unwrap();
+}
+
+/// A hub that says from its open projects whether a checkout is indexed, and whose stores may not be read for it.
+struct Knows(bool);
+
+impl Backend for Knows {
+    fn query<'a>(&'a self, _p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
+        panic!("no query")
+    }
+    fn call<'a>(
+        &'a self,
+        method: &'static str,
+        _params: Value,
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
+        panic!("{method}: the stores are not read")
+    }
+    fn indexed<'a>(&'a self, _main: &'a std::path::Path) -> BoxFuture<'a, Option<bool>> {
+        let known = self.0;
+        Box::pin(async move { Some(known) })
+    }
+}
+
+/// A worktree of a project inside the agent's folder is judged from what the hub holds, with no `search/list`.
+#[test]
+fn a_nested_worktree_is_judged_without_reading_the_stores() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let home = dir.join("org");
+        let main = home.join("repo");
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        for (at, args) in [
+            (&home, &["init", "-q"][..]),
+            (&main, &["init", "-q"]),
+            (&main, &["commit", "-q", "--allow-empty", "-m", "one"]),
+            (&main, &["worktree", "add", "-q", "--detach", "../../w"]),
+        ] {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let linked = dir.join("w");
+        let exec = saman::Executor::new(1).unwrap();
+        for known in [true, false] {
+            let ctx = SearchCtx {
+                root: home.clone(),
+                home: Some(home.clone()),
+                backend: Arc::new(Knows(known)),
+                handles: None,
+                session: None,
+            };
+            let found = exec.block_on(super::checkout_of_worktree(&ctx, &linked.to_string_lossy()));
+            assert_eq!(found.is_ok(), known);
+        }
+    })
+    .unwrap();
+}
+
+/// A folder whose `.git` names a project's git folder reads nothing for an agent of that project; a repository that
+/// git's files do not show whole (its `.git` is a link) is judged by git.
+#[test]
+fn a_forged_git_file_is_refused_and_git_is_asked_where_the_files_do_not_say() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        let repo = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            git(&at, &["init", "-q"]);
+            git(&at, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            git(
+                &at,
+                &["worktree", "add", "-q", "--detach", &format!("../{name}-w")],
+            );
+            at
+        };
+        let ctx = |root: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(root.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": []}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let judged = |root: &std::path::Path, given: &std::path::Path| {
+            let ctx = ctx(root);
+            exec.block_on(super::checkout_of_worktree(&ctx, &given.to_string_lossy()))
+                .ok()
+        };
+        let main = repo("p");
+        for (name, to) in [("x", ".git"), ("y", ".git/worktrees/p-w")] {
+            let forged = dir.join(name);
+            eitri::fs::create_dir_all(b, &forged).unwrap();
+            let pointer = format!("gitdir: {}\n", main.join(to).display());
+            eitri::fs::write(b, forged.join(".git"), pointer).unwrap();
+            assert_eq!(judged(&main, &forged), None, "{name}");
+            let link = dir.join(format!("{name}-link"));
+            eitri::fs::symlink(b, &forged, &link).unwrap();
+            assert_eq!(judged(&main, &link), None, "{name}");
+        }
+        let odd = repo("odd");
+        eitri::fs::rename(b, odd.join(".git"), dir.join("odd.git")).unwrap();
+        eitri::fs::symlink(b, dir.join("odd.git"), odd.join(".git")).unwrap();
+        let tree = dir.join("odd-w");
+        assert_eq!(judged(&odd, &tree), Some(tree.clone()));
+    })
+    .unwrap();
+}
+
+/// The worktrees of a bare repository are its own, wherever they are; and git is never run in a folder whose `.git`
+/// claims a repository outside the agent's folder.
+#[test]
+fn a_bare_repository_has_its_worktrees_and_a_claim_outside_home_runs_nothing_there() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = eitri::fs::canonicalize(b, tmp.path()).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| {
+            let st = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        let ctx = |root: &std::path::Path| SearchCtx {
+            root: root.to_path_buf(),
+            home: Some(root.to_path_buf()),
+            backend: Rec::new(vec![("search/list", json!({"roots": []}))]),
+            handles: None,
+            session: None,
+        };
+        let exec = saman::Executor::new(1).unwrap();
+        let judged = |root: &std::path::Path, given: &std::path::Path| {
+            let ctx = ctx(root);
+            exec.block_on(super::checkout_of_worktree(&ctx, &given.to_string_lossy()))
+                .ok()
+        };
+        let folder = |name: &str| {
+            let at = dir.join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            at
+        };
+        let seed = folder("seed");
+        git(&seed, &["init", "-q"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&dir, &["clone", "-q", "--bare", "seed", "bare.git"]);
+        let bare = dir.join("bare.git");
+        git(&bare, &["worktree", "add", "-q", "--detach", "../bw"]);
+        assert_eq!(judged(&bare, &dir.join("bw")), Some(dir.join("bw")));
+
+        let home = folder("home");
+        git(&home, &["init", "-q"]);
+        let claims = folder("home/claims");
+        let pointer = format!("gitdir: {}\n", seed.join(".git").display());
+        eitri::fs::write(b, claims.join(".git"), pointer).unwrap();
+        let before = draugr::spawn::started();
+        assert_eq!(judged(&home, &claims), None);
+        assert_eq!(draugr::spawn::started() - before, 1, "only the pinned side");
+    })
+    .unwrap();
+}

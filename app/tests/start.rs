@@ -6,7 +6,7 @@
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
-use skel::event::{FrameDoneEv, Record, ShellEvent};
+use skel::event::{Record, ShellEvent};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -360,8 +360,7 @@ fn a_second_enter_before_the_wait_is_shown_cancels_nothing(b) {
         app.run_start().unwrap();
     };
     let shown = |app: &mut App| {
-        let done = ShellEvent::FrameDone(FrameDoneEv::default());
-        app.step(Record::new(done, W, 0)).expect("the frame done");
+        crate::common::shown(app, W);
     };
     press(&mut app);
     app.commit(b).expect("the frame after the ask");
@@ -622,12 +621,7 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
             break;
         }
         for window in windows {
-            app.step(Record::new(
-                ShellEvent::FrameDone(FrameDoneEv::default()),
-                window,
-                0,
-            ))
-            .expect("the frame done");
+            crate::common::shown(app, window);
         }
     };
     // on the start page, the row of the recent folder
@@ -637,15 +631,10 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     let frame = app.commit(b).expect("a frame for the ask");
     assert!(
         frame.layers.iter().any(|c| !c.damage.is_empty()),
-        "no damage: the compositor sends no FrameDone for this frame"
+        "no damage: the compositor sends no frame callback for this frame"
     );
     assert!(!says(&mut app, W), "said before the first frame of the ask was shown");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        frame.window,
-        0,
-    ))
-    .expect("the frame done");
+    crate::common::shown(&mut app, frame.window);
     shown(&mut app, b);
     assert!(says(&mut app, W), "not said after the frame");
     crate::common::press(&mut app, b, W, "open.cancel", None);
@@ -664,24 +653,14 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
         if frame.window == 2 {
             break frame;
         }
-        app.step(Record::new(
-            ShellEvent::FrameDone(FrameDoneEv::default()),
-            frame.window,
-            0,
-        ))
-        .expect("the frame done");
+        crate::common::shown(&mut app, frame.window);
     };
     assert!(
         frame.layers.iter().any(|c| !c.damage.is_empty()),
-        "no damage: the compositor sends no FrameDone for this frame"
+        "no damage: the compositor sends no frame callback for this frame"
     );
     assert!(!says(&mut app, 2), "said before the first frame of the ask was shown");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        frame.window,
-        0,
-    ))
-    .expect("the frame done");
+    crate::common::shown(&mut app, frame.window);
     shown(&mut app, b);
     assert!(says(&mut app, 2), "not said after the frame");
     (app, rt)

@@ -67,6 +67,17 @@ impl Changed {
     }
 }
 
+/// Where a window's last frame is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flight {
+    /// Done with: the window may draw.
+    Free,
+    /// Handed to the raster, not committed yet.
+    Composing,
+    /// Committed; its frame callback has not come.
+    Shown,
+}
+
 /// One window as the UI thread knows it.
 #[derive(Debug)]
 pub struct Win {
@@ -74,12 +85,14 @@ pub struct Win {
     pub size: (i32, i32),
     /// The configure the next frame acks.
     pub ack: Option<u32>,
+    /// The configure that the frame drawn last answers, until its picture is presented ([`App::take_ack`]).
+    pub drawn_ack: Option<u32>,
     /// Hidden (minimised, or the compositor suspended it): no frame until it shows again.
     pub suspended: bool,
     /// What it shows changed since its last frame.
     pub dirty: bool,
-    /// A frame is with the compositor and has not been shown yet.
-    pub in_flight: bool,
+    /// Where its last frame is: it draws the next one only when it is [`Flight::Free`].
+    pub flight: Flight,
     /// How many of its frames were given to the compositor: what an ask says only after one of them was shown counts
     /// from here ([`App::unsaid`]).
     pub commits: u64,
@@ -908,9 +921,10 @@ impl App {
             Win {
                 size,
                 ack: None,
+                drawn_ack: None,
                 suspended: false,
                 dirty: false,
-                in_flight: false,
+                flight: Flight::Free,
                 recent_drawn: Vec::new(),
                 recent_seen: Vec::new(),
                 commits: 0,
@@ -955,6 +969,17 @@ impl App {
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
+        }
+        // windows made again on a new connection: the old compositor's frame callbacks never come, and its configures
+        // are no longer to be acked (the editor does not get here today: `Disconnected` ends it)
+        if matches!(ev.event, ShellEvent::Reconnected) {
+            for w in self.windows.values_mut() {
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                }
+                w.ack = None;
+                w.drawn_ack = None;
+            }
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
@@ -1077,17 +1102,27 @@ impl App {
                 w.dirty |= gone;
                 gone
             }
+            // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the
+            // screen (presentation feedback is no such event: a compositor may discard it or send none)
+            ShellEvent::FrameReady => {
+                let dirty = w.dirty;
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                    let shown = w.commits;
+                    w.recent_seen.clone_from(&w.recent_drawn);
+                    self.docs.documents().shown(ev.window);
+                    self.say_waits(ev.window, shown) || dirty
+                } else {
+                    w.flight == Flight::Free && dirty
+                }
+            }
+            // presentation feedback: statistics only, a compositor may discard it or send none
             ShellEvent::FrameDone(_) => {
-                w.in_flight = false;
                 if !self.presented {
                     self.presented = true;
                     trace(Trace::FirstPresented);
                 }
-                let shown = w.commits;
-                let dirty = w.dirty;
-                w.recent_seen.clone_from(&w.recent_drawn);
-                self.docs.documents().shown(ev.window);
-                self.say_waits(ev.window, shown) || dirty
+                false
             }
             ShellEvent::Close => {
                 return Ok(match self.window_closed(ev.window) {
@@ -1131,7 +1166,8 @@ impl App {
         self.dirty(os)
     }
 
-    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
+    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame (from
+    /// its submit until it is committed, and then until its frame callback when the commit asked for one, [`App::committed`]);
     /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
     /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
     /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
@@ -1145,7 +1181,7 @@ impl App {
         let ready: Vec<u64> = self
             .windows
             .iter()
-            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)
+            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && w.flight == Flight::Free)
             .map(|(&id, _)| id)
             .collect();
         ready.into_iter().find_map(|id| self.draw(b, id))
@@ -1168,10 +1204,12 @@ impl App {
         opens || tabs
     }
 
-    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
-    /// frame of it until then, whatever changed.
+    /// Window ID has a frame that is not committed, or one whose frame callback has not come ([`App::committed`] and
+    /// `FRAME_READY` clear it): [`App::commit`] draws no frame of it until then, whatever changed.
     pub fn frame_in_flight(&self, id: u64) -> bool {
-        self.windows.get(&id).is_some_and(|w| w.in_flight)
+        self.windows
+            .get(&id)
+            .is_some_and(|w| w.flight != Flight::Free)
     }
 
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).
@@ -1193,8 +1231,8 @@ impl App {
                 return None;
             }
         };
-        // the compositor says when a frame was shown only for a frame with damage, and Enter waits for the frame that
-        // shows a given focus on its new block
+        // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
+        // its new block
         if (waited || self.docs.docs().focus_unseen(id))
             && commits.iter().all(|c| c.damage.is_empty())
             && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
@@ -1209,9 +1247,11 @@ impl App {
             return None;
         }
         if let Some(w) = self.windows.get_mut(&id) {
-            w.in_flight = true;
             w.commits += 1;
             w.recent_drawn = self.welcome.roots().to_vec();
+            w.flight = Flight::Composing;
+            // the picture answers the configure that it is drawn for; a later one is the next frame's
+            w.drawn_ack = w.ack.take().or(w.drawn_ack);
         }
         self.commits += 1;
         if self.commits == 1 {
@@ -1296,12 +1336,26 @@ impl App {
         self.frame_layers(b, id, size, scale, Some(theme))
     }
 
+    /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, and the
+    /// window waits for it ([`skel::shell::Window::commit`]). Without one, the window waits for nothing.
+    pub fn committed(&mut self, id: u64, asked: bool) {
+        if let Some(w) = self.windows.get_mut(&id)
+            && w.flight == Flight::Composing
+        {
+            w.flight = if asked { Flight::Shown } else { Flight::Free };
+            if !asked {
+                // nothing of the picture changed, so what it holds is on the screen already
+                w.recent_seen.clone_from(&w.recent_drawn);
+            }
+        }
+    }
+
     /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
     /// compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.dirty = true;
-            w.in_flight = false;
+            w.flight = Flight::Free;
         }
         // what the layers drew last is forgotten: the next frame's damage is the whole window
         self.docs.documents().repaint(id);
@@ -1312,8 +1366,8 @@ impl App {
         std::mem::take(&mut self.shell_acts)
     }
 
-    /// The configure the next frame of window `id` acks, taken.
+    /// The configure that the picture drawn last for window `id` acks, taken.
     pub fn take_ack(&mut self, id: u64) -> Option<u32> {
-        self.windows.get_mut(&id).and_then(|w| w.ack.take())
+        self.windows.get_mut(&id).and_then(|w| w.drawn_ack.take())
     }
 }

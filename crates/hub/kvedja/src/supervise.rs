@@ -322,8 +322,11 @@ impl Systemd for RealSystemd {
 /// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists is a racing `ensure`'s
 /// only when its hub ANSWERS (both then ping).  Any other unit that exists is the last hub's, still ending: `stop`
 /// answers when that hub has let go of its lock, before its process and unit are gone, and the unit reads `active`
-/// until then.  It is waited for, waking on WAKE between looks (the socket made), and `systemd-run` runs again, until
-/// DEADLINE.  A unit that stays says so: what `systemd-run` answered and the unit's state.
+/// until then.  Its end is waited for on WAKE, and `systemd-run` runs again, until DEADLINE.  The end is asked for when
+/// the unit is first met, and then `systemd-run` runs once more before the wait: an end in between is not lost, and a
+/// start that meets no unit asks nothing.  A unit that stays says so: what `systemd-run` answered and the unit's state.
+/// Where nothing tells of the unit's end (no bus of the user's answers), `systemd-run` can work still, so the start is not
+/// refused: it waits on the hub's files until DEADLINE and tries again, and its error then says why it heard nothing.
 pub fn systemd_start(
     b: &saman::Blocking,
     sd: &dyn Systemd,
@@ -333,13 +336,13 @@ pub fn systemd_start(
     wake: &mut dyn Wake,
     mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
-    // armed before the first look and kept: the hub's socket made between a look and the next wake is kept
-    wake.arm(None);
-    tracing::info!("ensure wait: systemd start of {unit} begins");
+    // whether the end of the unit is heard (none: not asked for yet), and the state said last
+    let mut heard: Option<villa::Result<()>> = None;
+    let mut told = None;
     loop {
         let said = match sd.run(b, args)? {
             Ok(()) => {
-                tracing::info!("ensure wait: systemd-run started {unit}");
+                wake.say(&format!("systemd-run started {unit}"));
                 return Ok(());
             }
             Err(said) => said,
@@ -351,43 +354,172 @@ pub fn systemd_start(
             )));
         }
         if answers() {
-            tracing::info!("ensure wait: the hub answers while {unit} still exists");
+            wake.say(&format!("a hub answers and {unit} exists"));
             return Ok(());
         }
-        let state = sd.state(b, unit);
+        let mut state = sd.state(b, unit);
+        if state.is_empty() {
+            state = "state unknown".into();
+        }
         if clock::real_now() >= deadline {
+            let deaf = match &heard {
+                Some(Err(e)) => format!("; nothing here tells when it ends: {e}"),
+                _ => String::new(),
+            };
             return Err(villa::Error::timeout(format!(
-                "gave up waiting: the unit {unit} of the last hub is still there ({}) and no hub answered yet; systemd-run said: {}",
-                if state.is_empty() {
-                    "state unknown"
-                } else {
-                    state.as_str()
-                },
+                "gave up waiting for the end of the unit {unit} of the last hub: it is still there ({state}) and no hub answered yet; systemd-run said: {}{deaf}",
                 said.trim()
             )));
         }
-        // the unit's process is systemd's, not ours: only the socket's folder wakes it
-        wake.wake(None, left(deadline));
+        if told.as_ref() != Some(&state) {
+            wake.say(&format!("{unit} still exists ({state})"));
+            told = Some(state);
+        }
+        match &heard {
+            None => {}
+            Some(Ok(())) => {
+                wake.wake(For::Unit(unit), left(deadline));
+            }
+            // the one wait here whose own event is known to be missing: the unit's end wakes nothing, so this one can last
+            // to the deadline. An error at once would refuse a start that `systemd-run` can still make
+            Some(Err(_)) => {
+                wake.wake(For::Files, left(deadline));
+                continue;
+            }
+        }
+        // before the next look; a connection that the bus closed is made again
+        let armed = wake.arm(For::Unit(unit), left(deadline));
+        if let Err(e) = &armed {
+            wake.say(&format!(
+                "nothing tells of the end of {unit}, so the wait is on the hub's files, to the deadline: {e}"
+            ));
+        }
+        heard = Some(armed);
     }
 }
 
-/// What a wait of `ensure` wakes on, in place of a look at a fixed pace: the end of a process (the hub that held a lock,
-/// the child that was started) or a file made in the socket's folder (the hub's socket). The loop looks again after each
-/// wake, so a word that is missed costs one bound, never a wrong answer.
-pub trait Wake {
-    /// Returns when PID (none: no process to watch) has ended or a file was made in the folder watched, or after WITHIN at
-    /// most: true for an event, false for the bound. WITHIN is the time left to the caller's deadline, which the user or
-    /// the command sets: no event says that it came.
-    fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool;
-
-    /// Arms the wake for PID before the caller's first look, and keeps it armed for the whole wait: an event that comes
-    /// between a look and the next `wake` is then kept, not lost.
-    fn arm(&mut self, _pid: Option<u32>) {}
+/// What a wait of `ensure` and `stop` waits for. Every wait names it, and hears that thing's own event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For<'a> {
+    /// The process with this pid ends. A word of [`For::Files`] ends the wait too.
+    End(u32),
+    /// One of the hub's files changes: its socket is made, its lock is written into (a new holder's pid, or the mark of a
+    /// hub that stops) or closed by the last program that holds it, its log grows.
+    Files,
+    /// The systemd user unit of this name is gone, so that the name is free. A word of [`For::Files`] ends the wait too.
+    Unit(&'a str),
 }
 
-/// The OS's wake: a pidfd for the process and an inotify watch of the socket's folder (Linux), or a kqueue's
-/// `EVFILT_PROC` and `EVFILT_VNODE` (a Mac) ([`jord::linux::jobwait::Wait`]); where the OS gives none of them, the
-/// wait is a short bound alone.
+/// The wait on the process PID, or on the files alone when none is known.
+fn on(pid: Option<u32>) -> For<'static> {
+    pid.map_or(For::Files, For::End)
+}
+
+/// What begins each line on a wait of `ensure` ([`Wake::say`]).
+pub const WAITED: &str = "ensure wait:";
+
+/// What a wait wakes on, in place of a look at a fixed pace. The rule for each wait here: the event is heard before the
+/// look that the wait follows ([`Wake::arm`]) and stays heard, so what comes between a look and the next wait is kept; and
+/// a wait that no event can end is an error at once, never a sleep to the deadline (but for one: [`systemd_start`] where no
+/// bus answers).
+pub trait Wake {
+    /// Returns when WHAT came or a file of the hub changed, or after WITHIN at most: true for an event, false for the
+    /// bound. WITHIN is the time left to the caller's deadline, which the user or the command sets: no event says that it
+    /// came. The caller looks again after each wake.
+    fn wake(&mut self, what: For<'_>, within: Duration) -> bool;
+
+    /// Hears WHAT from now on: called before the look that the wait follows. It takes WITHIN at most. Err: no event tells
+    /// of it here.
+    fn arm(&mut self, what: For<'_>, _within: Duration) -> villa::Result<()> {
+        match what {
+            For::Unit(unit) => Err(villa::Error::unavailable(format!(
+                "no event tells here of the end of the unit {unit}"
+            ))),
+            For::End(_) | For::Files => Ok(()),
+        }
+    }
+
+    /// LINE on what the wait did, for the log.
+    fn say(&mut self, line: &str) {
+        tracing::info!("{WAITED} {line}");
+    }
+}
+
+/// The most text of the lines kept for the update and the hub's log: one line of the control socket holds them.
+const SAID_MOST: usize = 3000;
+
+/// The newest lines on what the waits did. The wakes of one wait are one line, however many they are.
+#[derive(Default)]
+struct Said(Vec<Line>);
+
+struct Line {
+    /// The time since the start, and of a wait its beginning and its last wake.
+    from: Duration,
+    to: Duration,
+    /// What the wait was for, and how many times it woke (none: a line that is not a wait's).
+    wait: Option<(String, usize)>,
+    text: String,
+}
+
+impl Line {
+    fn text(&self) -> String {
+        let (from, to) = (self.from.as_secs_f64(), self.to.as_secs_f64());
+        match &self.wait {
+            None => format!("{WAITED} +{from:.3} s {}", self.text),
+            Some((what, times)) => format!(
+                "{WAITED} +{from:.3} s to +{to:.3} s, {what}, {times} wakes, the last: {}",
+                self.text
+            ),
+        }
+    }
+}
+
+impl Said {
+    fn line(&mut self, at: Duration, text: &str) {
+        self.keep(Line {
+            from: at,
+            to: at,
+            wait: None,
+            text: text.to_owned(),
+        });
+    }
+
+    /// A wait for WHAT that began at FROM woke at TO, as WHY says.
+    fn woke(&mut self, what: For<'_>, from: Duration, to: Duration, why: &str) {
+        let what = format!("{what:?}");
+        // the waits since the last line that is not a wait's: they can take turns
+        for line in self.0.iter_mut().rev() {
+            match &mut line.wait {
+                None => break,
+                Some((same, times)) if *same == what => {
+                    *times += 1;
+                    line.to = to;
+                    line.text = why.to_owned();
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
+        self.keep(Line {
+            from,
+            to,
+            wait: Some((what, 1)),
+            text: why.to_owned(),
+        });
+    }
+
+    /// LINE is kept, and the oldest ones go when the text is too long.
+    fn keep(&mut self, line: Line) {
+        self.0.push(line);
+        while self.0.len() > 1 && self.0.iter().map(|l| l.text().len()).sum::<usize>() > SAID_MOST {
+            self.0.remove(0);
+        }
+    }
+}
+
+/// The OS's wake: a pidfd for the process and an inotify watch of the hub's files (Linux), or a kqueue's `EVFILT_PROC`
+/// and `EVFILT_VNODE` (a Mac) ([`jord::linux::jobwait::Wait`]), and systemd's signal for a unit
+/// ([`crate::unit_end`]). Where the OS gives no event for a process or a file, the wait is a short bound.
 pub struct OsWake<'a> {
     b: &'a saman::Blocking,
     /// The folder of the hub's socket.
@@ -395,15 +527,39 @@ pub struct OsWake<'a> {
     /// The hub's log folder, for a wait on the start's progress: a file made in it (a day roll) and a write to its
     /// newest file wake the wait too.
     log: Option<PathBuf>,
+    /// The hub's lock file: a write into it wakes the wait.
+    lock: Option<PathBuf>,
     /// The armed wait: its watches stay for the whole wait, so an event between two looks stays in it.
     armed: Option<Armed>,
+    /// The unit whose end rings the armed wait.
+    #[cfg(target_os = "linux")]
+    unit: Option<crate::unit_end::UnitEnd>,
+    since: stund::real::Instant,
+    said: Said,
 }
 
-/// The watches of one wait: the process they watch (none: our own), the wait, and the log file that is watched.
+/// The watches of one wait.
 struct Armed {
-    pid: Option<u32>,
     wait: jord::linux::jobwait::Wait,
-    file: Option<PathBuf>,
+    /// The process watched (none: our own, so only the files wake the wait).
+    pid: Option<u32>,
+    /// The log file that is watched.
+    log: Option<PathBuf>,
+    /// The lock's file is watched.
+    lock: bool,
+    /// A file or folder could not be watched: the wait is a short bound, as where the OS has no events.
+    blind: bool,
+}
+
+/// Whether the watch of WHAT was set.
+fn watched(set: io::Result<()>, what: &str) -> bool {
+    match set {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::info!("{WAITED} {what} cannot be watched: {e}");
+            false
+        }
+    }
 }
 
 impl<'a> OsWake<'a> {
@@ -413,28 +569,13 @@ impl<'a> OsWake<'a> {
             b,
             dir: dir.to_path_buf(),
             log: None,
+            lock: None,
             armed: None,
+            #[cfg(target_os = "linux")]
+            unit: None,
+            since: clock::real_now(),
+            said: Said::default(),
         }
-    }
-
-    /// The watches of a wait on PID (none: our own pid, so only the folders wake it).  Err is the OS's: no such
-    /// process, or no pidfd or inotify here.
-    fn build(&self, pid: Option<u32>) -> io::Result<Armed> {
-        use jord::linux::jobwait::Wait;
-        // none: this process's own pidfd, readable only when we end, so only the folder wakes the wait
-        let wait = Wait::new(pid.unwrap_or_else(std::process::id))?;
-        annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
-        let mut file = None;
-        if let Some(log) = &self.log
-            && eitri::fs::present(self.b, log)
-        {
-            annall::done(wait.watch_made(log), "watch the hub's log folder");
-            file = crate::start_wait::newest_log(self.b, log);
-            if let Some(f) = &file {
-                annall::done(wait.watch_written(f), "watch the hub's log file");
-            }
-        }
-        Ok(Armed { pid, wait, file })
     }
 
     /// The same wake, which also wakes on the hub's log in LOG (the start's progress lines).
@@ -442,62 +583,171 @@ impl<'a> OsWake<'a> {
         self.log = Some(log);
         self
     }
+
+    /// The same wake, which also wakes on a write into the hub's lock file LOCK.
+    pub fn with_lock(mut self, lock: PathBuf) -> OsWake<'a> {
+        self.lock = Some(lock);
+        self
+    }
+
+    /// The newest lines on the waits, each with [`WAITED`] and the seconds since this wake was made.
+    pub fn said(&self) -> Vec<String> {
+        self.said.0.iter().map(Line::text).collect()
+    }
+
+    /// Sets each watch that is not set yet: the folders, and the files that have come since. True when one was set now: what
+    /// came before it was not heard, so the caller looks again before it waits. Err: the OS has no such events.
+    fn watch_files(&mut self) -> io::Result<bool> {
+        let mut new = false;
+        if self.armed.is_none() {
+            // our own pidfd is readable only when we end
+            let wait = jord::linux::jobwait::Wait::new(std::process::id())?;
+            let mut blind = !watched(wait.watch_made(&self.dir), "the socket's folder");
+            if let Some(log) = &self.log
+                && eitri::fs::present(self.b, log)
+            {
+                blind |= !watched(wait.watch_made(log), "the hub's log folder");
+            }
+            self.armed = Some(Armed {
+                wait,
+                pid: None,
+                log: None,
+                lock: false,
+                blind,
+            });
+            new = true;
+        }
+        let Some(armed) = &mut self.armed else {
+            return Ok(new);
+        };
+        if let Some(lock) = &self.lock
+            && !armed.lock
+            && eitri::fs::present(self.b, lock)
+        {
+            armed.lock = watched(armed.wait.watch_lock(lock), "the hub's lock file");
+            armed.blind |= !armed.lock;
+            new |= armed.lock;
+        }
+        // a day roll makes a newer log file
+        if let Some(log) = &self.log
+            && let Some(newest) = crate::start_wait::newest_log(self.b, log)
+            && armed.log.as_ref() != Some(&newest)
+        {
+            if watched(armed.wait.watch_written(&newest), "the hub's log file") {
+                armed.log = Some(newest);
+                new = true;
+            } else {
+                armed.blind = true;
+            }
+        }
+        Ok(new)
+    }
+
+    /// The end of UNIT rings the armed wait from now on.
+    #[cfg(target_os = "linux")]
+    fn hear_unit(&mut self, unit: &str, within: Duration) -> villa::Result<()> {
+        if self.unit.as_ref().is_some_and(|u| u.hears(unit)) {
+            return Ok(());
+        }
+        let Some(armed) = &self.armed else {
+            return Err(villa::Error::unavailable("this system has no wait to ring"));
+        };
+        self.unit = None;
+        self.unit = Some(crate::unit_end::UnitEnd::hear(
+            self.b,
+            unit,
+            armed.wait.ringer(),
+            within,
+        )?);
+        Ok(())
+    }
+
+    /// systemd is Linux's.
+    #[cfg(not(target_os = "linux"))]
+    fn hear_unit(&mut self, unit: &str, _within: Duration) -> villa::Result<()> {
+        Err(villa::Error::unavailable(format!(
+            "no event tells here of the end of the unit {unit}"
+        )))
+    }
 }
 
 impl Wake for OsWake<'_> {
-    fn arm(&mut self, pid: Option<u32>) {
-        self.armed = self.build(pid).ok();
+    fn arm(&mut self, what: For<'_>, within: Duration) -> villa::Result<()> {
+        if let Err(e) = self.watch_files() {
+            tracing::info!("{WAITED} this system has no events for files and processes: {e}");
+        }
+        match what {
+            For::Unit(unit) => self.hear_unit(unit, within),
+            // a process that ended before the wait is a word of the wait too: nothing to hear ahead
+            For::End(_) | For::Files => Ok(()),
+        }
     }
 
-    fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
+    fn wake(&mut self, what: For<'_>, within: Duration) -> bool {
         use jord::linux::jobwait::NO_PIDFD_EVERY;
-        if self.armed.as_ref().is_none_or(|a| a.pid != pid) {
-            match self.build(pid) {
-                Ok(a) => self.armed = Some(a),
+        let begun = self.since.elapsed();
+        let new = self.watch_files();
+        let (Ok(new), Some(armed)) = (new, &mut self.armed) else {
+            // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound
+            // alone, at the pace the job-exec wait has where it has none
+            stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
+            return false;
+        };
+        if new {
+            return true;
+        }
+        let pid = match what {
+            For::End(pid) => Some(pid),
+            For::Files | For::Unit(_) => None,
+        };
+        if armed.pid != pid {
+            match armed.wait.watch_end(pid.unwrap_or_else(std::process::id)) {
+                Ok(()) => armed.pid = pid,
                 // no such process: it ended, which is the word
                 Err(e) if pid.is_some() && e.raw_os_error() == Some(libc::ESRCH) => {
-                    tracing::info!("ensure wait: wake: the process {pid:?} had ended");
+                    let now = self.since.elapsed();
+                    self.said.woke(what, begun, now, "the process had ended");
                     return true;
                 }
-                // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound
-                // alone, at the pace the job-exec wait has where it has none
                 Err(_) => {
                     stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
                     return false;
                 }
             }
         }
-        // a day roll made a newer log file: it is watched from now on (its making woke the wait, and is kept)
-        if let (Some(log), Some(armed)) = (&self.log, &mut self.armed)
-            && let Some(newest) = crate::start_wait::newest_log(self.b, log)
-            && armed.file.as_ref() != Some(&newest)
-        {
-            annall::done(
-                armed.wait.watch_written(&newest),
-                "watch the hub's log file",
-            );
-            armed.file = Some(newest);
-        }
-        let Some(armed) = &self.armed else {
-            return false;
+        let bound = if armed.blind {
+            within.min(NO_PIDFD_EVERY)
+        } else {
+            within
         };
-        let woke = armed.wait.until(self.b, within);
+        let woke = armed.wait.until(self.b, bound);
         if woke.exit {
-            // the process ended: its pidfd stays readable, so the next wait builds its own
-            self.armed = None;
+            // an ended process stays a word: the next wait sets its own
+            annall::done(
+                armed.wait.watch_end(std::process::id()),
+                "watch our own process",
+            );
+            armed.pid = None;
         }
         let why = match (woke.exit, woke.changed) {
             (true, _) => "the process ended",
-            (false, true) => "a watched file changed",
-            (false, false) => "the bound",
+            (false, true) => "an event came",
+            (false, false) => "no event within the bound",
         };
-        tracing::info!("ensure wait: wake: {why} (watching {pid:?}, bound {within:?})");
+        tracing::debug!("{WAITED} {what:?}: {why} (bound {bound:?})");
+        self.said.woke(what, begun, self.since.elapsed(), why);
         woke.exit || woke.changed
+    }
+
+    fn say(&mut self, line: &str) {
+        tracing::info!("{WAITED} {line}");
+        self.said.line(self.since.elapsed(), line);
     }
 }
 
 /// The wake of an `ensure` for the hub of SOCKET, whose log folder is LOG. A folder that is not there (no hub has run for
-/// this user yet) has no watch, so it is made first, private as the hub makes it; one that is there keeps its mode.
+/// this user yet) has no watch, so it is made first, private as the hub makes it; one that is there keeps its mode. The
+/// wake is armed before the first look of the `ensure`, and stays armed for all its waits.
 fn ensure_wake<'a>(b: &'a saman::Blocking, socket: &Path, log: PathBuf) -> OsWake<'a> {
     let dir = socket.parent().unwrap_or(Path::new("/"));
     for folder in [dir, &log] {
@@ -506,7 +756,11 @@ fn ensure_wake<'a>(b: &'a saman::Blocking, socket: &Path, log: PathBuf) -> OsWak
             annall::done(paths::private_dir(b, folder), "make the hub's folder");
         }
     }
-    OsWake::new(b, dir).with_log(log)
+    let mut wake = OsWake::new(b, dir)
+        .with_log(log)
+        .with_lock(paths::lock_path(socket));
+    annall::done(wake.arm(For::Files, Duration::ZERO), "arm the wait");
+    wake
 }
 
 /// The time left until DEADLINE.
@@ -526,9 +780,33 @@ pub fn wait_exit(
         if clock::real_now() >= deadline {
             return Err(stund::Elapsed);
         }
-        wake.wake(Some(pid), left(deadline));
+        wake.wake(For::End(pid), left(deadline));
     }
     Ok(())
+}
+
+/// One wait after a look at a lock that is held and whose file names PID as the holder; the caller then looks again.
+///
+/// A process PID that is here is waited for. One that is not here is no proof that the holder ended: a hub that has just
+/// taken the lock has not written its pid yet, a hub in another container has a pid that names nobody here, and a
+/// program that an ended hub started can hold the lock for it. Each of them tells of itself by the hub's files
+/// ([`For::Files`]): the pid or the mark is written, the socket is made, the lock's file is closed. The close comes a
+/// moment before the lock is free, so the wait after a word (AGAIN) is a short one, also when a process PID is here: the
+/// number can be another program's by now. Where the OS does not tell of a close, each wait for the files is a short one.
+fn wait_holder(
+    procs: &impl Procs,
+    pid: Option<u32>,
+    again: &mut bool,
+    deadline: stund::real::Instant,
+    wake: &mut dyn Wake,
+) {
+    let here = pid.filter(|p| procs.alive(*p));
+    let within = if *again || (here.is_none() && !jord::linux::jobwait::HEARS_CLOSE) {
+        left(deadline).min(LOOK_AGAIN)
+    } else {
+        left(deadline)
+    };
+    *again = wake.wake(on(here), within);
 }
 
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
@@ -628,6 +906,7 @@ fn start(
     socket: &Path,
     exe: &Path,
     deadline: stund::real::Instant,
+    wake: &mut dyn Wake,
 ) -> villa::Result<Option<draugr::StdChild>> {
     let h = hash(socket);
     match choose(b, env) {
@@ -638,20 +917,11 @@ fn start(
                 run: prog,
                 ctl: draugr::places::trusted_program(b, "systemctl").ok(),
             };
-            systemd_start(
-                b,
-                &sd,
-                &unit,
-                &args,
-                deadline,
-                &mut OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
-                    .with_log(crate::start_wait::log_dir(env)),
-                || {
-                    client::ping(b, socket, Duration::from_secs(1))
-                        .pid()
-                        .is_some()
-                },
-            )?;
+            systemd_start(b, &sd, &unit, &args, deadline, wake, || {
+                client::ping(b, socket, Duration::from_secs(1))
+                    .pid()
+                    .is_some()
+            })?;
             Ok(None)
         }
         Mode::Launchd(prog) => {
@@ -745,7 +1015,6 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         annall::err_line(&format!("drgnx ensure: {why}"));
         return 1;
     }
-    let lock_path = paths::lock_path(&socket);
     if client::ping(b, &socket, Duration::from_secs(1))
         .pid()
         .is_some()
@@ -755,6 +1024,37 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         }
         return 0;
     }
+    let own = env
+        .vars
+        .get(UPDATE_PID_VAR)
+        .and_then(|p| p.parse::<u32>().ok());
+    let mut wake = ensure_wake(b, &socket, crate::start_wait::log_dir(env));
+    let code = bring_up(b, env, &socket, timeout, say, own, &mut wake);
+    // the update shows them when its start of the hub was slow
+    if own.is_some() {
+        for line in wake.said() {
+            annall::err_line(&line);
+        }
+    }
+    // the hub keeps them in its log: the log has one writer
+    if code == 0 {
+        crate::control::client::note(b, &socket, &wake.said(), Duration::from_secs(2));
+    }
+    code
+}
+
+/// `ensure` when nothing answered on SOCKET: the waits (each on WAKE) and the start. OWN is the pid of the update whose
+/// own `ensure` this is.
+fn bring_up(
+    b: &saman::Blocking,
+    env: &Env,
+    socket: &Path,
+    timeout: Duration,
+    say: bool,
+    own: Option<u32>,
+    wake: &mut OsWake<'_>,
+) -> i32 {
+    let lock_path = paths::lock_path(socket);
     let deadline = clock::real_now() + timeout;
     // an update owns the hub's start and stop while it runs: no client starts a hub under it (it would start the build the
     // update is replacing). The update's own `ensure` says its pid and goes on. The lock is the update's own file, so the
@@ -775,18 +1075,13 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         annall::err_line(&format!("drgnx ensure: {}", unread_lock(&e)));
         return 1;
     }
-    let own = env
-        .vars
-        .get(UPDATE_PID_VAR)
-        .and_then(|p| p.parse::<u32>().ok());
-    let mut wake = ensure_wake(b, &socket, crate::start_wait::log_dir(env));
     let _gate = match pass_update(
         &mut || lock::holder(b, &update_lock),
         &mut || crate::update::gate::shared(b, &layout.gate()),
         own,
         deadline,
         &clock::real_now,
-        &mut wake,
+        wake,
     ) {
         Ok(gate) => gate,
         Err(Updating::Runs(pid)) => {
@@ -802,7 +1097,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         }
     };
     // the update's last step started the hub
-    if client::ping(b, &socket, Duration::from_secs(1))
+    if client::ping(b, socket, Duration::from_secs(1))
         .pid()
         .is_some()
     {
@@ -817,15 +1112,15 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let clear = ending(
         &mut || lock::holder(b, &lock_path),
         &mut || {
-            client::ping(b, &socket, Duration::from_secs(1))
+            client::ping(b, socket, Duration::from_secs(1))
                 .pid()
                 .is_some()
         },
         &lock::System,
         deadline,
-        &mut wake,
+        wake,
     );
-    tracing::info!("ensure: the lock check ended with {clear:?}");
+    wake.say(&format!("the look at the hub's lock ended with {clear:?}"));
     match clear {
         Ok(Clear::Free) => {}
         Ok(Clear::Serving) => {
@@ -848,6 +1143,12 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
             ));
             return 1;
         }
+        Err(Held::Nameless(pid)) => {
+            annall::err_line(&format!(
+                "drgnx ensure: the hub's lock is still held, but the process that it names (pid {pid}) is not here: a program that an ended hub started holds it, or a hub in another container; no second hub starts"
+            ));
+            return 1;
+        }
         Err(Held::Unreadable(kind)) => {
             annall::err_line(&format!(
                 "drgnx ensure: the hub's lock cannot be read ({kind}): no second hub starts"
@@ -865,7 +1166,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let exe = unit_exe(b, env, exe);
     // the hub's log as it is now: the start's progress is what the hub writes after this
     let start_log = crate::start_wait::StartLog::mark(b, crate::start_wait::log_dir(env));
-    let mut child = match start(b, env, &socket, &exe, deadline) {
+    let mut child = match start(b, env, socket, &exe, deadline, wake) {
         Ok(c) => c,
         Err(e) => {
             annall::err_line(&format!("drgnx ensure: cannot start a hub: {e}"));
@@ -875,7 +1176,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     // TIMEOUT is the bound of the hub's SILENCE: the wait goes on while the hub's start log shows progress
     let silent = match crate::start_wait::await_progress(
         &mut || {
-            client::ping(b, &socket, Duration::from_secs(1))
+            client::ping(b, socket, Duration::from_secs(1))
                 .pid()
                 .is_some()
         },
@@ -884,7 +1185,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         false,
         &clock::real_now,
         &mut || start_log.seen(b),
-        &mut wake,
+        wake,
     ) {
         Ok(()) => {
             if say {
@@ -917,16 +1218,60 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     1
 }
 
+/// The hub that `stop` asks, when the lock's words prove which process it is: that process runs here and started when the
+/// lock says. (A pid alone proves nothing: in another container it is another process, or none.)
+struct Asked {
+    pid: u32,
+    start: u64,
+}
+
+impl Asked {
+    /// The hub that a lock with PID and START names. STARTED is the start time of a process that runs.
+    fn of(
+        pid: Option<u32>,
+        start: Option<u64>,
+        started: impl Fn(u32) -> Option<u64>,
+    ) -> Option<Asked> {
+        let asked = Asked {
+            pid: pid?,
+            start: start?,
+        };
+        (started(asked.pid) == Some(asked.start)).then_some(asked)
+    }
+
+    /// Whether it has ended, by STARTED. A hub that answers (ANSWERS) on one of its sockets is never ended: it is the one
+    /// that was asked, or the next one.
+    fn ended(
+        &self,
+        started: impl Fn(u32) -> Option<u64>,
+        answers: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        started(self.pid) != Some(self.start) && !answers()
+    }
+}
+
+/// Why `stop` does not say that the hub stopped.
+#[derive(Debug)]
+enum Unstopped {
+    /// It had not, when the time was up.
+    Late,
+    /// The lock cannot be read: whether a hub runs is not known.
+    Unread(io::Error),
+}
+
 /// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
-/// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).  `Elapsed` when
-/// the time came first.
-/// LOOK is the lock's holder; WAKE is the hub's end.
+/// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).
+/// LOOK is the lock's holder; ENDED says that the hub that was asked is known to have ended ([`Asked`]), so that it has
+/// stopped although a program that it started still holds the lock; WAKE is the hub's end, or a word of the lock's file.
 fn wait_stopped(
     look: &mut dyn FnMut() -> io::Result<Holder>,
+    ended: &mut dyn FnMut() -> bool,
+    procs: &impl Procs,
     within: Duration,
     wake: &mut dyn Wake,
-) -> Result<(), stund::Elapsed> {
+) -> Result<(), Unstopped> {
     let deadline = clock::real_now() + within;
+    let mut again = false;
     loop {
         let pid = match look() {
             Ok(Holder::Ratatoskr {
@@ -934,16 +1279,20 @@ fn wait_stopped(
                 stopping: false,
                 ..
             }) => pid,
-            _ => return Ok(()),
+            Ok(_) => return Ok(()),
+            Err(e) => return Err(Unstopped::Unread(e)),
         };
-        if clock::real_now() >= deadline {
-            return Err(stund::Elapsed);
+        if ended() {
+            return Ok(());
         }
-        wake.wake(pid, left(deadline));
+        if clock::real_now() >= deadline {
+            return Err(Unstopped::Late);
+        }
+        wait_holder(procs, pid, &mut again, deadline, wake);
     }
 }
 
-/// Why `ensure` starts no hub: the lock is held (or cannot be read) when the wait for it ran out.  What was seen at the
+/// Why `ensure` starts no hub: the lock is held when the wait for it ran out, or it cannot be read.  What was seen at the
 /// last look, not a word on what the hub does now.
 #[derive(Debug, PartialEq, Eq)]
 enum Held {
@@ -951,6 +1300,8 @@ enum Held {
     Ending(Option<u32>),
     /// A hub holds the lock and does not answer on its socket (starting, or stuck).
     NotServing(Option<u32>),
+    /// The lock is held, and the process that it names is not here: whose it is, is not known.
+    Nameless(u32),
     /// The lock could not be read: whether a hub holds it is not known, so none is started.
     Unreadable(io::ErrorKind),
 }
@@ -965,11 +1316,12 @@ enum Clear {
 }
 
 /// Wait until DEADLINE for the lock to be free, looking with LOOK (the lock's holder) and ANSWERS (does a hub answer on
-/// the socket), waking on WAKE between looks (the holder's end, or the socket made).  Only a lock nobody holds is free (and a hub that ended on it: it has
-/// ended when its process is gone, not when it let go of the lock; the lock goes first ([`lock::Lock`]'s drop), and a
-/// start in between met its unit still there).  A hub that holds it and answers is [`Clear::Serving`].  Anything else
-/// (a hub ending, one that does not answer, a lock that does not read) is waited out and then named in [`Held`]: never a
-/// reason to start a second hub.
+/// the socket), waking on WAKE between looks (the holder's end, the socket made, or a write into the lock's file).  Only a
+/// lock nobody holds is free (and a hub that ended on it: it has ended when its process is gone, not when it let go of the
+/// lock; the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there).  A hub that holds
+/// it and answers is [`Clear::Serving`].  A hub that ends, or one that does not answer, is waited out and then named in
+/// [`Held`]: never a reason to start a second hub.  A lock that does not read is named at once: no event tells that it can
+/// be read again.
 fn ending(
     look: &mut dyn FnMut() -> io::Result<Holder>,
     answers: &mut dyn FnMut() -> bool,
@@ -978,21 +1330,25 @@ fn ending(
     wake: &mut dyn Wake,
 ) -> Result<Clear, Held> {
     let mut seen = None;
+    let mut again = false;
+    // what to say of a holder with this pid when the time is up
+    let named = |pid: Option<u32>, held: Held| match pid.filter(|p| !procs.alive(*p)) {
+        Some(p) => Held::Nameless(p),
+        None => held,
+    };
     loop {
         let late = clock::real_now() >= deadline;
-        // the process the wake watches: the hub that holds the lock (its end frees it)
-        let mut holder = None;
-        match look() {
+        let pid = match look() {
             Ok(Holder::Ratatoskr {
                 pid,
                 stopping: true,
                 ..
             }) => {
                 if late {
-                    return Err(Held::Ending(pid));
+                    return Err(named(pid, Held::Ending(pid)));
                 }
                 seen = pid.or(seen);
-                holder = pid;
+                pid
             }
             Ok(Holder::Ratatoskr {
                 pid,
@@ -1003,15 +1359,11 @@ fn ending(
                     return Ok(Clear::Serving);
                 }
                 if late {
-                    return Err(Held::NotServing(pid));
+                    return Err(named(pid, Held::NotServing(pid)));
                 }
-                holder = pid;
+                pid
             }
-            Err(e) => {
-                if late {
-                    return Err(Held::Unreadable(e.kind()));
-                }
-            }
+            Err(e) => return Err(Held::Unreadable(e.kind())),
             Ok(Holder::Nobody) => {
                 return match seen {
                     Some(pid) => wait_exit(procs, pid, deadline, wake)
@@ -1020,8 +1372,8 @@ fn ending(
                     None => Ok(Clear::Free),
                 };
             }
-        }
-        wake.wake(holder, left(deadline));
+        };
+        wait_holder(procs, pid, &mut again, deadline, wake);
     }
 }
 
@@ -1059,15 +1411,15 @@ fn wait_update(
         // an event came and the lock is held still: perhaps its process has ended and a child has its file open. Such a
         // wake answers at once each time, so this wait is on no process
         woke = if woke {
-            wake.wake(None, within.min(LOOK_AGAIN));
+            wake.wake(For::Files, within.min(LOOK_AGAIN));
             false
         } else {
-            wake.wake(pid, within)
+            wake.wake(on(pid), within)
         };
     }
 }
 
-/// The wait before the next look at an update's lock or gate that no process's end will tell of. A lock (`flock`) that is
+/// The wait before the next look at a lock or gate that no process's end will tell of. A lock (`flock`) that is
 /// let go raises no event for a reader, so this look is a bounded wait; the `ensure`'s own deadline ends them.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
@@ -1115,7 +1467,10 @@ fn pass_update<G>(
                 if at >= deadline {
                     return Err(Updating::Runs(None));
                 }
-                wake.wake(None, deadline.saturating_duration_since(at).min(LOOK_AGAIN));
+                wake.wake(
+                    For::Files,
+                    deadline.saturating_duration_since(at).min(LOOK_AGAIN),
+                );
             }
         }
     }
@@ -1167,6 +1522,29 @@ fn stop_ratatoskr(
     start: Option<u64>,
     timeout: Duration,
 ) -> i32 {
+    // before the hub is asked: afterwards it can have ended
+    let started = |p: u32| lock::alive(p).then(|| start_time_of(b, p)).flatten();
+    let hub = Asked::of(pid, start, started);
+    let mut ended = || {
+        hub.as_ref().is_some_and(|hub| {
+            hub.ended(started, &mut || {
+                let ping = Duration::from_secs(1);
+                client::ping(b, socket, ping).pid().is_some()
+                    || crate::control::client::try_ask(b, socket, "ping", ping).is_some()
+            })
+        })
+    };
+    let unread = |e: &io::Error| {
+        annall::err_line(&format!(
+            "drgnx stop: whether the hub stopped is not known: {} cannot be read: {e}",
+            lock_path.display()
+        ));
+        1
+    };
+    // armed before the hub is asked: its mark in the lock's file is then never missed
+    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
+        .with_lock(lock_path.to_path_buf());
+    annall::done(wake.arm(For::Files, Duration::ZERO), "arm the wait");
     // the control socket first: it answers when the hub's runtime is blocked, and its stop is forced after 10 s
     if crate::control::client::try_ask(b, socket, "stop", Duration::from_secs(2)).is_none() {
         let asked = Client::user_at(b, socket, Duration::from_secs(5))
@@ -1177,11 +1555,14 @@ fn stop_ratatoskr(
             ));
         }
     }
-    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")));
     let mut look = || lock::holder(b, lock_path);
-    if wait_stopped(&mut look, timeout, &mut wake).is_ok() {
-        annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
-        return 0;
+    match wait_stopped(&mut look, &mut ended, &lock::System, timeout, &mut wake) {
+        Ok(()) => {
+            annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
+            return 0;
+        }
+        Err(Unstopped::Unread(e)) => return unread(&e),
+        Err(Unstopped::Late) => {}
     }
     // the target is the process listening on the socket, never what the lock's text or a command line names
     let signalled = peer::listener_of(b, socket).and_then(|listener| {
@@ -1192,18 +1573,20 @@ fn stop_ratatoskr(
             .map_err(|e| villa::Error::unavailable(format!("SIGTERM to pid {p} failed ({e})")))
     });
     match signalled {
-        Ok(p) => {
-            if wait_stopped(&mut look, timeout, &mut wake).is_ok() {
+        Ok(p) => match wait_stopped(&mut look, &mut ended, &lock::System, timeout, &mut wake) {
+            Ok(()) => {
                 annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
                 0
-            } else {
+            }
+            Err(Unstopped::Unread(e)) => unread(&e),
+            Err(Unstopped::Late) => {
                 annall::err_line(&format!(
                     "drgnx stop: pid {p} did not stop within {} s",
                     timeout.as_secs()
                 ));
                 1
             }
-        }
+        },
         Err(why) => {
             annall::err_line(&format!(
                 "drgnx stop: the hub did not stop and {why}; signal it yourself{}",
@@ -1562,7 +1945,7 @@ mod tests {
         saman::entry(|b| {
             for state in ["deactivating", "inactive", "failed", ""] {
                 let sd = FakeSystemd {
-                    said: RefCell::new(vec![EXISTS]),
+                    said: RefCell::new(vec![EXISTS, EXISTS]),
                     state,
                     runs: RefCell::new(0),
                 };
@@ -1571,8 +1954,8 @@ mod tests {
                     false
                 });
                 assert_eq!(r, Ok(()), "{state}");
-                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
-                assert!(!rec.0.is_empty(), "{state}");
+                assert_eq!(*sd.runs.borrow(), 3, "{state}: started again");
+                assert_eq!(rec.1, ["ratatoskr-0a1b2c3d"], "{state}: one wait");
             }
             // past the deadline it says so, never a start it did not make
             let sd = FakeSystemd {
@@ -1633,7 +2016,7 @@ mod tests {
         saman::entry(|b| {
             for state in ["active", "activating", "reloading"] {
                 let sd = FakeSystemd {
-                    said: RefCell::new(vec![EXISTS]),
+                    said: RefCell::new(vec![EXISTS, EXISTS]),
                     state,
                     runs: RefCell::new(0),
                 };
@@ -1642,8 +2025,12 @@ mod tests {
                     false
                 });
                 assert_eq!(r, Ok(()), "{state}");
-                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
-                assert_eq!(rec.0, [None], "{state}: one wake on the socket's folder");
+                assert_eq!(*sd.runs.borrow(), 3, "{state}: started again");
+                assert_eq!(
+                    (rec.0, rec.1),
+                    (vec![], vec!["ratatoskr-0a1b2c3d".to_string()]),
+                    "{state}: one wait, on the unit's end"
+                );
             }
         })
         .unwrap();
@@ -1690,15 +2077,320 @@ mod tests {
         }
     }
 
-    /// A wake that waits for nothing and says which process each wake was asked to watch.
+    /// A wake that waits for nothing and says what each wake was for: the process (none: the hub's files), or the unit.
     #[derive(Default)]
-    struct Rec(Vec<Option<u32>>);
+    struct Rec(Vec<Option<u32>>, Vec<String>);
 
     impl Wake for Rec {
-        fn wake(&mut self, pid: Option<u32>, _within: Duration) -> bool {
-            self.0.push(pid);
+        fn wake(&mut self, what: For<'_>, _within: Duration) -> bool {
+            match what {
+                For::End(pid) => self.0.push(Some(pid)),
+                For::Files => self.0.push(None),
+                For::Unit(unit) => self.1.push(unit.to_owned()),
+            }
             false
         }
+
+        fn arm(&mut self, _what: For<'_>, _within: Duration) -> villa::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The last hub's unit, which ends once while the start waits. Its end is a word only for who asked for it before its
+    /// last look.
+    #[derive(Default)]
+    struct OldUnit {
+        ended: std::cell::Cell<bool>,
+        heard: std::cell::Cell<bool>,
+        /// The unit's end was heard when `systemd-run` ran last.
+        looked_hearing: std::cell::Cell<bool>,
+        /// A wait went to its bound.
+        slept: std::cell::Cell<bool>,
+    }
+
+    impl Systemd for &OldUnit {
+        fn run(
+            &self,
+            _b: &saman::Blocking,
+            _args: &[OsString],
+        ) -> villa::Result<Result<(), String>> {
+            self.looked_hearing.set(self.heard.get());
+            Ok(if self.ended.get() {
+                Ok(())
+            } else {
+                Err(EXISTS.into())
+            })
+        }
+
+        fn state(&self, _b: &saman::Blocking, _unit: &str) -> String {
+            "deactivating".into()
+        }
+    }
+
+    impl Wake for &OldUnit {
+        fn arm(&mut self, what: For<'_>, _within: Duration) -> villa::Result<()> {
+            if let For::Unit(_) = what {
+                self.heard.set(true);
+            }
+            Ok(())
+        }
+
+        fn wake(&mut self, what: For<'_>, _within: Duration) -> bool {
+            // the unit ends in any case while the wait stands
+            self.ended.set(true);
+            let word = matches!(what, For::Unit(_)) && self.looked_hearing.get();
+            if !word {
+                self.slept.set(true);
+            }
+            word
+        }
+    }
+
+    // [D] pure (an install of 2026-12-27: `hub-start` took 60.2 s): the unit of the last hub is still there at the
+    // start. Its end is heard before the look that the wait follows, and the start comes at that word, not at the bound
+    #[test]
+    fn a_start_waits_for_the_end_of_the_last_hubs_unit() {
+        saman::entry(|b| {
+            let old = OldUnit::default();
+            let r = systemd_start(
+                b,
+                &&old,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                &mut &old,
+                || false,
+            );
+            assert_eq!(r, Ok(()));
+            assert!(!old.slept.get(), "the wait went to its bound");
+            // a start that meets no unit asks for nothing
+            let none = OldUnit::default();
+            none.ended.set(true);
+            let r = systemd_start(
+                b,
+                &&none,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                &mut &none,
+                || false,
+            );
+            assert_eq!(r, Ok(()));
+            assert!(!none.heard.get(), "it asked for the end of a unit");
+        })
+        .unwrap();
+    }
+
+    /// A wake that has no event for a unit. It keeps whether each wait was for the files, and the lines said; a wait takes
+    /// its whole bound when SLEEPS.
+    #[derive(Default)]
+    struct Deaf {
+        files: Vec<bool>,
+        said: Vec<String>,
+        sleeps: bool,
+    }
+
+    impl Wake for Deaf {
+        fn wake(&mut self, what: For<'_>, within: Duration) -> bool {
+            self.files.push(what == For::Files);
+            if self.sleeps {
+                stund::real::sleep_blocking(within);
+            }
+            false
+        }
+
+        fn say(&mut self, line: &str) {
+            self.said.push(line.to_owned());
+        }
+    }
+
+    // [D] pure: where nothing tells of the unit's end (no bus of the user's answers), a start that worked before is not
+    // refused: it says so, waits on the hub's files and runs `systemd-run` again
+    #[test]
+    fn a_start_is_not_refused_where_nothing_tells_of_the_units_end() {
+        saman::entry(|b| {
+            let start = |said: Vec<&'static str>, deadline, deaf: &mut Deaf| {
+                let sd = FakeSystemd {
+                    said: RefCell::new(said),
+                    state: "active",
+                    runs: RefCell::new(0),
+                };
+                systemd_start(b, &sd, "ratatoskr-0a1b2c3d", &[], deadline, deaf, || false)
+            };
+            let deaf_words = "no event tells here";
+            // no unit is met, or it ends before the second look: no wait
+            let mut deaf = Deaf::default();
+            assert_eq!(start(vec![], later(), &mut deaf), Ok(()));
+            assert_eq!(start(vec![EXISTS], later(), &mut deaf), Ok(()));
+            assert!(deaf.files.is_empty(), "it waited");
+            // the unit is there still: a wait on the files, and the start comes after it
+            let mut deaf = Deaf::default();
+            assert_eq!(start(vec![EXISTS, EXISTS], later(), &mut deaf), Ok(()));
+            assert_eq!(deaf.files, [true]);
+            let told = deaf.said.iter().filter(|l| l.contains(deaf_words)).count();
+            assert_eq!(told, 1, "{:?}", deaf.said);
+            // the unit goes only at the deadline: one try more there
+            let mut deaf = Deaf {
+                sleeps: true,
+                ..Deaf::default()
+            };
+            let soon = || stund::real::instant() + Duration::from_secs(1);
+            assert_eq!(start(vec![EXISTS, EXISTS], soon(), &mut deaf), Ok(()));
+            // it stays: the error says why nothing was heard
+            let e = start(vec![EXISTS; 3], soon(), &mut deaf).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Timeout, "{e}");
+            assert!(
+                e.message().contains("still there") && e.message().contains(deaf_words),
+                "{e}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Nobody whom the lock names is here.
+    fn not_here() -> Dies {
+        Dies(RefCell::new(1))
+    }
+
+    // [D] pure: a hub has taken the lock and, on a loaded machine, has not written its pid for a long time, or it runs in
+    // another container: the pid in the file names nobody here. Nothing calls that hub ended, and `ensure` uses it when it
+    // answers
+    #[test]
+    fn a_holder_whose_pid_names_nobody_here_is_waited_for() {
+        let mut asked = 0;
+        let r = ending(
+            &mut looks(vec![hub(false)]),
+            &mut || {
+                asked += 1;
+                asked > 20
+            },
+            &not_here(),
+            later(),
+            &mut Rec::default(),
+        );
+        assert_eq!(r, Ok(Clear::Serving));
+        // when the time is up first, the words are what was seen: nothing says that a hub ended
+        let r = ending(
+            &mut looks(vec![hub(false)]),
+            &mut || false,
+            &not_here(),
+            stund::real::instant(),
+            &mut Rec::default(),
+        );
+        assert_eq!(r, Err(Held::Nameless(7)));
+    }
+
+    // [D] pure: the same hub is asked to stop. It is stopped at its mark, not before: that its pid names nobody here, or
+    // another process, is no word on it
+    #[test]
+    fn a_hub_whose_pid_names_nobody_here_is_stopped_at_its_mark() {
+        assert!(Asked::of(Some(7), Some(1), |_| None).is_none());
+        assert!(Asked::of(Some(7), Some(1), |_| Some(2)).is_none());
+        let mut looked = 0;
+        let r = wait_stopped(
+            &mut || {
+                looked += 1;
+                hub(looked > 20)
+            },
+            &mut || false,
+            &not_here(),
+            Duration::from_secs(600),
+            &mut Rec::default(),
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(looked, 21, "it is called stopped while it serves");
+    }
+
+    // [D] pure: the hub that was asked is known by its pid and start time. It has ended when that process has; a hub that
+    // answers is never called ended
+    #[test]
+    fn the_hub_that_was_asked_has_ended_when_its_process_has_and_nothing_answers() {
+        let hub = Asked::of(Some(7), Some(1), |_| Some(1)).unwrap();
+        assert!(!hub.ended(|_| Some(1), &mut || false), "it runs");
+        assert!(hub.ended(|_| None, &mut || false));
+        assert!(
+            hub.ended(|_| Some(2), &mut || false),
+            "the pid is another's"
+        );
+        assert!(!hub.ended(|_| None, &mut || true), "a hub answers");
+    }
+
+    // [D] pure: a program that the ended hub started holds the lock. `stop` knows that the hub ended and says so at once
+    #[test]
+    fn a_hub_that_ended_is_stopped_though_its_child_holds_the_lock() {
+        let mut rec = Rec::default();
+        let r = wait_stopped(
+            &mut looks(vec![hub(false)]),
+            &mut || true,
+            &not_here(),
+            Duration::from_secs(600),
+            &mut rec,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert!(rec.0.is_empty(), "it waited");
+    }
+
+    // [D] pure: a lock that cannot be read says nothing of the hub, so `stop` does not call it stopped
+    #[test]
+    fn a_lock_that_cannot_be_read_is_not_a_stopped_hub() {
+        let r = wait_stopped(
+            &mut looks(vec![
+                hub(false),
+                Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            ]),
+            &mut || false,
+            &Dies(RefCell::new(u32::MAX)),
+            Duration::from_secs(600),
+            &mut Rec::default(),
+        );
+        assert!(
+            matches!(&r, Err(Unstopped::Unread(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{r:?}"
+        );
+    }
+
+    /// A wake that says whether each wait was for the files, and whether it was a short one; the first has a word.
+    #[derive(Default)]
+    struct Waits(Vec<(bool, bool)>);
+
+    impl Wake for Waits {
+        fn wake(&mut self, what: For<'_>, within: Duration) -> bool {
+            self.0.push((what == For::Files, within <= LOOK_AGAIN));
+            self.0.len() == 1
+        }
+    }
+
+    // [D] pure: the wait for a program that holds the lock for an ended hub is one for the files, where its close of the
+    // lock's file is a word: no look after look. The lock is free a moment after that word, so one short wait follows it
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_lock_of_an_ended_hubs_child_is_waited_for_without_a_spin() {
+        let mut waits = Waits::default();
+        let r = ending(
+            &mut looks(vec![hub(false), hub(false), hub(false), Ok(Holder::Nobody)]),
+            &mut || false,
+            &not_here(),
+            later(),
+            &mut waits,
+        );
+        assert_eq!(r, Ok(Clear::Free));
+        assert_eq!(waits.0, [(true, false), (true, true), (true, false)]);
+    }
+
+    // [D] pure: the pid in the lock is alive and is not the holder's (its number is used again, or the holder is in another
+    // container). The word of the close is followed by one short wait here too, not by one to the deadline
+    #[test]
+    fn a_word_is_followed_by_a_short_wait_when_the_pid_is_alive_too() {
+        let mut waits = Waits::default();
+        let r = ending(
+            &mut looks(vec![hub(false), hub(false), hub(false), Ok(Holder::Nobody)]),
+            &mut || false,
+            &Dies(RefCell::new(u32::MAX)),
+            later(),
+            &mut waits,
+        );
+        assert_eq!(r, Ok(Clear::Free));
+        assert_eq!(waits.0, [(false, false), (false, true), (false, false)]);
     }
 
     /// The stopped hub released its lock before its process ended (its unit still runs it): `ensure` waits for the
@@ -1744,47 +2436,47 @@ mod tests {
     }
 
     /// A lock that does not read, or one a hub holds without answering, is no reason to start a second hub: `ending`
-    /// waits through it for the lock to be free, and says what held it when the deadline came first.
+    /// waits for a hub that ends, and says what held the lock when the deadline came first. No event tells that a lock can
+    /// be read again, so that one is named at once.
     #[test]
     fn only_a_free_lock_lets_a_hub_start() {
-        let gone = Dies(RefCell::new(1));
+        let here = Dies(RefCell::new(u32::MAX));
         let mut rec = Rec::default();
-        // a look that fails, a hub that ends, then nobody: free, after three looks; the wake watches the hub's process
-        // once a look has named it
+        // a hub that ends, then nobody, and its process ends last: free; each wait watches the hub's process
         let cleared = ending(
-            &mut looks(vec![
-                Err(io::Error::from(io::ErrorKind::PermissionDenied)),
-                hub(true),
-                Ok(Holder::Nobody),
-            ]),
+            &mut looks(vec![hub(true), Ok(Holder::Nobody)]),
             &mut || false,
-            &gone,
+            &Dies(RefCell::new(3)),
             later(),
             &mut rec,
         );
         assert_eq!(cleared, Ok(Clear::Free));
-        assert_eq!(
-            rec.0,
-            [None, Some(7)],
-            "it woke again after the failed look, then on the hub"
-        );
+        assert_eq!(rec.0, [Some(7), Some(7)], "it woke on the hub");
         let now = stund::real::instant();
+        let mut rec = Rec::default();
+        let mut looked = 0;
+        let unreadable = ending(
+            &mut || {
+                looked += 1;
+                assert!(looked < 100, "it looks again and again");
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            },
+            &mut || false,
+            &here,
+            later(),
+            &mut rec,
+        );
         assert_eq!(
-            ending(
-                &mut looks(vec![Err(io::Error::from(io::ErrorKind::PermissionDenied))]),
-                &mut || false,
-                &gone,
-                now,
-                &mut Rec::default()
-            ),
+            unreadable,
             Err(Held::Unreadable(io::ErrorKind::PermissionDenied))
         );
+        assert!(rec.0.is_empty(), "it waited for nothing");
         // a hub that holds the lock and does not answer is not free; one that answers is the hub to use
         assert_eq!(
             ending(
                 &mut looks(vec![hub(false)]),
                 &mut || false,
-                &gone,
+                &here,
                 now,
                 &mut Rec::default()
             ),
@@ -1794,7 +2486,7 @@ mod tests {
             ending(
                 &mut looks(vec![hub(false)]),
                 &mut || true,
-                &gone,
+                &here,
                 later(),
                 &mut Rec::default()
             ),
@@ -1804,7 +2496,7 @@ mod tests {
             ending(
                 &mut looks(vec![hub(true)]),
                 &mut || false,
-                &gone,
+                &here,
                 now,
                 &mut Rec::default()
             ),
@@ -1915,7 +2607,7 @@ mod tests {
     struct Moves<'a>(&'a std::cell::Cell<Duration>);
 
     impl Wake for Moves<'_> {
-        fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
+        fn wake(&mut self, _what: For<'_>, within: Duration) -> bool {
             self.0.set(self.0.get() + within);
             false
         }
@@ -1925,8 +2617,8 @@ mod tests {
     struct Ended<'a>(Moves<'a>);
 
     impl Wake for Ended<'_> {
-        fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
-            pid.is_some() || self.0.wake(None, within)
+        fn wake(&mut self, what: For<'_>, within: Duration) -> bool {
+            matches!(what, For::End(_)) || self.0.wake(what, within)
         }
     }
 
@@ -1982,23 +2674,27 @@ mod tests {
         let mut rec = Rec::default();
         let r = wait_stopped(
             &mut looks(vec![hub(false), hub(false), Ok(Holder::Nobody)]),
+            &mut || false,
+            &Dies(RefCell::new(u32::MAX)),
             Duration::from_secs(600),
             &mut rec,
         );
-        assert_eq!(r, Ok(()));
+        assert!(r.is_ok(), "{r:?}");
         assert_eq!(rec.0, [Some(7), Some(7)]);
         // a hub that marks its lock stopping serves no more: that is stopped
-        assert_eq!(
-            wait_stopped(
-                &mut looks(vec![hub(true)]),
-                Duration::from_secs(600),
-                &mut Rec::default()
-            ),
-            Ok(())
+        let r = wait_stopped(
+            &mut looks(vec![hub(true)]),
+            &mut || false,
+            &Dies(RefCell::new(u32::MAX)),
+            Duration::from_secs(600),
+            &mut Rec::default(),
         );
+        assert!(r.is_ok(), "{r:?}");
         assert!(
             wait_stopped(
                 &mut looks(vec![hub(false)]),
+                &mut || false,
+                &Dies(RefCell::new(u32::MAX)),
                 Duration::ZERO,
                 &mut Rec::default()
             )
@@ -2025,15 +2721,16 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let mut wake = OsWake::new(b, dir.path());
+            wake.arm(For::Files, Duration::ZERO).unwrap();
             let mut child = sh(b, "exit 0", "x");
             assert!(
-                wake.wake(Some(child.id()), Duration::from_secs(10)),
+                wake.wake(For::End(child.id()), Duration::from_secs(10)),
                 "the process ended: that is the word"
             );
             child.wait().unwrap();
             let mut long = sh(b, "sleep 600", "x");
             assert!(
-                !wake.wake(Some(long.id()), Duration::from_millis(30)),
+                !wake.wake(For::End(long.id()), Duration::from_millis(30)),
                 "nothing happened: the bound"
             );
             long.kill().unwrap();
@@ -2049,13 +2746,14 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let mut wake = OsWake::new(b, dir.path());
+            wake.arm(For::Files, Duration::ZERO).unwrap();
             // a child that goes on making files, so one is made after the watch is set, whenever that is
             let mut maker = sh(
                 b,
                 "i=0; while :; do i=$((i+1)); : > \"$0/f$i\"; done",
                 dir.path().to_str().unwrap(),
             );
-            let woke = wake.wake(None, Duration::from_secs(10));
+            let woke = wake.wake(For::Files, Duration::from_secs(10));
             maker.kill().unwrap();
             maker.wait().unwrap();
             assert!(woke, "a file was made in the folder");
@@ -2072,11 +2770,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let log = tempfile::tempdir().unwrap();
             let mut wake = OsWake::new(b, dir.path()).with_log(log.path().to_path_buf());
-            wake.arm(None);
+            wake.arm(For::Files, Duration::ZERO).unwrap();
             // the gap: the look (a failed ping) is over, the hub's socket is made, the wait has not begun
             eitri::fs::write(b, dir.path().join("hub.sock"), "").unwrap();
             let t = stund::real::instant();
-            let woke = wake.wake(None, Duration::from_secs(2));
+            let woke = wake.wake(For::Files, Duration::from_secs(2));
             assert!(
                 woke,
                 "the event of the gap was lost: the wait ran to its bound"
@@ -2086,14 +2784,101 @@ mod tests {
             let file = log.path().join("hub-2026-12-19.jsonl");
             eitri::fs::write(b, &file, "").unwrap();
             let mut wake = OsWake::new(b, dir.path()).with_log(log.path().to_path_buf());
-            wake.arm(None);
+            wake.arm(For::Files, Duration::ZERO).unwrap();
             eitri::fs::write(b, &file, "start: x\n").unwrap();
             assert!(
-                wake.wake(None, Duration::from_secs(2)),
+                wake.wake(For::Files, Duration::from_secs(2)),
                 "a log line in the gap was lost"
             );
         })
         .unwrap();
+    }
+
+    // [D] the lock's file names a live process that is not the holder (the holder before): the write of the new holder's
+    // pid, or of the mark of a hub that stops, wakes the wait, which else goes to its bound
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_write_into_the_locks_file_wakes_a_wait_on_the_process_it_named() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // a folder of its own: only the watch of the file can hear the write
+            let beside = tempfile::tempdir().unwrap();
+            let lock = beside.path().join("hub.sock.lock");
+            let mut long = sh(b, "sleep 600", "x");
+            let named = format!("{} 1\n", long.id());
+            eitri::fs::write(b, &lock, &named).unwrap();
+            let mut wake = OsWake::new(b, dir.path()).with_lock(lock.clone());
+            wake.arm(For::Files, Duration::ZERO).unwrap();
+            let _held = lock::acquire(b, &lock).unwrap();
+            let woke = wake.wake(For::End(long.id()), Duration::from_secs(2));
+            long.kill().unwrap();
+            long.wait().unwrap();
+            assert!(woke, "the write was not heard: the wait ran to its bound");
+        })
+        .unwrap();
+    }
+
+    // [D] the hub's socket is made after a look and before the wait on the hub's process begins: the word is kept when the
+    // wait turns to that process
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_word_of_the_files_is_kept_when_the_wait_turns_to_a_process() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut wake = OsWake::new(b, dir.path());
+            wake.arm(For::Files, Duration::ZERO).unwrap();
+            let mut long = sh(b, "sleep 600", "x");
+            eitri::fs::write(b, dir.path().join("hub.sock"), "").unwrap();
+            let woke = wake.wake(For::End(long.id()), Duration::from_secs(2));
+            long.kill().unwrap();
+            long.wait().unwrap();
+            assert!(woke, "the word was lost: the wait ran to its bound");
+        })
+        .unwrap();
+    }
+
+    // [D] a wait on something that was not heard yet returns at once, so that the caller looks again: what came before the
+    // watch was set is seen by that look
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wait_that_was_not_armed_looks_again_first() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut wake = OsWake::new(b, dir.path());
+            assert!(wake.wake(For::Files, Duration::from_secs(2)));
+            assert!(!wake.wake(For::Files, Duration::from_millis(30)));
+        })
+        .unwrap();
+    }
+
+    // [D] the lines on the waits: the wakes of one wait are one line with their number, and when there is too much text the
+    // newest lines stay, which tell the cause
+    #[test]
+    fn the_newest_lines_on_the_waits_are_kept() {
+        let at = Duration::from_millis;
+        let texts = |said: &Said| said.0.iter().map(Line::text).collect::<Vec<_>>();
+        let mut said = Said::default();
+        said.line(at(1), "the unit still exists");
+        for i in 0..1000 {
+            said.woke(For::Files, at(10 + i), at(11 + i), "an event came");
+            said.woke(For::End(7), at(10 + i), at(11 + i), "the process had ended");
+        }
+        assert_eq!(
+            texts(&said),
+            [
+                "ensure wait: +0.001 s the unit still exists",
+                "ensure wait: +0.010 s to +1.010 s, Files, 1000 wakes, the last: an event came",
+                "ensure wait: +0.010 s to +1.010 s, End(7), 1000 wakes, the last: the process had ended",
+            ]
+        );
+        for i in 0..1000 {
+            said.line(at(i), "again");
+        }
+        said.line(at(5000), "the cause");
+        let kept = texts(&said);
+        assert_eq!(kept.last().unwrap(), "ensure wait: +5.000 s the cause");
+        assert!(kept.iter().map(String::len).sum::<usize>() <= SAID_MOST);
+        assert!(kept.len() > 20, "{}", kept.len());
     }
 
     // [D] (the fleet's first install, 2026-12-23: the first `ensure` slept its whole 30 s): on a machine where no hub ran
@@ -2117,15 +2902,15 @@ mod tests {
                 eitri::fs::write(b, file, "").unwrap();
             };
             let mut wake = ensure_wake(b, &run.join("hub.sock"), log.clone());
-            wake.arm(None);
+            wake.arm(For::Files, Duration::ZERO).unwrap();
             made(run.join("hub.sock"));
             assert!(
-                wake.wake(None, Duration::from_secs(2)),
+                wake.wake(For::Files, Duration::from_secs(2)),
                 "the socket was not seen: the wait ran to its bound"
             );
             made(log.join("hub-2026-12-23.jsonl"));
             assert!(
-                wake.wake(None, Duration::from_secs(2)),
+                wake.wake(For::Files, Duration::from_secs(2)),
                 "the log was not seen: the wait ran to its bound"
             );
             assert_eq!((mode(&run), mode(&log)), (Some(0o700), Some(0o700)));

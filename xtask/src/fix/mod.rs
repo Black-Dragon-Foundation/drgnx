@@ -472,6 +472,7 @@ fn scope(b: &saman::Blocking, root: &Path, packages: &[String]) -> Vec<String> {
 const SHIPPED: &[(&[&str], Option<&str>)] = &[
     (&["sleipnir", "ferja"], None),
     (&["ratatoskr"], Some("drgnx")),
+    (&["drgnx"], Some("drgnx-editor")),
 ];
 
 /// The cargo calls of the shipped build (`--ship`): the packages the tree has, each call built alone, so with the feature

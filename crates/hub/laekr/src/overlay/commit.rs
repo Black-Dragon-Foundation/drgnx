@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use stofn::user_env::UserEnv;
 
 /// The files of the worktree, as `commit` reaches them. Production is [`Disk`]; a test replaces it to make a disk that loses
 /// bytes.
@@ -315,6 +316,7 @@ pub fn git_commit(
     root: &Path,
     paths: &[String],
     message: &str,
+    env: &UserEnv,
 ) -> villa::Result<Option<String>> {
     use stofn::git::{As, COMMIT, LOCAL, git};
     let with_paths = |head: &[&str]| -> Vec<String> {
@@ -328,11 +330,16 @@ pub fn git_commit(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(b, root, who, &args, stdin, Some(deadline), None)
     };
-    run(with_paths(&["add", "-A"]), None, As::User, LOCAL)?;
+    run(
+        with_paths(&["add", "-A"]),
+        None,
+        As::User(env.clone()),
+        LOCAL,
+    )?;
     run(
         with_paths(&["commit", "-q", "-F", "-", "--only"]),
         Some(message.as_bytes()),
-        As::User,
+        As::User(env.clone()),
         COMMIT,
     )?;
     let id = run(

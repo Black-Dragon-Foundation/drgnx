@@ -75,7 +75,7 @@ impl Hub {
                     ));
                 }
             };
-            let info = self.root_info(&state, &id, open).await;
+            let info = self.root_info(&state, &id, open, true).await;
             return Ok(w::ManageAnswer {
                 roots: info.into_iter().collect(),
             });
@@ -106,12 +106,12 @@ impl Hub {
                 Ok(Changed::Closed) => None,
                 Ok(Changed::Gone) => continue,
                 Err(e) => {
-                    let info = self.root_info(&state, &id, None).await;
+                    let info = self.root_info(&state, &id, None, true).await;
                     failed.push(format!("{}: {}", info.map_or(id, |i| i.root), e.message));
                     continue;
                 }
             };
-            roots.extend(self.root_info(&state, &id, open).await);
+            roots.extend(self.root_info(&state, &id, open, true).await);
         }
         if !failed.is_empty() {
             return Err(internal(format!(

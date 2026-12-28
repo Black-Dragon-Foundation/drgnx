@@ -193,7 +193,7 @@ impl QueryView {
     }
 
     /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
-    /// BASE` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
+    /// BASE (main checkout, with uncommitted files)` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
     /// paths`. Every tool prints this, so none says "current" without the view having said so.
     pub fn line(&self) -> String {
         let short = |c: &str| c.chars().take(7).collect::<String>();
@@ -210,7 +210,10 @@ impl QueryView {
                 let at = at
                     .as_deref()
                     .map_or(String::new(), |a| format!(" at {}", short(a)));
-                let of = base.map_or(String::new(), |b| format!(" from the base at {b}"));
+                // the base is the main checkout's files, not the commit's: what is changed or untracked there counts
+                let of = base.map_or(String::new(), |b| {
+                    format!(" from the base at {b} (main checkout, with uncommitted files)")
+                });
                 format!(
                     "worktree {key}{at}: {} files differ{of}",
                     self.differing_files
@@ -1831,6 +1834,16 @@ pub struct OutlineAnswer {
     pub source: Option<TextSource>,
 }
 
+/// `search/list`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    /// False: no store's rows and bytes are counted (`files`, `chunks` and `bytes` are 0), for a caller that wants
+    /// the roots alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<bool>,
+}
+
 /// `search/why`: which layer and rule decide whether a file is indexed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1838,6 +1851,11 @@ pub struct WhyParams {
     pub root: AbsPath,
     /// Relative to ROOT, inside it.
     pub path: String,
+    /// Only whether the open index of ROOT's project has the file, read from its rows: `index` when it has, `ignored`
+    /// when it has not, `unknown` when the project or its view of the worktree is not ready. No rule is read and no git
+    /// runs: what a hook asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 /// What the rules do with a file.
@@ -1847,6 +1865,8 @@ pub enum WhyVerdict {
     Index,
     NoEmbed,
     Ignored,
+    /// With `held` only: the project is not open, or its view of the worktree is not ready, so nothing is known.
+    Unknown,
 }
 
 /// The layer that decided.
@@ -2697,7 +2717,7 @@ fn of_the_search() -> Vec<Method> {
             doc: "merge a vector pack into the cache: only the keys a repo store here references (or all with keep_all); a model no source here can use is refused unless keep_all",
         ),
         method!(
-            "search/list", SearchList(Empty) -> ListAnswer,
+            "search/list", SearchList(ListParams) -> ListAnswer,
             size: Small,
             classes: [User], writes: false,
             doc: "every root this machine keeps an index of: its state, why it waits, its files, chunks and bytes",
@@ -2891,7 +2911,7 @@ mod tests {
         assert_eq!(view_of(None, vec![]).line(), "base at a96363f; exact");
         assert_eq!(
             view_of(Some("standards"), vec![]).line(),
-            "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
+            "worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files); exact"
         );
         let lag = QueryViewLag {
             why: "owed".into(),

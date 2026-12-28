@@ -118,9 +118,10 @@ pub struct Opts {
     /// allows the rest, with no architecture check: only for a harness that tests what a sandbox does when the
     /// system refuses a call it needs.
     pub deny_syscall: Option<libc::c_long>,
-    /// The child stays in the parent's process group (no group of its own, no session unless `new_session`): only for a
-    /// harness that tests a helper which must make its own session, since a group leader cannot. Its pid is then not its
-    /// group's: never end it with `kill_group`.
+    /// The child stays in the parent's process group (no group of its own, no session unless `new_session`): for a child
+    /// that the terminal's signals must reach with its parent (`drgnx --wait`), and for a harness that tests a helper
+    /// which must make its own session, since a group leader cannot. Its pid is then not its group's: never end it with
+    /// `kill_group`.
     pub inherit_group: bool,
     /// A test's holds on the jobs of this start, in order; it releases one by dropping its sender.
     #[cfg(test)]

@@ -8,7 +8,9 @@
 pub mod busy;
 pub mod clean;
 pub mod editor;
+pub mod entries;
 pub mod gate;
+pub mod guard;
 pub mod host;
 pub mod kits;
 pub mod last;
@@ -16,6 +18,7 @@ pub mod links;
 pub mod manifest;
 pub mod phases;
 pub mod plan;
+pub mod sets;
 pub mod stage;
 pub mod swap;
 
@@ -270,8 +273,9 @@ pub trait Host {
         layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked>;
-    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed.
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
+    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error says that the new
+    /// build is at fault, a line is the warning for an editor that this machine cannot run.
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>>;
     /// The names of the registered runners.
     fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>>;
     /// `runner upgrade NAME`: the drain, the copy and the canary.
@@ -320,13 +324,15 @@ fn pid_in(b: &saman::Blocking, lock: &Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// A snapshot of every backed up row's file in `backup/pre-COMMIT/`.
+/// A snapshot of every backed up row's file in `backup/pre-COMMIT/`, which is not there yet. The set names FROM, the version
+/// that is current.
 fn back_up(
     b: &saman::Blocking,
     host: &dyn Host,
     plan: &StorePlan,
     layout: &Layout,
     commit: &str,
+    from: Option<&str>,
 ) -> villa::Result<u32> {
     let schemas = host.schemas();
     let mut n = 0;
@@ -346,6 +352,11 @@ fn back_up(
         urdr::schema::backup_at(b, &conn, &r.path, &layout.backup_root(), commit)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         n += 1;
+    }
+    if n > 0
+        && let Some(from) = from
+    {
+        sets::came_from(b, layout, commit, from)?;
     }
     Ok(n)
 }
@@ -412,17 +423,24 @@ impl PutBack {
 /// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses. The user's
 /// allow-lists are not lost: the rows of the current files are read before one is put back and written into the file
 /// that comes back, when that file has the table ([`carry_allow`]; `runtime.db`'s own table went to `jobs.db` at its
-/// step 12, and a `runtime.db` put back at a number below it has the table again).
+/// step 12, and a `runtime.db` put back at a number below it has the table again). With KEEP_LOG a `streams.db` whose copy
+/// would cut the event log ([`guard::cuts_the_log`]) stays as it is: an older build refuses it and runs without the streams,
+/// and the next build that knows its number reads the whole log.
 fn restore_all(
     b: &saman::Blocking,
     plan: &StorePlan,
     layout: &Layout,
     commit: &str,
+    keep_log: bool,
 ) -> villa::Result<PutBack> {
     let mut said = PutBack::default();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
         if !eitri::fs::present(b, &snap) {
+            continue;
+        }
+        if keep_log && guard::cuts_the_log(b, &r.path, &snap) {
+            said.lines.push(format!("WARNING: {}", guard::STREAMS_OFF));
             continue;
         }
         let kept = allow_to_carry(b, &r.file, &r.path);
@@ -570,6 +588,22 @@ fn run_with(
     if host.interrupted(Step::Lock) {
         return refused(Step::Lock, 130, "interrupted");
     }
+    // no hub answers here, but a store is in use: it is a hub that this shell cannot see, or what one left
+    if host.hub(b).is_none() {
+        match guard::in_use(b, env, &host.schemas()) {
+            Ok(None) => {}
+            // asked once more: a hub that was at its start took its stores before it answered
+            Ok(Some(_)) if host.hub(b).is_some() => {}
+            Ok(Some(held)) => {
+                return refused(
+                    Step::Lock,
+                    3,
+                    format!("nothing changed: {held}. Then run this command again"),
+                );
+            }
+            Err(e) => return refused(Step::Lock, 1, format!("{e}; nothing changed")),
+        }
+    }
     let end = if args.back {
         back(b, host, env, layout, args, ph)
     } else {
@@ -589,6 +623,11 @@ fn record(b: &saman::Blocking, host: &dyn Host, env: &Env, args: &Args, end: &Up
         .map(|m| m.commit)
         .or_else(|| args.commit.clone());
     let data = runstav::paths::data_dir(env);
+    // a command that changed nothing does not hide that the current version did not pass its check
+    let changed_nothing = matches!(end, UpdateEnd::Refused { at, .. } if *at != Step::RollBack);
+    if changed_nothing && last::not_passed(b, &data).is_some() {
+        return;
+    }
     if let Err(e) = last::write(b, &data, version.as_deref(), end) {
         host.say(&format!("WARNING: {} was not written: {e}", last::FILE));
     }
@@ -733,7 +772,25 @@ fn forward(
         if let Err(e) = swap::swap(b, layout, &staged.id) {
             return refused(Step::Swap, 1, e.to_string());
         }
-        let warnings = make_links(b, host, env, layout);
+        if last::not_passed(b, &runstav::paths::data_dir(env))
+            .is_some_and(|v| names_commit(&v, &commit))
+        {
+            return refused(
+                Step::RollBack,
+                1,
+                format!(
+                    "{commit} is current, but it did not pass its check, and this command does not check it again. {}",
+                    ways_on(layout.previous_id(b).is_some())
+                ),
+            );
+        }
+        let mut warnings = settle_entries(b, host, env, layout) + make_links(b, host, env, layout);
+        if host.hub(b).is_none() {
+            warnings += 1;
+            host.say(
+                "WARNING: no hub runs, and this command starts none: `drgnx ensure` starts it",
+            );
+        }
         return UpdateEnd::Done { warnings };
     }
     let new_bin = staged
@@ -799,19 +856,34 @@ fn forward(
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    let after = After {
+    let mut after = After {
         host,
+        env,
         layout,
         plan: &plan,
         commit: &commit,
         was_running,
+        earlier: None,
     };
-    if let Err(e) = take_lock(b, host) {
-        return after.unwind(b, Step::Stop, 1, &e.to_string());
+    if let Err(e) = take_lock(b, host, env) {
+        // nothing is copied yet: a copy that is there is of an earlier update, and it is not put back
+        return after.start_again(
+            b,
+            Step::Stop,
+            1,
+            &format!("{e}. Nothing changed: run this command again after that"),
+        );
+    }
+    // each update has its own copies: the set of an earlier try of this commit is not the state now
+    match sets::set_aside(b, layout, &commit) {
+        Ok(earlier) => after.earlier = earlier,
+        Err(e) => {
+            return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
     match ph.time(name::STORE_KEEP, || {
-        back_up(b, host, &plan, layout, &commit)
+        back_up(b, host, &plan, layout, &commit, old_id.as_deref())
     }) {
         Ok(n) if n > 0 => host.say(&format!(
             "  backed up {n} store(s) to {}",
@@ -872,8 +944,13 @@ fn forward(
         Err(why) => return after.roll_back(b, old_id.as_deref(), &why),
     }
     // the editor of the new version runs its own check after the hub's: a failure rolls back as a hub's does
-    if let Err(e) = host.editor_check(b, layout) {
-        return after.roll_back(b, old_id.as_deref(), &e.to_string());
+    match host.editor_check(b, layout) {
+        Ok(None) => {}
+        Ok(Some(why)) => {
+            warnings += 1;
+            host.say(&why);
+        }
+        Err(e) => return after.roll_back(b, old_id.as_deref(), &e.to_string()),
     }
     finish(b, host, env, layout, args, ph, warnings)
 }
@@ -990,42 +1067,95 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, args: &Args) -> Result<u32, U
     Err(refused(Step::WaitIdle, 4, why))
 }
 
+/// Why the update is not the one writer of the stores.
+struct StillHeld {
+    why: String,
+    /// The update has the hub's lock, so no hub runs that this shell can reach.
+    no_hub: bool,
+}
+
+impl std::fmt::Display for StillHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// What the user can do when the version that is current did not pass its check. GO_BACK: there is a version before it.
+fn ways_on(go_back: bool) -> String {
+    let back = "`drgnx update --back` puts the stores back and starts the old version, or ";
+    format!(
+        "{}`drgnx ensure` starts the new version, which did not pass its check",
+        if go_back { back } else { "" }
+    )
+}
+
 /// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns
 /// when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a backup of
-/// a file that is still written is no backup. Only a held lock is waited for: a lock that cannot be taken for another
-/// reason ends the wait at once, with that reason.
-fn take_lock(b: &saman::Blocking, host: &dyn Host) -> Result<(), HoldError> {
+/// a file that is still written is no backup. Then no store may be in use ([`guard::in_use`]): the hub's own processes may
+/// end a moment after it, and one that does not end still writes. Only what is held is waited for: a lock that cannot be
+/// taken for another reason ends the wait at once, with that reason.
+fn take_lock(b: &saman::Blocking, host: &dyn Host, env: &Env) -> Result<(), StillHeld> {
     let mut waited = Duration::ZERO;
+    let mut locked = false;
+    let held = |why, no_hub| StillHeld { why, no_hub };
     loop {
-        match host.hold_lock(b) {
-            Err(HoldError::Held) if waited < LOCK_WAIT => {
-                host.pause(LOCK_LOOK);
-                waited += LOCK_LOOK;
+        let why = if locked {
+            match guard::in_use(b, env, &host.schemas()) {
+                Ok(None) => return Ok(()),
+                Ok(Some(in_use)) => in_use.to_string(),
+                Err(e) => return Err(held(e.to_string(), true)),
             }
-            end => return end,
+        } else {
+            match host.hold_lock(b) {
+                Ok(()) => {
+                    locked = true;
+                    continue;
+                }
+                Err(HoldError::Held) => HoldError::Held.to_string(),
+                Err(e) => return Err(held(e.to_string(), false)),
+            }
+        };
+        if waited >= LOCK_WAIT {
+            return Err(held(why, locked));
         }
+        host.pause(LOCK_LOOK);
+        waited += LOCK_LOOK;
     }
 }
 
 /// What a failure after the stop needs to put things back.
 struct After<'a> {
     host: &'a dyn Host,
+    env: &'a Env,
     layout: &'a Layout,
     plan: &'a StorePlan,
     commit: &'a str,
     was_running: bool,
+    /// The set of an earlier update to the same commit, moved aside before this one made its copies.
+    earlier: Option<PathBuf>,
 }
 
 impl After<'_> {
     /// A failure after the stop and before the swap: the files put back (when a backup was made), the old hub started
     /// again.
     fn unwind(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
-        match restore_all(b, self.plan, self.layout, self.commit) {
+        // no hub ran since this update's own copy, so the event log is still the one that the copy names
+        match restore_all(b, self.plan, self.layout, self.commit, false) {
             Ok(said) => said.say(self.host),
             Err(e) => self
                 .host
                 .say(&format!("WARNING: the files could not be put back: {e}")),
         }
+        if let Err(e) = sets::give_back(b, self.layout, self.commit, self.earlier.as_deref()) {
+            self.host.say(&format!(
+                "WARNING: the earlier backup set has not its name again: {e}"
+            ));
+        }
+        self.start_again(b, at, code, why)
+    }
+
+    /// The old hub started again when it ran; no store is touched.
+    fn start_again(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
         if self.was_running
             && let Err(e) = self.host.start(b, &self.layout.stable_of(b))
         {
@@ -1047,8 +1177,20 @@ impl After<'_> {
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
         }
-        if let Err(e) = take_lock(b, host) {
-            return refused(Step::RollBack, 1, format!("{why}; and {e}"));
+        if let Err(e) = take_lock(b, host, self.env) {
+            return refused(
+                Step::RollBack,
+                1,
+                format!(
+                    "{why}; and {e}. {} The new version stays current, and no store is put back. After that, {}",
+                    if e.no_hub {
+                        "The hub is stopped."
+                    } else {
+                        "A hub can still run: end it with `drgnx stop`."
+                    },
+                    ways_on(old_id.is_some())
+                ),
+            );
         }
         if old_id.is_none() {
             return refused(
@@ -1064,15 +1206,58 @@ impl After<'_> {
                 format!("{why}; and the old version cannot be made current: {e}"),
             );
         }
-        match restore_all(b, self.plan, self.layout, self.commit) {
+        match restore_all(b, self.plan, self.layout, self.commit, true) {
             Ok(said) => said.say(host),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
+        spend_set(b, host, self.layout);
         if let Err(e) = host.start(b, &self.layout.stable_of(b)) {
             host.say(&format!("WARNING: the old hub did not start again: {e}"));
         }
         UpdateEnd::RolledBack {
             why: why.to_string(),
+        }
+    }
+}
+
+/// After a way back, `previous` is the newer version, so the set of the version that is current leads to it no more: it is
+/// moved aside, and a second `--back` does not put it over the stores of now.
+fn spend_set(b: &saman::Blocking, host: &dyn Host, layout: &Layout) {
+    let spent = layout
+        .current_id(b)
+        .ok_or_else(|| villa::Error::invalid("no version is current"))
+        .and_then(|id| manifest::Manifest::read(b, &layout.version(&id)))
+        .and_then(|m| sets::set_aside(b, layout, &m.commit));
+    if let Err(e) = spent {
+        host.say(&format!(
+            "WARNING: do not run `drgnx update --back` again: an old backup set is still in its place ({e})"
+        ));
+    }
+}
+
+/// The editor's desktop entry and icons made to fit the version that `current` names; the number of warnings said.
+fn settle_entries(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layout) -> u32 {
+    match entries::settle(b, env, layout) {
+        Ok(report) => {
+            for (n, what) in [
+                (report.written.len(), "written"),
+                (report.removed.len(), "removed"),
+            ] {
+                if n > 0 {
+                    host.say(&format!(
+                        "  the editor's desktop entry and icons: {n} file(s) {what}"
+                    ));
+                }
+            }
+            let lines = report.warnings();
+            lines.iter().for_each(|l| host.say(l));
+            u32::try_from(lines.len()).unwrap_or(u32::MAX)
+        }
+        Err(e) => {
+            host.say(&format!(
+                "WARNING: the editor's desktop entry and icons are not all in place: {e}"
+            ));
+            1
         }
     }
 }
@@ -1164,19 +1349,7 @@ fn finish(
     mut warnings: u32,
 ) -> UpdateEnd {
     // the desktop entry and the icons point at `current`: written once the new version has passed its checks
-    match editor::install_entries(b, env, layout) {
-        Ok(written) if !written.is_empty() => host.say(&format!(
-            "  the editor's desktop entry and icons: {} file(s) written",
-            written.len()
-        )),
-        Ok(_) => {}
-        Err(e) => {
-            warnings += 1;
-            host.say(&format!(
-                "WARNING: the editor's desktop entry and icons were not written: {e}"
-            ));
-        }
-    }
+    warnings += settle_entries(b, host, env, layout);
     // the user's commands are links in their bin folder to the install's stable paths
     warnings += make_links(b, host, env, layout);
     // the agents' entries run the program of the version that is current now: only its path in them changes
@@ -1309,12 +1482,32 @@ fn back(
         free: Default::default(),
         enough_space: true,
     };
+    // this install came back from PREV, whose update changed stores: PREV would change them again at its start, with no
+    // backup of what is in them now. An install of it makes one
+    if plan.rows.is_empty()
+        && sets::from_of(b, layout, &prev_m.commit).as_deref() == Some(cur.as_str())
+    {
+        return refused(
+            Step::Choose,
+            2,
+            format!(
+                "{prev} is the newer version: this install came back from it. Nothing changed. To install it again: \
+                 `drgnx update --from {}` (add --force when it has no green record)",
+                layout.version(&prev).display()
+            ),
+        );
+    }
     host.say(&format!("update --back: {cur} -> {prev}"));
     for r in &plan.rows {
-        host.say(&format!(
-            "WARNING: {} is put back from the backup of the update: every write made to it since is lost",
-            r.file
-        ));
+        let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), &cur_m.commit);
+        host.say(&if guard::cuts_the_log(b, &r.path, &snap) {
+            format!("WARNING: {}", guard::STREAMS_OFF)
+        } else {
+            format!(
+                "WARNING: {} is put back from the backup of the update: every write made to it since is lost",
+                r.file
+            )
+        });
     }
     if !plan.rows.is_empty()
         && !args.accept_loss
@@ -1341,7 +1534,7 @@ fn back(
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    if let Err(e) = take_lock(b, host) {
+    if let Err(e) = take_lock(b, host, env) {
         // the hub was stopped and is not started here: who holds the lock may still write the store files
         let next = if was_running {
             "; the hub is stopped and nothing has changed: `drgnx ensure` starts it again when the lock can be taken"
@@ -1350,7 +1543,7 @@ fn back(
         };
         return refused(Step::Stop, 1, format!("{e}{next}"));
     }
-    let said = match restore_all(b, &plan, layout, &cur_m.commit) {
+    let said = match restore_all(b, &plan, layout, &cur_m.commit, true) {
         Ok(said) => said,
         Err(e) => {
             if was_running {
@@ -1363,6 +1556,7 @@ fn back(
     if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
+    spend_set(b, host, layout);
     if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }

@@ -46,6 +46,8 @@ pub mod start_wait;
 pub mod store_cli;
 pub mod supervise;
 pub mod trust_cli;
+#[cfg(target_os = "linux")]
+pub mod unit_end;
 pub mod update;
 pub mod version;
 pub mod workbench_cli;

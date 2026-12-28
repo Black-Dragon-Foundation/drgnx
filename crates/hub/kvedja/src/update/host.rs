@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use runstav::methods::hub::HubStatus;
+use runstav::methods::hub::{HubStatus, StoreOutcome};
 use runstav::paths::{self, Env};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use straumr::Cursor;
 
 use super::busy::NotIdle;
-use super::plan::{Applied, StorePlan};
+use super::plan::{Act, Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
 use crate::client::{Client, Process, Wait, moves_services};
@@ -22,6 +22,8 @@ use crate::lock::HoldError;
 const CALL: Duration = Duration::from_secs(10);
 /// How long `ensure` may take for the new hub.
 const START: Duration = Duration::from_secs(60);
+/// A start of the new hub that took this long says what it waited for.
+const SLOW_START: Duration = Duration::from_secs(5);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
 /// How long one `agents setup --check` may take: it reads a few files of the user's.
@@ -39,6 +41,14 @@ pub struct RealHost<'a> {
     json: bool,
     /// The hub's lock, from [`Host::hold_lock`] to the `start` of a hub: the update is the files' one writer until then.
     held: std::sync::Mutex<Option<crate::lock::Lock>>,
+}
+
+/// What an `ensure` SAID on stderr, apart: its lines on what it waited for, and the rest.
+fn waits_of(said: &str) -> (Vec<&str>, String) {
+    let (waits, rest): (Vec<&str>, Vec<&str>) = said
+        .lines()
+        .partition(|l| l.starts_with(crate::supervise::WAITED));
+    (waits, rest.join("\n").trim().to_owned())
 }
 
 impl<'a> RealHost<'a> {
@@ -341,6 +351,7 @@ impl Host for RealHost<'_> {
         // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
         // every other `ensure` waits for the update to end (`supervise::wait_update`)
         let bin = program;
+        let begun = eykt::clock::real_now();
         let out = stofn::proc::Command::new(bin)
             .args(["ensure", "--timeout", &START.as_secs().to_string()])
             .env(
@@ -350,13 +361,18 @@ impl Host for RealHost<'_> {
             .deadline(START + Duration::from_secs(10))
             .output(b)
             .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
-        if out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let (waits, rest) = waits_of(&said);
+        let ok = out.status.success();
+        if !ok || begun.elapsed() >= SLOW_START {
+            for line in waits {
+                self.say(line);
+            }
+        }
+        if ok {
             Ok(())
         } else {
-            Err(villa::Error::invalid(format!(
-                "ensure: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(villa::Error::invalid(format!("ensure: {rest}")))
         }
     }
 
@@ -368,26 +384,15 @@ impl Host for RealHost<'_> {
     ) -> villa::Result<Checked> {
         let st = self.status_of_new_hub(b)?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
-        let mut surprises = Vec::new();
-        for s in st.store.map(|s| s.stores).unwrap_or_default() {
-            let planned = plan
-                .rows
-                .iter()
-                .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && !r.act.warns());
-            match s.outcome.as_str() {
-                "refused" => surprises.push(format!("{} refused", s.file)),
-                "rebuilt" if !planned => surprises.push(format!("{} rebuilt", s.file)),
-                _ => {}
-            }
-        }
+        let stores = st.store.map(|s| s.stores).unwrap_or_default();
         Ok(Checked {
             commit,
             build_id: None,
-            surprises,
+            surprises: surprises(plan, &stores),
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         super::editor::check(b, layout)
     }
 
@@ -722,6 +727,26 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
         build_id: None,
         busy,
     })
+}
+
+/// What the new hub's opens of STORES did that PLAN did not say. A store that the plan showed as refused is none: the user
+/// said yes to it (`streams.db` of a newer version, after a roll back).
+fn surprises(plan: &StorePlan, stores: &[StoreOutcome]) -> Vec<String> {
+    let planned = |s: &StoreOutcome, as_said: &dyn Fn(Act) -> bool| {
+        plan.rows
+            .iter()
+            .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && as_said(r.act))
+    };
+    let refused = |a: Act| matches!(a, Act::RefusedNewer | Act::RefusedForeign);
+    stores
+        .iter()
+        .filter(|s| match s.outcome.as_str() {
+            "refused" => !planned(s, &refused),
+            "rebuilt" => !planned(s, &|a| !a.warns()),
+            _ => false,
+        })
+        .map(|s| format!("{} {}", s.file, s.outcome))
+        .collect()
 }
 
 /// Why this binary cannot read the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`): it is the

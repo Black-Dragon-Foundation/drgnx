@@ -57,7 +57,38 @@ fn ending() -> Fail {
     Fail::retry("the hub is ending: call again when it runs again")
 }
 
+/// [`HubBackend`] for a question before a tool call, which the hook waits 100 ms for: a checkout is indexed when its
+/// project is open, and no store is read.
+pub(crate) struct OpenOnly(pub HubBackend);
+
+impl Backend for OpenOnly {
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
+        self.0.query(p)
+    }
+
+    fn call<'a>(
+        &'a self,
+        method: &'static str,
+        params: Value,
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
+        self.0.call(method, params)
+    }
+
+    fn indexed<'a>(&'a self, main: &'a Path) -> BoxFuture<'a, Option<bool>> {
+        Box::pin(async move { Some(self.0.indexed(main).await == Some(true)) })
+    }
+}
+
 impl Backend for HubBackend {
+    /// Yes for an open project at no cost; else the list says it, which knows a project that is not open yet.
+    fn indexed<'a>(&'a self, main: &'a Path) -> BoxFuture<'a, Option<bool>> {
+        Box::pin(async move {
+            let front = self.0.upgrade()?;
+            let open = front.search.index().indexed(main).await;
+            open.filter(|open| *open)
+        })
+    }
+
     fn call<'a>(
         &'a self,
         method: &'static str,
@@ -115,6 +146,10 @@ impl Backend for Asking {
 
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
         self.hub.query(p)
+    }
+
+    fn indexed<'a>(&'a self, main: &'a Path) -> BoxFuture<'a, Option<bool>> {
+        self.hub.indexed(main)
     }
 
     fn hashes<'a>(

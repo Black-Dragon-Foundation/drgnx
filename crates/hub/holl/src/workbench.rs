@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
+use muninn::index::{AnswerOp, CanAnswer};
 use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource};
 use runstav::wire::{Error, ErrorCode};
 
@@ -49,6 +50,10 @@ pub async fn hook_session(
     _c: &Caller,
     p: HookSessionParams,
 ) -> Result<HookSessionAnswer, Error> {
+    // after a start of the hub no project is open, and a hook judges a tool call by the open index
+    if p.source != HookSource::End {
+        open_soon(f, Path::new(&p.cwd.0));
+    }
     let db = f
         .mcp
         .runtime_db()
@@ -76,6 +81,24 @@ pub async fn hook_session(
         .map_err(internal)?;
     }
     Ok(HookSessionAnswer { key: Some(key.0) })
+}
+
+/// Has the search open the project of FOLDER, with no wait, as a question that cannot be answered yet does: only a
+/// project that has an index which its user did not stop, and a pause still holds its vectors.
+fn open_soon(f: &Front, folder: &Path) {
+    let index = f.search.owned();
+    let question = CanAnswer {
+        root: folder.to_path_buf(),
+        op: AnswerOp::Search,
+        paths: Vec::new(),
+        names: Vec::new(),
+    };
+    saman::spawn("agents:open-project", async move {
+        if let Err(why) = index.can_answer(question).await {
+            tracing::debug!("the project of a new agent session is not open yet: {why}");
+        }
+    })
+    .detach("ends when the search has the question: the opening is its own task");
 }
 
 /// The bridge of the agent KEY attached: its session lives (made when it is new), and the hub waits for the process.

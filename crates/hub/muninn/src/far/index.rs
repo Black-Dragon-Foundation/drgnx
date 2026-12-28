@@ -24,6 +24,7 @@ use urdr::graph::search::EmbedError;
 const QUERY: &str = "index/query";
 const SYMBOLS: &str = "index/symbols";
 const CAN_ANSWER: &str = "index/can-answer";
+const INDEXED: &str = "index/indexed";
 const STATE: &str = "index/state";
 const OPEN: &str = "index/open";
 const WATCH: &str = "index/watch";
@@ -144,6 +145,12 @@ impl Index for FarIndex {
         let q = (AnyPath::from(&*q.root), q.op, q.paths, q.names);
         let told = ask::<Result<(), String>>(&*self.wire, CAN_ANSWER, q);
         Box::pin(async move { told.await.map_err(|e| e.message)? })
+    }
+
+    fn indexed<'a>(&'a self, main: &'a Path) -> Boxed<'a, Option<bool>> {
+        let told = ask::<Option<bool>>(&*self.wire, INDEXED, AnyPath::from(main));
+        // a search that is down, or one that does not know the question, is not a `no`
+        Box::pin(async move { told.await.ok().flatten() })
     }
 
     fn state(&self) -> Boxed<'_, IndexState> {
@@ -273,6 +280,9 @@ pub fn answer_index(
                 Ok(i.can_answer(q).await)
             },
         ),
+        INDEXED => answer(INDEXED, params, move |at: AnyPath| async move {
+            Ok(i.indexed(&at.0).await)
+        }),
         STATE => answer(
             STATE,
             params,

@@ -221,14 +221,14 @@ impl Limits {
         }
     }
 
-    /// Limits that no disk, however slow, reaches (a test's: the pressure stays `normal` whatever the machine's load).
+    /// Limits that no disk, however slow, reaches (a test's: the pressure stays `normal` whatever the machine's load). No
+    /// time reaches them either: a test that moves its clock by an hour while a request waits makes that request an hour old.
     #[cfg(feature = "test-hooks")]
     pub const fn never_moved() -> Limits {
-        let hour = Duration::from_secs(3600);
         Limits {
-            commit_slow: hour,
-            commit_stall: hour,
-            queue_slow: hour,
+            commit_slow: Duration::MAX,
+            commit_stall: Duration::MAX,
+            queue_slow: Duration::MAX,
             wal_warn: u64::MAX,
             wal_hard: u64::MAX,
             depth_full: usize::MAX,
@@ -524,6 +524,18 @@ mod tests {
             let l = Limits::judged_by(other);
             assert_eq!(l.commit_slow, Limits::DEFAULT.commit_slow, "{other:?}");
         }
+    }
+
+    /// A test moves its clock by hours while a request waits or a commit runs: the limits that nothing reaches hold then
+    /// too (`muninn`'s refused text waited for a store that called itself slow, 2026-12-27).
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn no_jump_of_the_clock_reaches_the_limits_that_no_disk_reaches() {
+        let mut g = Gauge::new(Limits::never_moved());
+        let week = Duration::from_secs(7 * 24 * 3600);
+        g.observe(at(1), Event::QueueAge(week));
+        g.observe(at(2), commit(week));
+        assert_eq!(g.reading().pressure, Pressure::Normal);
     }
 
     /// `changed_any` waits for the first of several readings to move; a receiver that has none to wait for never ends it.

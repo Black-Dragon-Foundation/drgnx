@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// A project in DIR over a stub hub, its root answered with ROOT_IS, listed and drawn. The test answers every later
 /// request itself.
-fn opened(
+pub(crate) fn opened(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -37,7 +37,7 @@ fn opened(
 }
 
 /// A listing with the folders DIRS and then the files FILES.
-fn tree(dirs: &[&str], files: &[&str]) -> Value {
+pub(crate) fn tree(dirs: &[&str], files: &[&str]) -> Value {
     let entry = |n: &&str, folder| json!({"name": n, "folder": folder});
     let entries: Vec<Value> = dirs
         .iter()
@@ -380,13 +380,8 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
     assert!(app.open_now(b, dir.path()).unwrap().redraws());
     assert!(app.commit(b).is_none(), "no frame while one waits");
     assert!(app.frame_in_flight(1));
-    // `common::draw` steps the FrameDone, and the next frame is drawn
-    app.step(Record::new(
-        ShellEvent::FrameDone(skel::event::FrameDoneEv::default()),
-        1,
-        0,
-    ))
-    .unwrap();
+    // once its frame callback came, the window is free and the change is drawn
+    common::shown(&mut app, 1);
     assert!(!app.frame_in_flight(1));
     assert!(common::draw(&mut app, b, 1), "the change is drawn once the frame is shown");
     (stub, app, rt)

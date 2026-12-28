@@ -131,6 +131,26 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
   again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
   deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
+- **A question before a tool call runs no git** (`agents/can-answer`; the hook waits 100 ms). The checkout of a path,
+  the main checkout of a worktree and whether the repository points back to it come from git's own files
+  (`muninn::search::checkout`), read at each question, so nothing is kept that could go stale. An open project is found
+  by its main checkout, with no identify. Whether a project inside the agent's folder is indexed comes from the open
+  projects (`Index::indexed`), with no store read; a search that cannot say it, and a checkout that the files do not show
+  (a `.git` that is a link, a `core.worktree`, a config with an include or one that is not UTF-8), give "no", and the
+  hook allows. Whoever writes a folder writes its `.git` file, so a checkout is known only when the git folder says
+  that the folder is its tree (it points back, or `core.worktree` names it). The `code`, `change` and `tx` tools ask
+  `git worktree list` where the files of a repository do not say; so `--separate-git-dir` and the like still work.
+- **Each other question of a hook is as cheap.** A hook asks several things before one tool call, each within 100 ms.
+  - `search/why {held: true}` reads the rows of the open index, in the view of the checkout it names (a worktree's
+    own once it is seeded, the base's until then): no rule, no git. A project that is not open holds nothing.
+  - `search/list {counts: false}` gives the roots and counts no store's rows or bytes.
+  - `settings/get` identifies a folder with git once. After that it compares the `.git` entry that the folder is under
+    (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
+    Identify runs five git processes, one of them a walk of the history. An answer that git had no part in (`git_error`)
+    is not kept.
+  - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
+    `Index::can_answer` does.
+  A ratatoskr test counts the git processes of a whole `pre-edit` call: none.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -444,25 +464,61 @@ started hub the timeout is a bound on the hub's SILENCE, not on the total time: 
 fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
 newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the files had when the hub was spawned, so
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
-a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
-a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. On a machine where no hub has run yet, `ensure`
+a phase that is silent for the whole bound fails the wait.
+
+Every wait here (for an update, for a lock, for the last hub's unit, for the started hub, for a stopping hub) names what
+it waits for (`kvedja::supervise::For`) and wakes on that thing's own event through `kvedja::supervise::Wake`:
+
+| Waits for | Event |
+|---|---|
+| the end of a process (the hub that holds the lock, the child that was started) | its pidfd |
+| the hub's files | a file made in the folder of the socket; a write into the lock's file (a new holder's pid, the `stopping` mark) or its close by the last program that holds it (Linux); a write to the hub's log |
+| the end of the hub's systemd unit | the user manager's `UnitRemoved` signal (`kvedja::unit_end`), after which the name is free. It is asked for on the user's bus: `$XDG_RUNTIME_DIR/bus`, then `DBUS_SESSION_BUS_ADDRESS`, which can name another bus. The manager's own socket (`systemd/private`) is not used: systemd calls it internal, and zbus refuses its signals (their sender is not a unique name). A dead address or a bus with no user manager on it is passed over, and the first one has nearly all of the time (5 s at most), as a manager can be busy. Nothing stops or signals the unit: the name can already be another client's hub |
+
+**The rule:** the event is heard before the look that the wait follows (`Wake::arm`) and for the whole wait, so what comes
+between the look and the wait is kept; a watch that is set later makes the caller look again first. The end of a unit is
+asked for only when `systemd-run` met the unit, and then `systemd-run` runs once more before the wait. A wait that no event
+can end is an error at once, never a sleep to the deadline: a lock that cannot be read (`stop` then says that it does not
+know whether the hub stopped, and exits 1).
+
+One wait has no event of its own: a unit that exists where no bus of the user's answers. `systemd-run` can still work there
+(it takes the manager's own socket), so the start is not refused: it says which buses failed and why, waits on the hub's
+files until the deadline, runs `systemd-run` once more there, and names the failed buses in its error.
+
+A lock whose pid names no process here is no proof that its hub ended: a hub that has just taken the lock has not written
+its pid yet, and a hub in another container has a pid of its own. `ensure` waits for the hub's files then, and names the
+pid when the time is up. `stop` calls a hub ended only when the lock's pid and start time named a running process before
+the hub was asked, that process is gone, and no hub answers on the main or the control socket.
+
+Two looks stay at a pace of 100 ms, because a lock (`flock`) that is let go
+raises no event for another process: the update's lock and gate after the update's process has ended, and the update's own
+wait for the hub's lock. A Mac's kqueue does not tell of a close, so there a hub's lock whose pid names no process has the
+same pace.
+
+On a machine where no hub has run yet, `ensure`
 makes the socket's folder and the log's folder first (mode 0700, as the hub does): a folder that is not there has no
-watch. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
-waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
-its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
+watch. The timeout is the one deadline (for the lock and update
+waits the total time, for the started hub the silence): the command's own bound, which no event says, and its error names
+what was waited for. Where the OS has neither pidfd nor inotify, the wait is a short bound.
+
+Each wait says what it was for, how often it woke and how it ended, in one line (`ensure wait: +SECONDS s to +SECONDS s
+…`); the newest lines are kept. When `ensure` succeeds the lines go to the
+hub's log (`note` on [the control socket](#the-control-plane): the log has one writer), and `drgnx update` shows them when
+the start of the new hub failed or took 5 s or more.
+
+A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
 lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. Only a
 lock that nobody holds lets `ensure` start a hub: a hub that holds it and answers is the one it uses, and one that holds
-it without an answer, or a lock that cannot be read, is waited out within the timeout and then named (exit 1), never a
+it without an answer is waited out within the timeout and then named (exit 1), never a
 reason for a second start. The lock itself is the guard: a hub that cannot take it exits 3. It prints the socket path and exits **0**;
 **1** when it could not start one (the reason, from the hub's log when the wait timed out, and the log's directory; `a
 hub is ending here (pid N)` when the stopping hub was still writing at the timeout). How the hub is started:
 
 | Where | How | Restarted |
 |---|---|---|
-| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
+| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the end of the unit and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
 | macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.drgnx-hub-HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
 | none (`RATATOSKR_SUPERVISOR=none`, containers, no user manager) | the binary starts itself: `serve --supervisor self` in a session of its own (`setsid`), stdio on `/dev/null`; every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable | no: a `restart` re-executes the binary instead |
 
@@ -485,7 +541,7 @@ in a command line. `systemd-run` and `launchctl` are the root-owned programs at 
 `drgnx stop [--timeout SECS]` (default 15) signals nothing unless the lock is
 really held:
 
-- **Ratatoskr's lock** (a file): `flock(LOCK_EX|LOCK_NB)` is tried first. If it succeeds nobody holds the lock (a stale
+- **Ratatoskr's lock** (a file): `flock(LOCK_SH|LOCK_NB)` is tried first (shared: two looks at once are not taken for a holder). If it succeeds nobody holds the lock (a stale
   file naming a live, reused pid, say): it prints `not running` and exits 0 without a signal. If it fails the hub is
   asked to `shutdown` as a user client, and `stop` waits for the hub to have stopped and prints `stopped Ratatoskr (pid
   N)`. **Stopped** means the hub serves no more: its socket is removed, its connections are closed and its lock file
@@ -877,11 +933,14 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   holds it shared from its first look until it returns, so no hub start falls in an update's window). A lock is believed only in a private folder
   (`paths::trusted_dir`), so the update and `ensure` make the data folder 0700 first (`Layout::make_private`, by
   `paths::private_dir`). An unreadable lock is `Updating::Unread`, never "no update", and `supervise::pass_update` has
-  a wait between any two of its looks. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  a wait between any two of its looks. A backup set belongs to one update (`update::sets`): the set of an earlier
+  update to the same commit moves to `backup/pre-<commit>.<n>/` first, and the file `from` in a set names the version that
+  was current. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
   schema number, and a sha256 per file. `drgnx version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
-  builds a whole install folder and calls it. `Manifest::verify` fails on one changed byte.
+  builds a whole install folder (the hub, the editor with its icons, the runner bundles) and calls it.
+  `Manifest::verify` fails on one changed byte.
 - **The bundle is the hub's own.** `runners::methods::bundles()` follows the `current` link to the version's `bundle/`.
   When that manifest names another commit or runner protocol than the running hub (`own_bundle_reason`),
   `Cfg.bundle_foreign` is set: the registry logs an error once, copies nothing, and the stale row says to run
@@ -904,6 +963,9 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   3). The child takes no lock and lets none go; it refuses when that descriptor is not the open hub lock file
   (same device and inode as the lock path), when nothing holds the lock, or when the descriptor's open file is not the
   one that holds it (`lock::inherited`). A user's own `store apply` takes the lock itself.
+- **A store that is in use** (`update::guard::in_use`) stops an update, `--back` and a roll back. The lock depends on the
+  shell's runtime folder, a store's lease (`FILE.writer`, `urdr::lease_holder`) does not. The leases are asked, not held:
+  a program that opens a store after the question is not seen.
 - **The idle watch** (`idle::watch_path`) watches the stable path when it resolves to the running executable, so a swap
   of `current` is seen as a change of the binary.
 - **Clean** (`update::clean`): keeps `current`, `previous` and 3 more versions, 3 backup sets, and drops the oldest set
@@ -1486,7 +1548,7 @@ to send its line; one that is late keeps its place until another client needs it
 command between its connect and its line. It checks the peer's uid. There is no `hello`. The table is the contract
 (`runstav::control`); the main socket never serves these methods, and the registry lists the main socket's methods only.
 
-The rows (six control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
+The rows (eight control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
@@ -3705,7 +3767,7 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
 `drgnx search list|status|pause|resume|stop|delete` are the terminal's clients.
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
-  `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
+  `code/`, open or not. With `counts: false`, `files`, `chunks` and `bytes` are 0 and nothing is counted. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
   root waits for: `user`, `battery`, `load`, `disk-floor`, `engine` or `no-embedder` (no source, none that answers its probe,
   such as a built-in model not downloaded, or one that failed). `engine` is the case where the `embed` chain names the
   local engine and it waits (on battery with `search.battery-gpu` at `pause`, no usable GPU, not installed): its

@@ -6,6 +6,7 @@
 //! `ratatoskr`'s `search`, which re-exports this module.
 
 pub mod caches;
+pub mod checkout;
 pub mod context;
 pub mod download;
 pub mod engine;

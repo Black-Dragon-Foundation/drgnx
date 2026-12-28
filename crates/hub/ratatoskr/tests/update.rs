@@ -171,6 +171,9 @@ fn build_named(b2: &saman::Blocking, dir: &Path, commit: &str, name: &str) -> Pa
 
 // ---- the played system
 
+/// What a test lets happen at a step of the played host.
+type Happens = Box<dyn Fn(&saman::Blocking)>;
+
 struct Fake {
     env: Env,
     schemas: RefCell<Vec<&'static Schema>>,
@@ -183,7 +186,7 @@ struct Fake {
     /// The looks at the lock that still find it held.
     lock_held: Cell<u32>,
     /// How long the lock stays held after `stop`.
-    lock_after_stop: Cell<u32>,
+    lock_after_stop: std::rc::Rc<Cell<u32>>,
     /// The update holds the hub's lock (`hold_lock` until the next `start`).
     holding: Cell<bool>,
     /// `hold_lock` takes the hub's lock of `env` as the real host does (and lets it go at once), not a played one.
@@ -211,6 +214,14 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// The looks at a hub that starts and does not answer yet.
+    silent_looks: Cell<u32>,
+    /// What the new hub does while the check runs.
+    on_check: RefCell<Option<Happens>>,
+    /// What a hub does at its start.
+    on_start: RefCell<Option<Happens>>,
+    /// What happens while the update waits.
+    on_pause: RefCell<Option<Box<dyn Fn()>>>,
     /// The agent kits the new version's `agents setup --check` finds out of date.
     kit_drift: RefCell<Vec<KitDrift>>,
     /// That check does not answer.
@@ -230,7 +241,7 @@ impl Fake {
             busy_looks: Cell::new(0),
             unread: Cell::new(None),
             lock_held: Cell::new(0),
-            lock_after_stop: Cell::new(0),
+            lock_after_stop: std::rc::Rc::default(),
             holding: Cell::new(false),
             real_lock: Cell::new(false),
             paused: Cell::new(Duration::ZERO),
@@ -248,6 +259,10 @@ impl Fake {
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            silent_looks: Cell::new(0),
+            on_check: RefCell::new(None),
+            on_start: RefCell::new(None),
+            on_pause: RefCell::new(None),
             kit_drift: RefCell::new(vec![]),
             kit_check_fails: Cell::new(false),
             layout,
@@ -349,7 +364,10 @@ impl Host for Fake {
     }
 
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
-        if !self.running.get() {
+        let silent = self
+            .silent_looks
+            .replace(self.silent_looks.get().saturating_sub(1));
+        if !self.running.get() || silent > 0 {
             return None;
         }
         Some(HubNow {
@@ -432,11 +450,17 @@ impl Host for Fake {
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
         self.running.set(true);
+        if let Some(f) = self.on_start.borrow().as_ref() {
+            f(b);
+        }
         Ok(())
     }
 
     fn check(&self, b: &saman::Blocking, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
         self.note("check");
+        if let Some(f) = self.on_check.borrow().as_ref() {
+            f(b);
+        }
         if let Some(file) = self.allow_in_check.borrow().as_ref() {
             put_allow_row(file, "q", "host", &["make-docs"]);
         }
@@ -451,7 +475,7 @@ impl Host for Fake {
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
         holl::update::editor::check(b, layout)
@@ -498,6 +522,9 @@ impl Host for Fake {
     }
 
     fn pause(&self, d: Duration) {
+        if let Some(f) = self.on_pause.borrow().as_ref() {
+            f();
+        }
         self.paused.set(self.paused.get() + d);
         self.busy_looks.set(self.busy_looks.get().saturating_sub(1));
     }
@@ -1284,12 +1311,16 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         );
         assert!(text.contains("Icon=drgnx"), "{text}");
         // the same content again: nothing is written
-        let again = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert!(again.is_empty(), "{again:?}");
-        // a changed entry is written back, and only it
-        eitri::fs::write(b, &entry, "changed").unwrap();
-        let fixed = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert_eq!(fixed, vec![entry.clone()]);
+        let settle = || holl::update::entries::settle(b, &fake.env, &fake.layout).unwrap();
+        assert_eq!(settle(), holl::update::entries::Report::default());
+        // a missing entry is written again, and only it
+        eitri::fs::remove_file(b, &entry).unwrap();
+        let fixed = settle();
+        assert_eq!(fixed.written, vec![entry.clone()]);
+        assert!(
+            fixed.removed.is_empty() && fixed.foreign.is_empty(),
+            "{fixed:?}"
+        );
         assert_eq!(eitri::fs::read_to_string(b, &entry).unwrap(), text);
     })
     .unwrap();
@@ -2693,7 +2724,13 @@ fn a_bin_folder_outside_path_is_said_with_the_line_that_adds_it() {
         );
         // a shell profile is never edited
         assert!(!eitri::fs::present(b, d.path().join("home/.profile")));
-        assert!(!eitri::fs::present(b, d.path().join("home/.bashrc")));
+        let system = stig::places::system(b);
+        let places = stig::places::Places::resolve(&[], system, &fake.env);
+        for shell in ["bash", "zsh"] {
+            let rc = places.user_rc(shell, None).unwrap();
+            assert!(rc.starts_with(d.path().join("home")), "{}", rc.display());
+            assert!(!eitri::fs::present(b, &rc), "{}", rc.display());
+        }
     })
     .unwrap();
 }
@@ -2955,4 +2992,8 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
     .unwrap();
 }
 
+mod editor;
+mod in_use;
+mod log_kept;
 mod rename;
+mod sets;
