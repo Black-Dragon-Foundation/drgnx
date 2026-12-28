@@ -319,7 +319,7 @@ impl Session {
                     };
                     let done = self
                         .cell
-                        .step(life::Event::Exited(exit), super::cell::By::Process(&self));
+                        .step(life::Event::Exited(exit), super::cell::By::Process(self));
                     let (fx, leaving) = self.cell.performed(done);
                     if !fx.contains(&life::Effect::ProcessGone) {
                         self.changed();

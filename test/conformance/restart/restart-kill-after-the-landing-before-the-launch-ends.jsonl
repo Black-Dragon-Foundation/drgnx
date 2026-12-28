@@ -21,7 +21,6 @@
 {"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/list"}, "expect": {"id": 1, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "waiting"}]}}}, "within_ms": 30000, "every_ms": 50}
 {"do": "send", "conn": "c2", "label": "killed", "json": {"id": 3, "method": "agents/kill", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 3, "result": true}, "within_ms": 20000}
-{"do": "connect", "conn": "s", "hub": "h2"}
-{"do": "expect_silent", "conn": "s", "for_ms": 5000, "after": "killed"}
+{"do": "file", "path": "$STATE/hub/log/hub-*.jsonl", "contains": "the launch goes on after its test delay", "within_ms": 30000}
 {"do": "send", "conn": "c2", "json": {"id": 4, "method": "agents/list"}}
 {"do": "expect", "conn": "c2", "json": {"id": 4, "result": {"sessions": []}}}

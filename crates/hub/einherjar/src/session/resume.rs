@@ -662,6 +662,8 @@ impl SessionCell {
             stig::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(Duration::from_millis(ms)).await;
+            // the event a row waits for: no await from here to the launch's look at the cell
+            tracing::info!(sid = s.id, "the launch goes on after its test delay");
         }
         // after the row has landed: a kill, a stop or a swap meanwhile took the process, and cleans it up
         if !s.cell().serves(&s) {
