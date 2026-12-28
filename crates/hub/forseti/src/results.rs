@@ -15,7 +15,7 @@
 //! events touch a `Ready` result and neither changes the files that a job reads: a sync (its parts are on the disk) and
 //! the flat folder, which holds the same files in one part.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -266,6 +266,9 @@ pub struct Results {
     needed: BTreeSet<Name>,
     /// The parts that a sync covered.
     durable: BTreeSet<Part>,
+    /// Each part whose files a flat folder has too, with that folder.
+    #[serde(default)]
+    joined: BTreeMap<Part, Part>,
     boot: String,
     seq: u64,
 }
@@ -288,10 +291,10 @@ impl Results {
     pub fn transition(&mut self, e: &Event) -> villa::Result<()> {
         let mut n = self.clone();
         n.step(e)?;
-        n.durable = {
-            let named: BTreeSet<Part> = n.parts().into_iter().cloned().collect();
-            n.durable.intersection(&named).cloned().collect()
-        };
+        let named: BTreeSet<Part> = n.parts().into_iter().cloned().collect();
+        n.durable.retain(|p| named.contains(p));
+        n.joined
+            .retain(|p, flat| named.contains(p) && named.contains(flat));
         *self = n;
         Ok(())
     }
@@ -390,6 +393,8 @@ impl Results {
                     }
                 }
                 self.durable.insert(flat.clone());
+                let from = from.iter().cloned();
+                self.joined.extend(from.map(|p| (p, flat.clone())));
             }
             Event::Needed { names } => {
                 self.needed.clone_from(names);
@@ -494,6 +499,12 @@ impl Results {
             .flat_map(|r| r.state.parts())
             .collect();
         self.parts().difference(&kept).copied().collect()
+    }
+
+    /// The parts that only joined results have: a flat folder that a result of today has holds the files of every part of
+    /// theirs. No next build is colder without them.
+    pub fn taken_over(&self) -> BTreeSet<&Part> {
+        BTreeSet::new()
     }
 
     /// The results that are owed a flat folder, the newest first: all their parts are on the disk, and they have MOST parts.

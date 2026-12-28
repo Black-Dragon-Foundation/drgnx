@@ -1175,6 +1175,7 @@ apis = [
     "eitri::replace_via",
     "eitri::tree_blocks",
     "eitri::tree_blocks_links",
+    "eitri::tree_blocks_once",
     "flock",
     "stund::sleep_blocking",
     "thread::sleep",

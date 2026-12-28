@@ -12,7 +12,8 @@ use forseti::{JobTrust, PruneDecl};
 
 use super::files::{Seen, close, closed, seen, whiteout};
 use super::{
-    Change, DiskItem, FILES, LOCK, dir_of, io_err, item_id, lose_part, make_folder, shared_lock,
+    Change, DiskItem, FILES, FLAT, LOCK, dir_of, io_err, item_id, lose_part, make_folder,
+    shared_lock,
 };
 use crate::sync::register::{PARTS, Register, epoch_s};
 
@@ -104,7 +105,7 @@ fn one(
             from: parts.clone(),
             flat: flat.clone(),
         })?;
-        s.item(&item_id(&flat.0), Change::Measuring)
+        s.joined(&flat, &parts)
     })?;
     Ok(Some(Flat {
         from: parts.len(),
@@ -133,7 +134,7 @@ fn begin(
             .map(|p| shared_lock(b, &dir_of(root, p).join(LOCK)))
             .collect::<villa::Result<Vec<_>>>()?;
         let flat = (1..)
-            .map(|k| Part(format!("{}.flat{k}", parts[0].0)))
+            .map(|k| Part(format!("{}{FLAT}{k}", parts[0].0)))
             .find(|p| !eitri::fs::present(b, dir_of(root, p)))
             .unwrap_or_else(|| parts[0].clone());
         let now = epoch_s();

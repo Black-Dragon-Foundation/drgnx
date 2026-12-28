@@ -478,6 +478,53 @@ fn a_part_that_a_job_needs_is_reported_as_held() {
     .unwrap();
 }
 
+/// [D] A result is joined while a job reads the parts it had: no needed result names these parts then, but the job does. The
+/// disk pass must not plan them (it would count bytes that no removal frees, and take nothing else for the limit), and the
+/// report says what holds them. After the job's end they are free.
+#[test]
+fn the_parts_that_a_running_job_reads_are_held_after_a_join() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        for id in ["b1", "b2"] {
+            c.start(id, &build(id));
+            c.end(id, "Pass", "");
+        }
+        c.start("t1", &tests("b2", "b2"));
+        let set = forseti::disk::policy::RawPolicy {
+            stack_max: Some(2),
+            ..Default::default()
+        };
+        let role = forseti::MachineRole::Dedicated;
+        let policy = forseti::disk::policy::resolve(1000 * GB, role, &set, Default::default()).0;
+        let mut reg = Register::open(b, &c.root()).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        assert!(c.s.results_kept() == Next::Go);
+        // where nothing stacks, each job works in a copy and reads no other part
+        if !crate::sync::share::probe(b, &c.root()).facts.overlay {
+            return;
+        }
+        let old = "part:b1.1.target";
+        let Some(State::Ready { parts, .. }) = c.state("b2") else {
+            panic!("{:?}", c.state("b2"));
+        };
+        assert_eq!(parts.len(), 1, "joined while the job runs: {parts:?}");
+        let held = |c: &Case<'_>| c.s.live_held().contains(old);
+        assert!(held(&c), "{:?}", c.s.live_held());
+        c.out.take();
+        assert!(c.s.disk_report() == Next::Go);
+        let frames = c.out.take();
+        let report = frames.iter().find_map(|f| match f {
+            Frame::Disk(r) => Some(r),
+            _ => None,
+        });
+        let states = &report.expect("a report").states;
+        assert_eq!(states[old].reason(), "held by a job that runs or waits");
+        c.end("t1", "Pass", "");
+        assert!(!held(&c), "{:?}", c.s.live_held());
+    })
+    .unwrap();
+}
 /// The loop's events by hand (a pump and an owed look before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(

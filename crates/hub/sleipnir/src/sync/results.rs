@@ -61,6 +61,8 @@ const FILES: &str = "files";
 const WORK: &str = "work";
 /// The register's ids of the parts begin with this.
 const ID_PREFIX: &str = "part:";
+/// Between the name of a part and the number of the flat folder that has its name.
+const FLAT: &str = ".flat";
 
 /// The register's id of the part NAME.
 pub fn item_id(name: &str) -> String {
@@ -92,6 +94,12 @@ pub fn part_of(id: &str) -> Option<Part> {
     id.strip_prefix(ID_PREFIX).map(|n| Part(n.to_string()))
 }
 
+/// Whether the item ID is a flat folder (`part:<name of a part>.flat<n>`).
+pub fn is_flat(id: &str) -> bool {
+    let n = part_of(id).and_then(|p| p.0.rsplit_once(FLAT).map(|(_, n)| n.to_string()));
+    n.is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 /// The folder of the part P under ROOT.
 pub fn dir_of(root: &Path, p: &Part) -> PathBuf {
     root.join(PARTS).join(&p.0)
@@ -106,7 +114,7 @@ pub fn written(b: &saman::Blocking, root: &Path, attempt: &str) -> u64 {
         .filter(|e| {
             let name = e.file_name();
             let of = name.to_str().and_then(|n| n.strip_prefix(attempt));
-            of.is_some_and(|rest| rest.starts_with('.') && !rest.contains(".flat"))
+            of.is_some_and(|rest| rest.starts_with('.') && !rest.contains(FLAT))
         })
         .map(|e| crate::linux::disk::size(b, &e.path().join(FILES)))
         .sum()

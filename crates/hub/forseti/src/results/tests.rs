@@ -466,6 +466,31 @@ fn of_the_results_that_are_too_deep_only_the_newest_gets_a_flat_folder() {
     assert_eq!(owed(&r), ["c"], "d waits for the disk plan");
 }
 
+// [D] The old parts and the results on them are the first to go, because their files are in the flat folder. Not a part that
+// another build stands on: without it that result is lost. Nor any part after the flat folder itself went.
+#[test]
+fn a_flat_folder_takes_over_the_parts_that_no_other_result_stands_on() {
+    let mut events = chain();
+    events.extend([begin("x", Some("b")), end("x", true)]);
+    let mut r = after(&events);
+    let parts = r.owed_sync().into_iter().cloned().collect();
+    r.transition(&Event::Synced { parts }).unwrap();
+    let flat = Event::Flattened {
+        name: n("c"),
+        from: ["c", "b", "a"].map(part).to_vec(),
+        flat: part("flat"),
+    };
+    r.transition(&flat).unwrap();
+    assert_eq!(r.taken_over(), BTreeSet::new(), "x stands on b and a");
+    r.transition(&Event::Evict { name: n("x") }).unwrap();
+    assert_eq!(r.taken_over(), BTreeSet::from([&part("a"), &part("b")]));
+    let read = serde_json::to_string(&r).unwrap();
+    let mut read: Results = serde_json::from_str(&read).unwrap();
+    assert_eq!(read.taken_over().len(), 2, "after a restart too");
+    read.transition(&Event::Evict { name: n("c") }).unwrap();
+    assert_eq!(read.taken_over(), BTreeSet::new(), "no flat folder now");
+}
+
 #[test]
 fn a_need_lasts_until_the_last_job_that_names_the_result_ended() {
     let (a, b) = (n("a"), n("b"));

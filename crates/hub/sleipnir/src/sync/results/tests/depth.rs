@@ -1,6 +1,8 @@
 //! test-pattern: sandbox (D): how deep a result gets, in a temp folder with the real register and the real locks
 //! ([`Case`]).
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// The source files of the line of builds; the build of the tree N makes the output that has the name of its file.
@@ -144,6 +146,116 @@ fn a_part_that_a_job_reads_stays_until_the_job_ended() {
         // the plan took the results over these parts; no job holds a part now
         c.sweep();
         assert_eq!(c.folders(), ["b02.1.target.flat1"]);
+    })
+    .unwrap();
+}
+
+/// The size of one file that a build of the rows below makes, and what the folders and the runner's own files may take.
+const FILE: u64 = 1 << 20;
+const REST: u64 = FILE / 2;
+
+impl Case<'_> {
+    /// The bytes that the runner counts for its parts, each part by its name.
+    fn counted(&self) -> Vec<(String, u64)> {
+        let mut reg = self.reg();
+        for _ in 0..3 {
+            reg.measure(self.b, std::time::Duration::from_secs(60));
+        }
+        let items = reg.items();
+        assert!(items.iter().all(|i| i.sizing.settled()), "{items:?}");
+        items
+            .into_iter()
+            .filter_map(|i| part_of(&i.id).map(|p| (p.0, i.bytes + i.shared)))
+            .collect()
+    }
+
+    /// How many files of [`FILE`] bytes the runner counts in all.
+    fn files_counted(&self) -> u64 {
+        let all = self.counted();
+        let sum: u64 = all.iter().map(|(_, n)| n).sum();
+        assert!(sum % FILE < REST, "{all:?}");
+        sum / FILE
+    }
+
+    fn take(&self, part: &str) {
+        let id = item_id(part);
+        crate::sync::guard::remove_one(self.b, &mut self.reg(), &id, &evict(&id), &|_| Ok(()))
+            .unwrap_or_else(|e| panic!("{part}: {e}"));
+    }
+}
+
+// [D] (2026-12-28: a total that counts a file for a flat folder and again for its part is over its limit too early, and the
+// plan takes a warm result for it) The runner counts each file once: before a join, after it, with a second flat folder over
+// the same parts, and after one of the flat folders went. What the old parts still free is what no flat folder has.
+#[test]
+fn the_files_of_a_flat_folder_and_its_parts_are_counted_once() {
+    saman::entry(|b| {
+        let c = Case::with_depth(b, stacking(64), 3);
+        let body = "x".repeat(FILE as usize);
+        for (n, files) in [
+            (0, vec!["a", "again"]),
+            (1, vec!["b"]),
+            (2, vec!["c", "again"]),
+        ] {
+            let files: Vec<(&str, &str)> = files.iter().map(|f| (*f, body.as_str())).collect();
+            c.built(&job(n), &tree(n), &files);
+        }
+        assert_eq!(c.files_counted(), 5);
+        c.synced();
+        assert!(
+            c.join(3, &BTreeSet::new())
+                .is_some_and(|t| t.flat.is_some())
+        );
+        assert_eq!(c.files_counted(), 5, "after the join: {:?}", c.counted());
+        let old: BTreeMap<String, u64> = c.counted().into_iter().collect();
+        assert_eq!(
+            old["b00.1.target"] / FILE,
+            1,
+            "the file that the third build wrote again"
+        );
+        assert_eq!(old["b01.1.target"] / FILE, 0);
+        assert_eq!(old["b02.1.target.flat1"] / FILE, 4);
+        // another build of the same line: its flat folder has files of the same two parts
+        let mut other = tree(1);
+        other[25].1 = "other";
+        c.built("other", &other, &[("d", body.as_str())]);
+        assert_eq!(
+            c.parts("other").len(),
+            3,
+            "it started from the second build"
+        );
+        c.synced();
+        assert!(
+            c.join(3, &BTreeSet::new())
+                .is_some_and(|t| t.flat.is_some())
+        );
+        assert_eq!(c.files_counted(), 6, "two flat folders: {:?}", c.counted());
+        // the second one goes: the files that it counted for the others count there
+        c.take("other.1.target.flat1");
+        c.sweep();
+        assert_eq!(c.files_counted(), 5, "one is gone: {:?}", c.counted());
+    })
+    .unwrap();
+}
+
+// [D] The sizes are read beside the joins, on another thread. A size that was read before a join does not go on record after
+// it: the part would count the files of the flat folder until its next event.
+#[test]
+fn a_size_that_was_read_before_a_join_is_not_kept_after_it() {
+    saman::entry(|b| {
+        let c = Case::with_depth(b, stacking(64), 2);
+        let body = "x".repeat(FILE as usize);
+        c.built("one", TREE, &[("a", body.as_str())]);
+        c.built("two", NEXT, &[("b", body.as_str())]);
+        c.synced();
+        let mut reg = c.reg();
+        let read = reg.read_sizes(b, std::time::Duration::from_secs(60));
+        assert!(
+            c.join(2, &BTreeSet::new())
+                .is_some_and(|t| t.flat.is_some())
+        );
+        assert_eq!(reg.keep_sizes(b, read), 2, "it read both parts");
+        assert_eq!(c.files_counted(), 2, "{:?}", c.counted());
     })
     .unwrap();
 }

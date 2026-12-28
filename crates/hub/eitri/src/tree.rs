@@ -6,6 +6,7 @@
 //! - [`remove_tree`]: `root/rel` removed whole, each folder on the way opened with `O_NOFOLLOW`; below it nothing is
 //!   followed (a link is removed as a link) and a read-only folder is made writable by its owner to be emptied.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -14,7 +15,9 @@ use std::path::{Component, Path};
 
 use crate::Links;
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, Stat, fchmod, open, openat, statat, unlinkat,
+};
 
 /// The size of a tree, bytes, and whether the walk saw all of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,10 +27,28 @@ pub struct TreeSize {
     pub complete: bool,
 }
 
+/// The files with more than one name that a caller counted already: a file is counted under one of its names, in one of the
+/// trees that hold one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilesSeen(HashSet<(u64, u64)>);
+
+impl FilesSeen {
+    /// Whether the file of ST was not counted yet; it is from now on.
+    pub(crate) fn first(&mut self, st: &Stat) -> bool {
+        self.0.insert((st.st_dev as _, st.st_ino as _));
+        true
+    }
+
+    /// The files of OTHER are counted too.
+    pub fn extend(&mut self, other: &FilesSeen) {
+        self.0.extend(&other.0);
+    }
+}
+
 /// The blocks the tree at ROOT holds, in bytes (`st_blocks × 512`). No link is followed: a link counts its own blocks.
 /// OUT_OF_TIME is asked between entries; once it says so the walk stops, incomplete. A ROOT that is gone is 0, complete.
 pub fn tree_blocks(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
-    walk_root(root, out_of_time, None)
+    walk_root(root, out_of_time, &mut |_| true)
 }
 
 /// [`tree_blocks`] that counts a regular file only when its link count is in LINKS: another owner of the file counts it
@@ -37,14 +58,23 @@ pub fn tree_blocks_links(
     out_of_time: &dyn Fn() -> bool,
     links: Links,
 ) -> io::Result<TreeSize> {
-    walk_root(root, out_of_time, Some(links))
+    walk_root(root, out_of_time, &mut |st| named(st, links))
 }
 
-/// The walk of both forms: LINKS, when set, leaves out each regular file whose link count it does not name.
+/// [`tree_blocks`] that counts each file once: one that SEEN has is left out, and SEEN has every file of the tree after it.
+pub fn tree_blocks_once(
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+    seen: &mut FilesSeen,
+) -> io::Result<TreeSize> {
+    walk_root(root, out_of_time, &mut |st| seen.first(st))
+}
+
+/// The walk of every form: COUNTS says of each regular file whether its blocks count.
 fn walk_root(
     root: &Path,
     out_of_time: &dyn Fn() -> bool,
-    links: Option<Links>,
+    counts: &mut dyn FnMut(&Stat) -> bool,
 ) -> io::Result<TreeSize> {
     let st = match rustix::fs::lstat(root) {
         Ok(st) => st,
@@ -57,33 +87,40 @@ fn walk_root(
         Err(e) => return Err(e.into()),
     };
     let mut size = TreeSize {
-        bytes: counted(&st, links),
+        bytes: counted(&st, counts),
         complete: true,
     };
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         let dir = open(root, DIR_NOFOLLOW, Mode::empty())?;
-        walk(&dir, out_of_time, links, &mut size)?;
+        walk(&dir, out_of_time, counts, &mut size)?;
     }
     Ok(size)
 }
 
 /// The bytes a stat's blocks take.
-pub(crate) fn blocks(st: &rustix::fs::Stat) -> u64 {
+pub(crate) fn blocks(st: &Stat) -> u64 {
     (st.st_blocks as u64).saturating_mul(512)
 }
 
-/// The bytes ST adds to a walk: none for a regular file whose link count LINKS does not name.
-fn counted(st: &rustix::fs::Stat, links: Option<Links>) -> u64 {
-    let regular = FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile;
+/// Whether the link count of ST is in LINKS.
+fn named(st: &Stat, links: Links) -> bool {
     // `st_nlink` is a `u64` on x86-64 and a `u32` on arm64: the limits are converted to its type (`as _`)
     let n = st.st_nlink;
-    let named = match links {
-        None => true,
-        Some(Links::UpTo(max)) => n <= max as _,
+    match links {
+        Links::UpTo(max) => n <= max as _,
         // `cmp` and not `!=`: `!=` leaves the type of `as _` open where `st_nlink` is a `u16` (macOS)
-        Some(Links::Except(not)) => n.cmp(&(not as _)).is_ne(),
-    };
-    if regular && !named { 0 } else { blocks(st) }
+        Links::Except(not) => n.cmp(&(not as _)).is_ne(),
+    }
+}
+
+/// The bytes ST adds to a walk: none for a regular file that COUNTS leaves out.
+fn counted(st: &Stat, counts: &mut dyn FnMut(&Stat) -> bool) -> u64 {
+    let regular = FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile;
+    if regular && !counts(st) {
+        0
+    } else {
+        blocks(st)
+    }
 }
 
 /// Adds the blocks of everything under DIR to SIZE, until OUT_OF_TIME says stop. An entry that went meanwhile counts
@@ -91,7 +128,7 @@ fn counted(st: &rustix::fs::Stat, links: Option<Links>) -> u64 {
 fn walk(
     dir: &OwnedFd,
     out_of_time: &dyn Fn() -> bool,
-    links: Option<Links>,
+    counts: &mut dyn FnMut(&Stat) -> bool,
     size: &mut TreeSize,
 ) -> io::Result<()> {
     for n in entries(dir)? {
@@ -102,11 +139,11 @@ fn walk(
         let Ok(st) = statat(dir, &n, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
-        size.bytes = size.bytes.saturating_add(counted(&st, links));
+        size.bytes = size.bytes.saturating_add(counted(&st, counts));
         if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory
             && let Ok(sub) = openat(dir, &n, DIR_NOFOLLOW, Mode::empty())
         {
-            walk(&sub, out_of_time, links, size)?;
+            walk(&sub, out_of_time, counts, size)?;
             if !size.complete {
                 return Ok(());
             }
