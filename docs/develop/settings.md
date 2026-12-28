@@ -94,6 +94,6 @@ evaluated. The scanner rule `no-lisp-data` (`cargo xtask standards`, a full run)
 | trusted folders | `fylgja::trust` | `<state>/trusted-folders.toml` |
 | a project's shared searches | `muninn::search::saved` | `.drgnx/searches.toml` |
 | language pack manifests | `skald::manifest` | `packs/*/pack.toml` |
-| the pack lock, the active packs | `skald::lock`, `skald::registry` | `<config>/drgnx.lock.toml`, `<state>/packs/active.toml` |
+| the pack lock; an installed pack's record | `skald::lock`, `skald::installed` | `<config>/drgnx.lock.toml`, `<data>/packs/NAME/source.toml` |
 | debug adapters | `skyggna::adapters` | `etc/debug-adapters.toml` |
 | file icons | kept for the file view (`holl/src/view/icons.rs`, not compiled) | `etc/icons/files.toml` |

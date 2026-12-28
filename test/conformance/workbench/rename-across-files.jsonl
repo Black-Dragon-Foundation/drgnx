@@ -9,4 +9,6 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:5@4c3665"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["renamed `helper` to `assist`: 4 changes in 2 files", "src/a.rs:1 -pub fn helper() {} +pub fn assist() {}", "tx check"]}}}, "within_ms": 30000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && ! grep -rq assist src"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/b.rs:3-6", "to": "go"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"text": {"$text": ["renamed `run` to `go`: 1 changes in 1 files"]}}}, "within_ms": 30000}
 {"do": "run", "args": ["tx", "status", "--session", "ext:test:1-rename", "--root", "$ROOT/p"], "expect_code": 0, "expect_stdout": "src/b.rs"}

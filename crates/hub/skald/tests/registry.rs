@@ -86,6 +86,7 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
         14,
         skald::job::plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
         skald::job::plain_build_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        skald::job::plain_fetch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
     );
     let staged = run(b, &[unit], &[], &opts).unwrap();
     let s = &staged[0];
@@ -238,6 +239,7 @@ fn built_marked(b: &saman::Blocking, root: &Path, name: &str, marker: &Path) -> 
         14,
         skald::job::plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
         skald::job::plain_build_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        skald::job::plain_fetch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
     );
     let staged = run(b, &[unit], &[], &opts).unwrap();
     let s = &staged[0];

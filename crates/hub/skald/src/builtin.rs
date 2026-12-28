@@ -1,5 +1,5 @@
 //! The built-in packs' manifests, compiled in (`packs/NAME/pack.toml`): what the hub reads for its own languages without
-//! `active.toml` (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
+//! an install (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
 //! packs are read from disk.
 
 use crate::manifest::{Manifest, read};

@@ -149,6 +149,7 @@ mod models_disk;
 pub mod notebook;
 pub use stjorn::orch;
 pub mod outside;
+pub mod packs;
 pub use einherjar::pair;
 pub use kvedja::outside_cli;
 pub use kvedja::packs_cli;

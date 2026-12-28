@@ -123,11 +123,11 @@ refusal then names the `worktree` and the path. With no, or a hub that does not 
 question, the command runs and the log says `unanswerable`. For a search or a read, the
 search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
 
-A search or an edit is refused only for a file that the open index has (`search/why` with `held`). After a start of the
-hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project that has an
-index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a project is
-open, its files are read and edited natively. Until the view of a worktree is ready, a file that only the worktree has
-is read and edited natively too.
+A search or an edit of a file that the open index does not have is not refused (`search/why` with `held`). After a
+start of the hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project
+that has an index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a
+project is open, or the view of a worktree is ready, the hub does not know what the index has. An edit is then refused
+when `change` and `tx commit` reach the file, and a search or a read runs, because the search cannot answer it yet.
 
 The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
 next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a
@@ -169,17 +169,22 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | the listing of a markdown file's headings (`grep '^#' x.md`, `'^## '`, `'^#{1,3} '`) | `deny-headings` | `code op=outline` with the file's path; a search for one heading by its words (`grep '^## Lane 2' x.md`) is an exact string and is allowed |
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
-| sed or perl editing one in place | `deny-edit` | Read, then Edit |
-| a heredoc written into one | `deny-heredoc` | Edit or Write |
+| sed or perl editing one in place | `deny-edit` | the write call (below) |
+| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments) | `deny-heredoc` | the write call (below) |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
 | an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{handle, lines: "A-B", new}]}` and the `code op=read` that gives the handle; one call changes many places and files; then `tx op=check` and `tx op=commit` |
 | an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
 
+- **The write call.** A refusal of a shell write names what the edit hook does with an edit of the files that the rule
+  guards, for this agent: `change op=edit` for the first file that the edit hook refuses; else Edit and Write (a file
+  that Hrafn does not hold, a memory or research file, `change` does not answer, `agents.hook-search` is `relaxed`).
+  A shell write of a file in the agent's overlay is refused as `deny-overlay`, and one of a record's mirror as
+  `deny-mirror`, as an edit of it is.
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
   allows the search (there is no Hrafn to call instead).
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git

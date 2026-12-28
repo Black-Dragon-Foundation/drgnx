@@ -1,6 +1,7 @@
-//! `skald-load-check packs load-check LIB NAME MIN_ABI [FILE=PATH]…` and `… packs build NAME TREE SRC OUT`: the child
-//! program of the tests (feature `test-support`), what `ratatoskr packs load-check` and `packs build` do in the shipped
-//! commands ([`skald::job::load_check_main`], [`skald::job::build_main`]).
+//! `skald-load-check packs load-check LIB NAME MIN_ABI [FILE=PATH]…`, `… packs build NAME TREE SRC OUT` and
+//! `… packs fetch REPO COMMIT DEST`: the child program of the tests (feature `test-support`), what `ratatoskr packs
+//! load-check`, `packs build` and `packs fetch` do in the shipped commands ([`skald::job::load_check_main`],
+//! [`skald::job::build_main`], [`skald::fetch::fetch_main`]).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,10 +11,11 @@ fn main() -> ExitCode {
     let answer = match args.first().map(String::as_str) {
         Some("load-check") => load_check(&args[1..]),
         Some("build") => build(&args[1..]),
+        Some("fetch") => fetch(&args[1..]),
         _ => None,
     };
     let Some((line, code)) = answer else {
-        annall::err_line("usage: skald-load-check packs (load-check|build) …");
+        annall::err_line("usage: skald-load-check packs (load-check|build|fetch) …");
         return ExitCode::from(64);
     };
     annall::out_line(&line);
@@ -33,6 +35,16 @@ fn load_check(args: &[String]) -> Option<(String, i32)> {
     Some(
         saman::entry(|b| skald::job::load_check_main(b, Path::new(lib), name, min_abi, &queries))
             .unwrap_or_else(|e| (format!("load {e}"), 4)),
+    )
+}
+
+fn fetch(args: &[String]) -> Option<(String, i32)> {
+    let [repo, commit, dest] = args else {
+        return None;
+    };
+    Some(
+        saman::entry(|b| skald::fetch::fetch_main(b, repo, commit, Path::new(dest)))
+            .unwrap_or_else(|e| (format!("fetch {e}"), 2)),
     )
 }
 

@@ -464,25 +464,61 @@ started hub the timeout is a bound on the hub's SILENCE, not on the total time: 
 fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
 newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the files had when the hub was spawned, so
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
-a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
-a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. On a machine where no hub has run yet, `ensure`
+a phase that is silent for the whole bound fails the wait.
+
+Every wait here (for an update, for a lock, for the last hub's unit, for the started hub, for a stopping hub) names what
+it waits for (`kvedja::supervise::For`) and wakes on that thing's own event through `kvedja::supervise::Wake`:
+
+| Waits for | Event |
+|---|---|
+| the end of a process (the hub that holds the lock, the child that was started) | its pidfd |
+| the hub's files | a file made in the folder of the socket; a write into the lock's file (a new holder's pid, the `stopping` mark) or its close by the last program that holds it (Linux); a write to the hub's log |
+| the end of the hub's systemd unit | the user manager's `UnitRemoved` signal (`kvedja::unit_end`), after which the name is free. It is asked for on the user's bus: `$XDG_RUNTIME_DIR/bus`, then `DBUS_SESSION_BUS_ADDRESS`, which can name another bus. The manager's own socket (`systemd/private`) is not used: systemd calls it internal, and zbus refuses its signals (their sender is not a unique name). A dead address or a bus with no user manager on it is passed over, and the first one has nearly all of the time (5 s at most), as a manager can be busy. Nothing stops or signals the unit: the name can already be another client's hub |
+
+**The rule:** the event is heard before the look that the wait follows (`Wake::arm`) and for the whole wait, so what comes
+between the look and the wait is kept; a watch that is set later makes the caller look again first. The end of a unit is
+asked for only when `systemd-run` met the unit, and then `systemd-run` runs once more before the wait. A wait that no event
+can end is an error at once, never a sleep to the deadline: a lock that cannot be read (`stop` then says that it does not
+know whether the hub stopped, and exits 1).
+
+One wait has no event of its own: a unit that exists where no bus of the user's answers. `systemd-run` can still work there
+(it takes the manager's own socket), so the start is not refused: it says which buses failed and why, waits on the hub's
+files until the deadline, runs `systemd-run` once more there, and names the failed buses in its error.
+
+A lock whose pid names no process here is no proof that its hub ended: a hub that has just taken the lock has not written
+its pid yet, and a hub in another container has a pid of its own. `ensure` waits for the hub's files then, and names the
+pid when the time is up. `stop` calls a hub ended only when the lock's pid and start time named a running process before
+the hub was asked, that process is gone, and no hub answers on the main or the control socket.
+
+Two looks stay at a pace of 100 ms, because a lock (`flock`) that is let go
+raises no event for another process: the update's lock and gate after the update's process has ended, and the update's own
+wait for the hub's lock. A Mac's kqueue does not tell of a close, so there a hub's lock whose pid names no process has the
+same pace.
+
+On a machine where no hub has run yet, `ensure`
 makes the socket's folder and the log's folder first (mode 0700, as the hub does): a folder that is not there has no
-watch. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
-waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
-its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
+watch. The timeout is the one deadline (for the lock and update
+waits the total time, for the started hub the silence): the command's own bound, which no event says, and its error names
+what was waited for. Where the OS has neither pidfd nor inotify, the wait is a short bound.
+
+Each wait says what it was for, how often it woke and how it ended, in one line (`ensure wait: +SECONDS s to +SECONDS s
+…`); the newest lines are kept. When `ensure` succeeds the lines go to the
+hub's log (`note` on [the control socket](#the-control-plane): the log has one writer), and `drgnx update` shows them when
+the start of the new hub failed or took 5 s or more.
+
+A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
 lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. Only a
 lock that nobody holds lets `ensure` start a hub: a hub that holds it and answers is the one it uses, and one that holds
-it without an answer, or a lock that cannot be read, is waited out within the timeout and then named (exit 1), never a
+it without an answer is waited out within the timeout and then named (exit 1), never a
 reason for a second start. The lock itself is the guard: a hub that cannot take it exits 3. It prints the socket path and exits **0**;
 **1** when it could not start one (the reason, from the hub's log when the wait timed out, and the log's directory; `a
 hub is ending here (pid N)` when the stopping hub was still writing at the timeout). How the hub is started:
 
 | Where | How | Restarted |
 |---|---|---|
-| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
+| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the end of the unit and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
 | macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.drgnx-hub-HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
 | none (`RATATOSKR_SUPERVISOR=none`, containers, no user manager) | the binary starts itself: `serve --supervisor self` in a session of its own (`setsid`), stdio on `/dev/null`; every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable | no: a `restart` re-executes the binary instead |
 
@@ -505,7 +541,7 @@ in a command line. `systemd-run` and `launchctl` are the root-owned programs at 
 `drgnx stop [--timeout SECS]` (default 15) signals nothing unless the lock is
 really held:
 
-- **Ratatoskr's lock** (a file): `flock(LOCK_EX|LOCK_NB)` is tried first. If it succeeds nobody holds the lock (a stale
+- **Ratatoskr's lock** (a file): `flock(LOCK_SH|LOCK_NB)` is tried first (shared: two looks at once are not taken for a holder). If it succeeds nobody holds the lock (a stale
   file naming a live, reused pid, say): it prints `not running` and exits 0 without a signal. If it fails the hub is
   asked to `shutdown` as a user client, and `stop` waits for the hub to have stopped and prints `stopped Ratatoskr (pid
   N)`. **Stopped** means the hub serves no more: its socket is removed, its connections are closed and its lock file
@@ -1512,7 +1548,7 @@ to send its line; one that is late keeps its place until another client needs it
 command between its connect and its line. It checks the peer's uid. There is no `hello`. The table is the contract
 (`runstav::control`); the main socket never serves these methods, and the registry lists the main socket's methods only.
 
-The rows (six control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
+The rows (eight control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
@@ -3801,7 +3837,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
-- `search/packs-reload {}` → whether the parser set changed: the lock, `active.toml` and the grammar libraries are read
+- `search/packs-reload {}` → whether the parser set changed: the lock, the installed packs and the grammar libraries are read
   again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
   makes that pass parse again). Nothing watches the packs: `drgnx packs install` calls this itself, and a hub not
   running reads them at start.

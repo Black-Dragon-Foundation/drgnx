@@ -71,6 +71,21 @@ fn a_status_that_never_answers_says_why_it_failed() {
     );
 }
 
+// [D] pure: the lines of an `ensure` on its waits are told apart from its reason
+#[test]
+fn the_waits_of_an_ensure_are_apart_from_its_reason() {
+    let said = "drgnx ensure: cannot start a hub: no\nensure wait: +0.010 s u still exists (active)\nensure wait: +0.020 s it ended\n";
+    let (waits, rest) = waits_of(said);
+    assert_eq!(
+        waits,
+        [
+            "ensure wait: +0.010 s u still exists (active)",
+            "ensure wait: +0.020 s it ended"
+        ]
+    );
+    assert_eq!(rest, "drgnx ensure: cannot start a hub: no");
+}
+
 /// [D] A hub whose `status` is not read (an older shape, or no answer) but whose lock is held is a running hub: the
 /// update stops it. Only a free lock and no answer means no hub.
 #[test]

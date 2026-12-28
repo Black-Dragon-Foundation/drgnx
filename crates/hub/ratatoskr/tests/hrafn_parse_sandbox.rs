@@ -508,13 +508,60 @@ fn build_in_sandbox(
         tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
         src: "src".into(),
     };
-    let opts = skald::job::Options::new(
+    // read from a sources folder: a fetch takes a public https address only
+    let sources = fx.p(&format!("t/sources-{name}"));
+    skald::job::copy_tree(b, &repo, &sources.join("json").join(&unit.commit)).unwrap();
+    let mut opts = sandboxed_job(b, fx, name);
+    opts.sources = Some(sources);
+    skald::job::run(b, &[unit], &[], &opts)
+}
+
+/// The pack job's options with each child under the sandbox, its staging folder the test's NAME.
+fn sandboxed_job(b: &saman::Blocking, fx: &Fx, name: &str) -> skald::job::Options {
+    skald::job::Options::new(
         fx.p(&format!("t/staging-{name}")),
         14,
         holl::parse_worker::check_launch_on(launcher(b, fx)),
         holl::parse_worker::build_launch_on(launcher(b, fx)),
-    );
-    skald::job::run(b, &[unit], &[], &opts)
+        holl::parse_worker::fetch_launch_on(launcher(b, fx)),
+    )
+}
+
+/// A few lines of a grammar's source can ask for a very large object: the compiler's child writes no file over the limit.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_fill_the_disk() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = build_in_sandbox(b, &fx, "huge", "\n__asm__(\".zero 0x40000000\");\n");
+        assert!(
+            matches!(got, Err(skald::job::JobError::Build(_))),
+            "{got:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// git runs in the sandbox and reaches its repository through the fetch's own proxy alone: a host on a private address
+/// is refused there, and the error says so. No network is used.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_fetch_of_a_private_host_is_refused() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = skald::job::pin(
+            b,
+            "https://10.0.0.1/repo",
+            &"0".repeat(40),
+            "src",
+            &sandboxed_job(b, &fx, "private"),
+        );
+        assert!(
+            matches!(&got, Err(skald::job::JobError::Fetch(m)) if m.contains("private address")),
+            "{got:?}"
+        );
+    })
+    .unwrap();
 }
 
 /// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too. The same

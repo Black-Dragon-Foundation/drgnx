@@ -9,8 +9,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use skel::event::{
-    ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
-    TextEv,
+    ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent, TextEv,
 };
 use skel::ime::Cause;
 
@@ -28,27 +27,29 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
     assert!(changed.redraws(), "a configure asks for a frame");
 }
 
-/// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
+/// The frame of window ID now, shown at once ([`shown`] answers in the same call, as the compositor does). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
 /// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
 /// whichever changed: each frame drawn on the way is shown too, for its own window.
 pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
     assert!(
         !app.frame_in_flight(id),
-        "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
+        "window {id} still waits for its last frame: call `shown` (use `draw` for every frame of the test)"
     );
     while let Some(frame) = app.commit(b) {
-        app.step(Record::new(
-            ShellEvent::FrameDone(FrameDoneEv::default()),
-            frame.window,
-            0,
-        ))
-        .expect("the frame done");
+        shown(app, frame.window);
         if frame.window == id {
             return true;
         }
     }
     false
+}
+
+/// Window ID's submitted frame is committed and its frame callback came, as the run loop and the shell answer.
+pub fn shown(app: &mut App, id: u64) -> Changed {
+    app.committed(id, true);
+    app.step(Record::new(ShellEvent::FrameReady, id, 0))
+        .expect("the frame callback")
 }
 
 /// What the tests' desktop was asked, on this test's thread.

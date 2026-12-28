@@ -928,6 +928,23 @@ fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<Pause>) -> Receiver<Ms
     rx
 }
 
+/// A connect to PATH, given up after WITHIN. A listener whose accept queue is full holds a connect with no bound of its
+/// own, so it has a thread: one that is given up ends when that listener closes.
+fn connect_within(
+    b: &saman::Blocking,
+    path: &Path,
+    within: Duration,
+) -> std::io::Result<UnixStream> {
+    let (tx, rx) = channel();
+    let path = path.to_path_buf();
+    saman::spawn_thread("domr-connect", move |b| {
+        saman::delivered(tx.send(eitri::socket::connect_unix(b, &path)), "a connect")
+    })
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    // timer: deadline — the row's end: a connect into a full queue sends no event
+    saman::recv_timeout(b, &rx, within).map_err(std::io::Error::other)?
+}
+
 fn as_json(line: &str) -> Value {
     serde_json::from_str(line).unwrap_or_else(|_| Value::String(line.to_string()))
 }
@@ -938,16 +955,25 @@ impl Conn {
         self.pause.hold();
     }
 
-    /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub).
+    /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub). The row's end
+    /// ([`row_waits_until`]) cuts the retry and each connect, as it cuts every wait of the row.
     pub(crate) fn open(b: &saman::Blocking, path: &Path, retry: Duration) -> Result<Conn, String> {
         let begun = Instant::now();
+        let end = ROW_END.with(std::cell::Cell::get);
+        let of_row = |most: Duration| {
+            end.map_or(most, |end| {
+                most.min(end.saturating_duration_since(stund::real::instant()))
+            })
+        };
         let stream = loop {
             // the folder's word ends each wait: its watch is made before the try, so a bind in between is never missed
             let folder = crate::exec::watch_near(b, path)?;
-            match eitri::socket::connect_unix(b, path) {
+            // a connect waits for as long as the listener's queue is full: it has the row's time, not the retry's
+            let within = end.map_or(retry, |_| of_row(Duration::MAX));
+            match connect_within(b, path, within.max(SLICE)) {
                 Ok(s) => break s,
                 Err(e) => {
-                    let left = retry.saturating_sub(begun.elapsed());
+                    let left = of_row(retry.saturating_sub(begun.elapsed()));
                     if left.is_zero() {
                         return Err(format!("cannot connect to {}: {e}", path.display()));
                     }

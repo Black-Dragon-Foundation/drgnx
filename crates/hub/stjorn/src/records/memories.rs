@@ -521,14 +521,9 @@ pub fn memory_root(live: &[PathBuf], file: Option<&Path>) -> Result<PathBuf, NoM
     }
 }
 
-/// The org folder the mirrors are in (the folder above their `kb/` or `docs/`), if any: [`memory_root`] is the owner.
+/// The org folder the mirrors are in, if any: [`memory_root`] is the owner of the one a memory works in.
 fn root_of_mirrors(live: &[PathBuf]) -> Option<PathBuf> {
-    live.iter().find_map(|p| {
-        p.ancestors()
-            .find(|a| a.file_name().is_some_and(|n| n == "kb" || n == "docs"))
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-    })
+    norn::records_folder::of_mirrors(live).into_iter().next()
 }
 
 /// A research's file under ROOT: its stored path, else `docs/research/<root's name>/<slug>.md`.

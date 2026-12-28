@@ -1,0 +1,12 @@
+{"scenario": "packs/a-pack-with-no-grammar-is-removed-and-installed", "requires": ["v1"], "doc": "packs/list names every shipped pack with its state; packs/remove takes a shipped pack out and packs/install brings it back. A pack with no grammar needs no network and no compiler."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "packs/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"packs": {"$contains": [{"name": "rust", "shipped": true, "state": "absent"}, {"name": "dart", "shipped": true, "state": "installed"}]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "packs/remove", "params": {"name": "dart"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "dart", "state": "removed"}}, "within_ms": 90000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "packs/remove", "params": {"name": "dart"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "packs/install", "params": {"name": "dart"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"name": "dart", "state": "installed"}}, "within_ms": 90000}

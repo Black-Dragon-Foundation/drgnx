@@ -8,8 +8,9 @@
 //! loaded only in a child that a launcher the caller gives ([`CheckLaunch`]) started, and no path of this crate loads it
 //! in the caller's own process. The launcher of the shipped commands runs the child in the sandbox (muninn's
 //! `Sandboxed`, the one policy for a fetched grammar's library). The compiler runs in a child too ([`BuildLaunch`]):
-//! a source may include any file that it names. Sync (Task 2b) owns the lock, `active.toml` and the move out of staging.
+//! a source may include any file that it names. Sync (Task 2b) owns the lock and the move out of staging.
 
+use crate::fetch::{self, FetchJob};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -104,11 +105,15 @@ impl BuildJob {
     }
 }
 
+/// What to call once a job's child has ended. It gives why the sandbox stopped the child's work, when it knows (a refused
+/// host, the size limit).
+pub type JobEnd = Box<dyn FnOnce(&saman::Blocking) -> Option<String> + Send>;
+
 /// The child a [`CheckLaunch`] or a [`BuildLaunch`] made ready: the spec to run, and what to call once the child has
 /// ended. `end` owns what must stay while it runs (a sandbox's status pipe, the copies of its files) and lets go of it.
 pub struct JobStart {
     pub spec: draugr::Spec,
-    pub end: Box<dyn FnOnce(&saman::Blocking) + Send>,
+    pub end: JobEnd,
 }
 
 /// How the check's child is started, the caller's: the program, and the sandbox it runs in. Required: there is no way to
@@ -121,11 +126,22 @@ pub type CheckLaunch =
 pub type BuildLaunch =
     Arc<dyn Fn(&saman::Blocking, &BuildJob) -> Result<JobStart, String> + Send + Sync>;
 
+/// How git's child is started. Its server is somebody's, so it runs in the sandbox, with a network that reaches the
+/// repository's host alone.
+pub type FetchLaunch =
+    Arc<dyn Fn(&saman::Blocking, &FetchJob) -> Result<JobStart, String> + Send + Sync>;
+
 /// A launcher that runs PROG as it is, with no sandbox. For skald's own tests and the callers' tests of the checks'
 /// answers, with a stand-in program: a shipped command never takes it (it has no sandbox, and so no business with a
 /// library it did not build itself).
 #[cfg(feature = "test-support")]
 pub fn plain_launch_for_tests(prog: PathBuf) -> CheckLaunch {
+    Arc::new(move |_, job| Ok(plain_start(&prog, job.args())))
+}
+
+/// [`plain_launch_for_tests`] for git's child.
+#[cfg(feature = "test-support")]
+pub fn plain_fetch_for_tests(prog: PathBuf) -> FetchLaunch {
     Arc::new(move |_, job| Ok(plain_start(&prog, job.args())))
 }
 
@@ -147,7 +163,7 @@ fn plain_start(prog: &Path, args: Vec<OsString>) -> JobStart {
             pass_fds: Vec::new(),
             new_session: false,
         },
-        end: Box::new(|_| {}),
+        end: Box::new(|_| None),
     }
 }
 
@@ -166,6 +182,8 @@ pub struct Options {
     pub build_launch: BuildLaunch,
     /// How long a compile may take before its process group is ended.
     pub build_timeout: Duration,
+    /// Starts the child that fetches a grammar's source.
+    pub fetch_launch: FetchLaunch,
     /// A folder of the grammars' sources, `SOURCES/NAME/COMMIT/` each (a checkout, its `.git` or none): read instead of
     /// fetching from the repository, and checked by the same tree hash. `None` fetches. The pack job of a CI run reads
     /// the sources its fetch step made, so the job itself needs no network.
@@ -189,12 +207,14 @@ impl Options {
         min_abi: u32,
         check_launch: CheckLaunch,
         build_launch: BuildLaunch,
+        fetch_launch: FetchLaunch,
     ) -> Options {
         Options {
             staging,
             min_abi,
             check_launch,
             check_timeout: Duration::from_secs(60),
+            fetch_launch,
             build_launch,
             // the largest shipped grammars compile in well under this; a source that never ends is what it stops
             build_timeout: Duration::from_secs(600),
@@ -296,11 +316,13 @@ pub fn tree_hash(b2: &saman::Blocking, dir: &Path) -> Result<String, JobError> {
         for entry in eitri::fs::read_dir(b, dir).map_err(|e| io(&dir.display().to_string(), e))? {
             let entry = entry.map_err(|e| io("reading a folder", e))?;
             let path = entry.path();
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            // the hash's lines must say one tree only, and the same one where names fold case
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let rel = rel
+                .to_str()
+                .filter(|r| !r.contains(['\n', '\\']))
+                .ok_or_else(|| JobError::Tree(format!("{rel:?}: a name that is refused")))?
+                .to_owned();
             if dir == root && rel == ".git" {
                 continue;
             }
@@ -320,6 +342,15 @@ pub fn tree_hash(b2: &saman::Blocking, dir: &Path) -> Result<String, JobError> {
     let mut files = Vec::new();
     walk(b2, dir, dir, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut folded = std::collections::HashSet::new();
+    if let Some((twice, ..)) = files
+        .iter()
+        .find(|(p, ..)| !folded.insert(p.to_lowercase()))
+    {
+        return Err(JobError::Tree(format!(
+            "{twice}: two names that differ only in case"
+        )));
+    }
     let mut h = Sha256::new();
     for (path, exec, sha) in files {
         h.update(format!(
@@ -328,58 +359,6 @@ pub fn tree_hash(b2: &saman::Blocking, dir: &Path) -> Result<String, JobError> {
         ));
     }
     Ok(hex(&h.finalize()))
-}
-
-/// How long one git command may run (a full fetch of a large grammar repository is the longest).
-const GIT_DEADLINE: Duration = Duration::from_secs(600);
-
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Result<String, String> {
-    let mut all: Vec<OsString> = [
-        "-c",
-        "protocol.ext.allow=never",
-        "-c",
-        "core.hooksPath=/dev/null",
-    ]
-    .iter()
-    .map(OsString::from)
-    .collect();
-    all.extend(args.iter().map(OsString::from));
-    let off = OsStr::new("/dev/null");
-    let spec = draugr::Spec {
-        program: "git".into(),
-        args: all,
-        env: draugr::env::build(
-            &[
-                "PATH",
-                "LANG",
-                stig::HOME_VAR,
-                "http_proxy",
-                "https_proxy",
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "NO_PROXY",
-                "SSL_CERT_FILE",
-                "SSL_CERT_DIR",
-            ],
-            &[],
-            &[
-                ("GIT_CONFIG_GLOBAL", off),
-                ("GIT_CONFIG_SYSTEM", off),
-                ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
-                ("GIT_ASKPASS", OsStr::new("true")),
-            ],
-        ),
-        cwd: Some(dir.to_path_buf()),
-        stdin_null: true,
-        pass_fds: Vec::new(),
-        new_session: false,
-    };
-    let out = draugr::run(b, spec, GIT_DEADLINE).map_err(|e| format!("git: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        Err(out.stderr_text().trim().to_string())
-    }
 }
 
 /// Removes the folder PATH and all under it; a folder that is not there is already as wanted.
@@ -395,44 +374,6 @@ fn fs_err(what: &str, e: eitri::FsError) -> JobError {
     JobError::Io(format!("{what}: {e}"))
 }
 
-/// REPO at COMMIT into DEST: a shallow fetch of the bare commit (GitHub and GitLab allow it), else a full fetch.
-pub fn fetch(b: &saman::Blocking, repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
-    eitri::fs::create_dir_all(b, dest).map_err(|e| io("work folder", e))?;
-    let f = |m: String| JobError::Fetch(m);
-    git(b, dest, &["init", "-q"]).map_err(f)?;
-    if git(
-        b,
-        dest,
-        &["fetch", "-q", "--depth", "1", "--", repo, commit],
-    )
-    .is_err()
-    {
-        git(
-            b,
-            dest,
-            &[
-                "fetch",
-                "-q",
-                "--tags",
-                "--",
-                repo,
-                "+refs/heads/*:refs/remotes/pack/*",
-            ],
-        )
-        .map_err(f)?;
-    }
-    git(b, dest, &["checkout", "-q", "--detach", commit])
-        .map_err(|e| JobError::Fetch(format!("{commit} is not in {repo}: {e}")))?;
-    let head = git(b, dest, &["rev-parse", "HEAD"]).map_err(JobError::Fetch)?;
-    if head.eq_ignore_ascii_case(commit) {
-        Ok(())
-    } else {
-        Err(JobError::Fetch(format!(
-            "checked out {head}, wanted {commit}"
-        )))
-    }
-}
-
 /// What a pack author needs to pin a grammar: fetches REPO at COMMIT, and gives the tree hash, whether SRC has a
 /// `parser.c` and the language version it declares (`#define LANGUAGE_VERSION N`, the ABI), without building.
 pub fn pin(
@@ -440,15 +381,16 @@ pub fn pin(
     repo: &str,
     commit: &str,
     src: &str,
+    opts: &Options,
 ) -> Result<(String, Option<u32>), JobError> {
     if !safe_rel(src) {
         return Err(JobError::Build(format!(
             "{src:?} is not a folder inside the repository"
         )));
     }
-    let work = std::env::temp_dir().join(format!("skald-pin-{}", std::process::id()));
+    let work = opts.staging.join(format!(".pin-{}", std::process::id()));
     remove_tree(b, &work);
-    let pinned = pin_in(b, repo, commit, src, &work);
+    let pinned = pin_in(b, repo, commit, src, opts, &work);
     // the folder goes whatever the pin gave: the end is explicit, not a drop's
     remove_tree(b, &work);
     pinned
@@ -460,9 +402,15 @@ fn pin_in(
     repo: &str,
     commit: &str,
     src: &str,
+    opts: &Options,
     work: &Path,
 ) -> Result<(String, Option<u32>), JobError> {
-    fetch(b, repo, commit, work)?;
+    let job = FetchJob {
+        repo: repo.to_owned(),
+        commit: commit.to_owned(),
+        dest: work.to_path_buf(),
+    };
+    child_fetch(b, &job, opts)?;
     let tree = tree_hash(b, work)?;
     let parser =
         eitri::read_string(b, &work.join(src).join("parser.c"), 256 << 20).map_err(|_| {
@@ -503,7 +451,34 @@ pub fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> Result<(), JobE
         }
         Ok(())
     }
+    // a link where the tree should be would make the caller read what the link names
+    if !eitri::fs::symlink_metadata(b, from)
+        .map_err(|e| io(&from.display().to_string(), e))?
+        .is_dir()
+    {
+        return Err(JobError::Tree(format!(
+            "{} is not a folder",
+            from.display()
+        )));
+    }
     walk(b, from, to, true)
+}
+
+/// The tree of REPO at COMMIT ([`fetch::HEAD`]: its head, read now) into DEST, which is not there yet, by the sandboxed
+/// child. The answer is the commit.
+pub fn fetch_tree(
+    b: &saman::Blocking,
+    repo: &str,
+    commit: &str,
+    dest: &Path,
+    opts: &Options,
+) -> Result<String, JobError> {
+    let job = FetchJob {
+        repo: repo.to_owned(),
+        commit: commit.to_owned(),
+        dest: dest.to_path_buf(),
+    };
+    child_fetch(b, &job, opts)
 }
 
 /// The body of `packs build NAME TREE SRC OUT` ([`BuildJob::args`]), run in the child [`BuildLaunch`] started: compiles
@@ -542,7 +517,9 @@ fn child_build(b: &saman::Blocking, job: &BuildJob, opts: &Options) -> Result<()
         .map_err(|why| fail(format!("cannot run the compiler: {why}")))?;
     let prog = start.spec.program.clone();
     let ran = draugr::run(b, start.spec, opts.build_timeout);
-    (start.end)(b);
+    if let Some(why) = (start.end)(b) {
+        return Err(fail(why));
+    }
     let run = ran.map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             fail(format!(
@@ -564,16 +541,55 @@ fn child_build(b: &saman::Blocking, job: &BuildJob, opts: &Options) -> Result<()
         return Ok(());
     }
     if let Some(m) = answer.strip_prefix("build ") {
-        return Err(JobError::Build(
-            m.trim_start_matches("build failed: ").to_owned(),
-        ));
+        return Err(JobError::Build(clean(
+            m.trim_start_matches("build failed: "),
+        )));
     }
-    let said = run.stderr_text();
     Err(fail(format!(
         "the compiler gave no answer (status {}) {}",
         run.status,
-        said.trim()
+        clean(&run.stderr_text())
     )))
+}
+
+/// Fetches JOB in the child of [`Options::fetch_launch`].
+fn child_fetch(b: &saman::Blocking, job: &FetchJob, opts: &Options) -> Result<String, JobError> {
+    let start = (opts.fetch_launch)(b, job)
+        .map_err(|why| JobError::Fetch(format!("cannot run git: {why}")))?;
+    let ran = draugr::run(b, start.spec, fetch::GIT_DEADLINE);
+    if let Some(why) = (start.end)(b) {
+        return Err(JobError::Fetch(why));
+    }
+    let run =
+        ran.map_err(|e| JobError::Fetch(format!("git's child did not run to its end: {e}")))?;
+    let out = String::from_utf8_lossy(&run.stdout[..run.stdout.len().min(64 * 1024)]).into_owned();
+    let answer = out
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("ok ") || l.starts_with("fetch "))
+        .unwrap_or("");
+    if let Some(at) = answer.strip_prefix("ok ")
+        && run.status.success()
+    {
+        return Ok(clean(at));
+    }
+    Err(JobError::Fetch(match answer.strip_prefix("fetch ") {
+        Some(m) => clean(m),
+        None => format!(
+            "git's child gave no answer (status {}) {}",
+            run.status,
+            clean(&run.stderr_text())
+        ),
+    }))
+}
+
+/// TEXT that a child quotes from a stranger's source or server, with every control character a space: none of it moves
+/// a terminal's cursor or splits a line of a log.
+fn clean(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// What the compiler said, kept for the error: with no cargo to print to, `cc` drops it otherwise.
@@ -618,6 +634,13 @@ fn build(
     let said = Arc::new(Compiler::default());
     let failed = |e: cc::Error| {
         let lines = saman::lock(&said.0).join(" ");
+        let e = e.to_string();
+        // `cc`'s words for a compiler that is not there
+        if e.contains("find tool") {
+            return build_err(format!(
+                "{name}: no C compiler in /usr/bin or /bin: install one ({e})"
+            ));
+        }
         build_err(format!("{name}: {e} {lines}"))
     };
     let base = |cpp: bool| {
@@ -823,8 +846,8 @@ fn child_check(
     if let Some(rest) = first.strip_prefix("query ") {
         let (file, message) = rest.split_once(' ').unwrap_or((rest, ""));
         return Err(JobError::Query {
-            file: file.into(),
-            message: message.into(),
+            file: clean(file),
+            message: clean(message),
         });
     }
     if let Some(rest) = first.strip_prefix("abi ") {
@@ -838,12 +861,11 @@ fn child_check(
         }
     }
     if let Some(m) = first.strip_prefix("load ") {
-        return Err(l(m.into()));
+        return Err(l(clean(m)));
     }
     use std::os::unix::process::ExitStatusExt;
     // what the child said on stderr (the sandbox's helper says why it could not start the program there)
-    let said = run.stderr_text();
-    let said = said.trim();
+    let said = clean(&run.stderr_text());
     let said = if said.is_empty() {
         String::new()
     } else {
@@ -923,7 +945,12 @@ fn run_in(
             }
             None => {
                 let tree = work.join(format!("tree-{}", u.name));
-                fetch(b, &u.repo, &u.commit, &tree)?;
+                let job = FetchJob {
+                    repo: u.repo.clone(),
+                    commit: u.commit.clone(),
+                    dest: tree.clone(),
+                };
+                child_fetch(b, &job, opts)?;
                 tree
             }
         };
@@ -984,4 +1011,15 @@ fn run_in(
             .map_err(|e| fs_err(&format!("moving {} into place", s.name), e))?;
     }
     Ok(built.into_iter().map(|(s, _)| s).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// test-pattern: example rows.
+    #[test]
+    fn what_a_child_quotes_moves_no_cursor() {
+        assert_eq!(clean(" a\u{1b}[2Jb\r\nc\u{9b}d\n"), "a [2Jb  c d");
+    }
 }

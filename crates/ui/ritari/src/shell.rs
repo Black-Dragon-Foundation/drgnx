@@ -59,6 +59,14 @@ impl State {
         if let Some(t) = toplevel {
             if !t.is_initial_configure_sent() {
                 self.session_before_configure(&t);
+                if let Some([w, h]) = self.bounds {
+                    t.with_pending_state(|s| s.bounds = Some((w, h).into()));
+                }
+                for (name, state) in STATES {
+                    if self.first_states.iter().any(|s| s == name) {
+                        t.with_pending_state(|s| s.states.set(state));
+                    }
+                }
                 let serial = t.send_configure();
                 self.note_sent(surface, serial);
             }

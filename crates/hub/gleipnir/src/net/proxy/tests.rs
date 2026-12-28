@@ -7,6 +7,7 @@ use stund::real::timeout;
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 
+mod chain;
 mod socket;
 mod suffix;
 

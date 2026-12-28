@@ -2,7 +2,7 @@
 //! outside bridge asks it for its two local tools. A client checks the socket's folder as every client path does
 //! (`client::trusted`), sends one line and reads one.
 
-use runstav::control::{answer_error, request_line};
+use runstav::control::{answer_error, note_line, request_line};
 use serde_json::Value;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -21,8 +21,13 @@ pub fn ask(
     method: &str,
     within: Duration,
 ) -> villa::Result<Value> {
+    send(b, ctl, &request_line(1, method), within)
+}
+
+/// The request LINE sent on CTL, and its answer: see [`ask`].
+fn send(b: &saman::Blocking, ctl: &Path, line: &str, within: Duration) -> villa::Result<Value> {
     let mut s = crate::client::connect(b, ctl, within)?;
-    s.write_all(format!("{}\n", request_line(1, method)).as_bytes())
+    s.write_all(format!("{line}\n").as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", ctl.display())))?;
     let mut r = BufReader::new(s);
     // the window is the time this thread ran: a host that froze the process does not make the hub late
@@ -33,6 +38,17 @@ pub fn ask(
         return Err(villa::Error::invalid(msg));
     }
     Ok(v["result"].clone())
+}
+
+/// LINES given to the log of the hub at SOCKET: whether it took them.
+pub fn note(b: &saman::Blocking, socket: &Path, lines: &[String], within: Duration) -> bool {
+    match send(b, &ctl_of(socket), &note_line(1, lines), within) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::debug!("the hub took no note: {e}");
+            false
+        }
+    }
 }
 
 /// [`ask`] from a task: the call runs on a blocking thread, so the runtime that awaits it is never held.

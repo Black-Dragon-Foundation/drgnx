@@ -3,11 +3,11 @@
 //! socket's runtime is blocked.
 //!
 //! These are not the hub's methods: the main socket never serves them, and the registry ([`crate::registry`]) lists
-//! the main socket's methods only. This table is the control plane's own: the seven methods, and the two MCP tools
+//! the main socket's methods only. This table is the control plane's own: the eight methods, and the two MCP tools
 //! (`hub_status`, `hub_stacks`) that an outside agent's bridge answers itself, from this socket.
 //!
-//! One request per line, `{"id": N, "method": M}`, and one answer per line, `{"id": N, "result": …}` or
-//! `{"id": N, "error": {"code": …, "message": …}}`. A line is at most [`MAX_LINE`] bytes. No `hello`: the socket is
+//! One request per line, `{"id": N, "method": M}` (`"params"` too, for a method that has some), and one answer per line,
+//! `{"id": N, "result": …}` or `{"id": N, "error": {"code": …, "message": …}}`. A line is at most [`MAX_LINE`] bytes. No `hello`: the socket is
 //! 0600 in the private folder, and the peer's uid is checked.
 
 use std::time::Duration;
@@ -60,6 +60,13 @@ pub const ROWS: &[Row] = &[
         doc: "The memory of the process: what is its own, what its allocator has given out, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
         params: "{}",
         result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+    },
+    Row {
+        name: "note",
+        kind: Kind::Method,
+        doc: "Lines of a client for the hub's log, which only the hub writes: `ensure` says here what its waits were for and how each ended. The lines that are text are kept; `noted` counts them.",
+        params: "{lines: string[]}",
+        result: "{noted: integer}",
     },
     Row {
         name: "ping",
@@ -135,6 +142,11 @@ pub fn request_line(id: u64, method: &str) -> String {
     json!({"id": id, "method": method}).to_string()
 }
 
+/// The request line for the method `note` as ID, with LINES (no newline).
+pub fn note_line(id: u64, lines: &[String]) -> String {
+    json!({"id": id, "method": "note", "params": {"lines": lines}}).to_string()
+}
+
 /// The answer line for ID: RESULT, or the refusal `(code, message)` (no newline).  The control rows have text params
 /// and results and no schema, so the walker of [`crate::cap`] cannot cut them: a result whose line passes
 /// [`MAX_HUB_LINE`] is answered as the refusal `too-large` (with the size), never sent, so no reader gets a line it
@@ -193,9 +205,9 @@ pub fn markdown_table() -> String {
 mod tests {
     use super::*;
 
-    // the table is the contract: seven methods and two tools, sorted inside each group, no name twice
+    // the table is the contract: eight methods and two tools, sorted inside each group, no name twice
     #[test]
-    fn the_table_holds_seven_methods_and_two_tools() {
+    fn the_table_holds_eight_methods_and_two_tools() {
         let methods: Vec<&str> = ROWS
             .iter()
             .filter(|r| r.kind == Kind::Method)
@@ -204,7 +216,7 @@ mod tests {
         assert_eq!(
             methods,
             [
-                "health", "memory", "ping", "restart", "stacks", "status", "stop"
+                "health", "memory", "note", "ping", "restart", "stacks", "status", "stop"
             ]
         );
         assert_eq!(tool_names(), ["hub_stacks", "hub_status"]);

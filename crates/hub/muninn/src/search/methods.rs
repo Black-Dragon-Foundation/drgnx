@@ -367,16 +367,17 @@ fn put_exact(
 }
 
 /// The answer of `search/why` with `held`: no rule was read, so it names the built-in default.
-fn held_answer(held: bool) -> w::WhyAnswer {
+fn held_answer(held: Option<bool>) -> w::WhyAnswer {
     use w::{WhyLayer, WhyList, WhyVerdict};
     w::WhyAnswer {
         verdict: match held {
-            true => WhyVerdict::Index,
-            false => WhyVerdict::Ignored,
+            Some(true) => WhyVerdict::Index,
+            Some(false) => WhyVerdict::Ignored,
+            None => WhyVerdict::Unknown,
         },
         layer: WhyLayer::Builtin,
         list: WhyList::Default,
-        rule: (!held).then(|| "the open index does not hold it".to_owned()),
+        rule: (held == Some(false)).then(|| "the open index does not hold it".to_owned()),
         notice: None,
     }
 }
@@ -2501,7 +2502,7 @@ impl Hub {
         Ok(gone)
     }
 
-    /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set
+    /// `search/packs-reload`: the lock, the installed packs and the grammar libraries read again, and the hub's parser set
     /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
     /// set parses differently: each store's language stamp then differs, so its next pass parses its files again. The hub's
     /// own parsers are loaded again before the answer too.

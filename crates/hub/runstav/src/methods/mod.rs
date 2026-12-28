@@ -35,6 +35,7 @@ pub mod memory;
 pub mod notebook;
 pub mod orch;
 pub mod outside;
+pub mod packs;
 pub mod pair;
 pub mod past;
 pub mod plans;
@@ -506,6 +507,11 @@ params! {
     PluginsList(Empty),
     PluginsApprove(plugins::ApproveParams),
     PluginsDisable(plugins::DisableParams),
+    PacksList(Empty),
+    PacksAdd(packs::AddParams),
+    PacksInstall(packs::InstallParams),
+    PacksRemove(packs::RemoveParams),
+    PacksMissing(packs::MissingParams),
     RunnersKeys(runners::KeysParams),
     RunnersKeysHeld(Empty),
     RunnersAudit(runners::AuditParams),
@@ -634,6 +640,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(services::methods());
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
+    v.extend(packs::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(pair::methods());

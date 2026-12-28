@@ -1989,33 +1989,85 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
     assert_eq!(n.state, State::Fill);
 }
 
-// [D] the estimate that an `oom` re-run is cut to is the largest that the room formula admits on an empty machine: one
-// MiB more does not fit
+/// The frame of a dedicated machine of CEILING MiB in `fill`, with FREE MiB free, where the jobs hold NEED MiB.
+fn room_frame(ceiling: u64, margin: u64, free: i64, need: u64) -> StateFrame {
+    StateFrame {
+        state: State::Fill,
+        free_for_jobs_mib: free,
+        mode: Mode::Away,
+        role: MachineRole::Dedicated,
+        ceiling_mib: ceiling,
+        need_mib: need,
+        terms: FreeTerms::default(),
+        cache_margin_mib: margin,
+        backfill: None,
+        above: None,
+        pause_swap_mib: 0,
+    }
+}
+
+// [D] the estimate that an `oom` re-run is cut to is the largest that the room formula admits with a whole machine free:
+// one MiB more does not fit beside a job, however small that job is
 #[test]
-fn the_largest_admitted_estimate_fits_an_empty_machine_and_one_more_does_not() {
+fn the_largest_admitted_estimate_fits_a_free_machine_and_one_more_does_not() {
     for (ceiling, margin) in [(2_304_u64, 512_u64), (16_000, 512), (400_000, 512)] {
         let most = largest_admitted(ceiling, margin);
-        let frame = StateFrame {
-            state: State::Fill,
-            free_for_jobs_mib: ceiling as i64,
-            mode: Mode::Away,
-            role: MachineRole::Dedicated,
-            ceiling_mib: ceiling,
-            need_mib: 0,
-            terms: FreeTerms::default(),
-            cache_margin_mib: margin,
-            backfill: None,
-            above: None,
-            pause_swap_mib: 0,
-        };
-        let est = |m| KeyEstimate {
-            mem_p95_mib: Some(m),
-            ..KeyEstimate::default()
-        };
+        let frame = room_frame(ceiling, margin, ceiling as i64, 1);
         let room = |m| fits(&est(m), 0, &frame, frame.free_for_jobs_mib);
         assert_eq!(room(most), Ok(()), "{ceiling}: {most}");
         assert!(room(most + 1).is_err(), "{ceiling}: {most}");
     }
+}
+
+/// [D] (the desktop, 2026-12-27) One build reached 27,650 MiB, and with its margin the next one asked for 30,415 of the
+/// 28,250 MiB that the idle machine has free: no build started any more. A job whose need is over what an empty machine
+/// admits starts when it is alone there; it waits while another job holds memory, also one that the frame does not count
+/// yet, and while other programs hold what an empty machine has. The memory that a job declares counts whole, and an
+/// estimate over the machine's ceiling keeps the job off it.
+#[test]
+fn a_job_over_the_empty_machine_starts_alone_and_does_not_wait_for_ever() {
+    let ceiling = 29_169;
+    let room = |mib, min, free, held| {
+        admit_room(&est(mib), min, &room_frame(ceiling, 1024, free, held)).is_ok()
+    };
+    for mib in [26_000, 27_650, 29_169] {
+        assert!(room(mib, 0, 28_250, 0), "{mib} MiB, alone");
+        assert!(!room(mib, 0, 28_250, 1), "{mib} MiB, beside a job");
+        assert!(!room(mib, 0, 20_000, 0), "{mib} MiB, beside other programs");
+        let late = room_frame(ceiling, 1024, 28_250, 0).beside_a_job();
+        assert!(admit_room(&est(mib), 0, &late).is_err(), "{mib} MiB, late");
+    }
+    // the limit itself, and an estimate that no cap of this machine lets run
+    assert_eq!(largest_admitted(ceiling, 1024), 26_516);
+    assert!(!room(27_650, 0, 26_516, 0));
+    assert!(room(27_650, 0, 26_517, 0));
+    assert!(!room(29_170, 0, 28_250, 0), "over the ceiling");
+    assert!(
+        !room(15_000, 0, 16_500, 0),
+        "a job that fits keeps its margin"
+    );
+    assert!(room(15_000, 0, 16_501, 0));
+    assert!(
+        !room(100, 40_000, 28_250, 0),
+        "a declared minimum is not cut"
+    );
+}
+
+/// [D] The controller pulls such a job on the idle machine, so the hub's answer and the runner's own look agree.
+#[test]
+fn an_idle_machine_pulls_a_job_whose_estimate_is_over_it() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.ceiling_mib = 29_169;
+    f.next = Some(super::Next {
+        job: id("n"),
+        est: est(27_650),
+        min_mib: 0,
+    });
+    f.waiting = true;
+    let free = free_for_jobs(&f, &SizingSettings::default()).0;
+    f.avail_mib = (f.avail_mib as i64 + 28_250 - free) as u64;
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "{a:?}");
 }
 
 /// Whether an action slows, sheds, freezes or kills a job.

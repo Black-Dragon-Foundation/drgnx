@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use skald::job::{
-    JobError, Options, Query, Unit, load_for_tests, plain_build_for_tests, plain_launch_for_tests,
-    run, tree_hash,
+    JobError, Options, Query, Unit, load_for_tests, plain_build_for_tests, plain_fetch_for_tests,
+    plain_launch_for_tests, run, tree_hash,
 };
 
 fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
@@ -57,7 +57,7 @@ fn run_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> draugr::Output {
     .unwrap()
 }
 
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = run_git(b, dir, args);
     assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -97,6 +97,7 @@ fn opts(root: &Path, min_abi: u32) -> Options {
         min_abi,
         plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
         plain_build_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        plain_fetch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
     )
 }
 
@@ -129,6 +130,23 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
             tree_hash(b, d.path()).unwrap(),
             "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
         );
+    })
+    .unwrap();
+}
+
+/// The hash's lines must say one tree only, and the same one where names fold case: a name with a newline or a `\`, and
+/// two names that differ only in case, are refused.
+#[test]
+fn a_name_that_the_tree_hash_cannot_say_is_refused() {
+    saman::entry(|b| {
+        for names in [&["a\nb"][..], &["a\\b"], &["read", "READ"]] {
+            let d = tempfile::tempdir().unwrap();
+            for n in names {
+                eitri::replace_file(b, &d.path().join(n), b"x\n").unwrap();
+            }
+            let got = tree_hash(b, d.path());
+            assert!(got.is_err(), "{names:?}: {got:?}");
+        }
     })
     .unwrap();
 }
@@ -467,6 +485,7 @@ fn no_sandbox(root: &Path) -> Options {
     let mut o = opts(root, 14);
     o.check_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
     o.build_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o.fetch_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
     o
 }
 

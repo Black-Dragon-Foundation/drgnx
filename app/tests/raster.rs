@@ -8,7 +8,7 @@ use glitnir::backing::Backings;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
 use kvardi::Px;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -138,12 +138,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
             app.step(configure(n + 1)).unwrap();
             let f = app.commit(b2).expect("a changed, shown window commits");
             raster.submit(f, (64, 48));
-            app.step(Record::new(
-                ShellEvent::FrameDone(FrameDoneEv::default()),
-                W,
-                0,
-            ))
-            .unwrap();
+            crate::common::shown(&mut app, W);
         }
         drop(done);
         saman::join(b2, watchdog).unwrap();

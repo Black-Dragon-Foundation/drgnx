@@ -294,68 +294,6 @@ pub fn entries_for_tests(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entr
         .collect())
 }
 
-/// The format of `packs/active.toml` this crate reads.
-const ACTIVE_SCHEMA: i64 = 1;
-
-/// `packs/active.toml`: `schema = 1` and one `[[packs]]` per active pack.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActiveFile {
-    schema: i64,
-    #[serde(default)]
-    packs: Vec<ActiveRow>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActiveRow {
-    name: String,
-    manifest: PathBuf,
-    #[serde(default)]
-    grammars: Vec<ActiveGrammar>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActiveGrammar {
-    lang: String,
-    dir: PathBuf,
-}
-
-/// A pack `active.toml` names: its manifest file and the folders of its grammars that are built.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActivePack {
-    pub name: String,
-    pub manifest: PathBuf,
-    /// `(LANG, DIR)`: the folder `<data>/grammars/LANG/COMMIT/` holding the library.
-    pub grammars: Vec<(String, PathBuf)>,
-}
-
-/// The packs of a `packs/active.toml`, in its order. A file of another schema, a pack with no manifest and a key the
-/// file does not have are refused.
-pub fn active_from(active: &[u8]) -> villa::Result<Vec<ActivePack>> {
-    let unread = |why: String| {
-        villa::Error::invalid("packs/active.toml could not be read.").with_detail(why)
-    };
-    let text = std::str::from_utf8(active).map_err(|e| unread(e.to_string()))?;
-    let file: ActiveFile = toml::from_str(text).map_err(|e| unread(e.to_string()))?;
-    if file.schema != ACTIVE_SCHEMA {
-        return Err(unread(format!(
-            "it has schema {}: this drgnx reads schema {ACTIVE_SCHEMA}",
-            file.schema
-        )));
-    }
-    Ok(file
-        .packs
-        .into_iter()
-        .map(|p| ActivePack {
-            name: p.name,
-            manifest: p.manifest,
-            grammars: p.grammars.into_iter().map(|g| (g.lang, g.dir)).collect(),
-        })
-        .collect())
-}
-
 /// The packs the lock says the user removed (`removed_packs`), which an update never installs again. A lock that does
 /// not read names none.
 pub fn removed_from_lock(lock: &[u8]) -> Vec<String> {

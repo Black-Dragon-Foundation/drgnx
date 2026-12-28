@@ -23,8 +23,14 @@ use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
+mod upstream;
+
+pub use upstream::{Upstream, UpstreamFailure};
+
 use super::active::Active;
-use super::host::{AllowEntry, Host, Target, TargetError, is_public, name_under, parse_target};
+use super::host::{
+    AllowEntry, Host, METADATA_NAMES, Target, TargetError, is_public, name_under, parse_target,
+};
 use super::policy::{
     Class, HostAddrs, Judgement, NeverSet, Pre, PrivateGrant, WebCtx, judge, pre_resolve,
 };
@@ -162,6 +168,12 @@ pub struct ProxyConfig {
     /// Say a [`ProxyEvent::Reached`] for each host connected to, under [`Policy::Allowlist`] too (the web policy always
     /// does). Off by default, so an allow-list proxy's events stay its refusals.
     pub report_reached: bool,
+    /// The user's proxy that [`Policy::Allowlist`] goes through, for each target that its `no_proxy` does not name.
+    pub upstream: Option<Upstream>,
+    /// How long the user's proxy gets, from its name to its answer.
+    pub upstream_timeout: Duration,
+    /// The most bytes that may come from the upstreams, over every connection; the one that passes it ends.
+    pub byte_limit: Option<u64>,
 }
 
 impl Default for ProxyConfig {
@@ -177,6 +189,9 @@ impl Default for ProxyConfig {
             connect_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(15 * 60),
             report_reached: false,
+            upstream: None,
+            upstream_timeout: Duration::from_secs(60),
+            byte_limit: None,
         }
     }
 }
@@ -338,6 +353,11 @@ struct Shared {
     connect_timeout: Duration,
     idle_timeout: Duration,
     report_reached: bool,
+    upstream: Option<Upstream>,
+    upstream_timeout: Duration,
+    upstream_failure: Mutex<Option<UpstreamFailure>>,
+    byte_limit: Option<u64>,
+    received: Arc<AtomicU64>,
     conns: AtomicUsize,
     resolver: Arc<dyn Resolver>,
     connect: Connect,
@@ -398,6 +418,11 @@ fn start_with(
             connect_timeout: cfg.connect_timeout,
             idle_timeout: cfg.idle_timeout,
             report_reached: cfg.report_reached,
+            upstream: cfg.upstream,
+            upstream_timeout: cfg.upstream_timeout,
+            upstream_failure: Mutex::new(None),
+            byte_limit: cfg.byte_limit,
+            received: Arc::new(AtomicU64::new(0)),
             conns: AtomicUsize::new(0),
             dropped_events: AtomicUsize::new(0),
             resolver,
@@ -410,6 +435,18 @@ fn start_with(
 }
 
 impl ProxyHandle {
+    /// Why the user's proxy gave the last tunnel that failed, when one did.
+    pub fn upstream_failure(&self) -> Option<UpstreamFailure> {
+        *lock(&self.shared.upstream_failure)
+    }
+
+    /// Whether more than the byte limit came: the connection that passed it was ended.
+    pub fn over_limit(&self) -> bool {
+        self.shared
+            .byte_limit
+            .is_some_and(|max| self.shared.received.load(Ordering::SeqCst) > max)
+    }
+
     /// How many events were dropped because the events channel was full. A refused client never waits for a reader.
     pub fn dropped_events(&self) -> usize {
         self.shared.dropped_events.load(Ordering::SeqCst)
@@ -900,27 +937,22 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
         }
     };
 
-    let addrs = match &sh.policy {
+    let route = match &sh.policy {
         Policy::Web(w) | Policy::Job(w) if by_web_rules(&sh.policy, &target) => {
-            web(&sh, w, tag, &target).await
+            web(&sh, w, tag, &target).await.map(Route::Direct)
         }
         _ => allowlisted(&sh, tag, &target).await,
     };
-    let addrs = match addrs {
+    let route = match route {
         Ok(a) => a,
         Err(s) => return stop(&sh, client, s).await,
     };
 
-    let mut upstream = None;
-    for a in addrs {
-        // a connect that never completes (a blackhole) is that address failing
-        // timer: deadline — a blackhole address never answers; the connect has its own bound
-        if let Ok(Ok(s)) = stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
-            upstream = Some(s);
-            break;
-        }
-    }
-    let Some(mut upstream) = upstream else {
+    let opened = match route {
+        Route::Direct(addrs) => dial(&sh, addrs).await.map(|s| (s, Vec::new())),
+        Route::Upstream => through(&sh, &target).await,
+    };
+    let Some((mut upstream, ahead)) = opened else {
         return answer(client, BAD_GATEWAY).await;
     };
     if matches!(sh.policy, Policy::Web(_)) || sh.report_reached {
@@ -939,7 +971,13 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
             .is_ok(),
         Some(a) => upstream.write_all(&rewrite(a, &target)).await.is_ok(),
     };
-    if !started || upstream.write_all(early).await.is_err() {
+    // what the user's proxy sent with its answer counts too
+    let early_in = sh.received.fetch_add(ahead.len() as u64, Ordering::SeqCst) + ahead.len() as u64;
+    if !started
+        || sh.byte_limit.is_some_and(|max| early_in > max)
+        || client.write_all(&ahead).await.is_err()
+        || upstream.write_all(early).await.is_err()
+    {
         return;
     }
     // both ways as they are; each side's EOF is passed on as a half-close
@@ -947,6 +985,9 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     let began = stund::now();
     let mut client = Active::new(client, last.clone(), began);
     let mut upstream = Active::new(upstream, last.clone(), began);
+    if let Some(max) = sh.byte_limit {
+        upstream = upstream.capped(sh.received.clone(), max);
+    }
     let copy = tokio::io::copy_bidirectional(&mut client, &mut upstream);
     tokio::pin!(copy);
     loop {
@@ -960,6 +1001,58 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
                     return;
                 }
             }
+        }
+    }
+}
+
+/// How an allowed target is reached.
+enum Route {
+    Direct(Vec<SocketAddr>),
+    /// Through [`ProxyConfig::upstream`].
+    Upstream,
+}
+
+/// A connection to the first of ADDRS that answers.
+async fn dial(sh: &Shared, addrs: Vec<SocketAddr>) -> Option<TcpStream> {
+    for a in addrs {
+        // a connect that never completes (a blackhole) is that address failing
+        // timer: deadline — a blackhole address never answers; the connect has its own bound
+        if let Ok(Ok(s)) = stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// A tunnel to TARGET through the user's proxy, and the bytes that came after its answer. Its name, the connection and
+/// its answer go under one limit; why it failed is kept for [`ProxyHandle::upstream_failure`].
+async fn through(sh: &Shared, target: &Target) -> Option<(TcpStream, Vec<u8>)> {
+    let up = sh.upstream.as_ref()?;
+    let tunnel = async {
+        let addrs = match &up.at.host {
+            Host::V4(a) => vec![SocketAddr::new(IpAddr::V4(*a), up.at.port)],
+            Host::V6(a) => vec![SocketAddr::new(IpAddr::V6(*a), up.at.port)],
+            Host::Name(n) => sh
+                .resolver
+                .resolve(n, up.at.port)
+                .await
+                .map_err(|_| UpstreamFailure::Unreachable)?,
+        };
+        let mut stream = dial(sh, addrs).await.ok_or(UpstreamFailure::Unreachable)?;
+        let ahead = up.tunnel(&mut stream, target, sh.max_head).await?;
+        Ok::<_, UpstreamFailure>((stream, ahead))
+    };
+    // timer: deadline — a proxy that accepts and then says nothing gives no event
+    let got = match stund::real::timeout(sh.upstream_timeout, tunnel).await {
+        Ok(got) => got,
+        Err(_) => Err(UpstreamFailure::TimedOut),
+    };
+    match got {
+        Ok(tunnel) => Some(tunnel),
+        Err(why) => {
+            tracing::warn!("no tunnel through the user's proxy: {why}");
+            *lock(&sh.upstream_failure) = Some(why);
+            None
         }
     }
 }
@@ -998,7 +1091,7 @@ fn suffix_allows(sh: &Shared, target: &Target) -> bool {
 
 /// [`Policy::Allowlist`]: where to connect, decided once: the literal, the pin, or the public part of one DNS answer,
 /// always on the target's port. Nothing is resolved again.
-async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Vec<SocketAddr>, Stop> {
+async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Route, Stop> {
     let private = || {
         let target = target.to_string();
         let why = RefuseWhy::Private;
@@ -1013,19 +1106,47 @@ async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Vec<Socke
     if literal.is_some_and(|ip| !is_public(ip)) {
         return Err(private());
     }
+    let pinned = match &target.host {
+        Host::Name(name) => sh.pinned.iter().find(|(n, _)| n == name),
+        _ => None,
+    };
+    // `localhost` is this machine and a metadata service's name is that service, whatever a resolver, here or at the
+    // user's proxy, says of them
+    if pinned.is_none()
+        && matches!(&target.host, Host::Name(n)
+            if n == "localhost" || n.ends_with(".localhost") || METADATA_NAMES.contains(&n.as_str()))
+    {
+        return Err(private());
+    }
     if !lock(&sh.allow).contains(target) && !suffix_allows(sh, target) {
         let target = target.clone();
         return Err(Stop::Say(ProxyEvent::Denied { tag, target }, FORBIDDEN));
     }
-    let Host::Name(name) = &target.host else {
-        return Ok(literal
-            .map(|ip| SocketAddr::new(ip, target.port))
-            .into_iter()
-            .collect());
-    };
-    if let Some((_, ip)) = sh.pinned.iter().find(|(n, _)| n == name) {
-        return Ok(vec![SocketAddr::new(*ip, target.port)]);
+    if let Some((_, ip)) = pinned {
+        return Ok(Route::Direct(vec![SocketAddr::new(*ip, target.port)]));
     }
+    if sh.upstream.as_ref().is_some_and(|u| !u.bypasses(target)) {
+        // the name is tried here: one that leads to a private address is refused; one that does not resolve here is
+        // the user's proxy to judge
+        if let Host::Name(name) = &target.host
+            // timer: deadline — a resolver that never answers gives no event
+            && let Ok(Ok(all)) =
+                stund::real::timeout(sh.connect_timeout, sh.resolver.resolve(name, target.port))
+                    .await
+            && all.iter().any(|a| !is_public(a.ip()))
+        {
+            return Err(private());
+        }
+        return Ok(Route::Upstream);
+    }
+    let Host::Name(name) = &target.host else {
+        return Ok(Route::Direct(
+            literal
+                .map(|ip| SocketAddr::new(ip, target.port))
+                .into_iter()
+                .collect(),
+        ));
+    };
     let all = match sh.resolver.resolve(name, target.port).await {
         Ok(all) if !all.is_empty() => all,
         _ => return Err(Stop::Answer(BAD_GATEWAY)),
@@ -1038,7 +1159,7 @@ async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Vec<Socke
     if public.is_empty() {
         return Err(private());
     }
-    Ok(public)
+    Ok(Route::Direct(public))
 }
 
 /// [`Policy::Web`]: `pre_resolve`, one DNS question for a name, then `judge` on the state as it is now. The answer

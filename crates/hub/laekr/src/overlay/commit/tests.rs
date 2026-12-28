@@ -522,5 +522,5 @@ fn a_file_whose_editor_text_is_not_known_refuses_only_a_commit_that_writes_it() 
 fn no_login_env(b: &saman::Blocking) -> stofn::user_env::UserEnv {
     let shell = stofn::shell_env::ShellEnv::default();
     shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
-    stofn::user_env::UserEnv::read(b, &shell, None)
+    stofn::user_env::UserEnv::read(b, &shell, Path::new("/"), None)
 }

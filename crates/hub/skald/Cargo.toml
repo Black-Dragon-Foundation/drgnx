@@ -29,7 +29,7 @@ saman.workspace = true
 stig.workspace = true
 villa.workspace = true
 tracing.workspace = true
-toml.workspace = true  # pack.toml, the lock and packs/active.toml
+toml.workspace = true  # pack.toml, the lock and an installed pack's record
 cc.workspace = true
 libloading.workspace = true
 regex.workspace = true
@@ -46,6 +46,7 @@ annall.workspace = true
 villa.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 skald = { path = ".", features = ["test-support"] }  # the tests' launcher and checker program
 

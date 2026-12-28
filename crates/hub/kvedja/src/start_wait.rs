@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use runstav::paths::{self, Env};
 
-use crate::supervise::Wake;
+use crate::supervise::{For, Wake};
 
 /// The folder of the hub's daily log files (`<state>/hub/log/*.jsonl`).
 pub fn log_dir(env: &Env) -> PathBuf {
@@ -120,14 +120,16 @@ pub fn await_progress(
     let mut ended = None;
     // the watches are armed before the first look and kept: a line or a socket that comes between a look and the next
     // wake is kept in them, never lost
-    wake.arm(child.as_ref().map(|c| c.id()));
-    tracing::info!("ensure wait: progress wait begins (silence bound {bound:?})");
+    annall::done(wake.arm(For::Files, Duration::ZERO), "arm the wait");
+    wake.say(&format!(
+        "the wait for the started hub begins (at most {bound:?} of silence)"
+    ));
     loop {
         if answers() {
-            tracing::info!(
-                "ensure wait: the hub answers ({} start lines seen)",
+            wake.say(&format!(
+                "the hub answers ({} start lines seen)",
                 seen.count
-            );
+            ));
             return Ok(());
         }
         if ended.is_none()
@@ -144,17 +146,19 @@ pub fn await_progress(
         }
         let deadline = quiet_since + bound;
         if (stop_on_exit && ended.is_some()) || now() >= deadline {
-            tracing::info!(
-                "ensure wait: silent for {bound:?} or the child ended ({} start lines seen, last {:?})",
-                seen.count,
-                seen.last
-            );
+            wake.say(&format!(
+                "silent for {bound:?} or the child ended ({} start lines seen, last {:?})",
+                seen.count, seen.last
+            ));
             return Err(Silent {
                 ended,
                 last: seen.last,
             });
         }
-        let watched = child.as_ref().filter(|_| ended.is_none()).map(|c| c.id());
+        let watched = child
+            .as_ref()
+            .filter(|_| ended.is_none())
+            .map_or(For::Files, |c| For::End(c.id()));
         wake.wake(watched, deadline.saturating_duration_since(now()));
     }
 }
@@ -177,7 +181,7 @@ mod tests {
     }
 
     impl Wake for Fake<'_> {
-        fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
+        fn wake(&mut self, _what: For<'_>, within: Duration) -> bool {
             self.woke.set(self.woke.get() + 1);
             self.at.set(self.at.get() + self.step.min(within));
             self.step < within

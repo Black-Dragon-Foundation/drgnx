@@ -12,11 +12,15 @@
 //!   (Linux; macOS refuses the field, so a macOS worker has the deadline alone), with 64 open files and no core dump.
 //!
 //! The pack job's compiler runs here too ([`build_launch`]): it reads a copy of the source tree and writes one private
-//! folder, with the wider caps of [`build_rlimits`].
+//! folder, with the wider caps of [`build_rlimits`]. So does its git ([`fetch_launch`]): it writes one private folder,
+//! and it has one socket, to a proxy of this one fetch that reaches the repository's host and nothing else.
 //!
 //! Only the full tier runs one: on the reduced tier (no mount or network namespace to keep the grammar out of the user's
 //! files and the network) the launcher refuses, and the pack's files read as text with a doctor line saying why.
 
+use gleipnir::net::proxy::{
+    Listener, ProxyConfig, ProxyEvent, RefuseWhy, SystemResolver, Upstream, UpstreamFailure,
+};
 use hrafn::chunk::worker::{Launch, Started, WorkerSpec};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -36,6 +40,12 @@ fn runtime() -> &'static saman::Executor {
     })
 }
 
+/// The port inside the sandbox that git's proxy is at (Linux: the sandbox's own loopback), the name of the proxy's socket,
+/// and the longest path a socket may have (macOS's `sun_path`).
+const FETCH_PORT: u16 = 3128;
+const FETCH_SOCKET: &str = "proxy.sock";
+const SOCKET_PATH_MAX: usize = 103;
+
 /// How long the sandbox gets to say it started.
 const START_STATUS: Duration = Duration::from_secs(20);
 
@@ -45,6 +55,12 @@ pub struct Sandboxed {
     exe: PathBuf,
     /// Where the children's copies of their files lie ([`copies_root`]).
     copies_root: PathBuf,
+    /// Where a fetch's folder for its proxy's socket is made ([`runstav::paths::session_parents`]).
+    run_parents: [PathBuf; 2],
+    /// The user's proxy and `no_proxy`, as the environment of the one that made this launcher says them.
+    user_proxy: Option<(hulda::Secret<String>, String)>,
+    /// The user's certificates, when the environment names them.
+    certificates: Vec<(&'static str, PathBuf)>,
     /// Environment the worker gets besides its fixed one: tests' probes only.
     pub extra_env: Vec<(String, String)>,
 }
@@ -63,6 +79,13 @@ impl Sandboxed {
             ctx: crate::sandbox::context(b, env),
             exe,
             copies_root: copies_root(env),
+            run_parents: runstav::paths::session_parents(env, &runstav::paths::socket_path(b, env)),
+            user_proxy: user_proxy(env),
+            certificates: ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+                .into_iter()
+                .filter_map(|name| Some((name, PathBuf::from(env.vars.get(name)?))))
+                .filter(|(_, path)| path.is_absolute())
+                .collect(),
             extra_env: Vec::new(),
         }
     }
@@ -77,6 +100,8 @@ fn rlimits() -> Option<gleipnir::Rlimits> {
         data: None,
         cpu_seconds: None,
         open_files: Some(64),
+        // it writes nothing that stays: this bounds what it can put in its private temporary folder, a file at a time
+        file_size: Some(64 << 20),
     })
 }
 
@@ -88,7 +113,123 @@ fn build_rlimits() -> Option<gleipnir::Rlimits> {
         data: None,
         cpu_seconds: None,
         open_files: Some(512),
+        file_size: Some(MAX_LIBRARY),
     })
+}
+
+/// git's resource caps: its index of a large pack takes memory, and no one file may pass the tree's limit. First values.
+/// macOS refuses the field.
+fn fetch_rlimits() -> Option<gleipnir::Rlimits> {
+    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+        address_space: Some(8 << 30),
+        data: None,
+        cpu_seconds: None,
+        open_files: Some(512),
+        file_size: Some(2 << 30),
+    })
+}
+
+/// SPEC with DIR writable, its temporary files in it.
+fn writes(spec: &mut gleipnir::Spec, dir: &Path) {
+    spec.write = vec![dir.to_path_buf()];
+    spec.env
+        .push(("TMPDIR".to_owned(), dir.to_string_lossy().into_owned()));
+}
+
+/// SPEC made git's: WORK writable and its home, one socket in RUN, to the fetch's proxy, which is at PORT inside, and the
+/// user's CERTIFICATES. No word of the user's own proxy is in it.
+fn fetch_shape(
+    spec: &mut gleipnir::Spec,
+    work: &Path,
+    run: &Path,
+    port: u16,
+    linux: bool,
+    certificates: &[(&'static str, PathBuf)],
+) {
+    writes(spec, work);
+    spec.rlimits = fetch_rlimits();
+    spec.env.extend([
+        (stig::HOME_VAR.to_owned(), work.display().to_string()),
+        ("HTTPS_PROXY".to_owned(), format!("http://127.0.0.1:{port}")),
+    ]);
+    spec.env.extend(
+        certificates
+            .iter()
+            .map(|(name, p)| ((*name).to_owned(), p.display().to_string())),
+    );
+    spec.run = Some(gleipnir::Bind {
+        mode: gleipnir::Mode::Ro,
+        source: run.to_path_buf(),
+        dest: run.to_path_buf(),
+    });
+    let socket = run.join(FETCH_SOCKET);
+    spec.sockets = if linux { vec![socket.clone()] } else { vec![] };
+    spec.net = gleipnir::Net::Isolated {
+        relay: if linux {
+            vec![gleipnir::RelayPort { port, socket }]
+        } else {
+            vec![]
+        },
+        mac_tcp_ports: if linux { vec![] } else { vec![port] },
+        loopback: false,
+        mac_loopback_ports: vec![],
+    };
+}
+
+/// What the fetch's proxy saw stop the fetch from HOST, as the user is told it.
+fn why_stopped(
+    host: &str,
+    over_limit: bool,
+    private: bool,
+    upstream: Option<UpstreamFailure>,
+) -> Option<String> {
+    if over_limit {
+        return Some(format!(
+            "the repository is over the size limit: more than {} bytes came",
+            skald::fetch::MAX_TRANSFER
+        ));
+    }
+    if private {
+        return Some(format!(
+            "{host}: the host is on a private address; only a public host is fetched"
+        ));
+    }
+    upstream.map(|why| format!("{host}: {why} (https_proxy)"))
+}
+
+/// `https_proxy` and `no_proxy` as ENV says them, the lower case names first (curl's).
+fn user_proxy(env: &runstav::paths::Env) -> Option<(hulda::Secret<String>, String)> {
+    let var = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|n| env.vars.get(*n).filter(|v| !v.is_empty()))
+            .cloned()
+    };
+    let url = var(["https_proxy", "HTTPS_PROXY"])?;
+    let no_proxy = var(["no_proxy", "NO_PROXY"]).unwrap_or_default();
+    Some((hulda::Secret::new(url), no_proxy))
+}
+
+/// The largest library a compile may leave, and the largest file the compiler may write. A first value.
+const MAX_LIBRARY: u64 = 512 << 20;
+
+/// BUILT, a file the compiler's child wrote, copied to TO. A compile that failed leaves none: the job says so. Only a
+/// regular file of at most [`MAX_LIBRARY`] bytes is taken: a link there would make the parent read what the user can.
+fn take_library(b: &saman::Blocking, built: &Path, to: &Path) -> Result<(), String> {
+    let meta = match eitri::fs::symlink_metadata(b, built) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", built.display())),
+    };
+    if !meta.is_file() {
+        return Err("what the compiler left is not a regular file".to_owned());
+    }
+    if meta.len() > MAX_LIBRARY {
+        return Err(format!("the library is over {MAX_LIBRARY} bytes"));
+    }
+    eitri::fs::copy(b, built, to)
+        .map(drop)
+        .map_err(|e| format!("could not take the built library: {e}"))
 }
 
 /// The compiler's folders in DIR: a copy of the source tree SOURCE and an empty folder for what it writes, both by their
@@ -226,7 +367,7 @@ impl Sandboxed {
     ) -> Result<Ready, String> {
         let copies = Copies::make(b, &self.copies_root, files)?;
         let args = args(&copies.files);
-        match self.invocation(b, copies.files.clone(), None, args) {
+        match self.invocation(b, copies.files.clone(), args, |_| {}) {
             Ok((spec, status)) => Ok(Ready {
                 spec,
                 status,
@@ -263,20 +404,19 @@ impl Sandboxed {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        match self.invocation(b, vec![tree], Some(&out), args) {
+        match self.invocation(b, vec![tree], args, |spec| {
+            writes(spec, &out);
+            spec.rlimits = build_rlimits();
+        }) {
             Ok((spec, status)) => {
                 let (built, last) = (out.join(job.lib_name()), job.out.join(job.lib_name()));
                 Ok(skald::job::JobStart {
                     spec,
                     end: Box::new(move |b| {
                         drop(status);
-                        // a compile that failed leaves no library: the job says so
-                        if eitri::fs::is_file(b, &built)
-                            && let Err(e) = eitri::fs::copy(b, &built, &last)
-                        {
-                            tracing::warn!(path = %last.display(), error = %e, "could not take a built library");
-                        }
+                        let why = take_library(b, &built, &last).err();
                         folder.end(b);
+                        why
                     }),
                 })
             }
@@ -287,6 +427,164 @@ impl Sandboxed {
         }
     }
 
+    /// git's child of JOB ([`fetch_launch`]).
+    fn fetching(
+        &self,
+        b: &saman::Blocking,
+        job: &skald::fetch::FetchJob,
+    ) -> Result<skald::job::JobStart, String> {
+        let (host, port) = skald::fetch::https_host(&job.repo).map_err(|e| e.to_string())?;
+        let allowed = gleipnir::net::host::parse_target(&format!("{host}:{port}"))
+            .map_err(|e| format!("{host}:{port}: {e}"))?;
+        let upstream = match &self.user_proxy {
+            Some((url, no_proxy)) => Some(
+                Upstream::parse(url.expose(), no_proxy)
+                    .map_err(|why| format!("https_proxy: {why}"))?,
+            ),
+            None => None,
+        };
+        let config = ProxyConfig {
+            allow: vec![allowed],
+            upstream,
+            upstream_timeout: skald::fetch::PROXY_DEADLINE,
+            byte_limit: Some(skald::fetch::MAX_TRANSFER),
+            ..ProxyConfig::default()
+        };
+        let folder = Copies::make(b, &self.copies_root, &[])?;
+        match self.fetching_in(b, job, config, &folder.dir) {
+            Ok(mut started) => {
+                let end = started.end;
+                started.end = Box::new(move |b| {
+                    let why = end(b);
+                    folder.end(b);
+                    why
+                });
+                Ok(started)
+            }
+            Err(e) => {
+                folder.end(b);
+                Err(e)
+            }
+        }
+    }
+
+    /// [`Sandboxed::fetching`] with its work folder in FOLDER: the proxy and its socket, then the child's spec.
+    fn fetching_in(
+        &self,
+        b: &saman::Blocking,
+        job: &skald::fetch::FetchJob,
+        config: ProxyConfig,
+        folder: &Path,
+    ) -> Result<skald::job::JobStart, String> {
+        let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        let work = eitri::fs::canonicalize(b, folder).map_err(|e| at(folder, e))?;
+        let (run, socket) = self.run_dir(b)?;
+        let (events, mut said) = tokio::sync::mpsc::channel(16);
+        let linux = self.sandbox.target() != Some(gleipnir::Target::Macos);
+        let proxy = runtime().drive(async {
+            let listener = if linux {
+                stofn::socket::bind_socket_async(&socket)
+                    .await
+                    .map(|l| (Listener::Unix(l), FETCH_PORT))?
+            } else {
+                let l = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+                let port = l.local_addr()?.port();
+                (Listener::Tcp(l), port)
+            };
+            let proxy = gleipnir::net::proxy::start(config, Arc::new(SystemResolver), events);
+            proxy.listen(listener.0, 0);
+            Ok::<_, std::io::Error>((proxy, listener.1))
+        });
+        let remove_run = |b: &saman::Blocking, run: &Path| {
+            if let Err(e) = eitri::fs::remove_dir_all(b, run) {
+                tracing::warn!(path = %run.display(), error = %e, "could not remove a fetch's folder");
+            }
+        };
+        let (proxy, port) = match proxy {
+            Ok(started) => started,
+            Err(e) => {
+                remove_run(b, &run);
+                return Err(format!("the fetch's proxy did not start: {e}"));
+            }
+        };
+        let out = work.join("repo");
+        let inside = skald::fetch::FetchJob {
+            dest: out.clone(),
+            ..job.clone()
+        };
+        let args = inside
+            .args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let read = self.certificates.iter().map(|(_, p)| p.clone()).collect();
+        let invocation = self.invocation(b, read, args, |spec| {
+            fetch_shape(spec, &work, &run, port, linux, &self.certificates);
+        });
+        let (spec, status) = match invocation {
+            Ok(ready) => ready,
+            Err(e) => {
+                drop(proxy);
+                remove_run(b, &run);
+                return Err(e);
+            }
+        };
+        let (dest, host) = (job.dest.clone(), job.repo.clone());
+        Ok(skald::job::JobStart {
+            spec,
+            end: Box::new(move |b| {
+                drop(status);
+                let mut private = false;
+                while let Ok(event) = said.try_recv() {
+                    private |= matches!(
+                        event,
+                        ProxyEvent::Refused {
+                            why: RefuseWhy::Private,
+                            ..
+                        }
+                    );
+                }
+                let mut why =
+                    why_stopped(&host, proxy.over_limit(), private, proxy.upstream_failure());
+                drop(proxy);
+                // a fetch that failed leaves no tree, or a part of one: the job says so
+                if why.is_none()
+                    && eitri::fs::symlink_metadata(b, &out).is_ok()
+                    && let Err(e) = skald::job::copy_tree(b, &out, &dest)
+                {
+                    why = Some(e.to_string());
+                }
+                remove_run(b, &run);
+                why
+            }),
+        })
+    }
+
+    /// A new folder of one session parent for a fetch's socket, and the socket's path in it.
+    fn run_dir(&self, b: &saman::Blocking) -> Result<(PathBuf, PathBuf), String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "pack-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let fits =
+            |dir: &PathBuf| dir.join(&name).join(FETCH_SOCKET).as_os_str().len() <= SOCKET_PATH_MAX;
+        let parent = self
+            .run_parents
+            .iter()
+            .find(|d| fits(d))
+            .ok_or("the path for a fetch's socket is too long")?;
+        let run = parent.join(&name);
+        for d in [parent, &run] {
+            runstav::paths::private_dir(b, d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        let run =
+            eitri::fs::canonicalize(b, &run).map_err(|e| format!("{}: {e}", run.display()))?;
+        let socket = run.join(FETCH_SOCKET);
+        Ok((run, socket))
+    }
+
     /// The child that reads READ, writes WRITE (none for a child that writes nothing) and runs this binary with ARGS.
     ///
     /// On Linux the program is the helper, which bwrap binds at [`gleipnir::HELPER_INSIDE`] (this binary's own folder
@@ -295,8 +593,8 @@ impl Sandboxed {
         &self,
         b: &saman::Blocking,
         mut read: Vec<PathBuf>,
-        write: Option<&Path>,
         args: Vec<String>,
+        shape: impl FnOnce(&mut gleipnir::Spec),
     ) -> Result<(draugr::Spec, Option<OwnedFd>), String> {
         let program = if cfg!(target_os = "linux") {
             gleipnir::HELPER_INSIDE.to_owned()
@@ -315,12 +613,7 @@ impl Sandboxed {
             .target()
             .ok_or("there is no sandbox backend here: a fetched pack's grammar does not run")?;
         let mut spec = spec_of(read, &self.extra_env, target);
-        if let Some(dir) = write {
-            spec.write = vec![dir.to_path_buf()];
-            spec.env
-                .push(("TMPDIR".to_owned(), dir.to_string_lossy().into_owned()));
-            spec.rlimits = build_rlimits();
-        }
+        shape(&mut spec);
         let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
         let prepared = self
             .sandbox
@@ -448,51 +741,36 @@ impl Sandboxed {
     }
 }
 
-/// The fetched packs the hub chunks with a worker (`packs/active.toml`: the installed packs the built-in set does not
-/// have, whose manifest names `hrafn` queries and which have a built grammar), each with the library the lock hashes. A
-/// pack that does not read, lacks its library or its lock entry, or has no `hrafn.chunks` is left out: its files read
-/// as text.
+/// The fetched packs the hub chunks with a worker: each pack installed under `<data>/packs/` ([`skald::installed`])
+/// that the built-in set does not have and that has `hrafn` queries and a built library. Its worker checks the library
+/// against the record's hash before it loads it. A pack that lacks any of this is left out.
 pub fn fetched(
     b2: &saman::Blocking,
     env: &runstav::paths::Env,
 ) -> Vec<hrafn::chunk::worker::Fetched> {
     use hrafn::chunk::worker::{Fetched, Init};
-    let Ok(active) = eitri::fs::read(b2, runstav::paths::state_dir(env).join("packs/active.toml"))
-    else {
-        return Vec::new();
-    };
-    let Ok(packs) = skald::registry::active_from(&active) else {
-        return Vec::new();
-    };
-    let grammars = runstav::paths::data_dir(env).join("grammars");
-    // every row, shipped or not: a fetched pack's library is loaded only by its sandboxed worker
-    let locked = eitri::fs::read(b2, runstav::paths::config_dir(env).join(skald::lock::FILE))
-        .ok()
-        .and_then(|b| skald::lock::read(&b).ok())
-        .map(|l| l.grammars)
-        .unwrap_or_default();
+    let packs = runstav::paths::data_dir(env).join("packs");
     let mut out = Vec::new();
-    for p in packs {
+    for p in skald::installed::all(b2, &packs) {
         if skald::builtin::get(&p.name).is_some() {
             continue;
         }
-        let Ok(bytes) = eitri::fs::read(b2, &p.manifest) else {
+        let Ok(bytes) = eitri::fs::read(b2, p.dir.join("pack.toml")) else {
             continue;
         };
         let Ok(m) = skald::read(&bytes) else { continue };
-        let (Some(h), Some(g), Some(dir)) = (&m.hrafn, m.grammars.first(), p.manifest.parent())
-        else {
+        let (Some(h), Some(g)) = (&m.hrafn, m.grammars.first()) else {
             continue;
         };
         let Some(chunks) = h.chunks.as_deref() else {
             continue;
         };
-        let Some(row) = locked.iter().find(|r| r.name == g.name) else {
+        let Some(built) = p.record.grammars.iter().find(|r| r.name == g.name) else {
             continue;
         };
-        let lib = skald::registry::lib_path(&grammars, &row.name, &row.commit);
+        let lib = p.lib(&g.name);
         let (Ok(chunks_scm), true) = (
-            eitri::fs::read_to_string(b2, dir.join(chunks)),
+            eitri::fs::read_to_string(b2, p.dir.join(chunks)),
             eitri::fs::is_file(b2, &lib),
         ) else {
             continue;
@@ -500,7 +778,7 @@ pub fn fetched(
         // the references' queries are `queries/tags.scm` unless the manifest names another file; a pack may have none
         let tags_scm = eitri::fs::read_to_string(
             b2,
-            dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")),
+            p.dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")),
         )
         .ok();
         out.push(Fetched {
@@ -508,11 +786,11 @@ pub fn fetched(
                 pack: p.name.clone(),
                 lib,
                 grammar: g.name.clone(),
-                sha256: row.lib_sha256.clone(),
+                sha256: built.lib_sha256.clone(),
             },
             init: Init {
                 // the fold ranges' query is `queries/folds.scm` when the pack has one, else its `tags.scm`'s definitions
-                folds_scm: eitri::fs::read_to_string(b2, dir.join("queries/folds.scm")).ok(),
+                folds_scm: eitri::fs::read_to_string(b2, p.dir.join("queries/folds.scm")).ok(),
                 ..Init::from_manifest(&m, chunks_scm, tags_scm)
             },
             extensions: m.files.extensions.clone(),
@@ -594,6 +872,7 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
             end: Box::new(move |b| {
                 drop(status);
                 copies.end(b);
+                None
             }),
         })
     })
@@ -613,7 +892,22 @@ pub fn build_launch_on(sb: Sandboxed) -> skald::job::BuildLaunch {
     Arc::new(move |b, job| sb.building(b, job))
 }
 
-/// The parser set the lock, `active.toml` and the grammar libraries name now: the built-in packs' grammars loaded, the
+/// The launcher of the pack job's git: the same full tier and refusals, running `THIS-BINARY packs fetch …` with one
+/// private folder writable and a network that reaches the repository's host alone, through a proxy of that one fetch;
+/// the checked out tree is copied to the job's folder after.
+pub fn fetch_launch(b: &saman::Blocking, env: &runstav::paths::Env) -> skald::job::FetchLaunch {
+    match sandboxed(b, env) {
+        Err(why) => Arc::new(move |_, _| Err(why.clone())),
+        Ok(sb) => fetch_launch_on(sb),
+    }
+}
+
+/// [`fetch_launch`] on a given sandbox.
+pub fn fetch_launch_on(sb: Sandboxed) -> skald::job::FetchLaunch {
+    Arc::new(move |b, job| sb.fetching(b, job))
+}
+
+/// The parser set the lock, the installed packs and the grammar libraries name now: the built-in packs' grammars loaded, the
 /// fetched packs' workers under LAUNCH (started on first use). Nothing is held process-wide: the hub's owner keeps the
 /// result in its `Parsers` (the doctor and the eval build their own).
 pub fn load_with(
@@ -737,6 +1031,80 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// test-pattern: example rows. git's child gets the address of the fetch's own proxy and no other word of a proxy.
+    #[test]
+    fn the_fetchs_child_hears_of_no_proxy_but_ours() {
+        let mut spec = spec_of(vec![], &[], gleipnir::Target::LinuxBwrap);
+        let certificates = [("SSL_CERT_FILE", PathBuf::from("/c/ca.pem"))];
+        fetch_shape(
+            &mut spec,
+            Path::new("/w"),
+            Path::new("/r"),
+            FETCH_PORT,
+            true,
+            &certificates,
+        );
+        let proxies: Vec<_> = spec
+            .env
+            .iter()
+            .filter(|(name, _)| name.to_ascii_lowercase().contains("proxy"))
+            .collect();
+        assert_eq!(
+            proxies,
+            [&("HTTPS_PROXY".to_owned(), "http://127.0.0.1:3128".to_owned())]
+        );
+    }
+
+    /// test-pattern: example rows. git's child has no home of the user, no agent's socket and no other variable that
+    /// carries a name or a key: its environment is built from nothing, and its home is the work folder.
+    #[test]
+    fn no_credential_leaves_the_machine() {
+        let mut spec = spec_of(vec![], &[], gleipnir::Target::LinuxBwrap);
+        fetch_shape(
+            &mut spec,
+            Path::new("/w"),
+            Path::new("/r"),
+            FETCH_PORT,
+            true,
+            &[],
+        );
+        let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["PATH", "LANG", stig::HOME_VAR, "HTTPS_PROXY"]);
+        assert!(
+            spec.env
+                .contains(&(stig::HOME_VAR.to_owned(), "/w".to_owned()))
+        );
+        assert_eq!(spec.home, None);
+        assert_eq!(spec.sockets, [PathBuf::from("/r").join(FETCH_SOCKET)]);
+    }
+
+    /// Why a fetch was stopped is told in words: the size limit first, then the address, then the user's proxy.
+    #[test]
+    fn a_stopped_fetch_says_why() {
+        let why = |over, private, up| why_stopped("h.test", over, private, up);
+        assert_eq!(why(false, false, None), None);
+        assert!(why(true, true, None).is_some_and(|w| w.contains("size limit")));
+        assert!(why(false, true, None).is_some_and(|w| w.contains("private address")));
+        assert_eq!(
+            why(false, false, Some(UpstreamFailure::NeedsCredentials)).as_deref(),
+            Some("h.test: the proxy wants a user name and a password (https_proxy)")
+        );
+    }
+
+    /// What a child left where its library goes is taken only when it is a regular file.
+    #[test]
+    fn a_link_where_the_library_goes_is_not_followed() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (built, to) = (d.path().join("lib"), d.path().join("out"));
+            assert_eq!(take_library(b, &built, &to), Ok(()));
+            eitri::fs::symlink(b, "/etc/passwd", &built).unwrap();
+            assert!(take_library(b, &built, &to).is_err());
+            assert!(!eitri::fs::present(b, &to));
+        })
+        .unwrap();
+    }
 
     /// A home with the default folders: `~/.local/share/drgnx` is the data folder.
     fn home(b: &saman::Blocking) -> (tempfile::TempDir, runstav::paths::Env) {

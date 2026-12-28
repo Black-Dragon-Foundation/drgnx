@@ -83,21 +83,26 @@ impl Project {
         Ok(w::not_known(&wire_lags(&lags)).map_or(Ok(()), Err))
     }
 
-    /// Whether the view of the checkout ROOT has the file PATH, from its rows. A worktree that is not open is opened
-    /// after the answer, as for [`Project::can_answer`].
+    /// Whether the view of the checkout ROOT has the file PATH, from its rows; none when it lacks the file and the view
+    /// of the worktree is not ready, so nothing is known of it. A worktree that is not open is opened after the answer, as
+    /// for [`Project::can_answer`].
     pub async fn holds(
         &self,
         root: &Path,
         path: &str,
         touched: impl Future<Output = bool>,
-    ) -> Result<bool, ProjectError> {
-        let (view, _, closed) = self.standing(root).await?;
+    ) -> Result<Option<bool>, ProjectError> {
+        let (view, lags, closed) = self.standing(root).await?;
         let found = held(&self.inner.store, view, vec![path.to_owned()]).await?;
         if let Some(tree) = closed {
             let door = hrafn::DoorKind::for_tree(touched.await);
             self.inner.open_soon(tree, door, First::Rows);
         }
-        Ok(found.missing.is_empty())
+        let unready = lags
+            .iter()
+            .any(|l| matches!(l.why, LagWhy::Seeding | LagWhy::Checking));
+        let held = found.missing.is_empty();
+        Ok((held || !unready).then_some(held))
     }
 
     /// The view that answers for ROOT, what of it is behind as a whole, and the worktree of ROOT when nothing brings its rows

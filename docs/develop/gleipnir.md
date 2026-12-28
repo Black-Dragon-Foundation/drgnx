@@ -224,7 +224,7 @@ seen inside.
 | `tmp` | path or absent | the temporary directory; required by the reduced tier, which has no private `/tmp` |
 | `layers` | `{landlock_min_abi}` | the lowest Landlock ABI the run accepts; seccomp is not a field (always on) |
 | `extra_tcp_ports` | ports | TCP ports besides the relay's (Landlock's port rule, never counted as isolation); the full tier only, the reduced tier grants none |
-| `rlimits` | `{address_space, data, cpu_seconds, open_files}` (each a number or absent) or absent | caps on the program, set by the inner helper just before it execs it (so the relay and the browser host it started are not held), soft and hard alike, so the program cannot raise them: `RLIMIT_AS` (bytes), `RLIMIT_DATA` (bytes), `RLIMIT_CPU` (seconds; the kernel kills the program with `SIGXCPU`), `RLIMIT_NOFILE`; `RLIMIT_CORE` is one byte (`draugr::cores::CORE_LIMIT`) for every program the helper runs, whether the field is present or not: not 0, which a piped `core_pattern` (systemd-coredump) reads as "no limit" and writes the whole core, seconds of disk I/O for a crashing untrusted library. A cap of 0 is refused (`Malformed`), and macOS refuses the field: it has no helper to set the caps, and one that is not enforced is not offered. Tests: `ratatoskr`'s `sandbox_inner` (the limits read back, an allocation over the cap stopped, a spinning program killed, a cap the kernel refuses is exit 125) and the escape rows `rlimits-cap-the-program` (both tiers) |
+| `rlimits` | `{address_space, data, cpu_seconds, open_files, file_size}` (each a number or absent) or absent | caps on the program, set by the inner helper just before it execs it (so the relay and the browser host it started are not held), soft and hard alike, so the program cannot raise them: `RLIMIT_AS` (bytes), `RLIMIT_DATA` (bytes), `RLIMIT_CPU` (seconds; the kernel kills the program with `SIGXCPU`), `RLIMIT_NOFILE`, `RLIMIT_FSIZE` (bytes of the largest file); `RLIMIT_CORE` is one byte (`draugr::cores::CORE_LIMIT`) for every program the helper runs, whether the field is present or not: not 0, which a piped `core_pattern` (systemd-coredump) reads as "no limit" and writes the whole core, seconds of disk I/O for a crashing untrusted library. A cap of 0 is refused (`Malformed`), and macOS refuses the field: it has no helper to set the caps, and one that is not enforced is not offered. Tests: `ratatoskr`'s `sandbox_inner` (the limits read back, an allocation over the cap stopped, a spinning program killed, a cap the kernel refuses is exit 125) and the escape rows `rlimits-cap-the-program` (both tiers) |
 | `trace` | `"off"` (the default, left out of the JSON), `{"per_step": {"socket"}}` or `{"tree": {"socket"}}` | seeing the files the program's shell steps open ([sandbox.md](sandbox.md#seeing-the-files-a-shell-step-opens)); the socket must be one of `sockets`; `per_step` needs the full tier, and macOS refuses both (`Malformed`) |
 | `browser` | `{program, own_dir, web_port, local_ports, extra_read, host_args}` or absent | the agent browser's host, forked by the inner helper under a layer of its own ([The inner helper](#the-inner-helper), step 6b). `program` is the Chromium binary, `own_dir` its dir (`/tmp/drgnx-browser`), `web_port` the web relay's port, `local_ports` the agent's servers it may reach, `extra_read` more read roots of its layer, `host_args` the browser host's own flags (never a secret). The full tier only in phase 1 (rule 12) |
 
@@ -1144,7 +1144,7 @@ it looks only at the request line, never at `Host:`:
 | a well-formed public target that is not listed | 403 | `Denied` |
 | a target with `*` | 403 | `Refused { Wildcard }` |
 | an address literal that is not public, listed or not | 403 | `Refused { Private }` |
-| a name whose DNS answer has no public address (and no pin) | 403 | `Refused { Private }` |
+| a name whose DNS answer has no public address (and no pin); `localhost` and `*.localhost` (with no pin) | 403 | `Refused { Private }` |
 | a target with a byte outside printable ASCII (a NUL, a U-label) | 400 | `Refused { NotAscii }` |
 | another method, a malformed line or target, a head over `max_head` (8192) or slower than `head_timeout` (10 s) | 400 | `Refused { BadRequest }` |
 | a first byte of `0x04` or `0x05` (a SOCKS greeting) | closed, no answer | — |
@@ -1211,6 +1211,27 @@ decided once per request:
 
 The proxy then connects to those very addresses, the first that answers, and never resolves again, so a DNS answer
 that changes after the check (rebinding) cannot lead it anywhere else.
+
+**The user's proxy.** `ProxyConfig::upstream` (an `Upstream`, made from the value of `https_proxy` and `no_proxy`)
+chains the allow-list proxy to a proxy of the user's network: for each listed target that `no_proxy` does not name, the
+proxy opens a `CONNECT` tunnel through it. A private literal and `localhost` are refused as before. A name is tried on
+this machine: one that resolves to any address that is not public is refused; one that does not resolve here is the
+user's proxy to judge (a company network often has no public DNS). `localhost` and a cloud metadata service's name are
+refused before the user's proxy is asked. A name that is public here and private at that proxy passes: only the TLS
+check of the client stops it, so a client of this proxy keeps that check on. The user's proxy itself may have a private address,
+because the user named it. Only this process speaks to it: the name and password in its address stay here, and no
+error or log holds them. Its name, the connection and its answer together have `upstream_timeout` (60 s). Any answer
+but 200 (a redirect too) is a 502, and `ProxyHandle::upstream_failure` says why: unreachable, no answer, a user name
+and a password wanted (407), refused with a status, or an answer that does not read. Of that answer only the three
+digits of the status are read or logged.
+
+`no_proxy` is a list separated by commas or spaces: `*`, a host or a domain (`corp`, `.corp`: the name and every name
+under it), an address, or a range (`10.0.0.0/8`), each with an optional port (`[::1]:443`). An address entry matches
+only a target that is an address, as a whole. An entry that does not read (a bad port) counts for nothing. The address
+of the user's proxy has no `/` in its user name or password (`%2F` is that character).
+
+Without `upstream` nothing changes. `byte_limit` bounds what may come from the upstreams over every connection; the
+connection that passes it ends and `ProxyHandle::over_limit` says so.
 
 **Limits.**
 - Once a target is allowed, the bytes are not inspected: TLS stays end to end, and the proxy cannot tell what is

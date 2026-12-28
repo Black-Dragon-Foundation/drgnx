@@ -19,8 +19,9 @@ Before an answer, Hrafn reads the git state of the base and of your worktree as 
 the index file's status) and brings the index up to it. No event has to arrive first, and no quiet period applies to a
 query. The answer's view line then says what it was made from and whether it is exact:
 
-- `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
-  nothing lags.
+- `worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files);
+  exact`: the rows are of that commit, and nothing lags. The base is the files of the main checkout, not the commit: a
+  file that is changed or untracked there counts too, so a clean worktree at the same commit can differ.
 - `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
   the worktree is being indexed for the first time (the base answers), its check has not ended (its stored rows answer),
   git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not parsed yet (the text and
@@ -140,7 +141,9 @@ not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repo
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
 words and vectors still answer, but an empty answer of these three says "not known: this hub has no grammar for rust", and
-`drgnx doctor` prints `pack rust not built` for each one missing. Build them once with `drgnx packs install` (it needs
+`drgnx doctor` prints `pack rust not built` for each one missing. `drgnx packs list` shows each pack and where it stands, `drgnx packs install NAME` builds one, `drgnx packs remove NAME`
+takes one out, and `drgnx packs add FOLDER` or `drgnx packs add https://…@COMMIT` brings a pack of another person: it shows
+what the pack would fetch and compile, and asks before it does. Build the hub's grammars once with `drgnx packs install` (it needs
 git, the network and a C compiler, and takes a few minutes). It tells a running hub to read them (no restart); a hub that is
 not running reads them when it starts. The index parses its files again by itself; nothing needs an edit.
 
@@ -205,7 +208,8 @@ error comes after 20 seconds at most. The hub closes each open
 project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
 history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
 waits for the project. A text that waits to be sent to a provider is not sent, and a vector pack that is being written
-is removed and written again. Reading such a file through `code op=read` is refused, and so is the text of it that is in
+is removed and written again. An export writes under a temporary name and takes the last name only when it ends well, so
+a file that is at `--out` already stays as it was when the export fails or when you end it. Reading such a file through `code op=read` is refused, and so is the text of it that is in
 your editor (`streams/text`, `streams/edit`, `streams/events`): an agent does not get it. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans

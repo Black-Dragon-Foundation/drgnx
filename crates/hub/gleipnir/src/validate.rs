@@ -661,6 +661,7 @@ fn malformed(spec: &Spec, target: Target) -> Result<(), Refusal> {
             ("data", r.data),
             ("cpu_seconds", r.cpu_seconds),
             ("open_files", r.open_files),
+            ("file_size", r.file_size),
         ] {
             if v == Some(0) {
                 return bad(format!(
