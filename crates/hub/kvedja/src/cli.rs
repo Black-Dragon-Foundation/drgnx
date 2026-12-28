@@ -224,13 +224,15 @@ pub enum Command {
     /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`muninn::search::worker`). `main` runs it before
     /// any tokio runtime.
     EmbedWorker(muninn::search::worker::WorkerArgs),
-    /// `service NAME DIR SOCKET`: a service of the hub as a process of its own (`holl::service_child`), started by the
-    /// hub with its link as descriptor 3, its folder and the path its control socket is beside. `main` runs it before
-    /// any tokio runtime.
+    /// `service NAME DIR SOCKET STORES`: a service of the hub as a process of its own (`holl::service_child`), started by the
+    /// hub with its link as descriptor 3, its folder, the path its control socket is beside and the
+    /// numbers of the stores (`runstav::stores::Numbers`; with none it does not start). `main` runs it before any
+    /// tokio runtime.
     Service {
         name: String,
         dir: PathBuf,
         socket: PathBuf,
+        stores: runstav::stores::Numbers,
     },
     /// `hrafn-parse --lib FILE --grammar NAME --sha256 HASH`: a fetched pack's parse worker (`hrafn::chunk::worker`),
     /// framed JSON on stdin and stdout, started by the hub under Gleipnir.
@@ -650,7 +652,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             let name = p.value().map_err(e)?.to_string_lossy().into_owned();
             let dir = PathBuf::from(p.value().map_err(e)?);
             let socket = PathBuf::from(p.value().map_err(e)?);
-            Ok(Command::Service { name, dir, socket })
+            let stores = p.value().map_err(e)?.to_string_lossy().parse()?;
+            Ok(Command::Service {
+                name,
+                dir,
+                socket,
+                stores,
+            })
         }
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)

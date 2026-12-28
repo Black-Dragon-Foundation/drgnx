@@ -928,14 +928,9 @@ impl Emit<'_> {
             return Ok(None);
         }
         let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
-        if let Some(e) = run.ellipsis {
-            stafr::rasterise(self.fonts, e.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, role, self.scale);
         let mut run = (*run).clone();
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.ink(colour);

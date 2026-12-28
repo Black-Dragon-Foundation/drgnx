@@ -356,7 +356,8 @@ impl Store {
         villa::Error::io(format!("injected crash at {at:?}"))
     }
 
-    /// Opens the store in `root` (made when missing). A restart cuts what no commit holds, and ends the at-most-once
+    /// Opens the store in `root` (made when missing): `streams.db` and a folder of segments for each stream, and no other
+    /// file of the hub. A restart cuts what no commit holds, and ends the at-most-once
     /// effects that were never acknowledged.
     pub fn open(
         b: &saman::Blocking,
@@ -365,6 +366,18 @@ impl Store {
         bus: Bus,
     ) -> villa::Result<Store> {
         Store::open_on(b, root, key, bus, &urdr::disk::Disks::default())
+    }
+
+    /// [`Store::open`] of a store that must be there: a missing or empty `streams.db` is refused, and nothing is made
+    /// ([`StoreSpec::must_exist`]).
+    pub fn open_existing(
+        b: &saman::Blocking,
+        root: &Path,
+        key: Secret<[u8; 32]>,
+        bus: Bus,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Store> {
+        Store::open_as(b, root, key, bus, disks, true)
     }
 
     /// [`Store::open`] with the file on DISKS (the hub's): the file's pressure is the disk's one state.
@@ -376,11 +389,23 @@ impl Store {
         disks: &urdr::disk::Disks,
     ) -> villa::Result<Store> {
         eitri::fs::create_dir_all(b, root)?;
+        Store::open_as(b, root, key, bus, disks, false)
+    }
+
+    fn open_as(
+        b: &saman::Blocking,
+        root: &Path,
+        key: Secret<[u8; 32]>,
+        bus: Bus,
+        disks: &urdr::disk::Disks,
+        must_exist: bool,
+    ) -> villa::Result<Store> {
         let owned = urdr::open_owned(
             b,
             StoreSpec {
                 path: root.join("streams.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist,
                 schema: Some(&crate::SCHEMA_CHAIN),
             },
             disks,

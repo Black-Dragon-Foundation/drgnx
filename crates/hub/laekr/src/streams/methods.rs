@@ -24,10 +24,10 @@ use spor::{
     CoarseWhy, Kept, Store, StreamState, UndoScope, WriterKind, WriterSpec, id_str, parse_id,
 };
 
-use super::Service;
 use super::door::{self, Names};
 use super::edit::{Agent, ids_of, version_of};
 use super::journals::{files_in, is_of};
+use super::{Places, Service};
 use crate::host::Host;
 use stofn::caller::Caller;
 
@@ -38,8 +38,8 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// The service over the store in `dir`; starts it once, as an owner of TREE: its stop ends the watch's thread, then
-    /// the store's thread (after the jobs it has queued).
+    /// [`Hub::start_at`] with the store and the other files in `dir`: a test's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         &self,
         b: &saman::Blocking,
@@ -48,10 +48,23 @@ impl Hub {
         disks: &urdr::disk::Disks,
         tree: &saman::tree::Tree,
     ) -> villa::Result<Arc<Service>> {
+        self.start_at(b, Places::one(dir), bus, disks, tree)
+    }
+
+    /// The service with the store and the other files where PLACES has them; starts it once, as an owner of TREE: its stop
+    /// ends the watch's thread, then the store's thread (after the jobs it has queued).
+    pub fn start_at(
+        &self,
+        b: &saman::Blocking,
+        places: Places,
+        bus: straumr::Bus,
+        disks: &urdr::disk::Disks,
+        tree: &saman::tree::Tree,
+    ) -> villa::Result<Arc<Service>> {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
-        let s = Arc::new(Service::open_on(b, dir, bus, disks)?);
+        let s = Arc::new(Service::open_at(b, places, bus, disks)?);
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),

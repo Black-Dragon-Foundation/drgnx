@@ -66,6 +66,7 @@ impl Store {
             &urdr::StoreSpec {
                 path: path.to_path_buf(),
                 mode: urdr::Mode::Offline,
+                must_exist: false,
                 schema: Some(schema),
             },
         )

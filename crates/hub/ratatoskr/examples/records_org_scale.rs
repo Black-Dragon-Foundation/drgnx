@@ -153,7 +153,7 @@ fn peak_rss_kib(b: &saman::Blocking) -> f64 {
 /// One rep on a fresh store under STATE: the four timings, ms.
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
-    let file = state.join(urdr::graph::WORK_DB);
+    let file = state.join("records.db");
     let db = holl::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
     // the hub's own start does this: no read and no mirror move runs before its owner

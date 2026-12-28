@@ -1,7 +1,7 @@
 # Installing and updating
 
 One command installs a new build of the hub and moves its stores to it: `drgnx update`. It keeps the build that
-ran before, so `drgnx update --back` returns to it.
+ran before, with its stores as they were, so `drgnx update --back` returns to it.
 
 ## Text history
 
@@ -22,7 +22,7 @@ or the undo of your editor.
 
 drgnx replaces a file only when it holds the text that drgnx last read. When another program changed or removed the
 file, the save is refused and says so. Your text stays in the window, and drgnx keeps it over a restart. A file of
-an agent's commit, or of Replace in Search, is refused the same way: read the file again, then make the change again.
+an agent's commit is refused the same way: read the file again, then make the change again.
 
 ## The install
 
@@ -33,7 +33,9 @@ Everything is in your data folder:
 - `current` and `previous`: links to two of those folders. An update changes them with one rename each.
 - `bin/NAME`: the stable path of each command the build ships (`drgnx`, and `drgnx-editor` when the build holds the
   editor; the list comes from the build's manifest). Each leads through `current`, so a swap changes what it starts.
-- `backup/pre-COMMIT/`: copies of the source stores the update changed.
+- `install.json`: the state file: the current version, the version before, and the folder of each store that each of
+  them uses. The update is its one writer; `current` and `previous` are made from it.
+- `stores/NAME.N/`: the folders of the stores that an update changed (under the data folder, or `<state>/hub/`).
 - `update.lock`: held while an update runs.
 - `update.gate`: held exclusive by an update and shared by each hub start, so no start falls in an update's window.
 
@@ -169,30 +171,25 @@ The steps, in order:
    install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.
-7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build. A migrated file
-   is then compacted (`VACUUM`), with the hub stopped and no other connection to it. If the compaction fails (no room,
-   or another connection), the update logs it and the file stays as it is.
-8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file in `bin/` with
-   the command's old name, `ratatoskr`, and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
-   (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
-   copies are not part of that version, and no update removes them.
+7. Copy each source and live store that changes into a new folder, `stores/NAME.N/`, and let the new build move the copy
+   forward there. The folder that the running version uses does not change. A copy that fails, or a store that the new
+   build refuses, removes the new folders and starts the old hub again. A store that the new build must make again, with
+   a loss of data, is also copied first to `<data>/backup/replaced/`, and the update says where.
+8. Write the state file: the new version is current and not yet checked, the old one is the version before. Then make
+   `current` and `previous` from it. An install made before `versions/` has a plain file in `bin/` with the command's
+   old name, `ratatoskr`, and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
+   (named by what the old binary says it is, or `flat`), so `--back` works. Your own `*.bak-*` copies are not part of
+   that version, and no update removes them.
 9. Start the hub from the new build and check that it runs this commit and opened every store. A new hub binds its
    socket before it serves, so the check asks for the hub's `status` again until it answers, for up to 60 seconds. If it
    never answers, the update says why the last try failed (for example, that the hub's challenge did not come). The hub
-   logs each phase of its start as `start: WHAT` with the time it took, in `<state>/hub/log`.
-10. If the check fails, the update rolls back (exit 6): the old build is current again, the migrated source stores are
-    put back from the backup, and the hub starts from the old build. Writes made to those stores after the backup are
-    lost, and the update says which files. One kind of write is not lost: the allow-lists of `runtime.db`. Before the
-    file is put back, the update reads its allow-lists, and after, it writes them into the file that came back (a list
-    that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
-    in a WARNING line. A list that cannot be read is named there too, by its table and key: nothing on it is allowed
-    until you set it again, also when the backup has an older list for it. The other lists are kept.
-    `streams.db` is not put back when the update changed its schema: its event log is in files beside it, and the backup
-    has no copy of them. The store stays whole, as the newer version left it. The older hub does not open it, so the edit
-    history, the undo and the agents' edit tools are off until an update to a version that knows this store; nothing is
-    lost. The update says this, and `drgnx doctor` says it as long as it is so. An update to another version with the older
-    schema works: its plan names the store as refused. When the update did not change that schema, the older hub opens the store as
-    before.
+   logs each phase of its start as `start: WHAT` with the time it took, in `<state>/hub/log`. A program that the state
+   file does not name as current does not serve the stores.
+10. If the check fails, the update rolls back (exit 6): the old build is current again with its own folders, and the hub
+    starts from it. Writes made to the changed stores after the copy are lost in the old version, and the update says
+    which. The allow-lists that the command read when it started, or those of now, are carried over, as at `--back`. When
+    the jobs store cannot be read at all, the roll back still goes on, and each allow-list is empty (`drgnx jobs allow`
+    sets one again). The new folders stay until the next checked update.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
@@ -280,34 +277,71 @@ from the folder you run the command in, as `update --from DIR` does.
 
 ## Going back: `drgnx update --back`
 
-`--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
-build. Every write to those stores since the update is lost, so it needs `--accept-loss` when no terminal is there.
-The allow-lists are the exception, as in step 10: your consent to a pull, a tool, a host or a network entry stays. The
-update writes the lists of the current files into the restored file, at the schema number that file has (nothing is
-migrated). Since `runtime.db` step 12 the lists live in `jobs.db`: when `--back` puts back a `runtime.db` from before
-that step, the update reads the lists from `jobs.db` and writes them into the restored `runtime.db`, where the older
-build keeps them. A list in both files comes from the current file; a list only in the backup stays. A list that cannot be
-read is not carried, and the last lines of `--back` name it.
+`--back` serves the version before again, with its own store folders. It copies and restores nothing: the older folders
+were not touched by the update. Before it asks, it says for each store that the update changed when its copy was made and
+that all writes to it since then are lost in the older version. It also names each kind of older permission or setting
+that comes back: the grants of the work graph, plugin approvals, consents and budgets, and search consents. It says that
+texts which you removed since then are there again, and where the newer folders are. It needs `--accept-loss` when no
+terminal is there and a store changed.
+
+The allow-lists are the exception: the lists of now replace the older ones, so your consent to a pull, a tool, a host or
+a network entry stays, and a list that you removed stays removed. A list that cannot be read allows nothing, and the
+last lines of `--back` name it. When the jobs store of now is missing or cannot be read, `--back` refuses and changes
+nothing: it would bring back the older permissions of the runners. The jobs store gets a new epoch and each store that
+comes back a new instance, so that no runner and no open view takes the older content for the newer one.
+
+When the edit history grew since the update, the older version keeps the newer `streams` folder, so no work is lost. It
+does so only when the newer folder holds each older part of the history in full. A version from before the store folders
+reads each store only at its first place; `--back` to it says which history it reads and where the newer one stays.
 
 `--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
 with exit code 1. No file and no version has changed, but the hub is stopped: `drgnx ensure` starts it again when the
 lock is free.
 
-`--back` leaves `streams.db` as it is when the update changed its schema and there is an event log, as a roll back does
-(step 10). It says this before it asks.
+A second `--back` in a row is refused: there is no previous version to go back to. The refusal gives the command that
+installs the newer version again (`drgnx update --from <data>/versions/ID`). After an automatic roll back, `--back` is
+refused in the same way.
 
-Each update makes its own backup set. `pre-COMMIT` is the state directly before the last update to that commit; the set of
-an earlier try gets a number (`pre-COMMIT.1`). After a way back, `previous` is the newer version, and a second `--back`
-puts no store back. When the newer version changes stores, the second `--back` stops with exit 2 and names the command
-that installs it again with a new backup: `drgnx update --from <data>/versions/ID`.
+When an older program made the last update, there is no record of the store folders: `--back` only turns the links when
+no store layout differs, and else names the command of that older program that puts its copies back.
+
+A stop (a crash, a loss of power) between two steps of an update or of a way back leaves a state that the next command
+finishes: run the same command again. A folder that the stopped command made and did not record stays, and each later
+update names it. Remove it yourself when you do not need it.
+
+## The record of the store folders
+
+`<data>/install.json` says which folder each version uses. When that file is not there and a store is in a numbered
+folder, drgnx cannot know which folder is current. Then no store is opened, nothing is deleted, and the message lists
+each numbered folder with the first place of its store. Put `install.json` back from a backup of your data folder. With
+no backup, do these steps:
+
+1. For each store in the list, choose what to keep: one of its folders, or what is at its first place. After
+   `drgnx update --back`, what is at the first place can be the store to keep; for such a store, leave out steps 2
+   and 3. `ls -l` shows when each file was last changed.
+2. Move away what is at the first place of that store, and keep it: `NAME.db` with `NAME.db-wal` and `NAME.db-shm`;
+   for the streams, everything in that folder but `journals` and `worktrees`. An old `-wal` beside a new file damages
+   it, and a streams database beside another log deletes parts of the log.
+3. Move the files of the chosen folder to the first place.
+4. Move each `stores` folder to another place, and start again.
+
+When `install.json` is there and cannot be read, move it to another place and do the same.
+
+When `install.json` was put back from an older backup, a numbered folder that it does not name can be there.
+`drgnx doctor`, `drgnx status` and each update name such a folder; nothing reads or removes it.
 
 ## What is kept
 
-After an update, the clean step keeps `current`, `previous` and the three newest other builds, and the three newest
-backup sets. It also deletes the oldest backup set while the sets use more than 5 GiB (it never deletes the last one).
-The first run also removes the debris the old updater left (`pre-*` and `aside-*` folders, and old search and work
-databases). It lists each path first, and does it once. The clean step removes only what an update made or left: your
-own `*.bak-*` copies of the binary and the bundle stay.
+After the next checked update, drgnx removes only the folders that the record lists as left and that no version of it
+needs, with the old store files at their first places and the backup sets of older programs. It keeps a folder that was
+written to since it was left, or that a program has open, and says so. When the database at a first place is gone, the
+files beside it are removed only if they are no more and no newer than what was left there; so a database that you
+moved away by hand keeps its `-wal`, and the streams their logs and `seal.key`. A numbered folder that the record does not list is
+named and stays. A store that drgnx makes again is kept in `<data>/backup/replaced/`, which no clean-up touches. A
+version folder is removed when the record names it no more and neither `current` nor `previous` does. The first run also
+removes the debris the old updater left (`pre-*` and `aside-*` folders, and old search and work databases). It lists each
+path first, and does it once. The clean step removes only what an update made or left: your own `*.bak-*` copies of the
+binary and the bundle stay.
 
 ## A hub of another build
 

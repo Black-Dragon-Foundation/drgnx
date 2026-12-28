@@ -18,6 +18,7 @@ fn evictions(b2: &saman::Blocking, dir: &std::path::Path) -> i64 {
                 mode: urdr::Mode::ReadOnly {
                     readers: urdr::READERS,
                 },
+                must_exist: false,
                 schema: Some(&crate::jobs_db::SCHEMA),
             },
         )
@@ -37,6 +38,7 @@ fn put_eviction(b2: &saman::Blocking, dir: &std::path::Path, id: &str, at: u64) 
             &urdr::StoreSpec {
                 path,
                 mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&crate::jobs_db::SCHEMA),
             },
         )

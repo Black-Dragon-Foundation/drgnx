@@ -283,6 +283,7 @@ mod tests {
                 })
                 .collect(),
             color: 0,
+            masks: glitnir::masks::Masks::default(),
             clip: Rect::new(Px(0), Px(0), Px(0), Px(0)),
             ellipsis: None,
         }

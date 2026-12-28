@@ -484,9 +484,6 @@ pub struct ExciseParams {
     pub fields: Option<Bounded<Vec<ExciseField>, 5>>,
     /// Kept in `excise_log` (never the content).
     pub reason: Text,
-    /// Remove the backup copies and exports that still hold the excised text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotate_backups: Option<bool>,
     /// Redact the session transcripts that hold it, in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcripts: Option<bool>,
@@ -507,14 +504,36 @@ pub struct ExciseAnswer {
     /// `readers` or `writer`: what kept the WAL from being truncated (close drgnx editors, then `graph scrub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<String>,
+    /// The backups and set-aside copies that still hold the excised text. The excise removes none: `graph/privacy
+    /// {delete_copies}` removes those that the user names.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_holding: Vec<String>,
+    /// The files of `backups_holding` with their marks, for `delete_copies`.
     #[serde(default, deserialize_with = "null_as_empty")]
-    pub backups_removed: Vec<String>,
+    pub backups_listed: Vec<ListedCopy>,
+    /// The exports that still hold it: the user's files, listed only.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub exports_holding: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_holding: Vec<String>,
+    /// The files of older folders of the hub's stores that hold the text: never removed by a request.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub older_holding: Vec<String>,
+    /// When the files of older store folders named here go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_goes: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_redacted: Vec<String>,
+}
+
+/// A backup that an answer lists, as it was at that time.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListedCopy {
+    pub path: String,
+    /// Its size and change time then, as one mark. A request to delete the file sends the mark back: a file that has
+    /// another mark is kept.
+    pub mark: String,
 }
 
 /// `project:N` (or `project:SLUG`), `profile:NAME`, `session:SID`, or for a `task-write` grant `agent:ID`, `kind:KIND`
@@ -815,10 +834,10 @@ pub struct Settings {
 pub struct PrivacyParams {
     /// Read `personal-notes-allow.json` and `personal-notes-deny.json` again now and apply the change.
     pub reload: bool,
-    /// Delete these copies, as an earlier answer's `backups_holding` named them, after the user confirmed: only the
-    /// backups count; exports are never deleted.
+    /// Delete these copies, as an earlier answer's `backups_listed` had them (of `graph/excise` or `graph/privacy`),
+    /// after the user confirmed: only the backups count; exports are never deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delete_copies: Option<Bounded<Vec<String>, 1000>>,
+    pub delete_copies: Option<Bounded<Vec<ListedCopy>, 1000>>,
 }
 
 /// What applying a change of the opt-ins did (`norn::privacy::PrivacyReport`), and the copies deleted.
@@ -836,11 +855,20 @@ pub struct PrivacyAnswer {
     /// The backups and set-aside copies that still hold an excised value (`delete_copies` may name them).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_holding: Vec<String>,
+    /// The files of `backups_holding` with their marks, for `delete_copies`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub backups_listed: Vec<ListedCopy>,
     /// The exports that still hold one: the user's files, listed only.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub exports_holding: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_removed: Vec<String>,
+    /// The files of older folders of the hub's stores that hold one: never removed by a request.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub older_holding: Vec<String>,
+    /// When the files of older store folders named here or in `backups_holding` go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_goes: Option<String>,
     /// What the user should hear about it, in words that name no path: the text of the hub's `privacy-opt-ins` notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,

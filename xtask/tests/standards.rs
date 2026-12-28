@@ -1268,6 +1268,7 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
     let id = if [
         "one-writer",
         "one-door",
+        "store-path",
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
@@ -1561,6 +1562,28 @@ fn a_file_two_stores_share_is_named_by_the_owner_of_either() {
             assert!(state_lines(&out, pass, "one-door").is_empty(), "{out}");
         }
         assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+    })
+    .unwrap();
+}
+
+/// The path of a store whose folder has a number: a literal, a constant of its name or its folder, joined outside the one
+/// owner of the paths. The store's own modules are no exception, but for the database in a folder that was given.
+#[test]
+fn a_store_path_is_built_only_by_the_owner_of_the_paths() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = |file: &str| state_lines(&out, file, "store-path");
+        assert_eq!(
+            found("store_path_bad.rs"),
+            ["3", "4", "5", "6", "14"],
+            "{out}"
+        );
+        assert_eq!(found("store_path_maker_bad.rs"), ["3", "6", "9"], "{out}");
+        for pass in ["paths.rs", "store_path_kit.rs", "store_path_start.rs"] {
+            assert!(found(pass).is_empty(), "{out}");
+        }
+        assert_eq!(found("logs.rs"), ["5"], "the folder itself: {out}");
     })
     .unwrap();
 }

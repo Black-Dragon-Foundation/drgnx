@@ -129,6 +129,7 @@ owner = "owner"
 scan = [
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -183,6 +184,18 @@ kinds = ["task"]
 writers = ["crates/hub/stately/src/graph.rs"]
 version = "the graph's transaction id"
 restart = "read from the graph"
+
+[store_paths]
+owner = "crates/hub/stately/src/paths.rs"
+files = ["runtime.db"]
+names = ["RUNTIME_DB", "SCHEMA.file"]
+makers = ["Places::at"]
+made_in = ["crates/hub/stately/src/store_path_start.rs"]
+
+[[store_paths.folder]]
+name = "logs"
+file = "logs.db"
+inside = "crates/hub/stately/src/logs.rs"
 
 [raw_graph]
 writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]

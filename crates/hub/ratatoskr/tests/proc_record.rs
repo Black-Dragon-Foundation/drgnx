@@ -502,6 +502,7 @@ fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
             mode: urdr::Mode::ReadOnly {
                 readers: urdr::READERS,
             },
+            must_exist: false,
             schema: Some(&runtime_db::SCHEMA),
         },
     )

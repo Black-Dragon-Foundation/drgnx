@@ -962,6 +962,7 @@ mod tests {
     /// An update that changes runtime.db's schema makes the file again, empty: the editor's sets are not in that file.
     #[test]
     fn the_sets_survive_a_rebuild_of_runtime_db() {
+        urdr::schema::testing::as_the_update();
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);

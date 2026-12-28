@@ -8,7 +8,7 @@ use glitnir::backing::Backing;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::Move;
-use glitnir::paint::{Parts, paint, rects};
+use glitnir::paint::{By, Painters, Parts, paint, rects};
 use glitnir::pool::{IDLE_NS, Leases, MAX_BUFFERS, Memory, Pool, Refused};
 use glitnir::prim::{Prim, Target, Work, compose};
 use kvardi::Px;
@@ -123,7 +123,8 @@ fn painted(leases: &mut Leases, from: Looks, to: Looks) -> (Vec<Rect>, Work) {
     let (moves, damage) = changes(from, to);
     let mut canvas = leases.canvas();
     let parts = Parts::of(&canvas, &moves, &damage);
-    let (work, missing) = paint(&parts, &[&scene], 0, &mut canvas, None);
+    let by = By::Painters(&Painters::exactly(3));
+    let (work, missing) = paint(&parts, &[&scene], 0, &mut canvas, by).expect("it was painted");
     assert!(missing.is_empty(), "{missing:?}");
     assert!(
         leases.source_pixels() == source,
@@ -374,20 +375,21 @@ fn bands_that_overlap_are_painted() {
     let mut canvas = leases.canvas();
     let parts = Parts::of(&canvas, &moves, &[]);
     assert!(parts.moved.is_empty(), "{parts:?}");
-    paint(&parts, &[&scene], 0, &mut canvas, None);
+    let by = By::Painters(&Painters::exactly(3));
+    paint(&parts, &[&scene], 0, &mut canvas, by).expect("it was painted");
     assert!(leases.pixels() == whole(b, SIZE));
 }
 
 /// Numbers that look random, the same in each run.
-struct Dice(u32);
+pub(crate) struct Dice(pub(crate) u32);
 
 impl Dice {
-    fn roll(&mut self, sides: u32) -> u32 {
+    pub(crate) fn roll(&mut self, sides: u32) -> u32 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (self.0 >> 16) % sides
     }
 
-    fn upto(&mut self, max: i32) -> i32 {
+    pub(crate) fn upto(&mut self, max: i32) -> i32 {
         self.roll(max as u32) as i32
     }
 }

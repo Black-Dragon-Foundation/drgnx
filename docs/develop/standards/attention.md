@@ -17,6 +17,8 @@ let rows: Vec<rodd::Row> = notices.rows();   // newest first; a Sjá list
 - A notice with `clear` adds no row: it takes away the notice of its key, when there is one.
 - The row's text is `level: title: body`, which is what search, copy and the accessibility tree see; the level's mark
   uses the standard faces (`shadow`, `warning`, `error`).
+- A notice may come from any thread. The list that a window shows is made with `Notices::waking`: each change wakes the UI
+  thread, which draws when the list's version moved. Who posts a notice wakes nothing by hand, and nothing polls the list.
 
 **One name, one thing.** Only `tidindi::Notice` is called a `Notice`, and only it reaches the user. Other types that
 look alike are other things, with their own names:

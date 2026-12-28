@@ -3,6 +3,7 @@
 //! are real; only the hub's own task graph is a stand-in (`Hooks::declared`).
 
 mod anchor;
+mod places;
 
 use super::*;
 use forseti::disk::DiskSource;

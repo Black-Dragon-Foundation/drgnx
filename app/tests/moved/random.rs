@@ -208,6 +208,42 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
     .unwrap();
 }
 
+/// Each theme at each of some fractional scales: a new theme, whole pictures, scrolls and steps of the cursor, painted by
+/// one to five threads. Each picture equals the one that one thread paints whole ([`Painter::paint`]).
+#[test]
+fn several_threads_paint_each_theme_at_fractional_scales() {
+    saman::entry(|b| {
+        for scale120 in [150, 161, 210] {
+            let rt = pool();
+            let dir = tempfile::tempdir().unwrap();
+            let (stub, mut app, _files) = two_windows(b, &rt, dir.path(), scale120);
+            let mut p = Painter::over(&mut app, b, &[1, 2]);
+            for theme in ["light", "high-contrast", "dark"] {
+                let at = format!("scale {scale120}, {theme}");
+                let before = p.now[&2].0.clone();
+                set(&mut app, b, "ui.theme", json!(theme));
+                p.settle(&mut app, b, &at);
+                assert!(p.now[&2].0 != before, "{at}: the theme shows nowhere");
+                // one of two pictures in a row has several threads
+                let whole = [(); 2].map(|()| {
+                    app.uncommitted(2);
+                    let got = p.settle(&mut app, b, &format!("{at}, whole"));
+                    got.iter().map(|g| g.work.threads).max().unwrap()
+                });
+                assert!(whole.iter().any(|n| *n > 1), "{at}: {whole:?} threads");
+                for step in ["view.scroll-down", "view.page-down", "view.scroll-up"] {
+                    run(&mut app, b, 2, step);
+                    p.settle(&mut app, b, &format!("{at}, {step}"));
+                }
+                keys(&mut app, b, 2, "down");
+                p.settle(&mut app, b, &format!("{at}, down"));
+            }
+            drop((stub, app, rt));
+        }
+    })
+    .unwrap();
+}
+
 /// A picture is lost (no buffer was free), and the cursor leaves the view before the next one: the cursor is gone from
 /// that one. No picture here has a move.
 #[test]

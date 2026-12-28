@@ -1985,7 +1985,7 @@ pub async fn apply_privacy(
             .turn(async move { end_denied(&db, deny).await })
             .await?;
     }
-    let mut report = norn::privacy::apply(writer, deny).await?;
+    let mut report = norn::privacy::apply_in(writer, deny, db.hub_folder()).await?;
     let mut said: Vec<String> = report.notice.take().into_iter().collect();
     if end.mirrors > 0 {
         said.push(format!(

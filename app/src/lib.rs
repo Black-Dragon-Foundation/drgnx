@@ -27,6 +27,8 @@ pub(crate) mod matches;
 pub mod models;
 pub mod nav;
 pub(crate) mod open;
+#[cfg(test)]
+mod order;
 pub mod palette;
 pub mod pane;
 pub mod paste;

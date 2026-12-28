@@ -28,6 +28,8 @@
 //! events) were here until step 12; they are in `jobs.db` ([`crate::jobs_db`]) since, with the rows of the general tables
 //! whose store is `jobs`.
 
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 /// The number runtime.db's chain starts at: the tables below, then the general ones (outbox, version, req), made as one
@@ -117,17 +119,29 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     open_on(b, hub_dir, &urdr::disk::Disks::default())
 }
 
 /// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_on(
     b: &saman::Blocking,
     hub_dir: &Path,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let path = hub_dir.join("runtime.db");
+    open_at(b, &Stores::under(hub_dir), disks)
+}
+
+/// Open `runtime.db` where STORES has it ([`Stores::to_open`]), on its own store thread, with the store on DISKS
+/// (the hub's: one pressure for each disk of its stores).
+pub fn open_at(
+    b: &saman::Blocking,
+    stores: &Stores,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = stores.to_open(b, Kind::Runtime)?;
     let spec = || urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite {
@@ -135,6 +149,7 @@ pub fn open_on(
             // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
             // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
         },
+        must_exist: stores.must_exist(Kind::Runtime),
         schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| match e {
@@ -164,6 +179,7 @@ mod tests {
     /// row's columns.
     #[test]
     fn a_runtime_db_below_its_base_or_newer_is_rebuilt_with_a_backup() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             for found in ["6", "11", "99"] {
                 check_reset(b, found);
@@ -203,7 +219,8 @@ mod tests {
             .contains(&n.as_str())),
             "schema {found}: only the file and its backup folder: {names:?}"
         );
-        let backup = dir.path().join("backup").join("pre-dev").join("runtime.db");
+        // the file that is replaced is kept where no clean-up removes it
+        let backup = dir.path().join("backup/replaced/runtime.db.1");
         let old = urdr::open_readonly(&backup).unwrap();
         old.prepare("select x from gone").unwrap();
         assert_eq!(
@@ -351,6 +368,7 @@ mod tests {
     // 15: the job's row goes (its process is jobs.db's alone), the child's stays
     #[test]
     fn runtime_db_step_deletes_job_rows() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let (store, _h) = open(b, dir.path()).unwrap();
