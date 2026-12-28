@@ -156,6 +156,35 @@ pub fn day_from_name(name: &str) -> Option<u64> {
     stund::parse_rfc3339(&format!("{stem}T00:00:00Z")).map(|secs| secs / 86_400)
 }
 
+/// The records of FROM (inclusive) to TO (exclusive) in the day file at PATH go to OUT. A busy day's file has no bound, so
+/// it is read record by record. The bytes after its last whole record (a write that was cut) are none.
+fn read_day(
+    b: &saman::Blocking,
+    path: &Path,
+    (from, to): (u64, u64),
+    out: &mut Vec<Record>,
+) -> io::Result<()> {
+    use std::io::Read as _;
+    let mut file = io::BufReader::with_capacity(RECORD << 12, eitri::open_read(b, path)?);
+    let mut bytes = [0; RECORD];
+    loop {
+        match file.read_exact(&mut bytes) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            r => r?,
+        }
+        let Some(rec) = Record::decode(&bytes) else {
+            continue;
+        };
+        let t = match &rec {
+            Record::Bucket { b, .. } => b.t,
+            Record::Marker(m) => m.at_ms,
+        };
+        if t >= from && t < to {
+            out.push(rec);
+        }
+    }
+}
+
 /// The runner's telemetry folder.
 pub struct Store {
     dir: PathBuf,
@@ -212,24 +241,12 @@ impl Store {
             .collect();
         days.sort_unstable();
         for day in days {
-            let Ok(bytes) = eitri::read_file(
-                b2,
-                std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
-                eitri::SMALL_FILE,
-            ) else {
-                continue;
-            };
-            for raw in bytes.as_chunks::<RECORD>().0 {
-                let Some(rec) = Record::decode(raw) else {
-                    continue;
-                };
-                let t = match &rec {
-                    Record::Bucket { b, .. } => b.t,
-                    Record::Marker(m) => m.at_ms,
-                };
-                if t >= from && t < to {
-                    out.push(rec);
-                }
+            let path = self.dir.join(format!("{}.bin", day_name(day)));
+            if let Err(e) = read_day(b2, &path, (from, to), &mut out) {
+                annall::eline!(
+                    "sleipnir serve: telemetry: {}: {e}: its history is not whole",
+                    path.display()
+                );
             }
         }
         out

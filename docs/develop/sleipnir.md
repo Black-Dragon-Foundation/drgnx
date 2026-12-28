@@ -2027,7 +2027,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   fastest rate asked, each hearing at its own.
 - **Storage** (`<runner root>/telemetry/YYYY-MM-DD.bin`, no migration). 96-byte records, one file a day; each day is a
   `telemetry` item in the disk register, and the disk guard removes old days by its policy: a bucket (min, max, mean, last and the sample count of one metric of one id over one `store_ms`
-  window, so a 20 ms spike is still in the 1 s history) or a marker. A range merges buckets into wider windows with
+  window, so a 20 ms spike is still in the 1 s history) or a marker. A range is read record by record from a day file of
+  any size, and a file that cannot be read is named in the log. It merges buckets into wider windows with
   the min of the mins, the max of the maxes, the count-weighted mean and the latest last. The disk register's
   `telemetry` item (folder size, evictable with its days) is Task 28's with the disk adapters.
 - **Markers** share the timeline: `admitted`, `waited` (once per wait, with the reason), `paused`, `resumed`,
