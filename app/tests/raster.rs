@@ -2,11 +2,13 @@
 //! waiting behind a busy raster is replaced by its window's newer one. The test waits on descriptors
 //! (`saman::ui::wait_readable`), as the UI thread does.
 
+use crate::common::{Buffers, leases};
 use drgnx::frame::App;
-use drgnx::raster::{Compose, Composed, Raster, Scenes, Units};
-use glitnir::backing::Backings;
+use drgnx::raster::{Compose, Composed, Painted, Raster, Scenes, Units};
+use drgnx::run::Targets as _;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps, Move};
+use glitnir::pool::{Leases, Memory};
 use glitnir::prim::Work;
 use kvardi::Px;
 use skel::event::{ConfigureEv, NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
@@ -50,13 +52,7 @@ struct Gated {
 }
 
 impl Compose for Gated {
-    fn compose(
-        &mut self,
-        _b2: &saman::Blocking,
-        _: &mut Backings,
-        f: &Frame,
-        size: (i32, i32),
-    ) -> Composed {
+    fn compose(&mut self, _b2: &saman::Blocking, f: &Frame, _: &mut Leases) -> Painted {
         let damage: Vec<Rect> = f.layers.iter().flat_map(|l| l.damage.clone()).collect();
         let moves = f.layers.iter().flat_map(|l| l.moves.clone()).collect();
         saman::lock(&self.took).push_back((f.scale_gen, damage.clone(), moves));
@@ -64,11 +60,7 @@ impl Compose for Gated {
         self.signal.write_all(&[1]).unwrap_or_default();
         let mut b = [0u8; 1];
         self.gate.read(&mut b).unwrap_or_default();
-        Composed {
-            window: f.window,
-            scale_gen: f.scale_gen,
-            size,
-            pixels: Arc::default(),
+        Painted {
             damage,
             work: Work::default(),
         }
@@ -145,7 +137,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
         for n in 0..600u32 {
             app.step(configure(n + 1)).unwrap();
             let f = app.commit(b2).expect("a changed, shown window commits");
-            raster.submit(f, (64, 48));
+            raster.submit(f, leases((64, 48)));
             crate::common::shown(&mut app, W);
         }
         drop(done);
@@ -165,72 +157,93 @@ fn the_ui_thread_never_waits_on_the_raster() {
     .unwrap();
 }
 
-/// The next N pictures of RASTER, shown by APP at once.
-fn pictures(app: &mut App, raster: &Raster, n: usize) -> Vec<Composed> {
+/// A picture that was shown: its window, the memory of its buffer, its pixels, and what the raster said of it.
+struct Seen {
+    window: u64,
+    memory: Weak<Memory>,
+    pixels: Vec<u32>,
+    painted: Painted,
+}
+
+/// The next N pictures of RASTER, shown by APP at once, in BUFFERS.
+fn pictures(app: &mut App, raster: &Raster, buffers: &mut Buffers, n: usize) -> Vec<Seen> {
     let mut out = Vec::new();
     while out.len() < n {
         saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-        out.extend(raster.composed());
-    }
-    for pic in &out {
-        crate::common::shown(app, pic.window);
+        for pic in raster.composed() {
+            let painted = pic.painted.expect("it was painted");
+            out.push(Seen {
+                window: pic.window,
+                memory: pic.leases.memory(),
+                pixels: pic.leases.pixels(),
+                painted: painted.clone(),
+            });
+            buffers.show(pic.window, pic.leases, &painted.damage);
+            crate::common::shown(app, pic.window);
+        }
     }
     out
 }
 
-/// An app with the windows W and 8, both drawn once by the raster; the memory of window 8's picture, which only the
-/// raster holds now, and its pixels.
-fn two_windows(b: &saman::Blocking) -> (App, Raster, Weak<Vec<u32>>, Vec<u32>) {
+/// An app with the windows W and 8, both drawn once by the raster into BUFFERS; the picture of window 8.
+fn two_windows(b: &saman::Blocking, buffers: &mut Buffers) -> (App, Raster, Seen) {
     let mut app = App::new(b).unwrap();
     let raster = Raster::start(Scenes::new(0xff20_2020)).unwrap();
     for id in [W, 8] {
         app.add_window(id, (64, 48), 120);
         app.step(configure_window(id, 1, 0)).unwrap();
     }
-    drgnx::run::submit(b, &mut app, &raster);
-    let first = pictures(&mut app, &raster, 2);
-    let of = first.iter().find(|p| p.window == 8).unwrap();
-    let (memory, pixels) = (Arc::downgrade(&of.pixels), of.pixels.to_vec());
-    drop(first);
-    assert!(memory.upgrade().is_some(), "the raster keeps the memory");
-    (app, raster, memory, pixels)
+    drgnx::run::submit(b, &mut app, &raster, buffers);
+    let mut first = pictures(&mut app, &raster, buffers, 2);
+    let at = first.iter().position(|p| p.window == 8).unwrap();
+    (app, raster, first.remove(at))
 }
 
-/// A picture of window W, after which the raster has done all that it was told before; W's own picture was kept.
-fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster) {
+/// A picture of window W, after which the raster has done all that it was told before. Nothing of W changed.
+fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster, buffers: &mut Buffers) {
     app.step(configure(2)).unwrap();
-    drgnx::run::submit(b, app, raster);
-    let pic = pictures(app, raster, 1).remove(0);
-    assert_eq!((pic.window, pic.work.composed_px), (W, 0));
+    drgnx::run::submit(b, app, raster, buffers);
+    let pic = pictures(app, raster, buffers, 1).remove(0);
+    assert_eq!((pic.window, pic.painted.work.composed_px), (W, 0));
 }
 
+/// The window's own buffers are all the memory of its pictures: neither the raster nor the app has a hold on it.
 #[test]
 fn a_closed_window_gives_the_memory_of_its_picture_back() {
     saman::entry(|b| {
-        let (mut app, raster, memory, _) = two_windows(b);
+        let mut buffers = Buffers::default();
+        let (mut app, raster, seen) = two_windows(b, &mut buffers);
+        assert!(seen.memory.upgrade().is_some(), "it is on the screen");
         app.window_closed(8);
-        picture_of_w(b, &mut app, &raster);
-        assert!(memory.upgrade().is_none(), "the memory is still held");
+        buffers.close(8);
+        assert!(seen.memory.upgrade().is_none(), "the memory is still held");
+        picture_of_w(b, &mut app, &raster, &mut buffers);
         raster.end();
     })
     .unwrap();
 }
 
-/// A hidden window has no picture in memory; when it shows again, all of it is painted, and it is the same.
+/// A hidden window gets no buffer and no picture, whatever changes in it; when it shows again it has the same picture.
 #[test]
-fn a_hidden_window_gives_the_memory_of_its_picture_back() {
+fn a_hidden_window_is_not_painted() {
     saman::entry(|b| {
-        let (mut app, raster, memory, pixels) = two_windows(b);
+        let mut buffers = Buffers::default();
+        let (mut app, raster, seen) = two_windows(b, &mut buffers);
         app.step(configure_window(8, 2, NHSHELL_STATE_SUSPENDED))
             .unwrap();
-        picture_of_w(b, &mut app, &raster);
-        assert!(memory.upgrade().is_none(), "the memory is still held");
+        app.uncommitted(8);
+        picture_of_w(b, &mut app, &raster, &mut buffers);
+        let now = buffers.target(8, (64, 48)).expect("no target is open");
+        assert!(!seen.memory.ptr_eq(&now.memory()), "it is on the screen");
+        buffers.give_back(8, now);
         app.step(configure_window(8, 3, 0)).unwrap();
-        drgnx::run::submit(b, &mut app, &raster);
-        let pic = pictures(&mut app, &raster, 1).remove(0);
+        drgnx::run::submit(b, &mut app, &raster, &mut buffers);
+        let pic = pictures(&mut app, &raster, &mut buffers, 1).remove(0);
         assert_eq!(pic.window, 8);
-        assert_eq!(pic.damage, [Rect::new(Px(0), Px(0), Px(64), Px(48))]);
-        assert!(*pic.pixels == pixels, "the window shows another picture");
+        assert!(
+            pic.pixels == seen.pixels,
+            "the window shows another picture"
+        );
         raster.end();
     })
     .unwrap();
@@ -253,26 +266,36 @@ fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
     }
 }
 
-/// A frame says what it cost: the damage, the primitives, the masks and the copy of the picture. Counts, no clock.
+/// A frame says what it cost: the damage, the primitives, the masks and what the buffer had missed. Counts, no clock.
 #[test]
 fn a_composed_frame_counts_its_work() {
     saman::entry(|b2| {
         let theme = &mot::Theme::builtin()[0];
         let all = Rect::new(Px(0), Px(0), Px(64), Px(32));
         let prims = vec![glitnir::frames::background(1, (64, 32), theme)];
-        let mut backings = Backings::default();
+        let mut buffers = Buffers::default();
         let mut scenes = Scenes::new(0);
-        let first = scenes.compose(b2, &mut backings, &quads_frame(prims.clone()), (64, 32));
-        assert_eq!(first.work.composed_px, all.area());
-        assert_eq!(first.work.items, 1);
-        assert_eq!(first.work.glyphs, 0);
-        assert_eq!(first.work.copied_bytes, all.area() * 4);
-        // a frame with less damage composes less
+        let mut picture = |frame: &Frame| {
+            let mut leases = buffers.target(W, (64, 32)).unwrap();
+            let painted = scenes.compose(b2, frame, &mut leases);
+            buffers.show(W, leases, &painted.damage);
+            painted.work
+        };
+        let first = picture(&quads_frame(prims.clone()));
+        assert_eq!(first.composed_px, all.area());
+        assert_eq!(first.items, 1);
+        assert_eq!(first.glyphs, 0);
+        assert_eq!(first.copied_bytes, 0);
+        // a frame with less damage composes less, and a new buffer gets the rest from the one on the screen
         let mut part = quads_frame(prims);
         part.layers[0].damage = vec![Rect::new(Px(0), Px(0), Px(64), Px(2))];
-        let next = scenes.compose(b2, &mut backings, &part, (64, 32));
-        assert_eq!(next.work.composed_px, 64 * 2);
-        assert_eq!(next.work.items, 1);
+        let next = picture(&part);
+        assert_eq!(next.composed_px, 64 * 2);
+        assert_eq!(next.items, 1);
+        assert_eq!(next.copied_bytes, 64 * 30 * 4);
+        // the first buffer again: it has all but the damage of the picture before, which is painted once more
+        let last = picture(&part);
+        assert_eq!((last.composed_px, last.copied_bytes), (64 * 2, 0));
     })
     .unwrap();
 }
@@ -308,22 +331,18 @@ fn a_gpu_unit_change_rasters_on_the_device_and_matches_the_cpu() {
         let size = (64, 32);
         let mut on_gpu = Scenes::with_units(BG, Units::new(plan, gpu));
         let mut on_cpu = Scenes::new(BG);
-        let g = on_gpu.compose(
-            b2,
-            &mut Backings::default(),
-            &quads_frame(prims.clone()),
-            size,
-        );
-        let c = on_cpu.compose(b2, &mut Backings::default(), &quads_frame(prims), size);
+        let (mut g, mut c) = (leases(size), leases(size));
+        on_gpu.compose(b2, &quads_frame(prims.clone()), &mut g);
+        on_cpu.compose(b2, &quads_frame(prims), &mut c);
         assert_eq!(
             on_gpu.units().map(Units::gpu_rasters),
             Some(1),
             "the change was not drawn on the GPU"
         );
         let off = g
-            .pixels
-            .iter()
-            .zip(c.pixels.iter())
+            .pixels()
+            .into_iter()
+            .zip(c.pixels())
             .flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes()))
             .map(|(a, b)| a.abs_diff(b))
             .max();
@@ -351,18 +370,8 @@ struct Due {
 }
 
 impl Compose for Due {
-    fn compose(
-        &mut self,
-        _b: &saman::Blocking,
-        _: &mut Backings,
-        f: &Frame,
-        size: (i32, i32),
-    ) -> Composed {
-        Composed {
-            window: f.window,
-            scale_gen: f.scale_gen,
-            size,
-            pixels: Arc::default(),
+    fn compose(&mut self, _b: &saman::Blocking, _: &Frame, _: &mut Leases) -> Painted {
+        Painted {
             damage: Vec::new(),
             work: Work::default(),
         }
@@ -401,6 +410,14 @@ fn the_raster_ticks_its_compose_when_due() {
     raster.end();
 }
 
+/// A frame of window 99, which the raster takes and holds: what comes after it waits.
+fn hold_up(raster: &Raster, probe: &mut Probe) {
+    let mut frame = quads_frame(Vec::new());
+    frame.window = 99;
+    raster.submit(frame, leases((8, 8)));
+    probe.next();
+}
+
 #[test]
 fn a_newer_snapshot_replaces_a_queued_one() {
     let (raster, mut probe) = gated();
@@ -416,11 +433,16 @@ fn a_newer_snapshot_replaces_a_queued_one() {
             props: LayerProps::default(),
         }],
     };
-    raster.submit(frame(0, 0), (8, 8));
-    // the raster is busy with the first frame: the next two wait, and the third replaces the second
-    assert_eq!(probe.next().0, 0);
-    raster.submit(frame(1, 1), (8, 8));
-    raster.submit(frame(2, 2), (8, 8));
+    assert!(
+        raster.replace(frame(0, 0)).is_err(),
+        "there is nothing to replace"
+    );
+    // the raster is busy: the next two wait, and the second replaces the first and has its leases
+    hold_up(&raster, &mut probe);
+    let first = leases((8, 8));
+    let memory = first.memory();
+    raster.submit(frame(1, 1), first);
+    assert!(raster.replace(frame(2, 2)).is_ok());
     probe.open();
     let (scale_gen, damage, _) = probe.next();
     assert_eq!(scale_gen, 2, "the newest waiting frame is composed next");
@@ -432,6 +454,37 @@ fn a_newer_snapshot_replaces_a_queued_one() {
             Rect::new(Px(0), Px(1), Px(8), Px(1))
         ]
     );
+    probe.open();
+    let mut answers: Vec<Composed> = Vec::new();
+    while answers.len() < 2 {
+        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
+        answers.extend(raster.composed());
+    }
+    assert_eq!((answers[1].window, answers[1].scale_gen), (W, 2));
+    assert!(answers[1].leases.memory().ptr_eq(&memory));
+}
+
+/// A frame of an older scale than one before it is not painted. It is answered all the same: its buffer comes back.
+#[test]
+fn a_frame_that_is_dropped_gives_its_buffers_back() {
+    let (raster, mut probe) = gated();
+    raster.submit(moved_frame(3, BAND, 0, 0), leases((8, 40)));
+    probe.next();
+    let late = leases((8, 40));
+    let memory = late.memory();
+    raster.submit(moved_frame(2, BAND, 0, 0), late);
+    probe.open();
+    let mut answers: Vec<Composed> = Vec::new();
+    while answers.len() < 2 {
+        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
+        answers.extend(raster.composed());
+    }
+    assert!(answers[0].painted.is_some());
+    assert!(
+        answers[1].painted.is_none(),
+        "a frame of an old scale was painted"
+    );
+    assert!(answers[1].leases.memory().ptr_eq(&memory));
 }
 
 /// A frame of window W that moves BAND by DY rows and damages the rows from DAMAGED on, two of them.
@@ -453,10 +506,9 @@ fn moved_frame(scale_gen: u64, band: Rect, dy: i32, damaged: i32) -> Frame {
 /// What the raster composes when A and then B wait behind a frame that it is busy with.
 fn waited(a: Frame, b: Frame) -> (Vec<Rect>, Vec<Move>) {
     let (raster, mut probe) = gated();
-    raster.submit(quads_frame(Vec::new()), (8, 40));
-    probe.next();
-    raster.submit(a, (8, 40));
-    raster.submit(b, (8, 40));
+    hold_up(&raster, &mut probe);
+    raster.submit(a, leases((8, 40)));
+    assert!(raster.replace(b).is_ok());
     probe.open();
     let (_, damage, moves) = probe.next();
     (damage, moves)

@@ -10,21 +10,20 @@
 use crate::args::Args;
 use crate::chooser::Request;
 use crate::chrome::Mode;
-use crate::frame::{App, Changed, ROOT, WindowAct};
+use crate::frame::{App, Changed, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, trace};
 use crate::turn::Desktop;
-use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
-use kvardi::Px;
+use glitnir::pool::Leases;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, NhShellBuffer, ShellBackend,
-    ShellResult, WindowDesc,
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellResult,
+    WindowDesc,
 };
 use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
@@ -168,19 +167,20 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 raster.set_gpu_mode(now);
                 mode = now;
             }
-            submit(b, &mut app, &raster);
-            // a window whose commit asked for no callback is free now: nothing else wakes the loop for what changed
-            // while its picture was composed
+            submit(b, &mut app, &raster, &mut shell);
+            // a window whose commit asked for no callback is free now, and so is one whose picture was not shown: nothing
+            // else wakes the loop for what changed while the picture was painted
             let mut free = false;
             for pic in raster.composed() {
-                if let Some(shown) = present(&mut shell, &mut app, &pic)? {
-                    free |= !shown.asked;
+                let shown = present(&mut shell, &mut app, pic)?;
+                free |= shown.is_none_or(|s| !s.asked);
+                if shown.is_some() {
                     say_open(&mut announce, args.detach_output);
                 }
                 idle_said = false;
             }
             if free {
-                submit(b, &mut app, &raster);
+                submit(b, &mut app, &raster, &mut shell);
             }
             if app.presented && !idle_said {
                 trace(Trace::Idle);
@@ -217,12 +217,45 @@ fn say_open(announce: &mut bool, detach: bool) {
     }
 }
 
-/// Tell the raster which windows show, and hand it every frame the app commits now.
-pub fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster) {
-    raster.windows(app.on_screen());
-    while let Some(frame) = app.commit(b) {
-        if let Some(size) = app.size_px(frame.window) {
-            raster.submit(frame, size);
+/// Who has the buffers of the windows: the shell, or a test.
+pub trait Targets {
+    /// The leases for the next picture of WINDOW, SIZE device pixels ([`skel::shell::Window::target`]).
+    fn target(&mut self, window: u64, size: (i32, i32)) -> villa::Result<Leases>;
+    /// There is no picture for LEASES of WINDOW.
+    fn give_back(&mut self, window: u64, leases: Leases);
+}
+
+impl Targets for Native {
+    fn target(&mut self, window: u64, (w, h): (i32, i32)) -> villa::Result<Leases> {
+        self.window_mut(window)
+            .ok_or_else(|| villa::Error::not_found("There is no such window."))?
+            .target(w, h)
+    }
+
+    fn give_back(&mut self, window: u64, leases: Leases) {
+        if let Some(win) = self.window_mut(window) {
+            win.give_back(leases);
+        }
+    }
+}
+
+/// Tell the raster which windows there are, and hand it a frame of each window that has one to draw now. The buffer is asked
+/// for first: a window with no free buffer builds no picture. It stays as it is, and the compositor's next release brings
+/// the draw back.
+pub fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster, targets: &mut impl Targets) {
+    raster.windows(app.window_ids());
+    let mut refused = BTreeSet::new();
+    while let Some(id) = app.due().into_iter().find(|id| !refused.contains(id)) {
+        let size = app.size_px(id).unwrap_or_default();
+        match targets.target(id, size) {
+            Ok(leases) => match app.draw(b, id) {
+                Some(frame) => raster.submit(frame, leases),
+                None => targets.give_back(id, leases),
+            },
+            Err(e) => {
+                tracing::debug!(error = %e, "no buffer free");
+                refused.insert(id);
+            }
         }
     }
 }
@@ -367,19 +400,33 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
 pub struct Presented {
     /// The commit asked for a frame callback: the window waits for it.
     pub asked: bool,
-    /// The bytes of the picture that went into the window's buffer.
-    pub copied_bytes: u64,
 }
 
-/// Put the raster's picture PIC into its window's root buffer and show it. `None`: nothing was committed.
+/// Show the raster's picture PIC, or give its buffer back. `None`: nothing was committed. A picture that is not shown (it
+/// was dropped, it has an old scale, or its connection went) is drawn again whole: the window has a frame to draw then.
 pub fn present(
     shell: &mut Native,
     app: &mut App,
-    pic: &Composed,
+    pic: Composed,
 ) -> villa::Result<Option<Presented>> {
     let id = pic.window;
-    let (w, h) = pic.size;
+    // a closed window's buffers went with it, and the memory of this picture goes with its leases
     if app.window(id).is_none() {
+        return Ok(None);
+    }
+    let Some(win) = shell.window_mut(id) else {
+        return Ok(None);
+    };
+    let new = pic.scale_gen >= app.displays().generation(id);
+    let shown = match pic.painted.filter(|_| new) {
+        Some(painted) => win.show(pic.leases, &painted.damage)?,
+        None => {
+            win.give_back(pic.leases);
+            false
+        }
+    };
+    if !shown {
+        app.uncommitted(id);
         return Ok(None);
     }
     if let Some(serial) = app.take_ack(id) {
@@ -391,55 +438,7 @@ pub fn present(
     let Some(win) = shell.window_mut(id) else {
         return Ok(None);
     };
-    let (b, buf) = match win.buffer(ROOT, w, h) {
-        Ok(b) => b,
-        Err(e) => {
-            // every buffer is still the compositor's: the frame is drawn again when one comes back
-            tracing::debug!(error = %e, "no buffer free");
-            app.uncommitted(id);
-            return Ok(None);
-        }
-    };
-    // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
-    let whole = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
-    let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
-    let copied_bytes = copy(&buf, pic, fill);
-    win.set_buffer(ROOT, b, &pic.damage)?;
     let asked = win.commit()?;
     app.committed(id, asked);
-    Ok(Some(Presented {
-        asked,
-        copied_bytes,
-    }))
-}
-
-/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF; the bytes copied.
-fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) -> u64 {
-    let (Ok(stride), Ok(h)) = (usize::try_from(buf.stride), usize::try_from(buf.h)) else {
-        return 0;
-    };
-    let (pw, ph) = pic.size;
-    let src_stride = pw.max(0) as usize;
-    let mut copied = 0;
-    // SAFETY: the shell hands out `stride * h` writable bytes, which nothing else touches until the commit.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(buf.pixels, stride * h) };
-    for r in rects {
-        let x0 = r.x.clamp(0, buf.w.min(pw)) as usize;
-        let x1 = r.x.saturating_add(r.w).clamp(0, buf.w.min(pw)) as usize;
-        let y0 = r.y.clamp(0, buf.h.min(ph)) as usize;
-        let y1 = r.y.saturating_add(r.h).clamp(0, buf.h.min(ph)) as usize;
-        for (y, row) in bytes.chunks_exact_mut(stride).enumerate().take(y1).skip(y0) {
-            let src = &pic.pixels[y * src_stride + x0..y * src_stride + x1];
-            copied += std::mem::size_of_val(src) as u64;
-            for (p, s) in row[x0 * 4..x1 * 4]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src)
-            {
-                *p = s.to_le_bytes();
-            }
-        }
-    }
-    copied
+    Ok(Some(Presented { asked }))
 }

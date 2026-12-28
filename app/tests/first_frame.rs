@@ -216,7 +216,7 @@ pub(crate) mod live_frame_path {
         }
 
         /// The toplevel commits that attached a buffer, so far.
-        fn buffer_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
+        pub(crate) fn buffer_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
             let mut log: serde_json::Value =
                 serde_json::from_str(&self.control(b, r#"{"cmd":"log"}"#)).unwrap();
             let serde_json::Value::Array(all) = log["commits"].take() else {

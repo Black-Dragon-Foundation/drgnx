@@ -209,27 +209,27 @@ fn a_cursor_that_leaves_after_a_lost_picture_is_gone() {
     .unwrap();
 }
 
-/// Random changes of window 2 until it has a frame, which goes to RASTER; the frame's size.
-fn send(
+/// Random changes of window 2 until it has a frame, whose scenes go to LAST. FIXED: the window keeps its size.
+fn next_frame(
     app: &mut App,
     b: &saman::Blocking,
     (dice, files): (&mut Dice, &[&Path]),
-    (raster, last): (&Raster, &mut Layers),
+    last: &mut Layers,
+    fixed: bool,
     said: &mut Vec<&'static str>,
-) -> (i32, i32) {
+) -> Frame {
     loop {
+        let size = app.window(2).unwrap().size;
         said.push(change(app, b, dice, 2, files));
+        if fixed && app.window(2).unwrap().size != size {
+            common::configure(app, 2, size);
+        }
         while let Some(frame) = app.commit(b) {
-            let window = frame.window;
-            if window != 2 {
-                common::shown(app, window);
-                continue;
+            common::shown(app, frame.window);
+            if frame.window == 2 {
+                keep(last, &frame);
+                return frame;
             }
-            keep(last, &frame);
-            let size = app.size_px(2).unwrap();
-            raster.submit(frame, size);
-            common::shown(app, 2);
-            return size;
         }
     }
 }
@@ -242,39 +242,31 @@ fn frames_that_wait_become_the_last_ones_picture() {
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, files) = two_windows(b, &rt, dir.path(), 180);
         let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let (mut took, says) = UnixStream::pair().unwrap();
-        let (mut open, gate) = UnixStream::pair().unwrap();
-        let raster = Raster::start(Held {
-            scenes: Scenes::new(BELOW),
-            took: says,
-            gate,
-        })
-        .unwrap();
+        let mut busy = Busy::start();
         let mut last = Layers::new();
         let mut dice = Dice(21);
         app.uncommitted(2);
         for round in 0..8 {
             let mut said = Vec::new();
-            let mut next = |last: &mut Layers| {
+            let mut next = |last: &mut Layers, fixed| {
                 let from = (&mut dice, &files[..]);
-                send(&mut app, b, from, (&raster, last), &mut said)
+                let frame = next_frame(&mut app, b, from, last, fixed, &mut said);
+                (frame, app.size_px(2).unwrap())
             };
-            let size = next(&mut last);
-            took.read_exact(&mut [0u8; 1]).unwrap();
-            let first = last.clone();
-            let mut end = size;
-            for _ in 0..1 + round % 3 {
-                end = next(&mut last);
+            let (frame, size) = next(&mut last, false);
+            busy.send(frame, size, false);
+            let first = busy.shown();
+            let full = whole(&last, 2, size);
+            busy.block();
+            for i in 0..1 + round % 3 {
+                let (frame, now) = next(&mut last, true);
+                assert_eq!(now, size, "the frames that wait have one size");
+                busy.send(frame, size, i > 0);
             }
             let what = format!("round {round}, {said:?}");
-            let mut picture = || {
-                open.write_all(&[1]).unwrap();
-                saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-                raster.composed().remove(0).pixels
-            };
-            same(&picture(), &whole(&first, 2, size), size.0, &what);
-            took.read_exact(&mut [0u8; 1]).unwrap();
-            same(&picture(), &whole(&last, 2, end), end.0, &what);
+            same(&first, &full, size.0, &what);
+            assert_eq!(busy.next().window, 99);
+            same(&busy.shown(), &whole(&last, 2, size), size.0, &what);
             if round % 4 == 3 {
                 // what is still due, and then no layer has an out-of-date scene
                 while let Some(frame) = app.commit(b) {
@@ -288,7 +280,7 @@ fn frames_that_wait_become_the_last_ones_picture() {
                 app.uncommitted(2);
             }
         }
-        raster.end();
+        busy.raster.end();
         drop((stub, app, rt));
     })
     .unwrap();

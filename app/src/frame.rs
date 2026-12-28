@@ -16,7 +16,7 @@ use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind};
+use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
@@ -30,16 +30,12 @@ const BTN_LEFT: u32 = 0x110;
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tafl::Engine;
 use tidindi::Notices;
-
-/// The root layer of every window.
-pub const ROOT: LayerId = LayerId(0);
-
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
 
@@ -948,11 +944,9 @@ impl App {
         self.windows.get(&id)
     }
 
-    /// The open windows, and whether each one shows (a hidden one draws no frame): what the raster keeps pictures for
-    /// ([`crate::raster::Raster::windows`]).
-    pub fn on_screen(&self) -> BTreeMap<u64, bool> {
-        let each = self.windows.iter();
-        each.map(|(id, w)| (*id, !w.suspended)).collect()
+    /// The open windows: what the raster keeps scenes for ([`crate::raster::Raster::windows`]).
+    pub fn window_ids(&self) -> BTreeSet<u64> {
+        self.windows.keys().copied().collect()
     }
 
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
@@ -1194,25 +1188,26 @@ impl App {
         self.dirty(os)
     }
 
-    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame (from
-    /// its submit until it is committed, and then until its frame callback when the commit asked for one, [`App::committed`]);
-    /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
-    /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
-    /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
-    pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
+    /// The windows with a frame to draw: each one that changed, is configured and shown, and is not waiting for its last
+    /// frame (from its submit until it is committed, and then until its frame callback when the commit asked for one,
+    /// [`App::committed`]).
+    pub fn due(&mut self) -> Vec<u64> {
         // a chrome build's problem since the last frame is a notice, which shows in this one
         self.docs.report_problems();
         // a notice posted since the last frame (from any thread) shows in this one
         if self.rows.sync(&mut self.engine, &self.notices) {
             self.all_dirty();
         }
-        let ready: Vec<u64> = self
-            .windows
+        self.windows
             .iter()
             .filter(|(_, w)| w.dirty && w.configured && !w.suspended && w.flight == Flight::Free)
             .map(|(&id, _)| id)
-            .collect();
-        ready.into_iter().find_map(|id| self.draw(b, id))
+            .collect()
+    }
+
+    /// The next window's frame ([`App::due`], [`App::draw`]); `None`: nothing to draw.
+    pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
+        self.due().into_iter().find_map(|id| self.draw(b, id))
     }
 
     /// Window ID asked for something after its frame COMMITS, and no frame since was given to the compositor.
@@ -1240,8 +1235,11 @@ impl App {
             .is_some_and(|w| w.flight != Flight::Free)
     }
 
-    /// Window ID's frame, when its scene changed (or a configure waits for its ack).
-    fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
+    /// Window ID's frame, when its scene changed (or a configure waits for its ack), for a window that is due
+    /// ([`App::due`]). The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene` draws too): the
+    /// content layer, one floating layer per notice card, each with its scene and exact damage when it changed. A change
+    /// that draws the same scene is no frame, unless a configure waits for its ack.
+    pub fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
         let scale = self.displays.scale(id).unwrap_or_default();
         // a frame that an ask waits for must be shown, though nothing of the picture changed
         let waited = self
@@ -1378,8 +1376,8 @@ impl App {
         }
     }
 
-    /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
-    /// compositor never saw that frame's damage).
+    /// Window `id`'s frame is not shown (it was dropped, or its connection went): it is drawn again at the next chance, all
+    /// of it (the compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.dirty = true;

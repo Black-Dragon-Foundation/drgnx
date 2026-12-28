@@ -291,7 +291,13 @@ mod reader {
         ("set_size", |s, w| s.set_size(w, 10, 10).map(drop)),
         ("present_begin", |s, w| s.present_begin(w, 64, 48).map(drop)),
         ("present_commit", |s, w| {
-            s.present_commit(w, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
+            // the leases of another pool: the call must end before it looks at them
+            let leases = glitnir::pool::Pool::new()
+                .begin((64, 48), 0, |_| {
+                    Ok::<_, ShellError>(glitnir::pool::Memory::plain(64, 48))
+                })
+                .unwrap();
+            s.present_commit(w, leases, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
                 .map(drop)
         }),
         ("selection_own", |s, _| {

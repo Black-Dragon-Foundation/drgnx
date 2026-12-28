@@ -1,4 +1,6 @@
-//! The presenter: `present_begin` hands out a buffer of the window's pool, `present_commit` shows it.
+//! The presenter: `present_begin` hands out the leases of a frame (the buffer to paint into, and the one that shows now),
+//! `present_commit` shows the painted one, `present_drop` takes back one that is not shown.  The buffers' states and their
+//! rules are `glitnir::pool`'s, behind the lock of the window's `Present`; the leases may go to another thread meanwhile.
 //!
 //! A commit attaches the buffer, damages it (buffer coordinates), sets the viewport destination to the logical size the
 //! buffer maps onto exactly (cutting the buffer's last device row or column with the viewport's source when no logical
@@ -9,12 +11,12 @@
 //! draws when it gets `FRAME_READY` (or `window_ready` says so).  The pacer is `Idle` or `Waiting` for the frame
 //! callback of the last commit that carried content; a commit without new content (an ack, empty damage) requests no
 //! callback and leaves the state alone.  An ack never waits: it makes the pacer ready at once, in any state but
-//! starved.  A pacer is starved when `present_begin` found every buffer busy and leaves that state on a release; when
-//! it is idle and the two buffers are busy, the pool grows to three first.  A suspended window only acks.  A pacer that
+//! starved.  A pacer is starved when `present_begin` found no buffer to paint into, and only a release ends that: there is
+//! no picture and no wake until then.  A suspended window only acks.  A pacer that
 //! waits re-arms (a callback and an empty commit) when a configure, the end of suspension, `wl_surface.enter` or a
 //! scale change shows the surface may be visible again; the first callback answered, the commit's own or a re-arm's,
 //! ends the wait.  Presentation feedback never gates anything.  Callbacks,
-//! feedback and releases run on the reader queue.  The buffer policy is `glitnir::pool`.
+//! feedback and releases run on the reader queue.
 //!
 //! **The window owns its commit-time state.**  Once a window's role is set up (`present_register`), every request
 //! whose effect waits for `wl_surface.commit` is recorded on its `Present` (input region, unmap, alpha, window
@@ -31,7 +33,7 @@ use crate::wayland::shm::ShmBuf;
 use crate::wayland::wire::Wire;
 use crate::wayland::{MainState, WaylandShell};
 use glitnir::geom::Rect;
-use glitnir::pool::{BufferSlot, GROWN_BUFFERS, Pool, merged};
+use glitnir::pool::{Leases, Pool, Refused, merged};
 use kvardi::Px;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -91,10 +93,10 @@ pub(crate) struct Sent {
 /// A window's presenter state, shared with the reader thread's handlers.
 pub struct Present {
     window: u64,
+    /// The one owner of the buffers' states; [`Present`]'s lock is its lock.
     pool: Pool,
+    /// The compositor's side of the pool's buffers, by number.
     bufs: HashMap<usize, ShmBuf>,
-    /// The slot `present_begin` handed out and nothing committed yet.
-    begun: Option<BufferSlot>,
     /// The pacer waits for the frame callback of its last commit with content.
     waiting: bool,
     /// The frame callbacks that end the wait, each until one is done: the one of the newest commit with content, and
@@ -174,7 +176,7 @@ const COMPOSITOR_SIZED: u32 = NHSHELL_STATE_MAXIMIZED
     | NHSHELL_STATE_TILED_T
     | NHSHELL_STATE_TILED_B;
 
-/// The user data of a `wl_buffer`: its window's presenter and its slot.
+/// The user data of a `wl_buffer`: its window's presenter and its number in the pool.
 pub type BufData = (Arc<Mutex<Present>>, usize);
 
 /// Lock a presenter state (a poisoned lock is taken as it is).
@@ -198,7 +200,6 @@ impl Present {
             window,
             pool: Pool::new(),
             bufs: HashMap::new(),
-            begun: None,
             waiting: false,
             frames: Vec::new(),
             starved: false,
@@ -263,8 +264,8 @@ impl Present {
 
     /// Drop the buffers the pool let go of.
     fn reap(&mut self, now: u64) {
-        for s in self.pool.trim(now) {
-            if self.bufs.remove(&s.id).is_some() {
+        for id in self.pool.trim(now) {
+            if self.bufs.remove(&id).is_some() {
                 self.freed += 1;
             }
         }
@@ -272,8 +273,8 @@ impl Present {
 
     /// Destroy every buffer (the buffers hold this state through their user data).
     pub fn clear(&mut self) {
+        self.pool = Pool::new();
         self.bufs.clear();
-        self.begun = None;
         self.popups.clear();
     }
 
@@ -302,79 +303,26 @@ impl Present {
     }
 
     /// The connection was made again (`me` is this state's own handle): each buffer gets a new `wl_buffer` from its
-    /// own memfd, so what it holds stays, and every slot counts as released, as the old compositor will never say.
+    /// own memfd, and every one counts as released, as the old compositor will never say.  A frame that is open is for
+    /// the old connection: its answer finds nothing to show, and the next picture is a whole one.
     pub(crate) fn reconnected(&mut self, me: &Arc<Mutex<Present>>, wire: &Wire) {
-        // a buffer handed out and never committed goes back unused
-        if let Some(s) = self.begun.take() {
-            self.pool.abandon(s);
-        }
         let Some(shm) = &wire.shm else {
             self.clear();
             return;
         };
+        self.pool.lost();
+        self.reap(now_ns());
         for (&id, buf) in &mut self.bufs {
             buf.remake(shm, &wire.mqh, &wire.rqh, (me.clone(), id));
-            self.pool.released(BufferSlot {
-                id,
-                age: 0,
-                w: buf.w,
-                h: buf.h,
-            });
         }
         self.starved = false;
     }
 
-    /// The shell closes: the buffers go (unmapped), and so do the links that a reference cycle through a buffer's or
-    /// callback's user data would keep alive (the shared state's descriptors).
+    /// The shell closes: the buffers go, and so do the links that a reference cycle through a buffer's or callback's user
+    /// data would keep alive (the shared state's descriptors).  The memory of a frame that is open goes with its leases.
     pub(crate) fn release(&mut self) {
         self.clear();
         self.shared = None;
-    }
-
-    /// A slot of `w` x `h` for the next frame: a free buffer of the pool, or a new one when the pacer is idle (or
-    /// carries a content ack) and every buffer is busy.  `None`: starved (the release that ends it brings the draw
-    /// back).
-    fn take_slot(&mut self, w: i32, h: i32, now: u64) -> Option<BufferSlot> {
-        let mut s = self.pool.begin(w, h, now);
-        if s.is_none() && (!self.waiting || self.ack_content) {
-            // idle (or carrying a content ack) with every buffer busy: the compositor holds them, so the pool grows
-            s = self.pool.begin_with(w, h, now, GROWN_BUFFERS);
-        }
-        if s.is_none() {
-            self.starved = true;
-            self.dirty = true;
-        }
-        s
-    }
-
-    /// Make slot `slot`'s buffer if it has none yet.
-    fn ensure_buf(
-        &mut self,
-        me: &Arc<Mutex<Present>>,
-        wire: &Wire,
-        slot: &BufferSlot,
-    ) -> ShellResult {
-        if self.bufs.contains_key(&slot.id) {
-            return Ok(());
-        }
-        let shm = wire.shm.as_ref().ok_or(ShellError::State)?;
-        match ShmBuf::create(
-            shm,
-            &wire.mqh,
-            &wire.rqh,
-            slot.w,
-            slot.h,
-            (me.clone(), slot.id),
-        ) {
-            Ok(buf) => {
-                self.bufs.insert(slot.id, buf);
-                Ok(())
-            }
-            Err(_) => {
-                self.pool.abandon(*slot);
-                Err(ShellError::NoMem)
-            }
-        }
     }
 
     /// Send the recorded state this surface's next commit carries, right before it.  A commit with a `buffer` also
@@ -439,19 +387,19 @@ impl Present {
         self.commit.surface.commit();
     }
 
-    /// Commit `buf` (pool slot `slot`) with `damage` (device pixels): the recorded ack, the recorded state, the
-    /// viewport or buffer scale, attach and damage; a frame callback and feedback when the commit shows content.  The
-    /// re-arm after it.  Returns whether the commit showed content, so that a frame callback was asked.
+    /// Commit `buf` with `damage` (device pixels), or with all of it damaged when the picture is `whole`: the recorded
+    /// ack, the recorded state, the viewport or buffer scale, attach and damage; a frame callback and feedback when the
+    /// commit shows content.  The re-arm after it.  Returns whether the commit showed content, so that a frame callback
+    /// was asked.
     fn commit_buffer(
         &mut self,
         me: &Arc<Mutex<Present>>,
         wire: &Wire,
-        slot: BufferSlot,
+        whole: bool,
         buf: &ShmBuf,
         damage: &[Rect],
     ) -> bool {
-        // a buffer that was never written has no age: the whole of it is new
-        let all = if slot.age == 0 {
+        let all = if whole {
             vec![Rect::new(Px(0), Px(0), Px(buf.w), Px(buf.h))]
         } else {
             merged(damage)
@@ -501,7 +449,6 @@ impl Present {
         self.owed = false;
         self.commit.surface.commit();
         self.send_rearm(me, &wire.rqh);
-        self.pool.submitted(slot);
         self.parent_shown((buf.w, buf.h));
         !all.is_empty()
     }
@@ -754,67 +701,78 @@ impl WaylandShell {
         self.wire.clone().ok_or(ShellError::State)
     }
 
-    /// The slot of window `id`'s begun buffer (`present_begin`), if one is begun.
-    pub fn begun_slot(&self, id: WindowId) -> Option<usize> {
-        let present = self.main.present_of(id)?;
-        lock(&present).begun.map(|s| s.id)
+    /// Whether the picture of LEASES can be shown: they are of the frame that window `id` has open, and the connection is
+    /// there.  Not so for a frame of a connection or a window that went.
+    pub fn present_open(&self, id: WindowId, leases: &Leases) -> bool {
+        self.connection_state_impl() == ConnectionState::Up
+            && self
+                .main
+                .present_of(id)
+                .is_some_and(|p| lock(&p).pool.is_open(leases))
     }
 
-    /// Whether window `id`'s buffer `slot` is free: neither begun nor held by the compositor.
-    pub fn buffer_free(&self, id: WindowId, slot: usize) -> bool {
-        self.main
-            .present_of(id)
-            .is_some_and(|p| lock(&p).pool.is_free(slot))
+    /// The picture of LEASES is not shown: their buffer is free again, and the window may begin another frame.
+    pub fn present_drop(&mut self, id: WindowId, leases: Leases) {
+        if let Some(present) = self.main.present_of(id) {
+            let mut p = lock(&present);
+            if p.pool.give_back(leases) {
+                // what the host drew for this frame is still not on the screen
+                p.dirty = true;
+            }
+        }
     }
 
-    /// The next frame's buffer for window `id`, `dev_w` x `dev_h` device pixels.
+    /// The next frame's leases for window `id`, `dev_w` x `dev_h` device pixels.
     pub(super) fn present_begin_impl(
         &mut self,
         id: WindowId,
         dev_w: i32,
         dev_h: i32,
-    ) -> ShellResult<NhShellBuffer> {
+    ) -> ShellResult<Leases> {
         if !self.main.is_window(id) || dev_w <= 0 || dev_h <= 0 {
             return Err(ShellError::State);
         }
         let present = self.main.present_of(id).ok_or(ShellError::State)?;
         let wire = self.wire()?;
+        let shm = wire.shm.as_ref().ok_or(ShellError::State)?;
         let mut p = lock(&present);
         if !p.configured {
             return Err(ShellError::State);
         }
         let now = now_ns();
+        let Present { pool, bufs, .. } = &mut *p;
+        let begun = pool.begin((dev_w, dev_h), now, |slot| {
+            let data = (present.clone(), slot);
+            let buf = ShmBuf::create(shm, &wire.mqh, &wire.rqh, dev_w, dev_h, data)
+                .map_err(|_| ShellError::NoMem)?;
+            let memory = buf.memory();
+            bufs.insert(slot, buf);
+            Ok(memory)
+        });
         p.reap(now);
-        let slot = match p.begun.take() {
-            // begun twice without a commit: the same buffer
-            Some(s) if (s.w, s.h) == (dev_w, dev_h) => s,
-            b => {
-                if let Some(s) = b {
-                    p.pool.abandon(s);
-                }
-                p.take_slot(dev_w, dev_h, now).ok_or(ShellError::State)?
+        match begun {
+            Ok(leases) => {
+                // what the host drew so far goes into this frame
+                p.dirty = false;
+                Ok(leases)
             }
-        };
-        p.reap(now);
-        p.ensure_buf(&present, &wire, &slot)?;
-        p.begun = Some(slot);
-        // what the host drew so far goes into this frame
-        p.dirty = false;
-        let b = &p.bufs[&slot.id];
-        Ok(NhShellBuffer {
-            pixels: b.pixels(),
-            w: b.w,
-            h: b.h,
-            stride: b.stride,
-            age: slot.age,
-        })
+            Err(Refused::Memory(e)) => Err(e),
+            Err(Refused::Open) => Err(ShellError::State),
+            Err(Refused::Busy) => {
+                // the release that ends it brings the draw back
+                p.starved = true;
+                p.dirty = true;
+                Err(ShellError::State)
+            }
+        }
     }
 
-    /// Show the begun buffer of window `id`; `damage` is in device pixels.  The surface's recorded state goes right
+    /// Show the picture of LEASES on window `id`; `damage` is in device pixels.  The surface's recorded state goes right
     /// before the commit.
     pub(super) fn present_commit_impl(
         &mut self,
         id: WindowId,
+        leases: Leases,
         damage: &[Rect],
     ) -> ShellResult<bool> {
         let present = self.main.present_of(id).ok_or(ShellError::State)?;
@@ -823,10 +781,10 @@ impl WaylandShell {
         if p.retired {
             return Err(ShellError::State);
         }
-        let slot = p.begun.take().ok_or(ShellError::State)?;
-        let buf = p.bufs.remove(&slot.id).ok_or(ShellError::State)?;
-        let asked = p.commit_buffer(&present, &wire, slot, &buf, damage);
-        p.bufs.insert(slot.id, buf);
+        let shown = p.pool.commit(leases, damage).ok_or(ShellError::State)?;
+        let buf = p.bufs.remove(&shown.id).ok_or(ShellError::State)?;
+        let asked = p.commit_buffer(&present, &wire, shown.whole, &buf, damage);
+        p.bufs.insert(shown.id, buf);
         drop(p);
         self.flush()?;
         Ok(asked)
@@ -967,8 +925,6 @@ impl Dispatch<WlCallback, Arc<Mutex<Present>>> for ReaderState {
             p.frames.clear();
             // nothing waits any more: a re-arm not sent yet has no callback to replace
             p.rec.rearm = false;
-            // starved while waiting: the pacer is idle now, and an idle pacer grows the pool
-            p.starved = false;
             p.notify();
         }
     }
@@ -1014,7 +970,7 @@ impl Dispatch<WpPresentationFeedback, Arc<Mutex<Present>>> for ReaderState {
 impl Dispatch<WlBuffer, BufData> for ReaderState {
     fn event(
         _: &mut Self,
-        _: &WlBuffer,
+        buffer: &WlBuffer,
         event: wl_buffer::Event,
         (present, id): &BufData,
         _: &Connection,
@@ -1022,14 +978,9 @@ impl Dispatch<WlBuffer, BufData> for ReaderState {
     ) {
         if let wl_buffer::Event::Release = event {
             let mut p = lock(present);
-            if let Some(b) = p.bufs.get(id) {
-                let slot = BufferSlot {
-                    id: *id,
-                    age: 0,
-                    w: b.w,
-                    h: b.h,
-                };
-                p.pool.released(slot);
+            // by the object too: a buffer that was made again for a new connection has its old number
+            if p.bufs.get(id).is_some_and(|b| b.buffer == *buffer) {
+                p.pool.released(*id);
             }
             // a starved pacer leaves its state on a release
             if std::mem::take(&mut p.starved) {

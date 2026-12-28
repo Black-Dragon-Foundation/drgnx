@@ -3,15 +3,77 @@
 
 use drgnx::chooser::Request;
 use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::run::Targets;
 use drgnx::turn::Desktop;
+use glitnir::geom::Rect;
+use glitnir::pool::{Leases, Memory, Pool};
 use lykill::KeyEvent;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use skel::event::{
     ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent, TextEv,
 };
 use skel::ime::Cause;
+
+/// The buffers of a test's windows, in plain memory, and the compositor that has them: it gives back all of them early (the
+/// newest too), or keeps the one on the screen, or one more, in turns.
+#[derive(Default)]
+pub struct Buffers {
+    pools: BTreeMap<u64, Pool>,
+    /// What the compositor has of each window, oldest first.
+    held: BTreeMap<u64, Vec<usize>>,
+    shown: usize,
+    /// The ages of the targets so far.
+    pub ages: BTreeSet<u32>,
+}
+
+impl Buffers {
+    /// The picture of LEASES is on the screen; DAMAGE changed in it.
+    #[track_caller]
+    pub fn show(&mut self, window: u64, leases: Leases, damage: &[Rect]) {
+        let pool = self.pools.get_mut(&window).expect("a window with buffers");
+        let shown = pool.commit(leases, damage).expect("the target is open");
+        let held = self.held.entry(window).or_default();
+        held.push(shown.id);
+        let keep = [1, 0, 2, 2, 1][self.shown % 5];
+        self.shown += 1;
+        while held.len() > keep {
+            pool.released(held.remove(0));
+        }
+    }
+
+    /// WINDOW is closed.
+    pub fn close(&mut self, window: u64) {
+        self.pools.remove(&window);
+        self.held.remove(&window);
+    }
+}
+
+impl Targets for Buffers {
+    fn target(&mut self, window: u64, (w, h): (i32, i32)) -> villa::Result<Leases> {
+        let pool = self.pools.entry(window).or_default();
+        let leases = pool
+            .begin((w, h), 0, |_| {
+                Ok::<Memory, villa::Error>(Memory::plain(w, h))
+            })
+            .map_err(|e| villa::Error::refused(format!("{e:?}")))?;
+        self.ages.insert(leases.age());
+        Ok(leases)
+    }
+
+    fn give_back(&mut self, window: u64, leases: Leases) {
+        if let Some(pool) = self.pools.get_mut(&window) {
+            pool.give_back(leases);
+        }
+    }
+}
+
+/// The leases of the first picture of a window of SIZE that shows no other.
+pub fn leases(size: (i32, i32)) -> Leases {
+    Buffers::default().target(0, size).expect("a new buffer")
+}
 
 /// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
 pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {

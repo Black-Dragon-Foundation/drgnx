@@ -413,11 +413,6 @@ impl Layers {
         ))
     }
 
-    /// Whether `b` is a layer buffer (not one of the root's).
-    pub fn owns(b: BufferId) -> bool {
-        b.0 & LAYER_BUFFER != 0
-    }
-
     pub fn set_buffer(&mut self, l: LayerId, b: BufferId, damage: &[Rect]) -> villa::Result<()> {
         let Some((of, at)) = Self::unpack(b).filter(|(of, _)| *of == l) else {
             return Err(villa::Error::invalid(

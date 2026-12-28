@@ -1,6 +1,6 @@
 //! The text pane's timing rows (K-perf). They are `#[ignore]`: they run on a quiet desktop in the manager's timing batch
 //! (`docs/develop/testing.md`), never in a gate. A scroll row goes the whole way of a picture: the command, the frame, the
-//! raster, the copy into the window's buffer and the commit, on a `ritari` display (`NH_RECORDER`).
+//! raster, which paints straight into the window's buffer, and the commit, on a `ritari` display (`NH_RECORDER`).
 //! test-pattern: time one call with the real clock and hold it to the bar.
 
 use std::ffi::CString;
@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use drgnx::frame::{App, Changed};
-use drgnx::raster::{Compose as _, Scenes};
-use drgnx::run::present;
-use glitnir::backing::Backings;
-use glitnir::layer::LayerKind;
+use drgnx::raster::{Compose as _, Composed, Painted, Scenes};
+use drgnx::run::{Presented, Targets as _, present};
+use glitnir::layer::{Frame, LayerKind};
+use glitnir::pool::Leases;
 use glitnir::prim::Work;
 use skel::api::{NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, WindowDesc};
 use skel::event::{NHSHELL_BUTTON_PRESSED, Record, ShellEvent};
@@ -24,7 +24,7 @@ use skel::wayland::WaylandShell;
 use crate::common;
 use crate::explorer::{Wire, app_at, app_without_window, pool, woken};
 use crate::first_frame::live_frame_path::Recorder;
-use crate::moved::{keys, pointer_at, views_of};
+use crate::moved::{Layers, keep, keys, pointer_at, views_of};
 
 /// The last line of the huge file.
 const END: &str = "the end";
@@ -127,11 +127,11 @@ const VBLANK: Duration = Duration::from_micros(8_333);
 /// What one picture took, from the command to the commit.
 #[derive(Clone, Copy)]
 struct Took {
-    /// The UI thread: the command and the frame's layers.
+    /// The UI thread: the command, the buffer and the frame's layers.
     build: Duration,
-    /// The raster: the compose and its copy of the picture.
+    /// The raster: the paint into the buffer.
     raster: Duration,
-    /// The UI thread again: the copy into the window's buffer and the commit.
+    /// The UI thread again: the commit.
     show: Duration,
     /// The pages that the raster took new from the system. A count, not a time.
     faults: u64,
@@ -161,7 +161,8 @@ pub(crate) struct Screen {
     pub(crate) rec: Recorder,
     shell: Native,
     scenes: Scenes,
-    pub(crate) backings: Backings,
+    /// The last scene of each layer.
+    pub(crate) last: Layers,
     pub(crate) id: u64,
 }
 
@@ -192,7 +193,7 @@ impl Screen {
             rec,
             shell,
             scenes: Scenes::new(gap),
-            backings: Backings::default(),
+            last: Layers::new(),
             id,
         };
         // the first configure asks for the first picture
@@ -228,40 +229,99 @@ impl Screen {
         }
     }
 
-    /// APP's next picture, when it has one: composed, copied and committed, then shown by the compositor. The time of
-    /// the UI thread's part counts from START; the wait for the compositor is in none of the times.
+    /// APP's next picture, when it has one: the buffers first, and then its frame, as the run loop does.
+    pub(crate) fn begin(&mut self, b: &saman::Blocking, app: &mut App) -> Option<(Frame, Leases)> {
+        let id = app.due().first().copied()?;
+        let size = app.size_px(id).unwrap();
+        let leases = self.shell.target(id, size).expect("a buffer is free");
+        match app.draw(b, id) {
+            Some(frame) => Some((frame, leases)),
+            None => {
+                self.shell.give_back(id, leases);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn paint(
+        &mut self,
+        b: &saman::Blocking,
+        frame: &Frame,
+        leases: &mut Leases,
+    ) -> Painted {
+        self.scenes.compose(b, frame, leases)
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        app: &mut App,
+        frame: &Frame,
+        leases: Leases,
+        painted: Painted,
+    ) -> Presented {
+        let pic = Composed {
+            window: frame.window,
+            scale_gen: frame.scale_gen,
+            leases,
+            painted: Some(painted),
+        };
+        present(&mut self.shell, app, pic)
+            .unwrap()
+            .expect("the picture is shown")
+    }
+
+    /// The compositor shows what SHOWN committed, and says so.
+    pub(crate) fn vblank(&mut self, b: &saman::Blocking, app: &mut App, shown: Presented) {
+        if !shown.asked {
+            return;
+        }
+        // the commit is there once its frame callback waits: only then does the vblank answer it
+        let waits = self.rec.ask(b, r#"{"cmd":"wait","for":"frames","n":1}"#);
+        assert!(waits.contains("\"ok\":true"), "{waits}");
+        self.rec
+            .control(b, r#"{"cmd":"present","advance_ns":8333333}"#);
+        while app.frame_in_flight(self.id) {
+            self.wait(&[]);
+            self.pump(app);
+        }
+    }
+
+    /// The user pulls the window to SIZE, and APP hears it.
+    pub(crate) fn pull(&mut self, b: &saman::Blocking, app: &mut App, size: (i32, i32)) {
+        self.rec.control(
+            b,
+            &format!(
+                r#"{{"cmd":"configure","surface":"focused","size":[{},{}],"states":["resizing"]}}"#,
+                size.0, size.1
+            ),
+        );
+        while app.size_px(self.id) != Some(size) {
+            self.wait(&[]);
+            self.pump(app);
+        }
+    }
+
+    /// APP's next picture, when it has one: painted and committed, then shown by the compositor. The time of the UI thread's
+    /// part counts from START; the wait for the compositor is in none of the times.
     fn picture(
         &mut self,
         b: &saman::Blocking,
         app: &mut App,
         start: stund::Instant,
     ) -> Option<(Took, Work)> {
-        let frame = app.commit(b)?;
-        let size = app.size_px(frame.window).unwrap();
+        let (frame, mut leases) = self.begin(b, app)?;
         let build = start.elapsed();
+        keep(&mut self.last, &frame);
         let before = faults(b);
         let t = stund::Instant::now();
-        let pic = self.scenes.compose(b, &mut self.backings, &frame, size);
+        let painted = self.paint(b, &frame, &mut leases);
         let raster = t.elapsed();
         let faults = faults(b) - before;
+        let work = painted.work;
         let t = stund::Instant::now();
-        let shown = present(&mut self.shell, app, &pic)
-            .unwrap()
-            .expect("a buffer is free");
+        let shown = self.show(app, &frame, leases, painted);
         let show = t.elapsed();
-        let mut work = pic.work;
-        work.copied_bytes += shown.copied_bytes;
-        if shown.asked {
-            // the commit is there once its frame callback waits: only then does the vblank answer it
-            let waits = self.rec.ask(b, r#"{"cmd":"wait","for":"frames","n":1}"#);
-            assert!(waits.contains("\"ok\":true"), "{waits}");
-            self.rec
-                .control(b, r#"{"cmd":"present","advance_ns":8333333}"#);
-            while app.frame_in_flight(self.id) {
-                self.wait(&[]);
-                self.pump(app);
-            }
-        }
+        self.vblank(b, app, shown);
         let took = Took {
             build,
             raster,

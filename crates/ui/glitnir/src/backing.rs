@@ -1,28 +1,24 @@
-//! Backings: each window's last composed picture, the damage since, and the scroll that moves it. A frame's layer is
-//! composed into its window's backing only where it is damaged; a scroll shifts the picture's pixels and leaves only
-//! the band it exposed to compose (the shift-and-band path, which stays the fallback where the compositor cannot move
-//! a layer itself). Ported from the classic glue's backings (`backing.rs`), without its host's layer tags.
+//! A picture in memory of its own: for a picture that no compositor reads (`scene` files, tests), and for macOS, whose
+//! shell copies it into an IOSurface. The live windows on Wayland have none: they are painted straight into the
+//! compositor's memory ([`crate::pool`], [`crate::paint`]).
+//!
+//! It is composed only where it is damaged; a scroll shifts the picture's pixels and leaves only the band it exposed to
+//! compose. Ported from the classic glue's backings (`backing.rs`), without its host's layer tags.
 
 use crate::committed::Committed;
 use crate::geom::{Rect, disjoint};
 use crate::layer::Move;
-use crate::prim::{Prim, Target, Work};
+use crate::paint::GpuDraw;
+use crate::prim::{Target, Work};
 use kvardi::Px;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
-/// What draws a damaged part of a list on the GPU: its prims into the target of that part; false when it did not.
-pub type GpuDraw<'a> = dyn FnMut(&[Prim], &mut Target) -> bool + 'a;
-
-/// One window's picture: premultiplied ARGB, `w` x `h` device pixels, rows packed.
+/// One picture: premultiplied ARGB, `w` x `h` device pixels, rows packed.
 #[derive(Debug, Clone, Default)]
 pub struct Backing {
     w: i32,
     h: i32,
     px: Vec<u32>,
     damage: Vec<Rect>,
-    /// The last copy that [`Backing::picture`] gave out.
-    out: Arc<Vec<u32>>,
 }
 
 impl Backing {
@@ -34,7 +30,6 @@ impl Backing {
             h,
             px: vec![0; w as usize * h as usize],
             damage: vec![Rect::new(Px(0), Px(0), Px(w), Px(h))],
-            out: Arc::default(),
         }
     }
 
@@ -95,70 +90,24 @@ impl Backing {
         self.compose_layers(scene.as_slice(), bg, None).composed_px
     }
 
-    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost. A part in which a glyph
-    /// was missing stays damaged: the next picture paints it again, and a scroll before that takes the damage along.
-    /// GPU, when given, draws each damaged part of a list first (its prims, and a target of that part, the composed
-    /// pixels under it in place); where it answers false the CPU draws the part. The GPU's parts count in the pixels
-    /// composed only. A pixel that several damages hold is painted once: a translucent colour would show twice.
+    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost ([`crate::paint::rects`]).
+    /// A part in which a glyph was missing stays damaged: the next picture paints it again, and a scroll before that takes
+    /// the damage along. A pixel that several damages hold is painted once: a translucent colour would show twice.
     pub fn compose_layers(
         &mut self,
         scenes: &[&Committed],
         bg: u32,
-        mut gpu: Option<&mut GpuDraw<'_>>,
+        gpu: Option<&mut GpuDraw<'_>>,
     ) -> Work {
-        let clips = disjoint(std::mem::take(&mut self.damage));
-        let area = clips.iter().map(Rect::area).sum();
-        let mut work = Work {
-            composed_px: area,
-            laid_px: area,
-            ..Work::default()
+        let parts = disjoint(std::mem::take(&mut self.damage));
+        let mut t = Target {
+            px: &mut self.px,
+            w: self.w,
+            h: self.h,
+            stride: self.w as usize,
+            origin: (0, 0),
         };
-        let stride = self.w as usize;
-        for c in &clips {
-            for y in c.y..c.y + c.h {
-                let row = y as usize * stride;
-                self.px[row + c.x as usize..row + (c.x + c.w) as usize].fill(bg);
-            }
-        }
-        let mut again: Vec<Rect> = Vec::new();
-        let lists = scenes
-            .iter()
-            .flat_map(|s| s.layers.iter())
-            .filter(|p| !p.prims.is_empty());
-        for p in lists {
-            for c in &clips {
-                let part = c.intersect(&p.rect);
-                if part.is_empty() {
-                    continue;
-                }
-                if let Some(g) = gpu.as_mut() {
-                    let start = part.y as usize * stride + part.x as usize;
-                    let mut t = Target {
-                        px: &mut self.px[start..],
-                        w: part.w,
-                        h: part.h,
-                        stride,
-                        origin: (part.x, part.y),
-                    };
-                    if g(&p.prims, &mut t) {
-                        continue;
-                    }
-                }
-                let mut t = Target {
-                    px: &mut self.px,
-                    w: self.w,
-                    h: self.h,
-                    stride,
-                    origin: (0, 0),
-                };
-                let cost =
-                    crate::atlas::with_shared(|a| crate::prim::compose(&p.prims, a, part, &mut t));
-                if cost.missing > 0 {
-                    again.push(part);
-                }
-                work += cost;
-            }
-        }
+        let (work, again) = crate::paint::rects(&parts, scenes, bg, &mut t, gpu);
         for r in again {
             self.damage(r);
         }
@@ -174,46 +123,6 @@ impl Backing {
     /// The pixels as `u32`s.
     pub fn pixels(&self) -> &[u32] {
         &self.px
-    }
-
-    /// A copy of the picture for another thread. It goes into the memory of the last copy when nobody holds that one any
-    /// more: a window's picture is larger than what the allocator keeps (33 MB at 4K), so a new one each time would come
-    /// from the system page by page, which costs more than to paint it.
-    pub fn picture(&mut self) -> Arc<Vec<u32>> {
-        match Arc::get_mut(&mut self.out) {
-            Some(out) if out.len() == self.px.len() => out.copy_from_slice(&self.px),
-            _ => self.out = Arc::new(self.px.clone()),
-        }
-        Arc::clone(&self.out)
-    }
-}
-
-/// Every window's backing, by window.
-#[derive(Debug, Default)]
-pub struct Backings {
-    windows: BTreeMap<u64, Backing>,
-}
-
-impl Backings {
-    /// WINDOW's backing at `w` x `h`: a new one (all damaged) when it had none or another size.
-    pub fn ensure(&mut self, window: u64, w: i32, h: i32) -> &mut Backing {
-        let b = self
-            .windows
-            .entry(window)
-            .or_insert_with(|| Backing::new(w, h));
-        if b.size() != (w.max(1), h.max(1)) {
-            *b = Backing::new(w, h);
-        }
-        b
-    }
-
-    pub fn get(&self, window: u64) -> Option<&Backing> {
-        self.windows.get(&window)
-    }
-
-    /// WINDOW is gone.
-    pub fn forget(&mut self, window: u64) {
-        self.windows.remove(&window);
     }
 }
 

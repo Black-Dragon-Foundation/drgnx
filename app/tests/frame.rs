@@ -545,7 +545,7 @@ mod window {
             use std::os::unix::ffi::OsStrExt;
 
             let rec = Recorder::start("mutter");
-            // the compositor keeps the buffer it replaced last, so the third frame always finds both buffers busy
+            // the compositor keeps the buffer it replaced last, so the third picture takes a third buffer
             rec.control(b2, r#"{"cmd":"mode","hold_buffers":1}"#);
             let display =
                 std::ffi::CString::new(rec.dir.path().join("wl").as_os_str().as_bytes()).unwrap();
@@ -560,10 +560,7 @@ mod window {
                     flags: 0,
                 })
                 .unwrap();
-            // each wait has its own bound, from its own start: one bound over the whole test was used up by the waits before
-            // the last on a loaded machine, though every buffer came back
-            const BOUND: Duration = Duration::from_secs(5);
-            let deadline = Instant::now() + BOUND;
+            let deadline = Instant::now() + Duration::from_secs(5);
             let serial = loop {
                 match shell.next_event().map(|r| r.event) {
                     Some(ShellEvent::Configure(c)) => break c.serial,
@@ -578,7 +575,7 @@ mod window {
                 .backend()
                 .ack_configure(id, serial, NHSHELL_ACK_CONTENT)
                 .unwrap();
-            let root = shell
+            shell
                 .window_mut(id)
                 .unwrap()
                 .layer(LayerKind::Root, None)
@@ -586,34 +583,10 @@ mod window {
             // The xdg role's first commit (before the first configure) carries no buffer.
             let before = rec.toplevel_commits(b2).len();
             for n in 1..=3 {
-                let deadline = Instant::now() + BOUND;
-                // With every buffer held the window is starved, and it also waits for the frame callback of its last
-                // commit: a release alone posts no FRAME_READY then, the callback does (the idle window may take one
-                // buffer more). The recorder's clock is the test's, so the test presents the frame.
-                let b = loop {
-                    match shell.window_mut(id).unwrap().buffer(root, 200, 100) {
-                        Ok((b, _)) => break b,
-                        Err(_) => {
-                            rec.control(b2, r#"{"cmd":"present","advance_ns":16666667}"#);
-                            loop {
-                                match shell.next_event().map(|r| r.event) {
-                                    Some(ShellEvent::FrameReady) => break,
-                                    Some(_) => {}
-                                    None => {
-                                        assert!(
-                                            Instant::now() < deadline,
-                                            "a starved window was never ready"
-                                        );
-                                        stund::sleep_blocking(Duration::from_millis(5));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                };
                 let win = shell.window_mut(id).unwrap();
-                win.set_buffer(root, b, &[Rect::new(Px(0), Px(0), Px(200), Px(100))])
-                    .unwrap();
+                let leases = win.target(200, 100).unwrap();
+                let all = Rect::new(Px(0), Px(0), Px(200), Px(100));
+                assert!(win.show(leases, &[all]).unwrap());
                 win.commit().unwrap();
                 rec.wait_buffer_commits(b2, n);
                 assert_eq!(
