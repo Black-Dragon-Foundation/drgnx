@@ -2,10 +2,11 @@
 //! the run loop's one wait (`saman::ui::wait_readable`) covers the hub as it covers the shell and the raster. A post never
 //! waits: a full wake pipe already wakes the UI thread.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 /// The receiving end, on the UI thread.
 pub struct Inbox<T> {
@@ -58,6 +59,25 @@ impl<T> Inbox<T> {
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
     }
+
+    /// Wait until something is posted, at most BOUND, which is not zero; whether something is. [`Inbox::take`] is next. The
+    /// run loop has no bound: it waits on [`Inbox::wake_fd`].
+    pub fn wait(&self, _b: &saman::Blocking, bound: Duration) -> villa::Result<bool> {
+        let lost = |e| villa::Error::io("The inbox's wait failed.").with_source(e);
+        self.wake.set_nonblocking(false).map_err(lost)?;
+        let got = self
+            .wake
+            .set_read_timeout(Some(bound))
+            .and_then(|()| (&self.wake).read(&mut [0u8; 1]));
+        self.wake.set_nonblocking(true).map_err(lost)?;
+        match got {
+            Ok(_) => Ok(true),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(false),
+            // a signal ended the wait: the caller looks again
+            Err(e) if e.kind() == ErrorKind::Interrupted => Ok(true),
+            Err(e) => Err(lost(e)),
+        }
+    }
 }
 
 impl<T> Post<T> {
@@ -90,5 +110,19 @@ mod tests {
             (&inbox.wake).read(&mut b).is_err(),
             "taken: nothing left to read"
         );
+    }
+
+    #[test]
+    fn a_wait_ends_with_a_post_or_with_its_bound() {
+        saman::entry(|b| {
+            let (inbox, post) = inbox::<u32>().unwrap();
+            assert!(!inbox.wait(b, Duration::from_millis(1)).unwrap());
+            post.send(1);
+            assert!(inbox.wait(b, Duration::from_secs(60)).unwrap());
+            assert_eq!(inbox.take(), [1]);
+            // the wake does not block after a wait
+            assert!(inbox.take().is_empty());
+        })
+        .unwrap();
     }
 }

@@ -208,8 +208,11 @@ impl ChromeDocs {
             open: BTreeMap::new(),
             notices,
         };
-        me.load_overrides(b, e);
+        // the watch comes before the read, so that no change falls between them
         me.rewatch(b);
+        me.load_overrides(b, e);
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::ChromeLoaded, b);
         Ok(me)
     }
 
@@ -257,33 +260,48 @@ impl ChromeDocs {
         }
     }
 
-    /// Make the watch again over the override files that are loaded and the folder. A folder that is not there yet is
-    /// not given up: its nearest folder that exists is watched, and the folder is watched as soon as it is made.
+    /// Make the watch again over the overrides' folder and the override files in it (a file may be a link into another
+    /// folder). A folder that is not there yet is not given up: its nearest folder that exists is watched, and the folder is
+    /// watched as soon as it is made.
     fn rewatch(&mut self, b: &saman::Blocking) {
         let (Some(user), Some(dir)) = (self.user.as_mut(), self.dir.clone()) else {
             return;
         };
-        self.watching_dir = eitri::fs::is_dir(b, &dir);
-        let target = if self.watching_dir {
-            Some(dir)
-        } else {
-            dir.ancestors()
-                .skip(1)
-                .find(|a| eitri::fs::is_dir(b, a))
-                .map(Path::to_path_buf)
-        };
-        let Some(target) = target else {
-            self.watch = None;
-            return;
-        };
-        // a folder above the overrides' (not made yet) is watched for the way to it only: the other entries of the user's
-        // folders are not the editor's, and an idle editor wakes for none of them
-        let only = self.dir.clone();
-        match user.watch_dirs(b, &[target], only.as_deref()) {
-            Ok(w) => self.watch = Some(w),
-            Err(err) => {
+        loop {
+            self.watching_dir = eitri::fs::is_dir(b, &dir);
+            let mut targets = Vec::new();
+            if self.watching_dir {
+                targets.push(dir.clone());
+                let files = PARTS.iter().map(|(n, _)| dir.join(format!("{n}.luau")));
+                targets.extend(files.filter(|f| eitri::fs::is_file(b, f)));
+            } else {
+                let above = dir.ancestors().skip(1).find(|a| eitri::fs::is_dir(b, a));
+                targets.extend(above.map(Path::to_path_buf));
+            }
+            if targets.is_empty() {
                 self.watch = None;
-                tracing::warn!("the chrome's overrides are not watched: {err}");
+                return;
+            }
+            #[cfg(test)]
+            crate::order::reached(crate::order::Point::ChromeFolderChosen, b);
+            // a folder above the overrides' (not made yet) is watched for the way to it only: the other entries of the
+            // user's folders are not the editor's, and an idle editor wakes for none of them
+            let only = (!self.watching_dir).then_some(dir.as_path());
+            match user.watch_dirs(b, &targets, only) {
+                Ok(w) => self.watch = Some(w),
+                Err(err) => {
+                    self.watch = None;
+                    tracing::warn!("the chrome's overrides are not watched: {err}");
+                    return;
+                }
+            }
+            // a folder on the way that was made before the watch stood is not heard: the nearer one is watched instead
+            let nearer = dir
+                .ancestors()
+                .take_while(|a| Some(*a) != targets.first().map(PathBuf::as_path))
+                .any(|a| eitri::fs::is_dir(b, a));
+            if !nearer {
+                return;
             }
         }
     }
@@ -754,3 +772,6 @@ fn stack(size: (f32, f32), n: usize, right: f32) -> LpRect {
         Lp(h),
     )
 }
+
+#[cfg(test)]
+mod tests;

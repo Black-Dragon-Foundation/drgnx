@@ -328,8 +328,11 @@ impl App {
         recent: Recent,
         link: Option<Link>,
     ) -> villa::Result<App> {
-        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        // the watch comes before the first read, so that no change falls between them
         let changes = settings.skipan().watch();
+        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::FontsRead, b);
         let theme = ThemeSwitch::new(settings.shared(), mot::Theme::builtin())?;
         if let Ok(asked) = settings.skipan().get::<String>(THEME_KEY)
             && asked != theme.current().name()
@@ -355,16 +358,18 @@ impl App {
         // which folders are gone is looked at off the UI thread (`check_recent`); until then none is
         let gone = vec![false; roots.len()];
         welcome.set_recent(roots, gone);
-        let hub_state = models::hub::Link::new(
-            &mut engine,
+        // the receiver comes before the first read and is the one the watch task waits on, so that no change falls between
+        // them, and the state that is read here is not told again
+        let mut states = link.as_ref().map(|l| l.hub().watch_state());
+        let first = states.as_mut().map_or(
             // an app with no link has no hub to wait for: its link is closed
-            link.as_ref().map_or(
-                erindi::State::Closed {
-                    why: erindi::CloseReason::ByUser,
-                },
-                |l| l.hub().state(),
-            ),
+            erindi::State::Closed {
+                why: erindi::CloseReason::ByUser,
+            },
+            |rx| rx.borrow_and_update().clone(),
         );
+        let ready = first.is_ready();
+        let hub_state = models::hub::Link::new(&mut engine, first);
         let rows = models::notices::Rows::new(&mut engine);
         let workbench = models::workbench::Models::new(&mut engine);
         let chrome = models::chrome::Chrome::new(&mut engine);
@@ -379,16 +384,19 @@ impl App {
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         crate::workbench::install_documents(docs.documents(), &welcome, &palette);
-        let _hub_watch = link.as_ref().map(|l| {
-            let (link, mut rx) = (l.clone(), l.hub().watch_state());
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::LinkRead, b);
+        let _hub_watch = link.as_ref().zip(states).map(|(l, mut rx)| {
+            let link = l.clone();
             l.pool().spawn("app:hub-state-watch", async move {
                 while rx.changed().await.is_ok() {
                     link.tell(Msg::Hub);
                 }
             })
         });
-        // a link that is ready already gets no message for it: the embedder is read now
-        if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
+        // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
+        // then gets its message, which reads the embedder (`App::poll_hub_told`)
+        if let Some(l) = link.as_ref().filter(|_| ready) {
             crate::embedder::read(l);
         }
         let mut app = App {
@@ -712,6 +720,16 @@ impl App {
     /// Turns readable while the hub link has something for the UI thread.
     pub fn inbox_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.inbox.wake_fd()
+    }
+
+    /// Wait until the hub link has something for the UI thread, at most BOUND; whether it has. For a scene, which has no run
+    /// loop.
+    pub(crate) fn wait_told(
+        &self,
+        b: &saman::Blocking,
+        bound: std::time::Duration,
+    ) -> villa::Result<bool> {
+        self.inbox.wait(b, bound)
     }
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
