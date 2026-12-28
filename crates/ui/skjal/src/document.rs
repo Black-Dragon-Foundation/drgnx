@@ -202,8 +202,10 @@ impl SaveJob {
                 });
             }
         };
-        if let Some(j) = &self.journal {
-            j.mark_saved(b, self.doc, self.upto, self.seqs)?;
+        if let Some(j) = &self.journal
+            && let Err(e) = j.mark_saved(b, self.doc, self.upto, self.seqs)
+        {
+            return Err(SaveFailed::landed(e, hash, &kept));
         }
         Ok(SaveReceipt {
             doc: self.doc,
@@ -225,8 +227,9 @@ impl SaveJob {
         let receipt = self.run(b)?;
         if let Some(j) = journal
             && let Some(taken) = port.taken(doc)
+            && let Err(e) = j.retire(b, taken)
         {
-            j.retire(b, taken)?;
+            return Err(SaveFailed::landed(e, receipt.hash, &receipt.kept));
         }
         Ok(receipt)
     }
@@ -241,7 +244,19 @@ pub struct SaveFailed {
     /// The new text is at the path, and the write did not end.
     pub written: bool,
 }
-
+impl SaveFailed {
+    /// The text with the id HASH is in the file, and a later step failed with ERROR; the KEPT texts are told with it.
+    fn landed(error: villa::Error, hash: [u8; 32], kept: &[PathBuf]) -> SaveFailed {
+        SaveFailed {
+            error: match eitri::safe::kept_note(kept) {
+                Some(note) => villa::Error::io(format!("{error}; {note}")),
+                None => error,
+            },
+            found: Some(Some(hash)),
+            written: true,
+        }
+    }
+}
 impl From<villa::Error> for SaveFailed {
     fn from(error: villa::Error) -> SaveFailed {
         SaveFailed {

@@ -451,16 +451,35 @@ fn no_file() -> Stop {
 impl Place {
     fn of(path: &Path, root: Option<&Path>) -> Result<Place, Stop> {
         let mut target = path.to_path_buf();
-        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        // a link is resolved first, at the path and in the folders of the path: the write is made at its target
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+        let folder = path.parent().zip(path.file_name());
+        let resolved = match (is_link, folder) {
+            (true, _) => Some(std::fs::canonicalize(path).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    io::Error::new(e.kind(), "the link points to nothing")
+                } else {
+                    e
+                }
+            })?),
+            (false, Some((parent, name))) => std::fs::canonicalize(parent)
+                .ok()
+                .filter(|real| real != parent)
+                .map(|real| real.join(name)),
+            (false, None) => None,
+        };
+        if let Some(real) = resolved {
+            // the project: the caller's folder, else the checkout, else the folder of a link at the path. A folder link
+            // outside every checkout, with no folder from the caller, is a folder
             let inside = root
                 .or_else(|| checkout_of(path))
-                .or_else(|| path.parent())
-                .ok_or_else(no_file)?;
-            let inside = std::fs::canonicalize(inside)?;
-            target = std::fs::canonicalize(path)?;
-            if !target.starts_with(&inside) {
+                .or_else(|| path.parent().filter(|_| is_link));
+            if let Some(inside) = inside
+                && !real.starts_with(std::fs::canonicalize(inside)?)
+            {
                 return Err(FsError::Escapes.into());
             }
+            target = real;
         }
         let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
             return Err(no_file());
@@ -604,6 +623,10 @@ fn dispose_at(
     aside: &mut dyn FnMut(&[u8], bool) -> io::Result<PathBuf>,
     step: Steps<'_>,
 ) -> Result<Disposed, Stop> {
+    // no file: nothing to look at
+    if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        return Ok(Disposed::Absent);
+    }
     let writers = writers(path);
     at(step, At::Look)?;
     #[cfg(any(test, feature = "test-support"))]
@@ -1088,7 +1111,8 @@ fn recover_place(
                 let end = job.settle(expected, step)?;
                 match end.why {
                     None => (Recovered::Done, end.allowed),
-                    Some(_) => (Recovered::Refused, end.allowed),
+                    // the write may have answered "the new text is in the file": that text is not dropped here
+                    Some(_) => (Recovered::Refused, None),
                 }
             }
             _ => (ended, new),

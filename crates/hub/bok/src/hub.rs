@@ -468,9 +468,11 @@ impl Notebooks {
                     let (path, text) = book.rendered();
                     (path, text, book.disk())
                 };
-                let new = crate::book::write_text(b, &path, disk, &text)?;
-                saman::lock(&open.book).saved(new);
-                Ok(())
+                let (new, done) = crate::book::write_text(b, &path, disk, &text);
+                if let Some(new) = new {
+                    saman::lock(&open.book).saved(new);
+                }
+                done
             })
             .await??;
         Ok(())

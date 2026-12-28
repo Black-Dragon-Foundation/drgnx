@@ -378,7 +378,7 @@ async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverla
             level,
             step,
             last_seq,
-            (newest, history),
+            (newest, history, recovered),
         )
     })
     .await
@@ -429,7 +429,7 @@ fn classify(
     level: RestoreLevel,
     step: norn::read::steps::Step,
     last_seq: i64,
-    (newest, history): (Option<String>, Option<FromStreams>),
+    (newest, history, recovered): (Option<String>, Option<FromStreams>, Vec<(PathBuf, String)>),
 ) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
     let checkpoint = step
         .snapshot

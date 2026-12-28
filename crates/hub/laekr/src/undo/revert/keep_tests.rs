@@ -137,7 +137,7 @@ impl Fx {
             RestoreLevel::Turn,
             step,
             3,
-            (None, Some(history)),
+            (None, Some(history), Vec::new()),
         )
         .unwrap()
         .0

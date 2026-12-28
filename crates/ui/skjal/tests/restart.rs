@@ -199,6 +199,46 @@ fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
     .unwrap();
 }
 
+/// The file is written and the journal's save point then fails: the document takes the new text's id all the same.
+#[test]
+fn a_save_point_that_fails_after_the_write_leaves_the_document_on_the_new_text() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let journals = sb.home().join("journals");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(journals.clone());
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        // no new segment can be made in the journal's folder, so the save point fails after the file is written
+        let mode = |b: &saman::Blocking, bits: u32| {
+            for folder in eitri::fs::read_dir(b, &journals)
+                .expect("journals")
+                .flatten()
+            {
+                eitri::fs::set_permissions(b, folder.path(), PermissionsExt::from_mode(bits))
+                    .expect("mode");
+            }
+        };
+        mode(b, 0o500);
+        let failed = d.save(b);
+        mode(b, 0o700);
+        failed.expect_err("the save point failed");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world",
+            "the write landed"
+        );
+        d.edit(b, ME, ins(11, "!")).expect("typing");
+        d.save(b).expect("saves over its own text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world!"
+        );
+    })
+    .unwrap();
+}
 /// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
 /// the document is told.
 #[test]

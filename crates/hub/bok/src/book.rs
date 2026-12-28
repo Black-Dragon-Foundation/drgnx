@@ -348,9 +348,11 @@ impl Book {
     /// Write the notebook to its file by the safe write: over the text that the file had when this book last saw it.
     pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let text = self.render();
-        let new = write_text(b, &self.path, self.disk, &text)?;
-        self.saved(new);
-        Ok(())
+        let (new, done) = write_text(b, &self.path, self.disk, &text);
+        if let Some(new) = new {
+            self.saved(new);
+        }
+        done
     }
 
     /// What [`Book::save`] writes, and where: the rendered text and the file.  An async caller renders under its lock
@@ -376,13 +378,14 @@ impl Book {
 }
 
 /// TEXT written to the notebook file PATH over the text with the id EXPECTED (none: there is no file), by the safe
-/// write: the id of what the file holds then.
+/// write: the id of what the file holds now when TEXT is in it (also after a write that landed and then failed), and
+/// whether the write ended.
 pub fn write_text(
     b: &saman::Blocking,
     path: &Path,
     expected: Option<eitri::safe::Id>,
     text: &str,
-) -> villa::Result<eitri::safe::Id> {
+) -> (Option<eitri::safe::Id>, villa::Result<()>) {
     let new = eitri::safe::id(text.as_bytes());
     let request = eitri::safe::Request {
         path,
@@ -397,10 +400,10 @@ pub fn write_text(
             if let Some(note) = eitri::safe::kept_note(&done.into_parts().1) {
                 tracing::warn!(file = %path.display(), "{note}");
             }
-            Ok(new)
+            (Some(new), Ok(()))
         }
-        Err(r) if r.is_saved_already(new) => Ok(new),
-        Err(r) => Err((*r).into()),
+        Err(r) if r.is_saved_already(new) => (Some(new), Ok(())),
+        Err(r) => (r.written.then_some(new), Err((*r).into())),
     }
 }
 

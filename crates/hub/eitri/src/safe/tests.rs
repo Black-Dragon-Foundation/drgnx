@@ -75,6 +75,31 @@ fn kept_texts(dir: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// A write that answered "the new text is in the file" and did not end: its recovery puts back a text that came at the
+/// write, and the new text, which the caller takes for saved, is kept.
+#[test]
+fn a_recovery_that_undoes_a_landed_write_keeps_its_text() {
+    saman::entry(|b| {
+        let r = repo();
+        let refused = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Compare {
+                fs::write(&r.file, "theirs\n").unwrap();
+            }
+            // the displaced file is looked at neither by the write nor by its end
+            if at == At::Swap || at == At::Look {
+                return Flow::Fail;
+            }
+            Flow::Go
+        })
+        .expect_err("the steps failed");
+        assert!(refused.written, "{refused}");
+        recover(b, &r.file, None).unwrap();
+        assert_eq!(fs::read(&r.file).unwrap(), b"theirs\n");
+        assert_eq!(kept_texts(r.dir.path()), vec![NEW.to_vec()]);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_text_that_came_after_the_compare_is_put_back_and_no_text_is_lost() {
     saman::entry(|b| {
@@ -226,7 +251,8 @@ fn a_crash_at_each_step_ends_done_or_refused_and_leaves_no_side_file() {
             }
             // a side file of a write that died before its intent goes with the next write of the path
             let now = fs::read(&r.file).unwrap();
-            write(b, &request(&r.file, Some(&now), Some(b"next\n"))).unwrap();
+            let done = write(b, &request(&r.file, Some(&now), Some(b"next\n"))).unwrap();
+            assert_eq!(done.into_parts().1, Vec::<PathBuf>::new(), "{crash:?}");
             assert_eq!(fs::read(&r.file).unwrap(), b"next\n", "{crash:?}");
             assert_eq!(
                 side_files(r.dir.path(), &r.file),
@@ -483,7 +509,9 @@ fn an_error_after_the_exchange_loses_no_text_and_says_what_is_at_the_path() {
                 );
             }
             let now = fs::read(&r.file).unwrap();
-            write(b, &request(&r.file, Some(&now), Some(b"next\n"))).unwrap();
+            write(b, &request(&r.file, Some(&now), Some(b"next\n")))
+                .unwrap()
+                .into_parts();
             assert_eq!(
                 side_files(r.dir.path(), &r.file),
                 Vec::<PathBuf>::new(),
@@ -575,7 +603,9 @@ fn mode_and_link_are_the_same_after_a_write() {
         fs::set_permissions(&r.file, fs::Permissions::from_mode(0o750)).unwrap();
         let link = r.dir.path().join("link");
         symlink("a.txt", &link).unwrap();
-        write(b, &request(&link, Some(OLD), Some(NEW))).unwrap();
+        write(b, &request(&link, Some(OLD), Some(NEW)))
+            .unwrap()
+            .into_parts();
         assert_eq!(fs::read(&r.file).unwrap(), NEW);
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("a.txt"));
         assert_eq!(
@@ -596,6 +626,50 @@ fn mode_and_link_are_the_same_after_a_write() {
 }
 
 #[test]
+fn a_link_that_points_to_nothing_is_refused_and_stays() {
+    saman::entry(|b| {
+        let r = repo();
+        let link = r.dir.path().join("dangling");
+        symlink("nothing.txt", &link).unwrap();
+        for expected in [Some(OLD), None] {
+            let refused = write(b, &request(&link, expected, Some(NEW))).expect_err("no target");
+            assert!(
+                refused.to_string().contains("the link points to nothing"),
+                "{refused}"
+            );
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("nothing.txt"));
+            assert!(!r.dir.path().join("nothing.txt").exists());
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_folder_link_is_followed_inside_the_project_only() {
+    saman::entry(|b| {
+        let r = repo();
+        let sub = r.dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("a.txt"), OLD).unwrap();
+        let inner = r.dir.path().join("inner");
+        symlink("sub", &inner).unwrap();
+        write(b, &request(&inner.join("a.txt"), Some(OLD), Some(NEW)))
+            .unwrap()
+            .into_parts();
+        assert_eq!(fs::read(sub.join("a.txt")).unwrap(), NEW);
+        assert_eq!(fs::read_link(&inner).unwrap(), Path::new("sub"));
+        // a folder link that leaves the project is not followed
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("a.txt"), OLD).unwrap();
+        let out = r.dir.path().join("away");
+        symlink(outside.path(), &out).unwrap();
+        write(b, &request(&out.join("a.txt"), Some(OLD), Some(NEW))).expect_err("outside");
+        assert_eq!(fs::read(outside.path().join("a.txt")).unwrap(), OLD);
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_new_file_is_made_only_where_none_is() {
     saman::entry(|b| {
         let r = repo();
@@ -603,13 +677,17 @@ fn a_new_file_is_made_only_where_none_is() {
         assert_eq!(refused.found, Some(id(OLD)));
         assert_eq!(fs::read(&r.file).unwrap(), OLD);
         let fresh = r.dir.path().join("b.txt");
-        write(b, &request(&fresh, None, Some(NEW))).unwrap();
+        write(b, &request(&fresh, None, Some(NEW)))
+            .unwrap()
+            .into_parts();
         assert_eq!(fs::read(&fresh).unwrap(), NEW);
         fs::remove_file(&fresh).unwrap();
         let gone = write(b, &request(&fresh, Some(NEW), Some(OLD))).expect_err("it is gone");
         assert_eq!((gone.why, gone.found), (Why::Gone, None));
         assert!(!fresh.exists());
-        write(b, &request(&r.file, Some(OLD), None)).unwrap();
+        write(b, &request(&r.file, Some(OLD), None))
+            .unwrap()
+            .into_parts();
         assert!(!r.file.exists());
     })
     .unwrap();
@@ -1012,7 +1090,9 @@ fn a_git_folder_that_takes_no_record_does_not_stop_the_write() {
         let r = repo();
         // drgnx's folder in it cannot be made
         fs::write(r.dir.path().join(".git/drgnx"), "").unwrap();
-        write(b, &request(&r.file, Some(OLD), Some(NEW))).unwrap();
+        write(b, &request(&r.file, Some(OLD), Some(NEW)))
+            .unwrap()
+            .into_parts();
         assert_eq!(fs::read(&r.file).unwrap(), NEW);
     })
     .unwrap();

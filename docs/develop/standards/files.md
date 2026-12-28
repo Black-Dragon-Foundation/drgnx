@@ -130,7 +130,9 @@ record (operation, branch, the two ids, path); one look for a program that write
 exchange of the two names; one look at the displaced file; then the side file and the record go, and the folders are
 synced. A displaced file with another text, or with a writer, is exchanged back. No step waits for another program. A
 write that a crash cut short is brought to its end by the next write of the same path, or when the project is opened
-(`eitri::safe::recover_checkout`, from a subfolder of the checkout or with no git too): it ends done or refused.
+(`eitri::safe::recover_checkout`, from a subfolder of the checkout or with no git too): it ends done or refused. A
+recovery that refuses the write puts the other text back and keeps the new text in `kept/`: the write may have
+answered that the new text is in the file.
 
 **Delete.** One function answers "may this file be deleted?" for each file that can hold a text of the user (the side
 file, the displaced file, a mirror's swap file): `eitri::safe::dispose`. It looks for a writer, then reads. It removes
