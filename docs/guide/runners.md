@@ -242,9 +242,10 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   what to keep, and the runner tells the hub which artifacts it is about to remove first.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are kept
   as the results of builds: a result is closed when its build ends, and the next build starts from it, so a second worktree
-  rebuilds only what differs. A result is a stack of parts, one for each build; from time to time the runner makes one flat
-  folder of a deep stack, without the units that the last build did not use (the preset's `prune` rule). The disk plan
-  removes parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
+  rebuilds only what differs. A result is a stack of parts, one for each build. When a stack has 8 parts
+  (`disk.stack-max`), the runner makes one flat folder of it, without the units that the last build did not use (the preset's
+  `prune` rule). It is made of links, so no file is copied, and jobs run on meanwhile. The disk plan then
+  removes the older parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
   update removes the folders of the old output pool. `runner.conf` `[outputs]` is no longer read.
   `drgnx runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets

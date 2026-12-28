@@ -47,6 +47,8 @@ enum Shape {
     Style,
     /// A whole number of at least one.
     Count,
+    /// A whole number of at least two.
+    Layers,
     /// A number of at least zero.
     Number,
     /// `auto`, `events` or a time.
@@ -114,7 +116,7 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
     (
         "stack-max",
         Role::Parent,
-        Shape::Count,
+        Shape::Layers,
         "The most layers of a build's result; a result of this many is joined into one flat folder of links, so the layers of older builds can go (default 8, 2 or more; the file system may allow fewer).",
     ),
     (
@@ -384,6 +386,7 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["total"] => raw.total = auto(v)?,
         ["reserve"] => raw.reserve = auto(v)?,
         ["share-copy-cap"] => raw.share_copy_cap = Some(size(v)?),
+        ["stack-max"] => raw.stack_max = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-pass"] => raw.max_pass_s = Some(secs(v)?),
         ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),
@@ -484,6 +487,12 @@ fn check(shape: Shape, v: &Value) -> villa::Result<()> {
         Shape::Count => match v.as_u64() {
             Some(n) if n >= 1 && u32::try_from(n).is_ok() => Ok(()),
             _ => Err(bad("write a whole number, 1 or more")),
+        },
+        Shape::Layers => match v.as_u64() {
+            Some(n) if n >= 2 && u32::try_from(n).is_ok() => Ok(()),
+            _ => Err(bad(
+                "write a whole number, 2 or more: one layer is flat already",
+            )),
         },
         Shape::Number => match v.as_f64() {
             Some(n) if n >= 0.0 && n.is_finite() => Ok(()),

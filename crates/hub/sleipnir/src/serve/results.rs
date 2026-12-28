@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use forseti::classify::infra;
 use forseti::phase_row::name;
-use forseti::results::{HeldResult, Name};
+use forseti::results::{Depth, HeldResult, Name, State};
 use forseti::{JobSpec, WaitReason};
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,9 @@ use super::{Next, Serve, calls, note};
 use crate::jobs::phases;
 use crate::sync::outputs::{self, Lend, Pooled, StartFact};
 use crate::sync::register::Register;
-use crate::sync::results::{self as store, Ask, Ending, Limits, Start, StartError, Store, Want};
+use crate::sync::results::{
+    self as store, Ask, Ending, Limits, Start, StartError, Store, Tried, Want,
+};
 use crate::sync::share;
 use hofr::Frame;
 
@@ -310,16 +312,24 @@ impl Ctx {
         parts
     }
 
-    /// The books of the ended builds: their files on the disk, then one flat folder for each result of too many parts.
-    fn keep_results(&self, b: &saman::Blocking) -> villa::Result<()> {
+    /// The books of the ended builds: their files on the disk, then a flat folder for one result of too many parts that is
+    /// not in STAYS ([`store::flatten`]).
+    fn keep_results(
+        &self,
+        b: &saman::Blocking,
+        stays: &BTreeSet<Name>,
+    ) -> villa::Result<Option<Tried>> {
         store::sync(b, &self.cfg.root)?;
         let reg = Register::open(b, &self.cfg.root)?;
         // the probe runs a process: only where a result has parts to join
-        if reg.results().owed_flat(2).is_empty() {
-            return Ok(());
+        let mut ready = reg.results().records().iter();
+        if !ready.any(|r| matches!(&r.state, State::Ready { parts, .. } if parts.len() > 1)) {
+            return Ok(None);
         }
-        let most = share::probe(b, &self.cfg.root).facts.stack_max as usize;
-        store::flatten(b, &self.cfg.root, most.max(2), &BTreeSet::new()).map(|_| ())
+        let mount = share::probe(b, &self.cfg.root).facts.stack_max;
+        let set = self.disk_policy(b).stack_max;
+        let most = Depth::of(mount as usize, set as usize).most;
+        store::flatten(b, &self.cfg.root, most, stays)
     }
 }
 
@@ -335,6 +345,8 @@ pub(super) struct Link {
     /// Asked for again while a call ran.
     held_again: bool,
     keep_again: bool,
+    /// The results whose flat folder failed: the next looks take the others first. Empty again when no other is owed one.
+    stays: BTreeSet<Name>,
 }
 
 impl<W: Write + 'static> Serve<W> {
@@ -419,17 +431,30 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         }
         self.results.keep_again = false;
-        let ctx = self.ctx();
+        let (ctx, stays) = (self.ctx(), self.results.stays.clone());
         self.call(
             &calls::DURABLE,
             "results kept",
             None,
-            move |b| ctx.keep_results(b),
+            move |b| ctx.keep_results(b, &stays),
             |s, _, done| {
-                if let Err(e) = done.and_then(|r| r) {
-                    // the results can be read; the next look syncs them
-                    annall::eline!("sleipnir serve: the results of builds: {e}");
-                    s.look_later();
+                match done.and_then(|r| r) {
+                    Ok(None) => s.results.stays.clear(),
+                    // the next result has a call of its own, so a sync never waits for more than one flat folder
+                    Ok(Some(Tried { flat: Some(_), .. })) => {
+                        s.results.keep_again = true;
+                        // the new folder has no size yet, and the parts under it may go now
+                        s.disk.event_owed = true;
+                    }
+                    // one that fails is not tried again in this look: the next look takes the next result
+                    Ok(Some(Tried { name, flat: None })) => {
+                        s.results.stays.insert(name);
+                    }
+                    Err(e) => {
+                        // the results can be read; the next look syncs them
+                        annall::eline!("sleipnir serve: the results of builds: {e}");
+                        s.look_later();
+                    }
                 }
                 if s.results.keep_again && s.results_kept() == Next::Stop {
                     return Next::Stop;

@@ -207,7 +207,7 @@ impl Depth {
     /// is flat already, so the least is two.
     pub fn of(mount: usize, set: usize) -> Depth {
         Depth {
-            most: if set == 0 { 2 } else { mount.max(2) },
+            most: mount.min(set).max(2),
             mount,
         }
     }
@@ -217,7 +217,7 @@ impl Depth {
     /// start until then. One that is deeper was made under a larger depth: it is a start while the mount has room, so a
     /// smaller depth makes no build cold.
     pub fn leaves_room(self, parts: usize) -> bool {
-        parts < self.mount
+        parts < self.mount && parts != self.most
     }
 }
 
@@ -500,13 +500,20 @@ impl Results {
     /// Of the deeper ones (made under a larger depth) only the newest of its place is owed one: the next builds start from it,
     /// and the older ones go with their parts by the disk plan.
     pub fn owed_flat(&self, most: usize) -> Vec<&Record> {
-        self.records
-            .iter()
+        let ready = || {
+            let all = self.records.iter();
+            all.filter(|r| matches!(r.state, State::Ready { .. }))
+        };
+        let newest = |r: &Record| !ready().any(|o| o.place == r.place && o.seq > r.seq);
+        let mut owed: Vec<&Record> = ready()
             .filter(|r| {
-                matches!(&r.state, State::Ready { parts, .. }
-                    if parts.len() >= most && parts.iter().all(|p| self.durable.contains(p)))
+                let deep = r.state.parts().count();
+                (deep == most || deep > most && newest(r))
+                    && r.state.parts().all(|p| self.durable.contains(p))
             })
-            .collect()
+            .collect();
+        owed.sort_by_key(|r| std::cmp::Reverse(r.seq));
+        owed
     }
 
     /// The results that a job may start from, the oldest first: what the runner tells the hub. One with no key (its job came

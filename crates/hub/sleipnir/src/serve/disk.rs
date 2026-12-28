@@ -28,11 +28,13 @@ use crate::sync::outputs;
 #[cfg(test)]
 use crate::sync::register::next_round;
 use crate::sync::register::{Change, Register, blocks_bytes, epoch_s};
+use crate::sync::results::item_id;
 use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::real::Rates;
+use forseti::disk::state::ItemState;
 use forseti::disk::{DiskItem, DiskReport, ItemKind, classes, owners_quota};
 use hofr::Frame;
 use std::collections::{BTreeMap, BTreeSet};
@@ -565,12 +567,27 @@ pub(super) struct DiskRead {
     /// The hash of the policy the register keeps (none sent yet: empty).
     policy_hash: String,
     role: forseti::MachineRole,
-    /// Every item's state, as the register has it.
-    states: BTreeMap<String, forseti::disk::state::ItemState>,
+    /// Every item's state ([`states_now`]).
+    states: BTreeMap<String, ItemState>,
     /// Every item's value under the policy now.
     values: BTreeMap<String, forseti::disk::value::ItemValue>,
     /// What other programs hold, never planned.
     foreign: Vec<forseti::disk::Foreign>,
+}
+
+/// Every item's state for a report, as REG has it. A part of a result that a job needs says that a job holds it: the results
+/// know that, so the register's own state of the part does not repeat it.
+fn states_now(reg: &Register) -> BTreeMap<String, ItemState> {
+    let mut states: BTreeMap<String, ItemState> = reg.states().into_iter().collect();
+    let results = reg.results();
+    for part in results.parts().difference(&results.spare()) {
+        if let Some(s @ ItemState::Kept { .. }) = states.get_mut(&item_id(&part.0)) {
+            *s = ItemState::Held {
+                by: "a job that runs or waits".into(),
+            };
+        }
+    }
+    states
 }
 
 impl Ctx {
@@ -691,7 +708,7 @@ impl Ctx {
                 epoch_s(),
                 &policy,
             ),
-            states: reg.states().into_iter().collect(),
+            states: states_now(&reg),
             items,
             counted,
             df,

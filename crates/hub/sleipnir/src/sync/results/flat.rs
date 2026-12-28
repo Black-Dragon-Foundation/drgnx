@@ -42,33 +42,27 @@ pub fn flatten(
     skip: &BTreeSet<Name>,
 ) -> villa::Result<Option<Tried>> {
     let mut reg = Register::open(b, root)?;
-    let owed: Vec<Name> = reg
-        .results()
-        .owed_flat(most)
-        .iter()
-        .map(|r| r.name.clone())
-        .filter(|n| !skip.contains(n))
-        .collect();
-    let mut last = None;
-    for name in owed {
-        let flat = match one(b, &mut reg, root, &name) {
-            Ok(Some(f)) => {
-                annall::eline!(
-                    "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
-                    f.from,
-                    f.secs
-                );
-                Some(f)
-            }
-            Ok(None) => None,
-            Err(e) => {
-                annall::eline!("the results of builds: {name} stays on its parts: {e}");
-                None
-            }
-        };
-        last = Some(Tried { name, flat });
-    }
-    Ok(last)
+    let owed = reg.results().owed_flat(most);
+    let next = owed.into_iter().find(|r| !skip.contains(&r.name));
+    let Some(name) = next.map(|r| r.name.clone()) else {
+        return Ok(None);
+    };
+    let flat = match one(b, &mut reg, root, &name) {
+        Ok(Some(f)) => {
+            annall::eline!(
+                "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
+                f.from,
+                f.secs
+            );
+            Some(f)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            annall::eline!("the results of builds: {name} stays on its parts: {e}");
+            None
+        }
+    };
+    Ok(Some(Tried { name, flat }))
 }
 
 /// The flat folder of NAME; none when the result changed since it was named.

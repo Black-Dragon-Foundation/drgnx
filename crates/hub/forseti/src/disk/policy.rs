@@ -357,7 +357,7 @@ fn default_share_copy_cap() -> u64 {
 }
 
 fn default_stack_max() -> u32 {
-    0
+    crate::share::STACK_MAX
 }
 
 fn default_slice_bytes() -> u64 {
@@ -636,7 +636,7 @@ pub fn resolve(
         total,
         reserve,
         share_copy_cap,
-        stack_max: u32::MAX,
+        stack_max: parent.stack_max.unwrap_or(crate::share::STACK_MAX),
         quota: caps.quota,
         max_removals: parent.max_removals.unwrap_or(64),
         max_pass_s: parent.max_pass_s.unwrap_or(60),

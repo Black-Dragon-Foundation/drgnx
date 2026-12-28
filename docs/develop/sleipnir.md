@@ -1360,10 +1360,10 @@ pooled outputs works on them.
 
 - **On the disk.** A part is `<root>/parts/<job>.<attempt>.<output>/`: `files/` (what the job wrote), `work/` and `work.mnt/`
   (the overlay's work folder and mount point), `lock`, and `closed.json`. The names are short, because a mount option takes
-  255 bytes. The record is `results` in `register.json` (version 7), and each part is one item `part:<name>` there.
+  255 bytes. The record is `results` in `register.json`, and each part is one item `part:<name>` there.
 - **A start** (`Store::start`) is one step under the register's lock: the name is checked, the locks of all parts are taken,
   the record begins and the new folder is made. No removal comes between them, and no start waits. A build (`Want::Build`)
-  starts from the closest result of its share that leaves room for one more part; a stage that names no `outputs-share` is
+  starts from the closest result of its share that leaves room for one more part (`Depth::leaves_room`); a stage that names no `outputs-share` is
   its own share, so a build never starts from a lint. A job over a result (`Want::Over`) gets the result that
   it names, or `StartError::Refused` with the reason. Its folder has no record and goes after its process ends.
 - **The way** follows the file system: an overlay over the parts where it stacks (`Start::mount`), else a clone, else a copy.
@@ -1375,10 +1375,16 @@ pooled outputs works on them.
   sync and the flat folder compare it; a result with a changed part is lost (`Gone{unreadable}`), and the log names the part.
 - **The sync** (`results::sync`) covers the parts that owe one, never the whole file system, and logs its parts, bytes and
   seconds. No job waits for it. A part whose files the runner cannot read (`closed.json` has no stamp) never becomes durable.
-- **The flat folder** (`results::flatten`) takes the place of a result's parts when it has `stack-max` of them, all durable. It
+- **The flat folder** (`results::flatten`) takes the place of a result's parts when it has as many as the depth, all durable. The
+  depth is the smaller of the parts that one mount takes (`share::probe`) and the setting `disk.stack-max` (8, `stack_max` in
+  the runner's policy), and at least 2. One call makes one folder, for the newest result that is owed one. The folder
   is made of hard links by one thread, follows whiteouts and opaque folders, and leaves out the units that the passed job did
   not use. Its names are on the disk before the record changes. It never copies a file: ext4, xfs and btrfs all link, and where a
-  link is refused (a file with the most names that its file system allows) the result stays on its parts.
+  link is refused (a file with the most names that its file system allows) the result stays on its parts. After any error, a
+  full disk too, the record is as it was; no record names the half folder, so the next sweep removes it.
+- **The parts under a flat folder** stay while another result names them, and while a job that started before reads them: its
+  start holds the lock of each one. The disk plan takes the older results, and then no record names their parts. Until then the
+  same files count for the flat folder and for its parts, so the total reads too high, never too low.
 - **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
   file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
   disk guard asks `results::let_go` before it removes a part: a needed result refuses.
@@ -1400,13 +1406,17 @@ pooled outputs works on them.
   stage that ran with the variable: a job can print it too.
 - **The end** (`Ctx::end_results`) comes before `finished`. A stage with `outputs-mode = "scratch"` leaves no result. After it comes a look at what ended
   (`Serve::look_at_ended`): it syncs the parts and makes the flat folders (class `serve-durable`), then it removes what ended.
+  Each flat folder has a call of its own (`Serve::results_kept`), so one is made at a time for all lines of builds, and the
+  sync of the parts comes between two of them. After each one a disk event reads its size and starts a pass if one is due. A result whose folder failed waits until the others
+  had their turn (`Link::stays`).
 - **One owner removes what ended** (`Ctx::remove_gone`, `serve::ended`, class `serve-guard`, one at a time): the parts that no
   result has, the scratch of closed attempts, the folders of given-back attempts, and the old output pool. A look is owed at
   the start of `serve`, at each end of a job, after each set of the hub, and when the kernel gives a lock that held a folder
   (`Serve::wait_output`). The one deadline is 60 s after a file error (`Serve::look_later`), because no event says that a disk
   works again. A look that the class refuses waits for the next call's end.
 - **The hub's set** (`results`) goes on record as it comes, one call at a time, and the newest set wins. The disk plan never
-  takes a part of a needed result or of a build that runs. **The list for the hub** (`held`) goes after each hello and when it
+  takes a part of a needed result or of a build that runs; the `disk` report says of such a part `held by a job that runs or
+  waits`. **The list for the hub** (`held`) goes after each hello and when it
   changed.
 
 ### The disk register (`sync::register`)
@@ -1423,7 +1433,7 @@ drgnx made under the runner folder:
 
 `item` is `forseti::disk::DiskItem` (times in epoch seconds); `rel` is its path under the runner folder, empty for an
 image (it lives in podman's store); `measured` is the `measure` round that last sized it. An artifact's entry also
-keeps its content `digest`, and an image artifact's its podman `image` (version 3); version 4 to 6 had a record of each folder of the old output pool (`folder`); `results` is the record of the builds' results (version 7). Every change takes
+keeps its content `digest`, and an image artifact's its podman `image` (version 3); version 4 to 6 had a record of each folder of the old output pool (`folder`); `results` is the record of the builds' results (version 7); the policy has `stack_max` (version 8). Every change takes
 `<root>/register.lock` (an `flock`), reads the file again, and writes it whole as a new file renamed over the old one,
 so a crash mid-write leaves the old register; a register that does not parse is an error, never an empty one.
 
@@ -1529,6 +1539,8 @@ that kind as evictable (none: the kind never ages). A policy without it reads as
 Version 27: the new frame `priority` (hub to runner, `r` and `priority`): a running attempt counts with another priority
 from now on. The `state` frame says which jobs may start beside a paused one (`above`) and how much of a job a pause can
 move to swap (`pause_swap_mib`); an estimate carries `mem_usual_mib`; the `machine` frame's targets carry `disk_freeze`.
+Version 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`).
+A policy without it reads as the default, 8.
 
 **The host's network facts** (`hofr::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1918,7 +1930,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-disk-minute` | 1 | 1 | the read of the disk's minutes, once a minute while a job runs |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals, and the removal of what ended (`gone`) |
-| `serve-durable` | 1 | 1 | the sync that covers the parts of ended builds against a power loss, and their flat folders: minutes on a busy disk, so no start waits behind it |
+| `serve-durable` | 1 | 1 | the sync that covers the parts of ended builds against a power loss, and their flat folders, one in a call: minutes on a busy disk, so no start waits behind it |
 | `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |
 
 - **The owner never waits on the disk or a pipe in its steady state.** Every read or write of a file, a fifo, a
