@@ -846,3 +846,34 @@ fn a_returned_patch_goes_to_the_branch_that_head_names() {
         fx.front.end_now().await;
     });
 }
+
+/// A revert that a crash cut short writes, at the next start, only over the texts it was made for: a file that another
+/// program changed meanwhile is kept, and the other files are finished.
+#[test]
+fn a_file_changed_after_a_crash_is_kept_when_the_start_finishes_the_revert() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let l = Live::new().await;
+        turn(&l.fx.front, &l.sid, "tool:edit b.txt").await;
+        let b = l.wt().join("b.txt");
+        assert!(
+            eitri::fs::present_async(&b).await,
+            "the agent's second file"
+        );
+        let r = l.apply_parked(RevertStep::Record, false, || async {}).await;
+        assert!(r.is_err(), "{r:?}");
+        eitri::fs::write_async(l.wt().join("a.txt"), "mine\n")
+            .await
+            .unwrap();
+        let f2 = l.crash_and_restart().await;
+        finish_pending(&f2).await;
+        assert_eq!(l.fx.read("a.txt").await, "mine\n");
+        assert!(
+            !eitri::fs::present_async(&b).await,
+            "the other file is finished"
+        );
+        let svc = laekr::streams::service_of(&f2).unwrap();
+        assert!(laekr::streams::revert::running(&svc).await.is_empty());
+        f2.end_now().await;
+        l.fx.front.end_now().await;
+    })
+}

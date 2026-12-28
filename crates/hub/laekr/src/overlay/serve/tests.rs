@@ -15,6 +15,7 @@ fn every_refused_commit_says_the_step_that_goes_on() {
     let not_written = |written: Vec<String>| Refusal::NotWritten {
         files: vec!["b.rs".to_owned()],
         written,
+        why: Vec::new(),
     };
     let rows: [(Refusal, bool, &[&str]); 12] = [
         (
@@ -95,6 +96,7 @@ fn written_files_that_stay_in_the_overlay_are_said_to_stay() {
     let why = Refusal::NotWritten {
         files: vec!["b.rs".to_owned()],
         written: files(),
+        why: Vec::new(),
     };
     let said = refusal_words(&why, true, "", &files());
     assert!(

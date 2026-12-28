@@ -38,6 +38,8 @@ pub const NHSHELL_E_TIMEOUT: i32 = -7;
 pub const NHSHELL_E_TOO_SMALL: i32 = -8;
 /// The display is reconnecting (`ShellBackend::reconnect`): the call sent nothing.
 pub const NHSHELL_E_RECONNECTING: i32 = -9;
+/// Every buffer of the window is the compositor's still (`present_begin`): `FRAME_READY` follows its next release.
+pub const NHSHELL_E_BUSY: i32 = -10;
 
 /// Why a call failed; `code` is the glue's `NHG_E_*` value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub enum ShellError {
     Timeout,
     TooSmall,
     Reconnecting,
+    Busy,
 }
 
 impl ShellError {
@@ -63,6 +66,7 @@ impl ShellError {
             ShellError::Timeout => NHSHELL_E_TIMEOUT,
             ShellError::TooSmall => NHSHELL_E_TOO_SMALL,
             ShellError::Reconnecting => NHSHELL_E_RECONNECTING,
+            ShellError::Busy => NHSHELL_E_BUSY,
         }
     }
 }
@@ -207,8 +211,8 @@ pub struct ChildDesc {
     pub flags: u32,
 }
 
-/// A pixel buffer to draw into until the next `present_commit`.  `age` is how many presents ago these pixels were
-/// last shown (0: contents undefined, draw everything).  Valid until `present_commit` or the next `present_begin`.
+/// A pixel buffer of an OS layer to draw into, until it is set on its layer or the next one is asked for.  `age` is how
+/// many commits ago these pixels were last shown (0: contents undefined, draw everything).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NhShellBuffer {

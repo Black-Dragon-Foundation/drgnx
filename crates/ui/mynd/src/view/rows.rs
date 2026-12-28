@@ -246,9 +246,6 @@ impl Emit<'_> {
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, Role::Code, self.scale);
         let mut run = run.clone();
         run.x = row_r.x;
@@ -257,6 +254,7 @@ impl Emit<'_> {
         // a line that runs past the view is cut at its edge, with no ellipsis
         run.ellipsis = None;
         run.clip = row_r.intersect(&clip);
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         self.push_content(Prim::Text { id, run });
         Ok(())
     }
@@ -426,6 +424,7 @@ impl Emit<'_> {
             width: r.w as f32 / eff,
             height: r.h as f32 / eff,
             thumb: thumb as f32 / eff,
+            px: 1.0 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
         let (n, reveal) = (p.n, p.reveal.take());
@@ -439,6 +438,17 @@ impl Emit<'_> {
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
         let top = map.row_of_line(view.scroll.top_line);
+        // the strip of the scroll bar stays out: its thumb goes the other way
+        let area = Rect::new(Px(whole.x), Px(r.y), Px(gutter + r.w), Px(r.h));
+        self.stands.push(crate::layers::Stand {
+            name,
+            pane,
+            area: area.intersect(&clip),
+            line: lh,
+            at: i64::try_from(top)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(i64::from(lh)),
+        });
         let y_of = |row: u64| row_y(r.y, row, top, lh);
         let shown = |row: u64| {
             let y = y_of(row);
@@ -729,7 +739,7 @@ impl Emit<'_> {
             let room = track.h - high;
             let last = total - fit;
             let top = top.min(last);
-            let y = track.y + (room as u64 * top / last.max(1)) as i32;
+            let y = track.y + thumb_offset(room, top, last);
             let inset = Lp(BAR_INSET).to_px(s).0;
             let mut ink = self.theme.colour(Token::Fg);
             // high contrast: 45 % of the text's colour is 3:1 or more against the background
@@ -805,10 +815,8 @@ impl Emit<'_> {
                 },
             );
             let run = self.cache.get(b, self.fonts, Role::Caption, n, None, s);
-            for g in &run.glyphs {
-                stafr::rasterise(self.fonts, g.key, self.atlases)?;
-            }
             let mut run = (*run).clone();
+            stafr::place_masks(self.fonts, &mut run, self.atlases)?;
             run.x = l.rect.x + pad;
             run.baseline = l.rect.y + (l.rect.h + m.ascent.0 - m.descent.0) / 2;
             run.color = self.theme.colour(Token::OnAccent).to_argb();
@@ -999,6 +1007,12 @@ fn colour_of(d: Deco) -> Token {
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
     }
+}
+
+/// How far under the track's top the thumb is, in px, with ROOM px to move in and the view's first row TOP of LAST. The
+/// draw and the pointer use this one rule.
+pub(super) fn thumb_offset(room: i32, top: u64, last: u64) -> i32 {
+    (room as u64 * top.min(last) / last.max(1)) as i32
 }
 
 /// How high the scroll bar's thumb is on a TRACK of px, for a view of ROWS of TOTAL rows: not under LEAST. The draw and

@@ -129,6 +129,7 @@ owner = "owner"
 scan = [
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -184,6 +185,18 @@ writers = ["crates/hub/stately/src/graph.rs"]
 version = "the graph's transaction id"
 restart = "read from the graph"
 
+[store_paths]
+owner = "crates/hub/stately/src/paths.rs"
+files = ["runtime.db"]
+names = ["RUNTIME_DB", "SCHEMA.file"]
+makers = ["Places::at"]
+made_in = ["crates/hub/stately/src/store_path_start.rs"]
+
+[[store_paths.folder]]
+name = "logs"
+file = "logs.db"
+inside = "crates/hub/stately/src/logs.rs"
+
 [raw_graph]
 writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]
 
@@ -199,3 +212,14 @@ id = "seccomp-listener"
 owner = "owner"
 scan = ["no-listener-outside-owner"]
 conformance = "crates/owner/tests/conformance.rs"
+
+[project_writes]
+files = ["crates/bad/src/project_write.rs"]
+apis = ["eitri::replace_file", "eitri::fs::write", "std::fs::write", "rustix::fs::unlinkat"]
+
+[project_writes.removal]
+files = ["crates/bad/src/removal.rs"]
+apis = ["std::fs::remove_file", "bad::fs::remove_file"]
+fns = ["dispose_at"]
+moves = ["std::fs::rename"]
+movers = ["keep"]

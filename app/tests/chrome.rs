@@ -15,7 +15,7 @@ use glitnir::prim::Prim;
 use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
-const W: u64 = 7;
+pub(crate) const W: u64 = 7;
 const SEARCH: &str = "Search files, commands, symbols";
 
 fn configure(serial: u32, size: (i32, i32)) -> Record {
@@ -32,7 +32,7 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
 }
 
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
-fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
+pub(crate) fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     first_frame(b, size).0
 }
 
@@ -445,6 +445,28 @@ fn windows_that_tile_a_rectangle_are_one_card() {
     .unwrap();
 }
 
+/// A window of 1440 x 900 with a project, a file pinned and the centre split in two groups, drawn and shown; the
+/// project's folder.
+pub(crate) fn two_groups(b: &saman::Blocking) -> (App, tempfile::TempDir) {
+    let mut app = shown(b, (1440, 900));
+    let dir = open_project(b, &mut app);
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(b, &mut app);
+    crate::common::shown(&mut app, W);
+    (app, dir)
+}
+
+/// A place of a window, in its logical px.
+fn place(x: f32, y: f32) -> kvardi::WindowPos {
+    kvardi::WindowPos {
+        x: x.into(),
+        y: y.into(),
+    }
+}
+
 /// A click runs the command of the button under it: the title row's buttons ask the shell; a click on the gap runs
 /// nothing.
 #[test]
@@ -452,13 +474,13 @@ fn a_click_runs_the_hit_buttons_command() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
         // the buttons are 26 px with 4 between, the last 8 px from the right edge, in the title row's middle
-        assert_eq!(app.click(W, (1419.0, 19.0)), Changed::Shell);
-        assert_eq!(app.click(W, (1359.0, 19.0)), Changed::Shell);
+        assert_eq!(app.click(W, place(1419.0, 19.0)), Changed::Shell);
+        assert_eq!(app.click(W, place(1359.0, 19.0)), Changed::Shell);
         assert_eq!(
             app.take_shell_acts(),
             vec![(W, WindowAct::Close), (W, WindowAct::Minimise)]
         );
-        assert_eq!(app.click(W, (700.0, 500.0)), Changed::Nothing);
+        assert_eq!(app.click(W, place(700.0, 500.0)), Changed::Nothing);
         assert!(app.take_shell_acts().is_empty());
     })
     .unwrap();
@@ -481,10 +503,10 @@ fn a_tab_drag_drops_over_the_documents_hit() {
         let (a, b) = (c[1], c[2]);
         // the first group's tab: on its strip, a little in from the card's corner
         let from = (a.x.0 + 40.0, a.y.0 + 19.0);
-        let over = (b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
-        app.pointer_press(W, from);
+        let over = place(b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
+        app.pointer_press(W, place(from.0, from.1));
         assert_eq!(
-            app.pointer_move(W, (from.0 + 30.0, from.1 + 30.0)),
+            app.pointer_move(W, place(from.0 + 30.0, from.1 + 30.0)),
             Changed::Nothing
         );
         app.pointer_move(W, over);

@@ -22,7 +22,6 @@ const KEY_A: u32 = 30;
 
 mod reconnect_cases {
     use super::*;
-    use kvardi::Px;
 
     fn shared() -> std::sync::RwLockReadGuard<'static, ()> {
         SERIAL.read().unwrap_or_else(|e| e.into_inner())
@@ -126,11 +125,7 @@ mod reconnect_cases {
 
     /// Draw window `w` whole at `width` x `height` device px, commit it and flush.
     fn draw(shell: &mut WaylandShell, w: u64, width: i32, height: i32) {
-        let b = shell.present_begin(w, width, height).unwrap();
-        // SAFETY: the buffer is `stride * h` writable bytes.
-        unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-        shell.present_commit(w, &[]).unwrap();
-        shell.flush().unwrap();
+        fill(shell, w, (width, height), GREY, &[]);
     }
 
     /// The string after `"data":` in a recorder reply (plain text without escapes).
@@ -382,14 +377,13 @@ mod reconnect_cases {
             let ev = wait_event(&mut shell, Kind::Configure);
             let serial = common::configure_of(&ev).serial;
             shell.ack_configure(w, serial, NHSHELL_ACK_CONTENT).unwrap();
-            // every slot counts as released: the buffer drawn before the loss comes back with its pixels, nothing drawn
-            let b = shell.present_begin(w, 64, 48).unwrap();
-            assert_eq!(b.age, 1, "the buffer of the last frame, released");
-            // SAFETY: the begun buffer is `stride * h` readable bytes until the commit.
-            assert_eq!(unsafe { *b.pixels }, 0x80);
-            shell
-                .present_commit(w, &[glitnir::geom::Rect::new(Px(0), Px(0), Px(64), Px(48))])
-                .unwrap();
+            // every slot counts as released, and nothing of it is on the new compositor's screen: the buffer drawn before
+            // the loss comes back with its memory, as one of unknown pixels, and the picture is a whole one
+            let leases = shell.present_begin(w, 64, 48).unwrap();
+            assert_eq!(leases.age(), 0);
+            assert!(leases.source_memory().is_none(), "no picture is shown yet");
+            assert_eq!(leases.pixels()[0], GREY, "the same memory");
+            shell.present_commit(w, leases, &[]).unwrap();
             shell.flush().unwrap();
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
@@ -400,6 +394,55 @@ mod reconnect_cases {
                 assert!(Instant::now() < deadline, "the old bytes never showed");
                 stund::sleep_blocking(Duration::from_millis(20));
             }
+        })
+        .unwrap();
+    }
+
+    /// The compositor goes while a picture is painted, and comes back before the paint ends: the paint still writes into
+    /// memory that is there, what it answers is shown on no surface of the new connection, and the next picture is a whole
+    /// one in another buffer.
+    #[test]
+    fn an_answer_of_an_old_connection_is_dropped() {
+        saman::entry(|b| {
+            let _g = shared();
+            let rec = Recorder::start(b, "sway");
+            let mut shell = open(b, &rec);
+            let w = mapped_window(&mut shell, 64, 48);
+            let mut old = shell.present_begin(w, 64, 48).unwrap();
+            assert!(old.source_memory().is_some(), "painted from the first one");
+            assert!(shell.present_open(w, &old));
+            restart(b, &rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
+            until_reconnecting(&mut shell);
+            assert!(!shell.present_open(w, &old), "nothing can be shown now");
+            let seq = next_seq(b, &rec);
+            reconnect_within(&mut shell, 3);
+            // the paint goes on all this time
+            old.canvas().target.px.fill(0xff00_ff00);
+            assert_eq!(mapped_buffers(b), 2);
+            assert!(!shell.present_open(w, &old), "it is for the old connection");
+            let c = configure_of(&mut shell, w);
+            shell
+                .ack_configure(w, c.serial, NHSHELL_ACK_CONTENT)
+                .unwrap();
+            assert_eq!(
+                shell.present_commit(w, old, &[]),
+                Err(ShellError::State),
+                "the old answer was shown"
+            );
+            assert_eq!(mapped_buffers(b), 0, "its memory went with it");
+            let next = shell.present_begin(w, 64, 48).unwrap();
+            assert_eq!(next.age(), 0);
+            assert!(next.source_memory().is_none(), "a whole picture");
+            shell.present_drop(w, next);
+            fill(&mut shell, w, (64, 48), 0xffff_0000, &[]);
+            sync(b, &shell);
+            let pid = shell.surface_protocol_id(w).unwrap();
+            let shown: Vec<String> = commits(b, &rec, seq, pid)
+                .into_iter()
+                .filter(|c| c.contains("\"buffer\":{"))
+                .collect();
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert!(shown[0].contains("\"rect\":[0,0,64,48]}]"), "{shown:?}");
         })
         .unwrap();
     }

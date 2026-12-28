@@ -28,6 +28,11 @@ fn held(b: &saman::Blocking, file: &Path) -> eitri::LockFile {
     f
 }
 
+/// Whether the test holds FILE as a program that was left over ([`held`]), and not the update itself.
+pub(super) fn held_by_a_left_over(b: &saman::Blocking, file: &Path) -> bool {
+    eitri::fs::read(b, writer_file(file)).is_ok_and(|said| said == HOLDER.to_string().as_bytes())
+}
+
 fn names_it(why: &str, file: &Path) {
     assert!(why.contains(&file.display().to_string()), "{why}");
     assert!(why.contains(&format!("process {HOLDER}")), "{why}");
@@ -162,27 +167,30 @@ fn a_process_that_outlives_its_hub_stops_the_update_and_the_hub_starts_again() {
 }
 
 #[test]
-fn a_roll_back_puts_no_store_back_under_a_program_that_writes_it() {
+fn a_roll_back_changes_no_store_under_a_program_that_writes_it() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
         done(fake.update(b, &fake.from(&build(b, d.path(), "c1"))), &fake);
         *fake.schemas.borrow_mut() = vec![&AT_2];
-        let file = old_file(b, &fake.env);
-        // the new hub answers with another commit, and a process of it holds the store from its start on
+        let first = old_file(b, &fake.env);
+        // the new hub answers with another commit, and a process of it holds its store from its start on
         *fake.says_commit.borrow_mut() = Some("other".into());
         let left = Rc::new(RefCell::new(None));
-        let (keep, store) = (left.clone(), file.clone());
+        let (keep, env) = (left.clone(), fake.env.clone());
         *fake.on_start.borrow_mut() = Some(Box::new(move |b| {
-            keep.borrow_mut().get_or_insert_with(|| held(b, &store));
+            keep.borrow_mut()
+                .get_or_insert_with(|| held(b, &work_now(b, &env)));
         }));
         let build = build(b, d.path(), "c2");
         let (at, code, why) = refused_with(fake.update(b, &fake.from(&build)), &fake);
         assert_eq!((at, code), (Step::RollBack, 1), "{why}");
-        names_it(&why, &file);
+        let newer = work_now(b, &fake.env);
+        assert_ne!(newer, first);
+        names_it(&why, &newer);
         assert!(why.contains("The hub is stopped"), "{why}");
         assert_eq!(fake.current_commit(b), "c2", "the store is of this version");
-        assert_eq!(look(b, &file).0, Some(2), "not put back");
+        assert_eq!(look(b, &newer).0, Some(2));
         assert!(!fake.running.get());
         assert!(!why.contains("run this command again"), "{why}");
         assert!(why.contains("`drgnx ensure`"), "{why}");
@@ -194,16 +202,15 @@ fn a_roll_back_puts_no_store_back_under_a_program_that_writes_it() {
         left.borrow_mut().take();
         done(fake.update(b, &back_args()), &fake);
         assert_eq!(fake.current_commit(b), "c1");
-        assert_eq!(look(b, &file), (Some(1), 1));
+        assert_eq!(work_now(b, &fake.env), first);
+        assert_eq!(look(b, &first), (Some(1), 1));
         assert!(fake.running.get());
     })
     .unwrap();
 }
 
-// [D] the update could not take the hub's lock, had copied nothing, and put back a copy that an earlier update of the same
-// commit had left: all writes since then were gone, under a program that still wrote
 #[test]
-fn an_update_that_does_not_get_the_lock_puts_no_older_copy_back() {
+fn an_update_that_does_not_get_the_lock_copies_and_changes_no_store() {
     saman::entry(|b| {
         for was_running in [true, false] {
             let d = tempfile::tempdir().unwrap();
@@ -211,13 +218,6 @@ fn an_update_that_does_not_get_the_lock_puts_no_older_copy_back() {
             done(fake.update(b, &fake.from(&build(b, d.path(), "c1"))), &fake);
             *fake.schemas.borrow_mut() = vec![&AT_2];
             let file = old_file(b, &fake.env);
-            let old = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c2");
-            eitri::fs::create_dir_all(b, old.parent().unwrap()).unwrap();
-            eitri::fs::copy(b, &file, &old).unwrap();
-            urdr::open_fixture(&file)
-                .unwrap()
-                .execute_batch("insert into t values (8);")
-                .unwrap();
             fake.calls.borrow_mut().clear();
             fake.running.set(was_running);
             fake.lock_held.set(u32::MAX);
@@ -226,7 +226,11 @@ fn an_update_that_does_not_get_the_lock_puts_no_older_copy_back() {
             let (at, code, why) = refused_with(fake.update(b, &fake.from(&build)), &fake);
             assert_eq!((at, code), (Step::Stop, 1), "{why}");
             assert!(why.contains("the hub's lock is still held"), "{why}");
-            assert_eq!(look(b, &file), (Some(1), 2), "{}", fake.said());
+            assert_eq!(look(b, &file), (Some(1), 1), "{}", fake.said());
+            assert!(!eitri::fs::present(
+                b,
+                paths::data_dir(&fake.env).join("stores")
+            ));
             let started = fake.called().iter().any(|c| c.starts_with("start "));
             assert_eq!(started, was_running, "only a hub that the update stopped");
         }
@@ -284,12 +288,11 @@ fn a_version_that_did_not_pass_is_never_told_as_done() {
         let (at, _, why) = refused_with(fake.update(b, &back_args()), &fake);
         assert_eq!(at, Step::Stop, "{why}");
         assert!(not_passed(&last()), "{}", last());
-        // the same update again: not done
+        // the same update again: it starts and checks the version again, and it is not done
         let (at, code, why) = refused_with(fake.update(b, &args), &fake);
-        assert_eq!((at, code), (Step::RollBack, 1), "{why}");
+        assert_eq!((at, code), (Step::Check, 1), "{why}");
         assert!(why.contains("did not pass its check"), "{why}");
         assert!(why.contains("`drgnx update --back`"), "{why}");
-        assert!(not_passed(&last()), "{}", last());
 
         // the hub has ended: the way that the text names
         fake.lock_after_stop.set(0);

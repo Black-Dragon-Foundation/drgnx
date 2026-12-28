@@ -14,7 +14,7 @@ use eitri::watch::{Event, Kinds, Spec, Watch as OsWatch, watch_with};
 use skra::StreamId;
 
 use super::Service;
-use super::worktrees::{agent_of, check_inner};
+use super::worktrees::{agent_of, check_inner, record_back, write_back};
 
 /// The words the OS watch has queued for the consumer at most; more than this is one lost word.
 const QUEUE_CAP: usize = 1024;
@@ -221,15 +221,28 @@ impl Service {
             let s = StreamId(id);
             let (dir, h) = (self.worktree_path(s), hooks.clone());
             let rels: Vec<PathBuf> = rels.into_iter().collect();
+            let at = dir.clone();
             let found = self.call_sync(b, move |b, st| {
                 let Some(who) = agent_of(st, s) else {
+                    return Ok(None);
+                };
+                let (violations, back) = check_inner(b, st, &h, &who, &at, s, &rels)?;
+                villa::Result::Ok(Some((who, violations, back)))
+            });
+            let done = found.and_then(|found| {
+                let Some((who, violations, back)) = found? else {
                     return Ok(Vec::new());
                 };
-                check_inner(b, st, &h, &who, &dir, s, &rels)
+                if !back.is_empty() {
+                    // the writes sync: on this thread, not the store's
+                    let written = write_back(b, &dir, back);
+                    self.call_sync(b, move |b, st| record_back(b, st, &who, &dir, s, written))??;
+                }
+                Ok(violations)
             });
-            match found {
-                Ok(Ok(violations)) => violations.iter().for_each(|v| (hooks.note)(v)),
-                Ok(Err(e)) | Err(e) => {
+            match done {
+                Ok(violations) => violations.iter().for_each(|v| (hooks.note)(v)),
+                Err(e) => {
                     tracing::warn!(
                         stream = id,
                         "streams: a worktree check failed: {}",

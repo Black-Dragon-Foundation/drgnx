@@ -15,6 +15,7 @@ use crate::wayland::MainState;
 use crate::wayland::WaylandShell;
 use crate::wayland::serial::SerialKind;
 use glitnir::geom::Rect;
+use glitnir::pool::Leases;
 use kvardi::Px;
 use std::sync::atomic::Ordering;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -704,22 +705,23 @@ impl WaylandShell {
         self.present_bare_impl(id)
     }
 
-    /// Begin a frame of `dev_w` x `dev_h` device pixels.
-    pub fn present_begin(
-        &mut self,
-        id: WindowId,
-        dev_w: i32,
-        dev_h: i32,
-    ) -> ShellResult<NhShellBuffer> {
+    /// Begin a frame of `dev_w` x `dev_h` device pixels: the leases of the buffer to paint into and of the one that shows
+    /// now ([`glitnir::pool`]).  One frame of a window at a time.
+    pub fn present_begin(&mut self, id: WindowId, dev_w: i32, dev_h: i32) -> ShellResult<Leases> {
         self.live()?;
         self.present_begin_impl(id, dev_w, dev_h)
     }
 
-    /// Show the begun buffer; `damage` is in device pixels.  `true`: the commit asked for a frame callback, so a
+    /// Show the painted buffer; `damage` is in device pixels.  `true`: the commit asked for a frame callback, so a
     /// `FRAME_READY` follows it; `false`: it had no damage, and none comes.
-    pub fn present_commit(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult<bool> {
+    pub fn present_commit(
+        &mut self,
+        id: WindowId,
+        leases: Leases,
+        damage: &[Rect],
+    ) -> ShellResult<bool> {
         self.live()?;
-        self.present_commit_impl(id, damage)
+        self.present_commit_impl(id, leases, damage)
     }
 }
 

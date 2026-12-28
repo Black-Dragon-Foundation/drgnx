@@ -57,8 +57,8 @@ pub enum OpenOutcome {
 /// An owner's opening rule ([`Writes::open`]), for a store whose schema the owner keeps itself (work.db's: norn's
 /// `schema::open_rule`). It runs on the store's open with the owner connection and the file's path, again at each group
 /// while the store is `NotReady`, and again after another file was put at the path. The store makes a missing file (0600,
-/// WAL) before it calls the rule, so the rule sees an empty database for a new file. It may block (the schema manager
-/// reads and writes the file).
+/// WAL; or refuses it: [`crate::StoreSpec::must_exist`]) before it calls the rule, so the rule sees an empty database for a
+/// new file. It may block (the schema manager reads and writes the file).
 pub type OpenRule =
     Arc<dyn Fn(&saman::Blocking, &mut Connection, &std::path::Path) -> OpenOutcome + Send + Sync>;
 

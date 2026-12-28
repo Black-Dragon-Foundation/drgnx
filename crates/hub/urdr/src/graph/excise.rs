@@ -1,7 +1,7 @@
 //! Excise (Task 8; storage §8.3): blank a text in every version, the FTS and vector rows, the `tx` answers and notes,
 //! and the caller's streams (blankers), in one tx; log what and why, never the content; then scrub the file.
 //!
-//! Outside the file, [`kept_copies`] lists the backups, the schema-5 copy and the exports, [`holding`] finds which of
+//! Outside the file, [`kept_copies_in`] lists the backups, the schema-5 copy and the exports, [`holding`] finds which of
 //! them still hold an excised value (a byte search), and [`redact`] rewrites a file (a transcript) without them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -440,10 +440,16 @@ fn run(
     })
 }
 
-/// The files outside WORK_DB that may keep copies of its content, sorted: every regular file under `<data>/backup/`
-/// (the dated copies) and every regular file under `<data>/export/` (`<data>` is WORK_DB's directory). Links are not
-/// followed.
-pub fn kept_copies(b2: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+/// [`kept_copies_in`] the folder of WORK_DB.
+#[cfg(test)]
+fn kept_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+    kept_copies_in(b, work_db.parent().unwrap_or(Path::new(".")))
+}
+
+/// The files outside work.db that may keep copies of its content, sorted: every regular file under `backup/` (the dated
+/// copies) and every regular file under `export/` of the data folder DATA ([`super::writer::WriterHandle::data`]). Links
+/// are not followed.
+pub fn kept_copies_in(b2: &saman::Blocking, data: &Path) -> Vec<PathBuf> {
     fn files_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = eitri::fs::read_dir(b, dir) else {
             return;
@@ -458,7 +464,6 @@ pub fn kept_copies(b2: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    let data = work_db.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
     files_under(b2, &data.join("backup"), &mut out);
     files_under(b2, &data.join("export"), &mut out);
@@ -494,8 +499,9 @@ fn holds(b: &saman::Blocking, path: &Path, needles: &[&[u8]]) -> io::Result<bool
     }
 }
 
-/// The FILES that hold any of NEEDLES (a byte search over backups and exports). A file that is gone is left out; one
-/// that cannot be read is listed, since it cannot be shown not to hold them.
+/// The FILES that hold any of NEEDLES (a byte search over backups, exports and older store folders), each database with
+/// its `-wal` and `-shm`: one of them never goes without the others. A file that is gone is left out; one that cannot be
+/// read is listed, since it cannot be shown not to hold them.
 pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     let needles: Vec<&[u8]> = needles
         .iter()
@@ -505,12 +511,25 @@ pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> V
     if needles.is_empty() {
         return Vec::new();
     }
-    files
+    let database = |f: &Path| {
+        let name = f.to_string_lossy();
+        let name = name
+            .strip_suffix("-wal")
+            .or_else(|| name.strip_suffix("-shm"))
+            .unwrap_or(&name);
+        name.to_string()
+    };
+    let held: BTreeSet<String> = files
         .iter()
         .filter(|f| match holds(b, f, &needles) {
             Ok(held) => held,
             Err(e) => e.kind() != ErrorKind::NotFound,
         })
+        .map(|f| database(f))
+        .collect();
+    files
+        .iter()
+        .filter(|f| held.contains(&database(f)))
         .cloned()
         .collect()
 }
@@ -1274,6 +1293,33 @@ mod tests {
     }).unwrap();
     }
 
+    /// A file in a numbered folder: the backups and the exports are in the data folder that the opener named.
+    #[test]
+    fn the_kept_copies_are_the_data_folders_not_the_files() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("stores/work.2");
+            let backup = dir.path().join("backup");
+            for folder in [&at, &backup] {
+                eitri::fs::create_dir_all(b, folder).unwrap();
+            }
+            let copy = backup.join("work-20261020.db");
+            eitri::replace_file(b, &copy, b"a copy").unwrap();
+            let given = super::super::writer::WriterOpts {
+                data: Some(dir.path().to_path_buf()),
+                ..opts(16)
+            };
+            let (w, h) = Writer::spawn(b, at.join("work.db"), given, rule()).unwrap();
+            assert_eq!(h.data(), dir.path());
+            assert_eq!(kept_copies_in(b, h.data()), [copy]);
+            w.shutdown();
+            let (w, h) = Writer::spawn(b, at.join("work.db"), opts(16), rule()).unwrap();
+            assert_eq!(h.data(), at, "none named: the file's own folder");
+            w.shutdown();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn holding_lists_backups_and_exports() {
         saman::entry(|b| {
@@ -1337,6 +1383,16 @@ mod tests {
                     ]
                 );
                 assert!(holding(b, &files, &[]).is_empty());
+                // a database goes whole: one of its files holds the text, so each of them is listed
+                let side = |name: &str| export.join(name);
+                let three = [side("old.db"), side("old.db-wal"), side("old.db-shm")];
+                for file in &three {
+                    eitri::replace_file_async(file, b"nothing").await.unwrap();
+                }
+                eitri::replace_file_async(&three[1], &report.needles[0])
+                    .await
+                    .unwrap();
+                assert_eq!(holding(b, &three, &report.needles), three);
                 stop(w).await;
             })
         })

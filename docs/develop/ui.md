@@ -193,6 +193,8 @@ surface and its label or icon; a field is its ring and its value or hint. A card
 an id (a canvas's 254th shape and later) are compared together. A shadow's bounds
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
+An item whose clip changed is damaged where only one of the two clips lets it through. A frame in which a view scrolled
+moves the picture first, and its damage is what differs after that (render-plan.md, "A scroll moves the picture").
 
 ## The view block
 
@@ -485,8 +487,10 @@ focus of a window that has none (not of one whose focused block is gone; see Foc
 The window starts at 1440 x 900 logical px, the size of the approved look. When the compositor leaves the size to the
 window and sends bounds (`xdg_toplevel.configure_bounds`), the shell cuts that size to them in the first configure.
 
-A window draws its next frame only when the last one is done with. It is in flight from the submit to the raster until the
-run loop commits the picture. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
+A window draws its next frame only when the last one is done with, and when it has a free buffer to paint into. It is in
+flight from the submit to the raster until the run loop commits the picture (render-plan.md, "In the editor", has the states
+of a buffer). A buffer that the shell refuses for another reason than "none is free" is an error in the log; at the first
+frame the editor ends with it. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
 with damage does, a commit with none (a configure that changed nothing) does not. The app gets that answer with
 `App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
 pacer then posts `FRAME_READY`, and the run loop passes it on only when `window_ready` says that the window may draw. A
@@ -502,6 +506,19 @@ frame.
 A button record carries the pointer's place, as an enter and a motion do (`skel::event::PointerEv`). Wayland's button
 event has no place, so the shell's reader adds the latest one.
 
+The pointer has three units, and `kvardi` converts between them:
+
+- `kvardi::DevicePos`: device px, what the shell gives (`PointerEv::at`);
+- `kvardi::WindowPos`: the window's logical px before the zoom, what the app keeps. `App::step` converts to it, and
+  nothing else reads the shell's numbers. It stays true when the window moves to a display of another scale;
+- the documents' logical px (`Lp`): `Scale::lp_at` gives the place of the device pixel that the pointer is in. A
+  rectangle that is painted over that pixel holds the place, so what is under the pointer is what is painted there,
+  at any scale (the compositor gives it in 120ths) and any zoom.
+
+Drags of tabs and dividers work in device px, on the card rectangles as they are painted. A scroll bar's thumb is held
+by its painted place. A touchpad's distance is in window px; two presses are one gesture when they are at most 4 window
+px apart.
+
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file
@@ -513,9 +530,11 @@ Explorer of a 100,000-file project for 600 frames; `ui_scroll_text_120` scrolls 
 600 frames. The driver counts frames from `ritari`'s commit log and never sleeps.
 
 The time of one picture is in the rows `perf::scroll_p99_under_8_3ms_at_4k` and `perf::ui_thread_work_per_scroll_frame_under_2ms`
-(`app/tests/perf.rs`, `#[ignore]`: a quiet desktop). They go the whole way: the command, the frame, the raster, the copy
-into the window's buffer and the commit on a `ritari` display. Each prints the middle and the 99th percentile of each part,
+(`app/tests/perf.rs`, `#[ignore]`: a quiet desktop). They go the whole way: the command, the frame, the raster, which paints
+into the window's buffer, and the commit on a `ritari` display. Each prints the middle and the 99th percentile of each part,
 the pictures that miss a vblank at 120 Hz, and the counts of the last picture (`glitnir::prim::Work`).
+`perf::more_threads_paint_a_picture_sooner_at_4k` says the raster's time with 1, 2, 4 and 8 threads, for a scroll of one line
+and for a jump of the scroll bar.
 
 ## The document host
 

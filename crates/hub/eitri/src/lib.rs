@@ -43,6 +43,7 @@ pub mod fs;
 mod lock;
 mod open;
 mod read;
+pub mod safe;
 pub mod socket;
 pub mod sync;
 mod token;

@@ -1511,7 +1511,10 @@ pub(crate) fn run_setup(
         }
     }
     match setup::apply(b2, &changes) {
-        Ok(()) => {
+        Ok(kept) => {
+            for note in kept {
+                annall::out_line(&note);
+            }
             annall::out_line("done");
             0
         }

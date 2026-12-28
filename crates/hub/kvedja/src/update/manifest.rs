@@ -24,6 +24,10 @@ pub struct Manifest {
     pub records: u32,
     /// The schema number each store file kind has in this build.
     pub schemas: BTreeMap<String, u32>,
+    /// The newest form of the state file that this build reads ([`runstav::install::FORM`]); 0: a build from before the
+    /// state file, which opens the stores at number 0 only.
+    #[serde(default)]
+    pub state_form: u32,
     /// The sha256 of each file, by its path under the build's folder.
     pub sha256: BTreeMap<PathBuf, String>,
 }
@@ -104,6 +108,7 @@ impl Manifest {
             runner_proto: hofr::PROTO_VERSION,
             records: crate::version::RECORDS,
             schemas,
+            state_form: runstav::install::FORM,
             sha256,
         })
     }

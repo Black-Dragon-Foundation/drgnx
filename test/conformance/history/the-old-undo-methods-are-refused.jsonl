@@ -1,0 +1,13 @@
+{"scenario": "history/the-old-undo-methods-are-refused", "requires": ["v1"], "doc": "Until the new undo is built, the hub serves no method that writes a file back from its history: history/revert/preview, history/revert/apply, history/revert/hunk, history/take and history/redo are each refused at `method` with the reason."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "history/revert/preview", "params": {"session": "s1", "seq": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "method"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "history/revert/apply", "params": {"preview_id": 1, "mode": "keep-mine", "choices": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "method"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "history/revert/hunk", "params": {"worktree": "$ROOT", "op": 1, "path": "a.txt", "hunk": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "method"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/take", "params": {"from": "s1", "worktree": "$ROOT", "hunks": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "method"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "history/redo", "params": {"session": "s1", "op": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "method"}}, "within_ms": 10000}

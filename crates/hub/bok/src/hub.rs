@@ -351,17 +351,29 @@ impl Notebooks {
             *reserved.entry(conn).or_default() += 1;
             Place(self, Some(conn))
         };
-        let text = match text {
-            Some(t) => t,
-            None => {
-                let p = path.to_path_buf();
-                crate::clock::blocking(move |b| read_notebook(b, &p))
-                    .await
-                    .map_err(|e| villa::Error::invalid(e.to_string()))?
-                    .map_err(|e| villa::Error::invalid(e.to_string()))?
+        // what the file holds as the notebook is opened: a save replaces that text and no other
+        let p = path.to_path_buf();
+        let read = crate::clock::blocking(move |b| -> villa::Result<_> {
+            let invalid = |e: String| villa::Error::invalid(e);
+            match text {
+                // the editor's text: the file can hold another one
+                Some(t) => match eitri::fs::read(b, &p) {
+                    Ok(bytes) => Ok((t, Some(eitri::safe::id(&bytes)))),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((t, None)),
+                    Err(e) => Err(invalid(e.to_string())),
+                },
+                None => {
+                    let t = read_notebook(b, &p).map_err(|e| invalid(e.to_string()))?;
+                    let id = eitri::safe::id(t.as_bytes());
+                    Ok((t, Some(id)))
+                }
             }
-        };
-        let book = Book::open(path, text)?;
+        });
+        let (text, disk) = read
+            .await
+            .map_err(|e| villa::Error::invalid(e.to_string()))??;
+        let mut book = Book::open(path, text)?;
+        book.saw(disk);
         let id = new_id();
         let (cells, kernelspec, language) = (book.cells(), book.kernelspec_name(), book.language());
         if cells.iter().map(|c| c.source.len()).sum::<usize>() > OPEN_SOURCE_BYTES {
@@ -445,19 +457,31 @@ impl Notebooks {
         // rendered and written on the FS class's thread, one save at a time: two saves keep their order. The book's lock
         // is held for the render only, never for the write, and no lock is held across an await
         let cells: Option<Vec<CellSync>> = cells.map(<[CellSync]>::to_vec);
-        saman::blocking::FS
-            .run("bok-save", move |b| {
-                let _turn = open.saves.enter(b);
-                let (path, text) = {
-                    let mut book = saman::lock(&open.book);
+        let saving = open.clone();
+        let kept = saman::blocking::FS
+            .run("bok-save", move |b| -> villa::Result<Option<String>> {
+                let _turn = saving.saves.enter(b);
+                let (path, text, disk) = {
+                    let mut book = saman::lock(&saving.book);
                     if let Some(c) = &cells {
                         book.sync(c);
                     }
-                    book.rendered()
+                    let (path, text) = book.rendered();
+                    (path, text, book.disk())
                 };
-                crate::book::write_text(b, &path, &text)
+                let (new, done) = crate::book::write_text(b, &path, disk, &text);
+                if let Some(new) = new {
+                    saman::lock(&saving.book).saved(new);
+                }
+                done
             })
             .await??;
+        // the answer is a plain yes: a text that the save set aside is told in the kernel log
+        if let Some(note) = kept {
+            let seq = saman::lock(&open.log).push("kept", &note);
+            let data = json!({"id": open.id, "seq": seq});
+            self.sink.send_lossy(conn, "notebook-log", data);
+        }
         Ok(())
     }
 

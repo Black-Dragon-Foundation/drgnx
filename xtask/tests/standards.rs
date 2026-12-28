@@ -1268,6 +1268,7 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
     let id = if [
         "one-writer",
         "one-door",
+        "store-path",
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
@@ -1561,6 +1562,28 @@ fn a_file_two_stores_share_is_named_by_the_owner_of_either() {
             assert!(state_lines(&out, pass, "one-door").is_empty(), "{out}");
         }
         assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+    })
+    .unwrap();
+}
+
+/// The path of a store whose folder has a number: a literal, a constant of its name or its folder, joined outside the one
+/// owner of the paths. The store's own modules are no exception, but for the database in a folder that was given.
+#[test]
+fn a_store_path_is_built_only_by_the_owner_of_the_paths() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = |file: &str| state_lines(&out, file, "store-path");
+        assert_eq!(
+            found("store_path_bad.rs"),
+            ["3", "4", "5", "6", "14"],
+            "{out}"
+        );
+        assert_eq!(found("store_path_maker_bad.rs"), ["3", "6", "9"], "{out}");
+        for pass in ["paths.rs", "store_path_kit.rs", "store_path_start.rs"] {
+            assert!(found(pass).is_empty(), "{out}");
+        }
+        assert_eq!(found("logs.rs"), ["5"], "the folder itself: {out}");
     })
     .unwrap();
 }
@@ -2036,6 +2059,40 @@ fn a_flush_outside_the_files_owner_is_refused() {
                 .any(|l| l.starts_with("crates/villa/") && l.contains("no-fsync-outside-owner")),
             "{out}"
         );
+    })
+    .unwrap();
+}
+
+/// In a module that writes files of a project, only the safe write writes: each other write is a finding, a test's is not.
+#[test]
+fn a_write_past_the_safe_write_is_refused_in_a_module_that_writes_project_files() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/project_write.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["9", "10", "11", "12", "14"], "{out}");
+    })
+    .unwrap();
+}
+
+/// In a module that holds files with texts, only the one function removes a file.
+#[test]
+fn a_removal_outside_the_one_function_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/removal.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["10", "15", "19", "23", "27"], "{out}");
     })
     .unwrap();
 }

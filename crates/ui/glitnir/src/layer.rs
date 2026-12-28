@@ -44,14 +44,55 @@ impl Default for LayerProps {
     }
 }
 
+/// A part of the window's picture that moved by whole rows: the pixels in BAND go DY rows down (negative: up), before
+/// the damage is composed. It moves the picture of all layers together, so the damage of each layer says what must be
+/// painted again after it. The rows that it exposes are painted too ([`Move::exposed`], `crate::paint`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Move {
+    pub band: Rect,
+    pub dy: Px,
+}
+
+impl Move {
+    /// The part of the band whose content came from the band: empty when the move is as high as the band.
+    pub fn kept(&self) -> Rect {
+        self.band.intersect(&self.band.translate(Px(0), self.dy))
+    }
+
+    /// The rows of the band that the move exposed: nothing of the old picture belongs there.
+    pub fn exposed(&self) -> Rect {
+        let Rect { x, y, w, h } = self.band;
+        let dy = self.dy.0.clamp(-h.max(0), h.max(0));
+        if dy < 0 {
+            Rect::new(Px(x), Px(y + h + dy), Px(w), Px(-dy))
+        } else {
+            Rect::new(Px(x), Px(y), Px(w), Px(dy))
+        }
+    }
+
+    /// DAMAGE that was not painted before the move, as it is after it: what lay in the band went with the content, and
+    /// the exposed rows are damage too.
+    pub fn carry(&self, damage: &mut Vec<Rect>) {
+        let kept = self.kept();
+        for d in std::mem::take(damage) {
+            damage.extend(d.minus(&self.band));
+            let went = d.intersect(&self.band).translate(Px(0), self.dy);
+            damage.push(went.intersect(&kept));
+        }
+        damage.push(self.exposed());
+        damage.retain(|d| !d.is_empty());
+    }
+}
+
 /// One layer's part of a frame: its scene when it changed (`None`: keep the last one), the damage in its pixels, and
-/// its properties.
+/// its properties. The moves come before the damage: only the content layer has any, one for each view that scrolled.
 #[derive(Clone, Debug)]
 pub struct LayerCommit {
     pub id: LayerId,
     pub kind: LayerKind,
     pub scene: Option<Arc<Committed>>,
     pub damage: Vec<Rect>,
+    pub moves: Vec<Move>,
     pub props: LayerProps,
 }
 
@@ -89,5 +130,22 @@ mod tests {
         };
         assert!(f.is_stale(4));
         assert!(!f.is_stale(3));
+    }
+
+    #[test]
+    fn damage_goes_with_the_band_and_the_exposed_rows_join_it() {
+        let r = |y, h| Rect::new(Px(0), Px(y), Px(64), Px(h));
+        let down = Move {
+            band: r(10, 30),
+            dy: Px(8),
+        };
+        // half of the damage is above the band, and stays there
+        let mut damage = vec![r(4, 12)];
+        down.carry(&mut damage);
+        let rows: Vec<i32> = (0..48)
+            .filter(|y| damage.iter().any(|d| d.intersect(&r(*y, 1)) == r(*y, 1)))
+            .collect();
+        assert_eq!(rows, (4..24).collect::<Vec<_>>(), "{damage:?}");
+        assert_eq!(damage.len(), 3, "{damage:?}");
     }
 }

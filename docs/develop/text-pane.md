@@ -145,6 +145,10 @@ told by these, and the next frame sets it right from the shaped row.
 A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row
 and no number. An empty file has one row, number 1.
 
+A scroll by less than the view's height paints only the new rows: the picture of the others moves (render-plan.md, "A
+scroll moves the picture"). Each item of a row has the row's number in its name, so an item keeps its name when the text
+moves. A new item in a row must keep this rule, or it is painted again at each scroll.
+
 ## Changes on the disk
 
 The thread that reads a file also watches its folder (`eitri::watch`, the process's one inotify instance), and the

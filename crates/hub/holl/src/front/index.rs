@@ -33,7 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use straumr::Cursor;
 
-pub(crate) use muninn::search::kept::take_over as take_over_kept;
+pub(crate) use muninn::search::kept::take_over_at as take_over_kept;
 pub(crate) use read::{At, fits};
 
 /// What the hub knows once it has its folders.

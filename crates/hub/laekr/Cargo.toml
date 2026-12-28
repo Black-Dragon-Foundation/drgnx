@@ -12,6 +12,8 @@ publish = false
 # `revert-park`: the revert's parking seam alone.  It turns on no other crate's hooks, so the hub's dev-dependency on
 # it leaves the features of the crates below as the build chose them (the `clippy-lean` stage).
 revert-park = []
+# The openers that take only a folder: only dev-dependencies turn it on.
+test-support = ["runstav/test-support"]
 test-hooks = ["revert-park", "eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
 
 [dependencies]
@@ -56,6 +58,7 @@ similar = { workspace = true }
 getrandom.workspace = true
 
 [dev-dependencies]
+runstav = { path = "../runstav", version = "0.1.0", features = ["test-support"] }  # `Stores::under`: a test's stores in one folder
 proptest.workspace = true
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }
 eitri = { path = "../eitri", version = "0.1.0", features = ["test-support"] }

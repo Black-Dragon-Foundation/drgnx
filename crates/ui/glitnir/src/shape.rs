@@ -83,6 +83,22 @@ pub(crate) fn corner(r: Rect, rad: f32) -> i32 {
     }
 }
 
+/// [`corner`] for a ring of R with radius RADIUS, WIDTH px wide: the corners of its outline and of its hole, whichever
+/// reach further in. `None` when no hole is left.
+pub(crate) fn ring_corner(r: Rect, radius: f32, width: u32) -> Option<i32> {
+    let w = i32::try_from(width).unwrap_or(i32::MAX);
+    if i64::from(r.w.min(r.h)) <= 2 * i64::from(w) {
+        return None;
+    }
+    let hole = Rect {
+        x: r.x + w,
+        y: r.y + w,
+        w: r.w - 2 * w,
+        h: r.h - 2 * w,
+    };
+    Some(corner(r, radius).max(w + corner(hole, radius - width as f32)))
+}
+
 /// Row Y is one of the K rows at R's top or bottom.
 fn in_corner_rows(r: Rect, k: i32, y: i32) -> bool {
     y < r.y.saturating_add(k) || y >= (r.y + r.h).saturating_sub(k)
@@ -222,21 +238,11 @@ pub(crate) fn ring(
 ) {
     let side = r.w.max(r.h);
     let w = i32::try_from(width).unwrap_or(i32::MAX);
-    let outside = corner(r, radius);
-    // the corners of the outline and of the hole, whichever reach further in
-    let k = if i64::from(r.w.min(r.h)) > 2 * i64::from(w) {
-        let hole = Rect {
-            x: r.x + w,
-            y: r.y + w,
-            w: r.w - 2 * w,
-            h: r.h - 2 * w,
-        };
-        outside.max(w + corner(hole, radius - width as f32))
-    } else if outside < side {
+    let k = match ring_corner(r, radius, width) {
+        Some(k) => k,
         // no hole is left: the whole shape
-        return quad(t, area, r, radius, argb, work);
-    } else {
-        side
+        None if corner(r, radius) < side => return quad(t, area, r, radius, argb, work),
+        None => side,
     };
     let outer = Rounded::new(r, radius, 0.0);
     let inner = Rounded::new(r, radius, -(width as f32));

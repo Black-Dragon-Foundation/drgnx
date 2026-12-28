@@ -35,6 +35,7 @@ pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(10 *
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     path: PathBuf,
+    must_exist: bool,
 }
 
 /// How far the store is behind the owner: batches sent and not acknowledged, the age of the oldest of them, and how many
@@ -358,10 +359,12 @@ pub(crate) fn waits_for_disk(
     })
 }
 
-/// The `jobs.db` file beside the hub's `exec` folder EXEC_ROOT (`<state>/hub/exec`): the hub made or migrated it before the
-/// runner opens.
+/// The `jobs.db` file in the folder that holds EXEC_ROOT: where a runner whose hooks name no file has it
+/// ([`crate::exec::Hooks::store`]).
+#[cfg(any(test, feature = "test-support"))]
 pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
-    exec_root.with_file_name("jobs.db")
+    let folder = exec_root.parent().unwrap_or(exec_root);
+    runstav::stores::Stores::under(folder).file(runstav::stores::Kind::Jobs)
 }
 
 /// What a start finds in the file and nothing else needs to read again: the allow-lists, the attempts and the time of the
@@ -431,6 +434,8 @@ pub struct Store {
     sent: VecDeque<(u64, u64)>,
     /// The file its writer thread writes ([`Store::reopen`]); none for an inline store.
     path: Option<PathBuf>,
+    /// The file must be there at each open ([`urdr::StoreSpec::must_exist`]).
+    must_exist: bool,
 }
 
 /// What a late frame of an attempt asks of its job ([`Store::late_facts`]): the frame may come long after the job ended,
@@ -511,6 +516,7 @@ fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
         &urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&crate::jobs_db::SCHEMA),
         },
     )
@@ -521,25 +527,38 @@ fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
 
 impl Store {
     /// The store on the `jobs.db` at PATH (made and migrated when needed) on a disks register of its own: for the tests,
-    /// which have no hub. The hub opens it on its own disks ([`Store::open_writer_on`]).
+    /// which have no hub. The hub opens it on its own disks ([`Store::open_writer_at`]).
     #[cfg(any(test, feature = "test-support"))]
     pub fn open_writer(b: &saman::Blocking, path: &Path) -> villa::Result<Store> {
         Store::open_writer_on(b, path, &urdr::disk::Disks::default())
     }
 
-    /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the file's urdr store on DISKS (the
-    /// hub's: its pressure is the disk's one state). Every commit is WAL with `synchronous = FULL` (`Commit::Durable`):
-    /// what the store acknowledged is on the disk. The epoch is one more, written in the store's first write. Refused
-    /// (`Conflict`) while another writer of the file lives (the store's lease): one writer per file.
+    /// [`Store::open_writer_at`] that makes a missing file: a test's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_writer_on(
         b: &saman::Blocking,
         path: &Path,
         disks: &urdr::disk::Disks,
     ) -> villa::Result<Store> {
-        let (writer, started) = Writer::start(b, path, disks)?;
+        Store::open_writer_at(b, path, false, disks)
+    }
+
+    /// The store on the `jobs.db` at PATH (migrated when needed; one that is missing is made, or refused when it
+    /// MUST_EXIST, also at each open again), committed by the file's urdr store on DISKS (the
+    /// hub's: its pressure is the disk's one state). Every commit is WAL with `synchronous = FULL` (`Commit::Durable`):
+    /// what the store acknowledged is on the disk. The epoch is one more, written in the store's first write. Refused
+    /// (`Conflict`) while another writer of the file lives (the store's lease): one writer per file.
+    pub fn open_writer_at(
+        b: &saman::Blocking,
+        path: &Path,
+        must_exist: bool,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Store> {
+        let (writer, started) = Writer::start(b, path, must_exist, disks)?;
         let super::writer::Started { mem, epoch, found } = started;
         let mut s = Store::from_parts(Sink::Thread(writer), mem, epoch, found, false);
         s.path = Some(path.to_path_buf());
+        s.must_exist = must_exist;
         Ok(s)
     }
 
@@ -567,7 +586,7 @@ impl Store {
                 ),
             ));
         }
-        Store::open_writer_on(b2, path, disks)
+        Store::open_writer_at(b2, path, ended.must_exist, disks)
     }
 
     /// The end of this store's urdr store: only once its thread has ended and is joined (`Ended` after [`Store::close`]
@@ -575,7 +594,10 @@ impl Store {
     /// none for a store with no file.
     pub fn ended(&self) -> Option<Ended> {
         match (self.sink.state(), &self.path) {
-            (urdr::StoreState::Ended(_), Some(path)) => Some(Ended { path: path.clone() }),
+            (urdr::StoreState::Ended(_), Some(path)) => Some(Ended {
+                path: path.clone(),
+                must_exist: self.must_exist,
+            }),
             _ => None,
         }
     }
@@ -597,7 +619,7 @@ impl Store {
             self.sink.disks().cloned().ok_or_else(|| {
                 villa::Error::invalid("a store with no disks does not open again")
             })?;
-        *self = Store::open_writer_on(b, &path, &disks)?;
+        *self = Store::open_writer_at(b, &path, self.must_exist, &disks)?;
         Ok(())
     }
 
@@ -674,6 +696,7 @@ impl Store {
             dirty: false,
             sent: VecDeque::new(),
             path: None,
+            must_exist: false,
         }
     }
 

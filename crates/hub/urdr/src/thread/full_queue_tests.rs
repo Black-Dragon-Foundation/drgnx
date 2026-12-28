@@ -14,6 +14,7 @@ fn open(b: &saman::Blocking, path: &Path) -> (Store, Handle) {
     let spec = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: false,
         schema: Some(&TABLE),
     };
     Store::spawn(b, spec).unwrap()

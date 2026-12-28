@@ -145,7 +145,7 @@ impl<'ast> Visit<'ast> for V<'_> {
 }
 
 /// Every full path TREE brings in, PREFIX before it, into OUT (`use a::{b, c::d}` gives `a::b` and `a::c::d`).
-fn use_paths(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+pub(super) fn use_paths(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     match tree {
         syn::UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
@@ -167,7 +167,7 @@ fn use_paths(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<St
 }
 
 /// Whether ATTRS hold `#[cfg(test)]` or `#[test]`.
-fn test_attr(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn test_attr(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg")

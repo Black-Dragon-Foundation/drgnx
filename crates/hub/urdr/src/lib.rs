@@ -40,7 +40,7 @@ mod writes_tests;
 
 use std::fmt;
 
-pub use lease::{holder as lease_holder, wait_free as wait_lease_free};
+pub use lease::{Lease, holder as lease_holder, take as take_lease, wait_free as wait_lease_free};
 pub use migrate::new_instance;
 pub use open::{
     Mode, StoreSpec, open_probe, open_readonly, open_scratch, open_store, open_store_within,

@@ -15,7 +15,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::open::{checked_rel, invalid, open_beneath, open_path};
+use crate::open::{Pinned, checked_rel, invalid, open_beneath, open_path};
 use crate::{FsError, Kind};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
@@ -457,6 +457,18 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
 /// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
 /// synced.
 pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
+    let (a_dir, b_dir) = exchange_dirs(a, b)?;
+    sync_dir(b_dir.fd.as_fd())?;
+    sync_dir(a_dir.fd.as_fd())
+}
+
+/// [`exchange`] with no sync: an error says that nothing moved. The caller syncs both parents.
+pub(crate) fn exchange_unsynced(a: &Path, b: &Path) -> Result<(), FsError> {
+    exchange_dirs(a, b).map(|_| ())
+}
+
+/// The exchange of [`exchange`]: the two parents.
+fn exchange_dirs(a: &Path, b: &Path) -> Result<(Pinned, Pinned), FsError> {
     let (Some(a_parent), Some(a_name), Some(b_parent), Some(b_name)) =
         (a.parent(), a.file_name(), b.parent(), b.file_name())
     else {
@@ -490,8 +502,7 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
         }
         Err(e) => return Err(e.into()),
     }
-    sync_dir(b_fd)?;
-    sync_dir(a_fd)
+    Ok((a_dir, b_dir))
 }
 
 /// Renames the regular file `from` to `to` only when nothing has that name, a link included (absolute paths, each parent
@@ -500,6 +511,21 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
 /// removal of `from`, which refuses a taken name too; where it has no hard links either, `Unsupported` says so. There is
 /// no plain rename, which would replace what another program made in that moment. Both parents are synced.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<bool, FsError> {
+    let Some((from_dir, to_dir)) = rename_new_dirs(from, to)? else {
+        return Ok(false);
+    };
+    sync_dir(to_dir.fd.as_fd())?;
+    sync_dir(from_dir.fd.as_fd())?;
+    Ok(true)
+}
+
+/// [`rename_new`] with no sync: an error says that nothing moved. The caller syncs both parents.
+pub(crate) fn rename_new_unsynced(from: &Path, to: &Path) -> Result<bool, FsError> {
+    Ok(rename_new_dirs(from, to)?.is_some())
+}
+
+/// The rename of [`rename_new`]: the two parents, or none when the name is taken.
+fn rename_new_dirs(from: &Path, to: &Path) -> Result<Option<(Pinned, Pinned)>, FsError> {
     let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
         (from.parent(), from.file_name(), to.parent(), to.file_name())
     else {
@@ -520,17 +546,15 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<bool, FsError> {
     let flags = rustix::fs::RenameFlags::NOREPLACE;
     match rustix::fs::renameat_with(from_fd, from_name, to_fd, to_name, flags) {
         Ok(()) => {}
-        Err(Errno::EXIST) => return Ok(false),
+        Err(Errno::EXIST) => return Ok(None),
         Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
             if !rename_by_link(from_fd, from_name, to_fd, to_name)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
         Err(e) => return Err(e.into()),
     }
-    sync_dir(to_fd)?;
-    sync_dir(from_fd)?;
-    Ok(true)
+    Ok(Some((from_dir, to_dir)))
 }
 
 /// [`rename_new`] on a file system without that rename: a hard link, which takes only a free name, then the old name gone.
@@ -542,7 +566,11 @@ fn rename_by_link(
 ) -> Result<bool, FsError> {
     match rustix::fs::linkat(from_dir, from, to_dir, to, AtFlags::empty()) {
         Ok(()) => {
-            unlinkat(from_dir, from, AtFlags::empty())?;
+            if let Err(e) = unlinkat(from_dir, from, AtFlags::empty()) {
+                // the file has both names: the new one goes, so an error says that nothing moved
+                unlinkat(to_dir, to, AtFlags::empty())?;
+                return Err(e.into());
+            }
             Ok(true)
         }
         Err(Errno::EXIST) => Ok(false),

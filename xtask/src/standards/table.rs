@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::Finding;
 use super::schema;
-use super::stores::{self, RawGraph, Store};
+use super::stores::{self, RawGraph, Store, StorePaths};
 
 /// The rule ids the scanner implements (`scan.rs`).
 pub const SCAN_RULES: &[&str] = &[
@@ -50,6 +50,7 @@ pub const SCAN_RULES: &[&str] = &[
     "publish-in-transition",
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -67,6 +68,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-blocking-on-plane",
     // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
     "one-caller",
+    // the safe write's rule (`project_writes.rs`): the `[project_writes]` modules, enforced in every crate
+    "project-write-past-safe-write",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,6 +86,9 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The one owner of the stores' paths (`stores.rs`, rule `store-path`).
+    #[serde(default)]
+    pub store_paths: StorePaths,
     /// The state types with one owner module (`state_types.rs`, rule `state-owner`).
     #[serde(default)]
     pub state_type: Vec<super::state_types::StateType>,
@@ -92,6 +98,9 @@ pub struct Table {
     /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
     #[serde(default)]
     pub one_caller: Vec<super::one_caller::OneCaller>,
+    /// The modules that write files of a project (`project_writes.rs`, rule `project-write-past-safe-write`).
+    #[serde(default)]
+    pub project_writes: ProjectWrites,
     /// The hub's connections to its crates (`ports.rs`, rule `host-port`).
     #[serde(default)]
     pub ports: super::ports::Ports,
@@ -107,6 +116,37 @@ pub struct Table {
     /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
     #[serde(default)]
     pub control_loops: super::loops::LoopsTable,
+}
+
+/// `[project_writes]`: the modules that write files of a project, and the writes that do not compare.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectWrites {
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Paths as a call is written (`eitri::replace_file`).
+    #[serde(default)]
+    pub apis: Vec<String>,
+    /// The files that hold texts, where a file is removed in one function only.
+    #[serde(default)]
+    pub removal: Removal,
+}
+
+/// `[project_writes.removal]`: in FILES, a call of one of APIS is a finding outside the functions FNS, and a call of
+/// one of MOVES (a rename, an exchange or a write, each of which can end a text) outside the functions MOVERS.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub apis: Vec<String>,
+    #[serde(default)]
+    pub fns: Vec<String>,
+    #[serde(default)]
+    pub moves: Vec<String>,
+    #[serde(default)]
+    pub movers: Vec<String>,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.
@@ -492,6 +532,7 @@ pub fn check(
         root,
         &table.store,
         &table.raw_graph,
+        &table.store_paths,
         &names,
     ));
     out.extend(schema::check(b, root, &table.store));

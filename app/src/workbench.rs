@@ -6,7 +6,6 @@
 //! models (title row, status bar, breadcrumb, dock headers, each window's view) are written in the same step
 //! ([`App::sync_chrome`]). A click is a hit on the documents' last frame, and the button's own command ([`App::click`]).
 
-use kvardi::Lp;
 use runstav::path_text;
 use serde_json::{Value, json};
 use smidja::{
@@ -563,12 +562,9 @@ impl App {
         }
     }
 
-    /// A left-button release at AT (window px) in OS window OS: the button under it runs its command.
-    pub fn click(&mut self, os: u64, at: (f32, f32)) -> Changed {
-        let scale = self.displays.scale(os).unwrap_or_default();
-        // the pointer is in the window's logical px; the documents lay out in zoomed ones
-        let k = scale.output / scale.effective();
-        let at = (Lp(at.0 * k), Lp(at.1 * k));
+    /// A left-button release at AT in OS window OS: the button under it runs its command.
+    pub fn click(&mut self, os: u64, at: kvardi::WindowPos) -> Changed {
+        let at = self.lp_at(os, at);
         // the palette lies over the window: a click outside it closes it and runs nothing below
         if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
             return self.palette_close(os);

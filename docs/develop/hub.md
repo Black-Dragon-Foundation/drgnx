@@ -381,9 +381,10 @@ after a pass ended, and a project closed. No timer. Measured with 20,001 vectors
      a write, a commit or a flush of the owner thread; the same holds for `decisions.db` and `work.db`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
      [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
-     store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
-     (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
-     hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
+      store file) opens it: a start never changes the schema of a source or live store, and it never makes one again. A
+      runtime.db with another schema, older or newer, or one that cannot be read, is refused (`doctor` names it). Only
+      `drgnx update`, in a copy in a new folder, moves it forward or makes it again, and `drgnx store reset` makes it
+      again.
      The runners' tables were here until an older step 12 moved them to `<state>/hub/jobs.db` (0600, WAL,
      `synchronous=NORMAL`; `leidangr::jobs_db` owns its schema, which the schema manager makes at number 1 when the
      file is not there). The chain of runtime.db starts at 12 since then: a runtime.db below 12 is a live store below its
@@ -659,10 +660,11 @@ restarts, with one WARN in the log and one `notice` event
 
 ### Services
 
-A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET`, started by the
-hub (`holl::services`). There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
+A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET STORES`, started by the
+hub (`holl::services`). `STORES` is the folder number of each store, as the hub read it at its start
+([One owner of the paths](standards/store.md#one-owner-of-the-paths)); without it the process does not start. There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
 (`runners`, [The hub and its jobs](#the-hub-and-its-jobs)). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the
-place of that service.
+place of that service, and `DRGNX_TEST_STORE_NUMBERS` gives the hub and the commands the numbers of the stores.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
@@ -2012,6 +2014,14 @@ else (Antigravity CLI, an agent without the capability) `summary`.
 
 A revert takes an agent's work back to one of its steps: the files, the decisions and the conversation as one record.
 
+**Switched off for now.** Until the new undo is built, the hub refuses `history/revert/preview`,
+`history/revert/apply`, `history/revert/hunk`, `history/take` and `history/redo` at `method` with the reason
+(`undo::old_undo_refusal`), as each could write an old text over a file. No file and no conversation is taken back;
+the user's files stay as they are. A hub with `test-hooks` serves them again when `DRGNX_TEST_OLD_UNDO` is set, for
+the tests of this code. The switch goes away with step 5 of the edit system, when the new undo replaces these
+methods. The text below says what the methods do when served. A revert that a crash cut short is still finished at
+start-up.
+
 - **The methods** (`history::revert`, user only). `history/revert/preview {session, seq} | {decision}` answers the
   card: the files, the overlaps, the files merged with the user's later edits (`non_overlapping_files`), what the
   revert cannot undo, the level, `needs_message` (the rewind tells the conversation a summary: at Summary level, or
@@ -2044,6 +2054,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   events. So the stream holds the files as the revert leaves them, and a later revert of them is decided by the stream
   again. A revert a restart found running in the streams' store is finished at start-up, before the sessions resume
   (`undo::revert::finish_pending`), from the files on.
+- **Each file is written by the safe write** (`docs/develop/standards/files.md`), against the text that the revert
+  read. A file that another program changed after that is not written: it is kept as it is, the other files are
+  finished, the hub's log names the path and the reason, and `history/applied` lists it in `skipped`.
 
 - **What it cannot undo** (`timeline::effects::of(front, target)` → `RevertEffects`, labelled `computed`), each from a
   hub record after the step began, listed first on the card: the session's commits a remote already has (remote
@@ -2153,6 +2166,7 @@ budget chain; the forecast line the user saw is the editor's).
 
 What Reject on one agent hunk calls, a worktree agent's or a paired chat's (whose writes land in the user's buffers,
 as the peer `agent:<session>` on the user's branch). Both user only; `streams/views.rs` over the take's hunks (`spor::Store::take_hunks`).
+`history/revert/hunk` is switched off for now ("Revert to here", above); `history/op/hunks` is served.
 
 - **`history/op/hunks {worktree, op? | session?}`**: the hunks of record OP, or of every `edits` record of SESSION's
   agent on the worktree's branch, each `{op, path, index, start_line, end_line, text, deleted, state, undone_by}`:
@@ -5634,7 +5648,7 @@ the reason names the table, the key, the value and the ways back.
   with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never
   read as a panic.
 - **One writer per file, by type.** The urdr store holds the file's lease (`jobs.db.writer`) until its connection is
-  closed. `Store::open_writer_on` refuses a file whose lease is held, in this process or another (`Conflict`), and
+  closed. `Store::open_writer_at` refuses a file whose lease is held, in this process or another (`Conflict`), and
   `Store::reopen(&mut self)` refuses while its own store has not ended. So a second writer cannot exist, also not after
   a failed close: a `Stuck` store keeps its lease.
 - **The stop and the rebuild.** No wait without a bound, and no lie at the bound:
@@ -6960,8 +6974,10 @@ commit, an entry and an end; a report makes no order); `runners::local::` [D] (l
 ## Streams (`laekr::streams`)
 
 The hub owns the machine's store of streams (`spor`, [Streams](streams.md)) through one service on one OS thread
-(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. `streams::start` runs at hub start; it
-starts the service in `<state>/hub/streams`, gives it the hooks that read the graph (the task's `files` list, and a note
+(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. The store has a folder of its own (`Places::store`: the file, the
+segments, `seal.key`); the journals and the worktrees are in `Places::home`, also when the store's folder has a number
+(`runstav::stores`). `streams::start` runs at hub start; it
+starts the service, gives it the hooks that read the graph (the task's `files` list, and a note
 on the task for a write outside it) and adds `StreamsSource` to the disk register.
 
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,

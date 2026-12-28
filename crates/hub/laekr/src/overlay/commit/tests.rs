@@ -182,9 +182,10 @@ impl Files for Torn {
         b: &saman::Blocking,
         root: &Path,
         path: &str,
+        expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
-        Disk.write(b, root, path, bytes.map(|x| &x[..x.len() / 2]))
+    ) -> villa::Result<Vec<PathBuf>> {
+        Disk.write(b, root, path, expected, bytes.map(|x| &x[..x.len() / 2]))
     }
 }
 
@@ -231,8 +232,9 @@ impl Files for Faulty {
         b: &saman::Blocking,
         root: &Path,
         path: &str,
+        expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<PathBuf>> {
         if let Some(other) = self.user_saves
             && path == "a.rs"
         {
@@ -241,8 +243,45 @@ impl Files for Faulty {
         if path == self.fails {
             return Err(villa::Error::invalid("the disk refused the write"));
         }
-        Disk.write(b, root, path, bytes)
+        Disk.write(b, root, path, expected, bytes)
     }
+}
+
+/// The same file saved by the user as its write runs: the user's text stays, and the answer names the file and why.
+#[test]
+fn a_file_saved_as_it_is_written_keeps_the_users_text() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let refused = write_all(
+            b,
+            &Faulty {
+                fails: "",
+                user_saves: Some("a.rs"),
+            },
+            &Request {
+                root: &root,
+                token: &token,
+                texts: &texts,
+                base: &base,
+                unsaved: &[],
+                unplaced: &[],
+                unknown: &[],
+            },
+        )
+        .expect_err("the user's text is there");
+        assert_eq!(
+            eitri::read_file(b, &root.join("a.rs"), 1 << 20).unwrap(),
+            b"fn by_the_user() {}\n"
+        );
+        let said = refused.to_string();
+        assert!(
+            said.contains("a.rs") && said.contains("another text"),
+            "{said}"
+        );
+    })
+    .unwrap();
 }
 
 /// Some files written and one not: the answer names both lists, and the next commit of the same overlay writes the rest.

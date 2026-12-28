@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 
 use hofr::OUTPUTS_MAX;
 
+use super::returned_write;
+
 /// The hub's copy of a job's live log; beyond it the copy is cut in the middle and the whole stays on the runner.
 pub const LOG_MAX: u64 = 64 << 20;
 /// A job's test reports.
@@ -126,34 +128,44 @@ fn write_mode(
             path.display()
         )));
     }
+    folders_for(b, job_dir, &path)?;
     let fail = |e: FsError| Refusal(format!("{}: {e}", path.display()));
-    // the folders on the way, each opened beneath the job's folder (a link is refused, never followed) or made in the
-    // one before it
+    eitri::write_regular_from(b, job_dir, &path, from, mode).map_err(fail)?;
+    Ok(path)
+}
+
+/// The folders on the way to PATH beneath the open folder DIR, each opened beneath it (a link is refused, never
+/// followed) or made in the one before it.
+pub(super) fn folders_for(
+    b: &saman::Blocking,
+    dir: BorrowedFd<'_>,
+    path: &Path,
+) -> Result<(), Refusal> {
+    let fail = |e: FsError| Refusal(format!("{}: {e}", path.display()));
     let mut at = PathBuf::new();
     for c in path.parent().into_iter().flat_map(Path::components) {
         let next = at.join(c);
-        match eitri::open_beneath(b, job_dir, &next, Kind::Dir) {
+        match eitri::open_beneath(b, dir, &next, Kind::Dir) {
             Ok(_) => {}
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mode = Mode::from_raw_mode(0o755);
                 let made = if at.as_os_str().is_empty() {
-                    rustix::fs::mkdirat(job_dir, c.as_os_str(), mode)
+                    rustix::fs::mkdirat(dir, c.as_os_str(), mode)
                 } else {
-                    let parent = eitri::open_beneath(b, job_dir, &at, Kind::Dir).map_err(fail)?;
+                    let parent = eitri::open_beneath(b, dir, &at, Kind::Dir).map_err(fail)?;
                     rustix::fs::mkdirat(&parent.fd, c.as_os_str(), mode)
                 };
                 match made {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(fail(e.into())),
                 }
-                eitri::open_beneath(b, job_dir, &next, Kind::Dir).map_err(fail)?;
+                eitri::open_beneath(b, dir, &next, Kind::Dir).map_err(fail)?;
             }
             Err(e) => return Err(fail(e)),
         }
         at = next;
     }
-    eitri::write_regular_from(b, job_dir, &path, from, mode).map_err(fail)?;
-    Ok(path)
+    Ok(())
 }
 
 /// A header field's octal number (NUL or space ended; empty is 0), or none.
@@ -710,11 +722,14 @@ pub fn take_back(
             apply(b, back, &bytes, &dir.join("apply"), record)
         };
         match applied {
-            Ok(n) => lines.push(format!(
-                "runner {}'s changes were applied to {n} file{}",
-                back.runner,
-                if n == 1 { "" } else { "s" }
-            )),
+            Ok((n, told)) => {
+                lines.push(format!(
+                    "runner {}'s changes were applied to {n} file{}",
+                    back.runner,
+                    if n == 1 { "" } else { "s" }
+                ));
+                lines.extend(told);
+            }
             Err((files, why)) => {
                 let kept = format!(
                     "{} (kept in {})",
@@ -783,7 +798,7 @@ fn apply(
     bytes: &[u8],
     scratch: &Path,
     record: &dyn Fn(&Path, &Writes) -> Result<(), Unrecorded>,
-) -> Result<usize, (usize, Vec<String>)> {
+) -> Result<(usize, Vec<String>), (usize, Vec<String>)> {
     let patch = Patch::parse(back.from.clone(), bytes).map_err(|r| (0, vec![r.0]))?;
     let files = patch.files.len();
     let kept = |why: String| (files, vec![why]);
@@ -886,18 +901,25 @@ fn apply(
             return Err(kept(format!("the history did not answer: {e}")));
         }
     }
-    for (rel, b, mode) in &writes {
-        let done = match b {
-            Some(b) => {
-                write_mode(b2, root.as_fd(), rel.as_bytes(), &mut b.as_slice(), *mode).map(|_| ())
-            }
-            None => eitri::remove_beneath(b2, root.as_fd(), Path::new(rel))
-                .map_err(|e| Refusal(format!("{rel}: {e}"))),
+    let mut told = Vec::new();
+    for (rel, new, mode) in &writes {
+        let had = held.iter().find(|(p, _)| p == Path::new(rel));
+        let change = returned_write::Change {
+            rel,
+            had: had.map(|(_, bytes)| eitri::safe::id(bytes)),
+            new: new.as_deref(),
+            mode: *mode,
         };
         // a write that fails halfway leaves the others: said, never undone behind the user's back
-        done.map_err(|r| kept(format!("written in part: {r}")))?;
+        let done = returned_write::write(b2, tree, root.as_fd(), &change).map_err(|e| {
+            let before = told
+                .iter()
+                .fold(String::new(), |all, t| format!("{all}; {t}"));
+            kept(format!("written in part: {e}{before}"))
+        })?;
+        told.extend(done.map(|note| format!("{rel}: written, and {note}")));
     }
-    Ok(writes.len())
+    Ok((writes.len(), told))
 }
 
 #[cfg(test)]
@@ -1473,6 +1495,50 @@ mod tests {
             assert!(
                 !eitri::fs::present(b, job.join("apply")),
                 "the scratch copy goes"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A file that a program has open for writing is not written by a returned patch, and the patch is kept.
+    #[test]
+    fn a_returned_patch_does_not_write_a_file_that_a_program_writes() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            });
+            let writer = eitri::fs::append(b, tree.join("README"), false).unwrap();
+            let lines = take_back(b, &job, &back(&tree), false, &|_, _| Ok(()));
+            drop(writer);
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\n",
+                "{lines:?}"
+            );
+            assert!(
+                lines.iter().any(|l| l.contains("open for writing")),
+                "{lines:?}"
+            );
+        })
+        .unwrap();
+    }
+    /// A file that changes after the patch was checked against it, and before its write, is not written over.
+    #[test]
+    fn a_returned_patch_does_not_write_over_a_text_saved_after_its_check() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            });
+            // the user saves as the history is told, which is after the check and before the write
+            let save = |at: &Path, _: &Writes| -> Result<(), Unrecorded> {
+                eitri::fs::write(b, at.join("README"), "mine\n").unwrap();
+                Ok(())
+            };
+            let lines = take_back(b, &job, &back(&tree), false, &save);
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "mine\n",
+                "{lines:?}"
             );
         })
         .unwrap();

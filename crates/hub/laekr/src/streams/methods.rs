@@ -24,10 +24,10 @@ use spor::{
     CoarseWhy, Kept, Store, StreamState, UndoScope, WriterKind, WriterSpec, id_str, parse_id,
 };
 
-use super::Service;
 use super::door::{self, Names};
 use super::edit::{Agent, ids_of, version_of};
 use super::intake::docs_in;
+use super::{Places, Service};
 use crate::host::Host;
 use stofn::caller::Caller;
 
@@ -38,8 +38,8 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// The service over the store in `dir`; starts it once, as an owner of TREE: its stop ends the watch's thread, then
-    /// the store's thread (after the jobs it has queued).
+    /// [`Hub::start_at`] with the store and the other files in `dir`: a test's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         &self,
         b: &saman::Blocking,
@@ -48,10 +48,23 @@ impl Hub {
         disks: &urdr::disk::Disks,
         tree: &saman::tree::Tree,
     ) -> villa::Result<Arc<Service>> {
+        self.start_at(b, Places::one(dir), bus, disks, tree)
+    }
+
+    /// The service with the store and the other files where PLACES has them; starts it once, as an owner of TREE: its stop
+    /// ends the watch's thread, then the store's thread (after the jobs it has queued).
+    pub fn start_at(
+        &self,
+        b: &saman::Blocking,
+        places: Places,
+        bus: straumr::Bus,
+        disks: &urdr::disk::Disks,
+        tree: &saman::tree::Tree,
+    ) -> villa::Result<Arc<Service>> {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
-        let s = Arc::new(Service::open_on(b, dir, bus, disks)?);
+        let s = Arc::new(Service::open_at(b, places, bus, disks)?);
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
@@ -643,6 +656,13 @@ pub async fn open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Opened, Err
         return Err(invalid("root", "the project's folder is an absolute path"));
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
+    let (late, of) = (svc.clone(), root.clone());
+    saman::spawn("end-cut-writes", async move {
+        if let Err(e) = late.end_cut_writes(&of, trunk).await {
+            tracing::warn!("the unfinished writes of a project were not told: {e}");
+        }
+    })
+    .detach("the open does not wait for a search of the project's folders");
     let (following, at) = (svc.clone(), root.clone());
     crate::clock::blocking(move |b| following.follow(b, &at))
         .await

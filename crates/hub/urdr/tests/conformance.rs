@@ -13,6 +13,7 @@ fn spec(path: std::path::PathBuf) -> StoreSpec {
     StoreSpec {
         path,
         mode: Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: false,
         schema: Some(&CONFORMANT),
     }
 }

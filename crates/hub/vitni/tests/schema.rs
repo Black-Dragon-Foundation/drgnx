@@ -30,7 +30,7 @@ fn a_runtime_db_at_11_is_below_the_base_and_is_made_again_after_a_backup() {
             commit: "test",
             backup_root: d.path().join("backup"),
             log: urdr::schema::Log::default(),
-            by: By::HubStart,
+            by: By::Update { accept_loss: false },
         };
         let (conn, opened) = urdr::schema::open_with(
             b,

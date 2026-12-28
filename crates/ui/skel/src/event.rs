@@ -267,8 +267,19 @@ pub struct PointerEv {
     pub state: u32,
 }
 
+impl PointerEv {
+    /// The place, with its unit in the type: a host converts it with `kvardi::Scale`.
+    pub fn at(&self) -> kvardi::DevicePos {
+        kvardi::DevicePos {
+            x: self.x,
+            y: self.y,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollEv {
+    /// A touchpad's distance, in the window's logical px (not device px).
     pub dx: f64,
     pub dy: f64,
     /// High-resolution wheel steps (120 per notch), 0 when the source reports none.
