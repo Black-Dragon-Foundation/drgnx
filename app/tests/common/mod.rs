@@ -328,6 +328,7 @@ pub fn slow_clipboard() -> SlowClip {
     ASKED.with_borrow_mut(|r| r.slow.push_back((text, stop)));
     SlowClip { give, asked }
 }
+
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))

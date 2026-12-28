@@ -865,6 +865,12 @@ impl App {
             .map_or_else(Vec::new, |b| docs.rows_under(b))
     }
 
+    /// The text that an input method composes in the view that window ID shows (a test reads it).
+    pub fn composed_text(&mut self, id: u64) -> Option<String> {
+        let (_, view) = self.shown_view(id)?;
+        self.docs.documents().composing(view).map(str::to_owned)
+    }
+
     /// The boxes of the notices over window ID (a test reads them).
     pub fn notice_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
         let Some(root) = self.docs.notices_root(id) else {

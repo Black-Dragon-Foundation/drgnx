@@ -41,6 +41,8 @@ fn x_of(app: &mut App, b: &saman::Blocking, col: usize) -> f32 {
     for _ in 1..col {
         keys(app, b, &["right"]);
     }
+    // the input method hears of the caret that the last frame drew
+    common::turn_only(app, b);
     common::told()
         .into_iter()
         .filter_map(|t| match t {
@@ -110,8 +112,10 @@ run!(
         count(&mut app, 1);
         common::type_keys(&mut app, b, 1, "x");
         assert_eq!(app.window_rows(1), ["xab", "cd"]);
-        // two selections that grow into each other are one
+        // two selections that only touch stay two; one that grows into the other joins it
         keys(&mut app, b, &["ctrl+home", "alt+shift+down", "shift+down"]);
+        count(&mut app, 2);
+        keys(&mut app, b, &["shift+down"]);
         count(&mut app, 1);
         assert_eq!(copy(&mut app, b), ["xab\ncd"]);
     }
@@ -199,7 +203,7 @@ run!(
 
 run!(
     two_panes_keep_their_own_cursors,
-    THREE,
+    &crate::thumb::numbered_lines(200),
     |b, rt, app, file| {
         app.split_file_tab(1, &file).unwrap();
         common::draw(&mut app, b, 1);
@@ -209,11 +213,11 @@ run!(
         keys(&mut app, b, &["alt+shift+down"]);
         count(&mut app, 2);
         keys(&mut app, b, &["enter"]);
-        // the cursor of the other pane went down with its text
+        // the thumb of the other pane: its cursor went down with its text
         let bar = (both[1].x.0 + both[1].w.0 - 6.0, both[1].y.0 + 5.0);
         common::click(&mut app, b, 1, bar);
         count(&mut app, 1);
-        at(&mut app, 5, 9);
+        at(&mut app, 5, 7);
     }
 );
 
@@ -291,9 +295,10 @@ run!(
     |b, rt, app, file| {
         keys(&mut app, b, &["ctrl+a", "ctrl+shift+l"]);
         let text = app.window_text(1);
-        let said = text.split("1,500 cursors, ").nth(1).expect("the count");
+        let said = text.split("1,500 cursors").nth(1).expect("the count");
+        let said = said.trim_start_matches([' ', ',']);
         let outside = said.split(' ').next().unwrap().replace(',', "");
-        let outside: usize = outside.parse().expect("a number");
+        let outside: usize = outside.parse().expect(said);
         let rows = app.window_rows(1).len();
         assert!(
             (1500 - rows..1500).contains(&outside),

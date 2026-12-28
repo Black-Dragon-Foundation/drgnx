@@ -477,7 +477,8 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
     for (id, title) in rows {
         // closing the only window ends the editor: it has a test of its own
         // a window on no display has no zoom (`tests/displays.rs` proves the zoom)
-        if id == "window.close" || id.starts_with("zoom.window-") {
+        // a move of the focus is none of these (`tests/many_lines.rs` proves it)
+        if id == "window.close" || id.starts_with("zoom.window-") || id.starts_with("focus.") {
             continue;
         }
         key(&mut app, b, W, named(Named::F(1)));

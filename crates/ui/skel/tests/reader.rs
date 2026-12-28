@@ -316,6 +316,10 @@ mod reader {
             s.selection_read(NHSHELL_SEL_CLIPBOARD, "text/plain", 100)
                 .map(drop)
         }),
+        ("selection_ask", |s, _| {
+            s.selection_ask(NHSHELL_SEL_CLIPBOARD, "text/plain")
+                .map(drop)
+        }),
         ("text_input_enable", |s, w| {
             s.text_input_enable(w, true).map(drop)
         }),

@@ -202,10 +202,10 @@ run!(
     "one\ntwo",
     |b, rt, app, file| {
         common::compose(&mut app, b, 1, false, "\u{304B}");
-        assert_eq!(app.window_rows(1), ["\u{304B}one", "two"]);
+        assert_eq!(app.composed_text(1).as_deref(), Some("\u{304B}"));
         let view = views(&mut app)[0];
         common::click(&mut app, b, 1, end_of(view, 1));
-        assert_eq!(app.window_rows(1), ["one", "two"]);
+        assert_eq!(app.composed_text(1), None);
         assert!(app.unsaved_tabs().is_empty());
         at(&mut app, 2, 4);
         common::compose(&mut app, b, 1, true, "!");
