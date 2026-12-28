@@ -2098,6 +2098,9 @@ mod tests {
                 Path::new("cache/c"),
             )
             .unwrap();
+            // a quota is judged when every size is read, the one of the new artifact too
+            assert!(reg.measure(b, Duration::from_secs(60)) > 0);
+            assert!(reg.unread().is_empty());
             let pins = Pins {
                 pinned,
                 ..Pins::default()

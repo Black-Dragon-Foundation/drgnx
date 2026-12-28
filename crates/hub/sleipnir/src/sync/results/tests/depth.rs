@@ -143,8 +143,14 @@ fn a_part_that_a_job_reads_stays_until_the_job_ended() {
             assert_eq!(c.sees(&reads, f).as_deref(), Some("1"), "{f}");
         }
         assert!(!c.end(reads, Ending::Passed, &tree(2)));
-        // the plan took the results over these parts; no job holds a part now
+        // the older results kept their parts: a removal that is refused takes nothing from a result
         c.sweep();
+        let left = ["b00.1.target", "b01.1.target", "b02.1.target.flat1"];
+        assert_eq!(c.folders(), left);
+        // no job holds a part now, so the plan may take them
+        for n in 0..2 {
+            plan(n).unwrap();
+        }
         assert_eq!(c.folders(), ["b02.1.target.flat1"]);
     })
     .unwrap();
