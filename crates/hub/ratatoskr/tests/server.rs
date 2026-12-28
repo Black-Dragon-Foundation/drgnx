@@ -1085,6 +1085,39 @@ fn an_ensure_makes_a_data_folder_that_others_can_read_private() {
     .unwrap();
 }
 
+// [D] the real binary: what an `ensure` waited for is in the log of the hub that it started, which the hub writes; the
+// `ensure` of an update (its pid in the variable) says it to the update too, and a user's own says nothing
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_waits_of_an_ensure_are_in_the_hubs_log() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        paths::private_dir(b, root.socket(b).parent().unwrap()).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains(kvedja::supervise::WAITED), "{said}");
+        let first = root.logs(b).matches(kvedja::supervise::WAITED).count();
+        assert!(first > 0, "{}", root.logs(b));
+        let budget = FAILED_AFTER.as_secs().to_string();
+        let out = holl::proc::Command::new(BIN)
+            .args(["ensure", "--timeout", &budget])
+            .env_clear()
+            .envs(root.vars())
+            .env(
+                kvedja::supervise::UPDATE_PID_VAR,
+                std::process::id().to_string(),
+            )
+            .output(b)
+            .unwrap();
+        let stopped = cli(b, &root, &["stop", "--timeout", &budget]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(kvedja::supervise::WAITED), "{said}");
+    })
+    .unwrap();
+}
+
 // [D] the real binary: an update's lock that cannot be read ends the `ensure` with its own words, and no hub starts beside
 // an update that may run
 #[cfg(feature = "test-hooks")]

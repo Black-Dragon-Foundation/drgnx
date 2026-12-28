@@ -29,7 +29,7 @@ fn shown(b: &saman::Blocking) -> App {
     app.add_window(W, (1024, 768), 120);
     assert!(app.step(configure(1, 0)).unwrap().redraws());
     assert!(app.commit(b).is_some());
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 
@@ -68,9 +68,95 @@ fn a_frame_waits_for_the_last_one_to_be_shown() {
         ))
         .unwrap();
         assert!(app.commit(b).is_none());
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.commit(b).is_some());
         assert_eq!(app.commits, 2);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_commit_with_no_frame_to_follow_frees_only_its_own_window() {
+    saman::entry(|b| {
+        const OTHER: u64 = 8;
+        let mut app = App::new(b).unwrap();
+        for id in [W, OTHER] {
+            app.add_window(id, (640, 480), 120);
+            crate::common::configure(&mut app, id, (640, 480));
+        }
+        let first: Vec<u64> = std::iter::from_fn(|| app.commit(b).map(|f| f.window)).collect();
+        assert_eq!(first.len(), 2, "both windows' first frames");
+        app.committed(W, false);
+        assert!(
+            !app.frame_in_flight(W),
+            "a commit with no callback waits for none"
+        );
+        assert!(app.frame_in_flight(OTHER), "the other window still waits");
+        app.step(configure(2, 0)).unwrap();
+        assert_eq!(app.commit(b).map(|f| f.window), Some(W), "it draws again");
+        app.committed(W, true);
+        assert!(app.frame_in_flight(W), "a commit that asked waits");
+    })
+    .unwrap();
+}
+
+/// A `FRAME_READY` of window `W`: the shell's pacer says that the frame callback came.
+fn frame_ready() -> Record {
+    Record::new(ShellEvent::FrameReady, W, 0)
+}
+
+#[test]
+fn a_window_waits_for_the_callback_of_its_frame_and_not_for_its_feedback() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        // a pacer's record taken while the raster composes frees nothing
+        app.step(frame_ready()).unwrap();
+        assert!(app.frame_in_flight(W), "the frame is not committed yet");
+        app.committed(W, true);
+        app.step(frame_done()).unwrap();
+        assert!(
+            app.frame_in_flight(W),
+            "a presented feedback frees no window"
+        );
+        app.step(frame_ready()).unwrap();
+        assert!(!app.frame_in_flight(W), "the frame callback does");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_window_is_free_again_once_the_display_reconnected() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        app.committed(W, true);
+        // the old compositor's callback never comes, and the new one never sent the old surface's configure
+        app.step(Record::new(ShellEvent::Reconnected, 0, 0))
+            .unwrap();
+        assert!(!app.frame_in_flight(W));
+        assert_eq!(app.take_ack(W), None, "no ack of the old surface");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_frame_acks_the_configure_that_it_was_drawn_for() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        app.commit(b).expect("the first frame");
+        // a configure that arrives while the raster composes is the next frame's
+        app.step(configure(2, 0)).unwrap();
+        assert_eq!(app.take_ack(W), Some(1), "the picture's own configure");
+        crate::common::shown(&mut app, W);
+        app.commit(b).expect("a frame for the new configure");
+        assert_eq!(app.take_ack(W), Some(2));
     })
     .unwrap();
 }
@@ -97,7 +183,8 @@ mod window {
     /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
     const HANG: Duration = Duration::from_secs(60);
 
-    /// A recorder (nh-recorder) on a manual clock: frames only on `present`.
+    /// A recorder (nh-recorder) on a manual clock (frames only on `present`), or on its own clock, which answers each
+    /// frame at its next tick as a real compositor does.
     struct Recorder {
         /// Killed when the recorder is dropped.
         _child: raun::proc::TestChild,
@@ -105,7 +192,18 @@ mod window {
     }
 
     impl Recorder {
+        /// On a manual clock.
         fn start(profile: &str) -> Recorder {
+            Recorder::start_on(profile, "manual")
+        }
+
+        /// On its own clock: a row that needs every frame shown waits for events only, and presents nothing by hand. A
+        /// commit that asked for no frame callback gets none, on this clock too.
+        fn start_auto(profile: &str) -> Recorder {
+            Recorder::start_on(profile, "auto")
+        }
+
+        fn start_on(profile: &str, clock: &str) -> Recorder {
             let bin = stig::var_os("NH_RECORDER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
@@ -122,7 +220,7 @@ mod window {
                     "--socket".as_ref(),
                     "wl".as_ref(),
                     "--clock".as_ref(),
-                    "manual".as_ref(),
+                    clock.as_ref(),
                     "--control".as_ref(),
                     control.as_ref(),
                     "--profile".as_ref(),
@@ -531,6 +629,430 @@ mod window {
                     f.display()
                 );
             }
+        })
+        .unwrap();
+    }
+
+    /// The window size the editor starts at (the approved look, 1440 x 900).
+    const START: (i64, i64) = (1440, 900);
+
+    /// The middle (logical px) of the block that says TEXT in a window at the start size, with a project open that has
+    /// the folder `src`: the editor draws the same window, so this is where the pointer goes.
+    fn place(b: &saman::Blocking, text: &str) -> (f32, f32) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::explorer::pool();
+        let (stub, mut app, _) =
+            crate::explorer::opened(b, &rt, dir.path(), crate::explorer::tree(&["src"], &[]));
+        let at = crate::common::middle(&mut app, 1, text);
+        drop(app);
+        drop(stub);
+        at
+    }
+
+    /// The editor on a fresh recorder with a project that has the folder `src`, and a stub hub that holds its listings.
+    struct Started {
+        rec: Recorder,
+        ed: raun::proc::TestChild,
+        stub: erindi::stub::Stub,
+        rt: saman::Executor,
+        root: PathBuf,
+        _dirs: (tempfile::TempDir, tempfile::TempDir),
+    }
+
+    impl Started {
+        fn new(b: &saman::Blocking, profile: &str) -> Started {
+            Started::told(b, profile, None)
+        }
+
+        /// [`Started::new`], with TELL sent to the recorder before the editor starts.
+        fn told(b: &saman::Blocking, profile: &str, tell: Option<&str>) -> Started {
+            let dir = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let root = dir.path().join("proj");
+            eitri::fs::create_dir_all(b, root.join("src")).unwrap();
+            let root = eitri::fs::canonicalize(b, &root).unwrap();
+            let socket = runstav::paths::socket_path(
+                b,
+                &stig::Env::new(&[(stig::HOME_VAR, home.path().to_str().unwrap())], 0),
+            );
+            let rt = crate::explorer::pool();
+            let stub = rt.drive(erindi::stub::Stub::start_at(&socket, false));
+            stub.hold("explorer/list");
+            let rec = Recorder::start_auto(profile);
+            if let Some(tell) = tell {
+                rec.control(b, tell);
+            }
+            let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
+            rec.wait_buffer_commits(b, 1);
+            Started {
+                rec,
+                ed,
+                stub,
+                rt,
+                root,
+                _dirs: (dir, home),
+            }
+        }
+
+        /// The next listing of the folder DIR that the editor asks for; 10 s only ends an editor that never asks.
+        fn asked(&mut self, dir: &Path) -> serde_json::Value {
+            let want = dir.to_string_lossy().into_owned();
+            let stub = &mut self.stub;
+            self.rt.drive(async {
+                stund::real::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let r = stub.next().await;
+                        if r["method"] == "explorer/list" && r["params"]["dir"] == want.as_str() {
+                            return r;
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("the editor never asked for the listing of {want}"))
+            })
+        }
+
+        /// The root's listing, answered with the folder `src`.
+        fn list_root(&mut self) {
+            let root = self.root.clone();
+            let request = self.asked(&root);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            self.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+        }
+
+        /// Answer the root's listing once it is asked for, and wait for one more frame.
+        fn draws_the_listing(&mut self, b: &saman::Blocking) {
+            let root = self.root.clone();
+            let request = self.asked(&root);
+            let n = self.rec.buffers(b);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            self.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+            self.rec.next_frame(b, n + 1, "with the rows of the root");
+        }
+
+        fn close(self, b: &saman::Blocking) {
+            close(b, &self.rec, self.ed);
+            drop(self.stub);
+            drop(self.rt);
+        }
+    }
+
+    impl Recorder {
+        /// How many toplevel commits with a buffer the log has.
+        fn buffers(&self, b: &saman::Blocking) -> usize {
+            self.toplevel_commits(b)
+                .iter()
+                .filter(|c| !c["buffer"].is_null())
+                .count()
+        }
+
+        /// The focus, as GNOME gives it after the first frame: keyboard focus, then a configure of the same size; the
+        /// editor's commit that acks it.
+        fn focus_configure(&self, b: &saman::Blocking) {
+            self.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            let sent = self.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","states":["activated"]}"#,
+            );
+            let serial = serial(&sent);
+            self.control(
+                b,
+                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+            );
+        }
+
+        fn click(&self, b: &saman::Blocking, at: (f32, f32)) {
+            self.control(
+                b,
+                &format!(r#"{{"cmd":"pointer","pos":[{},{}]}}"#, at.0, at.1),
+            );
+            for state in ["press", "release"] {
+                self.control(
+                    b,
+                    &format!(r#"{{"cmd":"button","button":272,"state":"{state}"}}"#),
+                );
+            }
+        }
+
+        /// Wait for the N-th toplevel commit with a buffer; 10 s only ends a window that draws nothing.
+        fn next_frame(&self, b: &saman::Blocking, n: usize, what: &str) {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
+            writeln!(
+                s,
+                r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":10000}}"#
+            )
+            .unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "no frame {what}: {line}");
+        }
+    }
+
+    fn first_size(b: &saman::Blocking, profile: &str) -> (i64, i64) {
+        let t = Started::new(b, profile);
+        let first = t
+            .rec
+            .toplevel_commits(b)
+            .into_iter()
+            .find(|c| !c["buffer"].is_null())
+            .expect("a buffer");
+        t.close(b);
+        let n = |k: &str| first["buffer"][k].as_i64().expect("a size");
+        (n("w"), n("h"))
+    }
+
+    /// Where the editor's descriptor FD points.
+    fn open_as(b: &saman::Blocking, ed: &raun::proc::TestChild, fd: i32) -> PathBuf {
+        eitri::fs::read_link(b, format!("/proc/{}/fd/{fd}", ed.pid())).unwrap()
+    }
+
+    /// Proves: an editor that `drgnx` let go of writes to `/dev/null` from its window's opening on, so neither it nor a
+    /// program it starts is left with a closed pipe.
+    #[test]
+    fn a_detached_editor_writes_to_dev_null_once_its_window_is_open() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 2] = ["--announce-window".as_ref(), "--detach-output".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
+            // the end of stdout is the redirect's own mark: stderr goes first
+            assert_eq!(ed.read_line().unwrap(), "");
+            for fd in [1, 2] {
+                assert_eq!(
+                    open_as(b, &ed, fd),
+                    Path::new("/dev/null"),
+                    "descriptor {fd}"
+                );
+            }
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// Proves: an editor that `drgnx --wait` waits for keeps its stderr.
+    #[test]
+    fn an_editor_that_is_waited_for_keeps_its_stderr() {
+        saman::entry(|b| {
+            let rec = Recorder::start_auto("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 1] = ["--announce-window".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
+            // a later frame: the loop is past the place where it would redirect
+            let sent = rec.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":[]}"#,
+            );
+            let serial = serial(&sent);
+            rec.control(
+                b,
+                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+            );
+            assert_ne!(open_as(b, &ed, 2), Path::new("/dev/null"));
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// An editor on a manual clock whose compositor never answers the callback of its first frame.
+    fn stuck_editor(b: &saman::Blocking) -> (Recorder, tempfile::TempDir, raun::proc::TestChild) {
+        let rec = Recorder::start("mutter");
+        let home = tempfile::tempdir().unwrap();
+        let ed = editor(&rec, home.path(), &[], &[]);
+        rec.wait_buffer_commits(b, 1);
+        rec.control(b, r#"{"cmd":"mode","forget_frames":true}"#);
+        (rec, home, ed)
+    }
+
+    /// A configure of `size`; its serial.
+    fn resize(b: &saman::Blocking, rec: &Recorder, size: (i32, i32)) -> u64 {
+        let (w, h) = size;
+        serial(&rec.control(
+            b,
+            &format!(r#"{{"cmd":"configure","surface":"focused","size":[{w},{h}],"states":[]}}"#),
+        ))
+    }
+
+    /// Wait until N frame callbacks wait: the editor asked again for one that did not come.
+    fn asked_again(b: &saman::Blocking, rec: &Recorder, n: u64) {
+        rec.control(
+            b,
+            &format!(r#"{{"cmd":"wait","for":"frames","n":{n},"timeout_ms":10000}}"#),
+        );
+    }
+
+    /// The compositor shows a frame, and the editor draws what configure `serial` asks for.
+    fn shows_and_draws(b: &saman::Blocking, rec: &Recorder, serial: u64) {
+        rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+        rec.control(
+            b,
+            &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+        );
+    }
+
+    #[test]
+    fn a_window_draws_again_when_a_frame_callback_is_never_answered() {
+        saman::entry(|b| {
+            let (rec, _home, ed) = stuck_editor(b);
+            let serial = resize(b, &rec, (800, 600));
+            asked_again(b, &rec, 1);
+            shows_and_draws(b, &rec, serial);
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// Proves: a `FRAME_READY` that says only that a commit is owed frees no window. Freed, it would draw a frame for
+    /// the first size too, before the compositor showed anything.
+    #[test]
+    fn a_window_that_owes_only_a_commit_is_not_freed() {
+        saman::entry(|b| {
+            let (rec, _home, ed) = stuck_editor(b);
+            resize(b, &rec, (800, 600));
+            asked_again(b, &rec, 1);
+            let serial = resize(b, &rec, (1000, 700));
+            asked_again(b, &rec, 2);
+            shows_and_draws(b, &rec, serial);
+            assert_eq!(rec.buffers(b), 2, "the first frame and the last size's");
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_window_starts_at_the_looks_size() {
+        saman::entry(|b| assert_eq!(first_size(b, "mutter"), START)).unwrap();
+    }
+
+    #[test]
+    fn the_window_starts_inside_the_compositors_bounds() {
+        saman::entry(|b| assert_eq!(first_size(b, "mutter-bounds"), (1280, 760))).unwrap();
+    }
+
+    #[test]
+    fn a_key_after_the_focus_configure_is_drawn() {
+        saman::entry(|b| {
+            let t = Started::new(b, "mutter");
+            t.rec.focus_configure(b);
+            let n = t.rec.buffers(b);
+            // Ctrl+P: quick open
+            for (code, state) in [
+                (29, "press"),
+                (25, "press"),
+                (25, "release"),
+                (29, "release"),
+            ] {
+                t.rec.control(
+                    b,
+                    &format!(r#"{{"cmd":"key","keycode":{code},"state":"{state}"}}"#),
+                );
+            }
+            t.rec.next_frame(b, n + 1, "after Ctrl+P");
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_listing_that_arrives_after_the_focus_configure_is_drawn() {
+        saman::entry(|b| {
+            let mut t = Started::new(b, "mutter");
+            t.rec.focus_configure(b);
+            let n = t.rec.buffers(b);
+            t.list_root();
+            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_click_presses_the_button_at_its_place() {
+        saman::entry(|b| {
+            let at = place(b, "Maximise");
+            let t = Started::new(b, "mutter");
+            // the keyboard focus alone: no configure comes with it
+            t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            t.rec.click(b, at);
+            t.rec.control(
+                b,
+                r#"{"cmd":"wait","for":"input","req":"xdg_toplevel.set_maximized","since":0,"timeout_ms":10000}"#,
+            );
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_click_opens_the_explorer_row_at_its_place() {
+        saman::entry(|b| {
+            let at = place(b, "src");
+            let mut t = Started::new(b, "mutter");
+            // the request came, so the link is ready and its frames are drawn: the next one has the rows
+            let root = t.root.clone();
+            let request = t.asked(&root);
+            let n = t.rec.buffers(b);
+            let answer = crate::explorer::tree(&["src"], &[]);
+            t.stub
+                .push(&serde_json::json!({"id": request["id"], "result": answer}));
+            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            t.rec.click(b, at);
+            let src = t.root.join("src");
+            t.asked(&src);
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_change_is_drawn_when_the_compositor_discards_each_feedback() {
+        saman::entry(|b| {
+            let discard = r#"{"cmd":"mode","feedback":"discarded"}"#;
+            let mut t = Started::told(b, "mutter", Some(discard));
+            t.draws_the_listing(b);
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_change_is_drawn_with_no_presentation_protocol() {
+        saman::entry(|b| {
+            let mut t = Started::new(b, "no-presentation");
+            t.draws_the_listing(b);
+            t.close(b);
+        })
+        .unwrap();
+    }
+
+    /// Proves: a window that starts suspended gets no frame, and the editor says that it is open all the same.
+    #[test]
+    fn a_window_that_starts_suspended_is_announced() {
+        saman::entry(|b| {
+            let rec = Recorder::start_auto("mutter-suspended");
+            let home = tempfile::tempdir().unwrap();
+            let args: [&OsStr; 1] = ["--announce-window".as_ref()];
+            let mut ed = editor(&rec, home.path(), &[], &args);
+            let mut out = ed.take_stdout().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let reader = saman::spawn_thread("window-line", move |_b| {
+                let mut line = String::new();
+                out.read_line(&mut line).unwrap();
+                tx.send(line).unwrap_or_default();
+            })
+            .unwrap();
+            // 10 s only ends an editor that says nothing
+            let line = saman::recv_timeout(b, &rx, Duration::from_secs(10));
+            let drawn = rec.buffers(b);
+            // its end of file ends a reader that still waits
+            drop(ed);
+            saman::join(b, reader).unwrap();
+            let line = line.expect("the editor says nothing of its window");
+            assert_eq!((line.as_str(), drawn), ("drgnx: window open\n", 0));
         })
         .unwrap();
     }

@@ -13,10 +13,11 @@ use std::path::Path;
 use std::sync::Weak;
 
 use hrafn::tree::View;
+use norn::records_folder::repos;
 use norn::write::memory::ANCHOR_HASH_HEX;
 use norn::write::memory::anchors::{FileAnchor, Found, Verdict};
 
-use crate::anchored::{At, locate, repos};
+use crate::anchored::{At, locate};
 use crate::host::{Anchored, Host};
 use crate::search::project::Project;
 

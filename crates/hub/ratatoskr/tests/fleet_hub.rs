@@ -41,6 +41,100 @@ fn a_hub_starts_in_a_fake_runner_and_answers_status() {
     .unwrap();
 }
 
+/// The last hub's unit is still there when the next one starts (real systemd; an install of 2026-12-27 slept 60 s
+/// here): the start hears the end of that unit from the user manager and comes then, long before its deadline. The unit is held
+/// for 2 s after its main process ends, as a child that ends late holds a hub's.
+#[test]
+#[ignore = "fleet"]
+fn a_start_comes_at_the_end_of_the_last_hubs_unit() {
+    use kvedja::supervise::{OsWake, RealSystemd, systemd_start};
+    saman::entry(|b| {
+        if !unit::systemd_user(b) {
+            annall::cli_err("skipped: no user systemd here").unwrap();
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let name = format!("drgnx-fleet-old-hub-{}", std::process::id());
+        let args = |more: &[&str]| -> Vec<std::ffi::OsString> {
+            ["--user", &format!("--unit={name}"), "--collect"]
+                .iter()
+                .chain(more)
+                .map(std::ffi::OsString::from)
+                .collect()
+        };
+        let sd = RealSystemd {
+            run: "/usr/bin/systemd-run".into(),
+            ctl: Some("/usr/bin/systemctl".into()),
+        };
+        let deadline = || stund::real::instant() + Duration::from_secs(60);
+        let start = |more: &[&str]| {
+            let mut wake = OsWake::new(b, d.path());
+            let begun = stund::real::instant();
+            let r = systemd_start(b, &sd, &name, &args(more), deadline(), &mut wake, || false);
+            assert_eq!(r, Ok(()), "{:?}", wake.said());
+            (begun.elapsed(), wake.said())
+        };
+        start(&["-p", "ExecStopPost=/usr/bin/sleep 2", "/usr/bin/true"]);
+        let (took, said) = start(&["/usr/bin/sleep", "600"]);
+        let stopped = holl::proc::Command::new("/usr/bin/systemctl")
+            .args(["--user", "stop", &name])
+            .status(b)
+            .unwrap();
+        assert!(stopped.success());
+        assert!(
+            said.iter().any(|l| l.contains("still exists")),
+            "the old unit was met: {said:?}"
+        );
+        assert!(took < Duration::from_secs(30), "{took:?}: {said:?}");
+    })
+    .unwrap();
+}
+
+/// The user's bus in the runtime folder tells of a unit's end (real systemd), after a session address that is dead, as an
+/// old shell has one. The unit is this row's own.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "fleet"]
+fn the_users_bus_tells_of_a_units_end_after_a_dead_address() {
+    use kvedja::unit_end::{Door, UnitEnd, doors};
+    saman::entry(|b| {
+        if !unit::systemd_user(b) {
+            annall::cli_err("skipped: no user systemd here").unwrap();
+            return;
+        }
+        let name = format!("drgnx-fleet-unit-end-{}", std::process::id());
+        let run = |program: &str, args: &[&str]| {
+            let ended = holl::proc::Command::new(program)
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(ended.success(), "{program} {args:?}: {ended}");
+        };
+        let mut ways = vec![Door::Session("unix:path=/nonexistent/bus".into())];
+        ways.extend(doors(
+            stig::var_os(stig::SYSTEM_RUNTIME_VAR).map(Into::into),
+            None,
+        ));
+        assert!(
+            matches!(ways[..], [Door::Session(_), Door::Bus(_)]),
+            "{ways:?}"
+        );
+        let unit = format!("--unit={name}");
+        run(
+            "/usr/bin/systemd-run",
+            &["--user", &unit, "--collect", "/usr/bin/sleep", "600"],
+        );
+        let wait = jord::linux::jobwait::Wait::new(std::process::id()).unwrap();
+        let heard = UnitEnd::hear_at(b, ways, &name, wait.ringer(), Duration::from_secs(5));
+        // the unit goes first, so that a failed row leaves none
+        run("/usr/bin/systemctl", &["--user", "stop", &name]);
+        let heard = heard.unwrap_or_else(|e| panic!("{e}"));
+        assert!(wait.until(b, Duration::from_secs(60)).changed);
+        assert!(heard.hears(&name), "the ring was the end of the connection");
+    })
+    .unwrap();
+}
+
 /// A job whose hub is gone ends a little after its time box: its scope ends it (real systemd), and it leaves no exit.
 #[test]
 #[ignore = "fleet"]

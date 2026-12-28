@@ -305,3 +305,17 @@ fn a_test_module_is_known_by_its_condition() {
         assert_eq!(before, is_tests, "{cfg}: {}", got["src/b.rs"]);
     }
 }
+
+/// A handle of the item, which is more than one line, names it.
+#[test]
+fn a_handle_of_the_item_names_it() {
+    let a = "/// Does it.\npub fn helper() {}\n";
+    let def = hefill::handle::Handle::in_file("src/a.rs", Some("helper"), a, 1, 2)
+        .text(&hefill::handle::Checkout::main());
+    let (got, _) = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": def, "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert!(got["src/b.rs"].contains("fn helper"), "{}", got["src/b.rs"]);
+}

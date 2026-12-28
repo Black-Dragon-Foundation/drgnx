@@ -387,20 +387,104 @@ fn spot(n: Node<'_>) -> (u32, u32) {
     )
 }
 
-/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name.
+/// Why the definition ITEM cannot be resolved where it is, if so.
+fn unresolvable(item: Node<'_>) -> Option<&'static str> {
+    let mut at = item.parent();
+    while let Some(a) = at {
+        match a.kind() {
+            "mod_item" => return Some("a definition in an inline module cannot be resolved"),
+            "function_item" => return Some("a definition inside a function cannot be resolved"),
+            _ => at = a.parent(),
+        }
+    }
+    None
+}
+
+/// The parse of TEXT, the file PATH, when its definitions can be resolved; else why not.
+fn rust(set: &ParserSet, path: &str, text: &str) -> Result<Parsed, &'static str> {
+    if crate::files::classify(path, text.as_bytes()).0 != Lang::Rust {
+        return Err("only a Rust definition can be resolved");
+    }
+    Parsed::of(set, text).ok_or("no Rust grammar is installed")
+}
+
+/// One definition that [`def_at`] takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Defined {
+    pub name: String,
+    /// The line of the name.
+    pub line: u32,
+    /// The first and the last line of the definition itself, as `symbols` and `outline` give them (its attributes and
+    /// doc comments are not in them).
+    pub start: u32,
+    pub end: u32,
+}
+
+/// The definitions whose name is on one of the lines START to END of TEXT, the file PATH; a file that is not Rust, or
+/// with no grammar, is refused for the reason that [`def_at`] gives.
+pub fn defs_in(
+    _b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    start: u32,
+    end: u32,
+) -> villa::Result<Vec<Defined>> {
+    let p = rust(set, path, text).map_err(|why| {
+        let to = if end == start {
+            String::new()
+        } else {
+            format!("-{end}")
+        };
+        villa::Error::invalid(format!("{path}:{start}{to}: {why}"))
+    })?;
+    let mut found = Vec::new();
+    walk(p.tree.root_node(), &mut |n| {
+        if ITEMS.contains(&n.kind())
+            && let Some(name) = n.child_by_field_name("name")
+            && (start..=end).contains(&spot(name).0)
+            && unresolvable(n).is_none()
+        {
+            found.push(Defined {
+                name: p.src(name).to_owned(),
+                line: spot(name).0,
+                start: spot(n).0,
+                end: n.end_position().row as u32 + 1,
+            });
+        }
+    });
+    Ok(found)
+}
+
+/// Whether the lines START to END of TEXT are those of an `impl` or `extern` block. [`def_at`] takes no such block, and
+/// the definitions in it are not what its lines name.
+pub fn is_block(set: &ParserSet, text: &str, start: u32, end: u32) -> bool {
+    let mut found = false;
+    if let Some(p) = Parsed::of(set, text) {
+        walk(p.tree.root_node(), &mut |n| {
+            found |= matches!(n.kind(), "impl_item" | "foreign_mod_item")
+                && spot(n).0 == start
+                && n.end_position().row as u32 + 1 == end;
+        });
+    }
+    found
+}
+
+/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name; NAME and END (its last
+/// line) say which one of several on the line, else the outer one.
 pub fn def_at(
     _b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     line: u32,
+    wanted: Option<&str>,
+    end: Option<u32>,
 ) -> villa::Result<(DefRef, u32)> {
     let refuse = |why: &str| Err(villa::Error::invalid(format!("{path}:{line}: {why}")));
-    if crate::files::classify(path, text.as_bytes()).0 != Lang::Rust {
-        return refuse("only a Rust definition can be resolved");
-    }
-    let Some(p) = Parsed::of(set, text) else {
-        return refuse("no Rust grammar is installed");
+    let p = match rust(set, path, text) {
+        Ok(p) => p,
+        Err(why) => return refuse(why),
     };
     let mut found: Option<(Node<'_>, Node<'_>)> = None;
     walk(p.tree.root_node(), &mut |n| {
@@ -408,6 +492,8 @@ pub fn def_at(
             && ITEMS.contains(&n.kind())
             && let Some(name) = n.child_by_field_name("name")
             && spot(name).0 == line
+            && wanted.is_none_or(|w| p.src(name) == w)
+            && end.is_none_or(|end| n.end_position().row as u32 + 1 == end)
         {
             found = Some((n, name));
         }
@@ -415,13 +501,8 @@ pub fn def_at(
     let Some((item, name)) = found else {
         return refuse("no function, type, constant or static has its name on this line");
     };
-    let mut at = item.parent();
-    while let Some(a) = at {
-        match a.kind() {
-            "mod_item" => return refuse("a definition in an inline module cannot be resolved"),
-            "function_item" => return refuse("a definition inside a function cannot be resolved"),
-            _ => at = a.parent(),
-        }
+    if let Some(why) = unresolvable(item) {
+        return refuse(why);
     }
     let def = DefRef {
         path: path.to_owned(),

@@ -17,7 +17,7 @@
 //!   refused, so the agent still cannot ask about another project or read outside its folder.
 //!
 //! - **The text answer** lists each hit as `path:first-last  symbol  [routes]` with a few lines of the chunk, and ends
-//!   with the view line ("worktree w at 9f863b6: 3 files differ from the base at a96363f; exact", or what lags with the
+//!   with the view line ("worktree w at 9f863b6: 3 files differ from the base at a96363f (main checkout, with uncommitted files); exact", or what lags with the
 //!   paths) and the vectors' line, e.g. "vectors: pending: 40 chunks in 12 files (…); their text is still found by exact,
 //!   keyword and symbol search".
 

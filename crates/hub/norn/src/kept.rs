@@ -5,13 +5,18 @@
 //! **Only the records that are about to go out are judged**, so the cost follows the size of the answer and not of the
 //! store. Nothing of a judgement is kept after its answer: a link or a file under a tied path can move at any time.
 //!
-//! **A record's ties** are its own paths: its source, a path in its id (the whole of a `file:` id), `data.path`, an
-//! imported record's file, `data.paths`, `data.locator` (a research source), `data.sources[].path` (a finding, a
-//! decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane) and `data.owned` (a task). A relative path lies under the main
-//! checkout of the record's own project, so a removed worktree changes nothing. A record with a relative path and no
-//! project root is kept out, and so is a `~` path. A path is judged under every name it can mean
-//! ([`crate::checkout::names`]): a file of a linked worktree as the main checkout's file too, and one whose worktree is
-//! gone and cannot be told is kept out while the list names a file.
+//! **A record's ties** are its own paths: its source, a path in its id (the whole of a `file:` id, the file of a
+//! `symbol:` id), `data.path`, an imported record's file, `data.paths`, `data.locator` (a research source),
+//! `data.sources[].path` (a finding, a decision), `data.test_edits[].path` (a review package) and `data.owns` (a lane)
+//! and `data.owned` (a task). A relative path lies under the main checkout of the record's own project, so a removed
+//! worktree changes nothing. A record of the hub itself (one for the whole org) has no project: its relative path lies
+//! below the records' folder, and it is judged under every file that it can mean there ([`crate::records_folder`]); it
+//! also stays out when the list names, below that folder, a file that ends as it does, because not every checkout is
+//! found. A `~/…` path lies below HOME. A record whose path has no such place, or whose records' folder is not certain,
+//! is kept out, and the answer says that of it. A path is judged as written and without a line, commit or section
+//! suffix ([`crate::checkout::forms`]), a pattern by every file it can mean below its folder, and each under every name
+//! it can mean ([`crate::checkout::names`]): a file of a linked worktree as the main checkout's file too, and one whose
+//! worktree is gone and cannot be told is kept out while the list names a file.
 //!
 //! A record that names a task, a job or a plan in its `data` takes their ties too, a task the ties of its job's plan: a
 //! job's task and its brief are the plan's text.
@@ -20,7 +25,8 @@
 //! (`comments_on`), a note of what it is `about`, a memory or a finding of what it `anchors`, a finding of what it
 //! `cites` or is a `finding_of`, a run of what it `ran_for`, and what quotes its task (a review package, an implementer's report, a recap, a dead end, a report) of
 //! that task. A huddle takes the files of its clash card. One case needs two: a reply (`replies_to`) takes that of its thread's first comment, which takes that of
-//! the record. Nothing else is followed.
+//! the record. Nothing else is followed. A `file:` or `symbol:` record is a name that many records share: the record
+//! that names it says where its path lies.
 //!
 //! One [`KeptOut`] serves one answer: it counts the records it kept out, so that the answer can say how many are
 //! missing. It knows nothing of a record before that record is judged ([`KeptOut::judge`], [`KeptOut::read`]), and
@@ -35,6 +41,7 @@ use serde_json::Value;
 use urdr::graph::schema::SENTINEL;
 
 use crate::deny::{DenyList, SharedDeny, Source, paths_of};
+use crate::records_folder;
 use crate::store::{CoordDb, CoordError, Tx};
 
 /// The links a judgement follows from a record to the one whose ties it takes too.
@@ -47,8 +54,8 @@ const FOLLOWED: &str = "'comments_on', 'replies_to', 'about', 'anchors', 'cites'
 pub struct KeptOut {
     /// What judges; none for the user's own answers, which lack nothing.
     judge: Option<(CoordDb, Arc<DenyList>)>,
-    /// The records judged so far: whether each stays out.
-    known: Mutex<HashMap<String, bool>>,
+    /// The records judged so far: why each stays out, none for one that may go.
+    known: Mutex<HashMap<String, Option<Why>>>,
     /// The records asked about before they were judged.
     asked: Mutex<BTreeSet<String>>,
     /// The records this answer left out.
@@ -74,8 +81,9 @@ impl KeptOut {
     /// IDS kept out, for a test of a door: the product judges ([`kept_by`]).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(ids: &[&str]) -> KeptOut {
+        let out = |id: &&str| ((*id).to_owned(), Some(Why::Denied));
         KeptOut {
-            known: Mutex::new(ids.iter().map(|id| ((*id).to_owned(), true)).collect()),
+            known: Mutex::new(ids.iter().map(out).collect()),
             ..KeptOut::default()
         }
     }
@@ -83,11 +91,11 @@ impl KeptOut {
     /// Whether the record ID stays out of the answer. A record that was asked about and stays out is counted.
     pub fn keeps(&self, id: &str) -> bool {
         match saman::lock(&self.known).get(id) {
-            Some(true) => {
+            Some(Some(_)) => {
                 saman::lock(&self.met).insert(id.to_owned());
                 true
             }
-            Some(false) => false,
+            Some(None) => false,
             None if self.judge.is_none() => false,
             None => {
                 saman::lock(&self.asked).insert(id.to_owned());
@@ -119,31 +127,24 @@ impl KeptOut {
             return Ok(());
         }
         let asked = new.clone();
-        let records = db.read(move |c| records(c, &asked)).await?;
+        let (records, folders) = db
+            .read(move |c| Ok((records(c, &asked)?, records_folder::live(c)?)))
+            .await?;
         let list = list.clone();
         let out = saman::blocking::FS
             .run("records-kept-out", move |b| {
-                // records share files: each path is resolved once in this call
-                let mut seen: HashMap<(PathBuf, Option<PathBuf>), bool> = HashMap::new();
+                let mut judged = Judged::new(list, folders);
                 records
                     .into_iter()
-                    .filter(|(_, paths)| {
-                        paths.iter().any(|path| match path {
-                            Tied::NoRoot => true,
-                            Tied::At(p, home) => *seen
-                                .entry((p.clone(), home.clone()))
-                                .or_insert_with(|| denied(b, &list, p, home.as_deref())),
-                        })
-                    })
-                    .map(|(id, _)| id)
-                    .collect::<BTreeSet<String>>()
+                    .filter_map(|(id, ties)| judged.why(b, &ties).map(|why| (id, why)))
+                    .collect::<HashMap<String, Why>>()
             })
             .await
             .map_err(|e| CoordError::Sql(e.to_string()))?;
         let mut known = saman::lock(&self.known);
         for id in new {
-            let kept = out.contains(&id);
-            known.insert(id, kept);
+            let why = out.get(&id).copied();
+            known.insert(id, why);
         }
         Ok(())
     }
@@ -179,7 +180,7 @@ impl KeptOut {
     pub fn passed(&self) -> Vec<String> {
         saman::lock(&self.known)
             .iter()
-            .filter(|(_, out)| !**out)
+            .filter(|(_, out)| out.is_none())
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -189,12 +190,31 @@ impl KeptOut {
         saman::lock(&self.met).len()
     }
 
-    /// What the answer says of them: how many, never which. `None` when it lacks none.
+    /// What the answer says of them: how many for each reason, never which. `None` when it lacks none.
     pub fn note(&self) -> Option<String> {
-        match self.left_out() {
+        let met: Vec<String> = saman::lock(&self.met).iter().cloned().collect();
+        let known = saman::lock(&self.known);
+        let lost = met
+            .iter()
+            .filter(|id| known.get(*id) == Some(&Some(Why::NoPlace)))
+            .count();
+        let denied = match met.len() - lost {
             0 => None,
-            1 => Some("1 record is kept out by your deny list".into()),
+            1 => Some("1 record is kept out by your deny list".to_owned()),
             n => Some(format!("{n} records are kept out by your deny list")),
+        };
+        let lost = match lost {
+            0 => None,
+            1 => Some(
+                "1 record is kept out because it names a file that has no known place".to_owned(),
+            ),
+            n => Some(format!(
+                "{n} records are kept out because they name files that have no known place"
+            )),
+        };
+        match (denied, lost) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
         }
     }
 
@@ -210,19 +230,25 @@ impl KeptOut {
     }
 }
 
-/// A tie of a record: a path with the main checkout of who names it, or a relative one with nothing to lie under.
+/// A tie of a record.
 enum Tied {
+    /// A path, with the main checkout of who names it.
     At(PathBuf, Option<PathBuf>),
-    NoRoot,
+    /// A path below HOME (`~/…`, without the `~`).
+    Home(PathBuf),
+    /// A path below the records' folder.
+    Records(PathBuf),
+    /// A relative path with nothing to lie under.
+    NoPlace,
 }
 
-/// Whether LIST keeps the file PATH from agents, under any name it can mean.
-fn denied(b: &saman::Blocking, list: &DenyList, path: &Path, home: Option<&Path>) -> bool {
-    let (names, all) = crate::checkout::names(b, path, home);
-    names
-        .iter()
-        .any(|p| crate::privacy::path_denied(b, list, p))
-        || (!all && list.names_files())
+/// Why a record stays out of an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// The list denies a file of it.
+    Denied,
+    /// A file of it has no place, so the list cannot judge it.
+    NoPlace,
 }
 
 /// An entity as the judgement reads it.
@@ -233,9 +259,25 @@ struct Row {
     data: Value,
     /// The main checkout of its project.
     root: Option<String>,
+    /// A record of the hub itself, or one for every project.
+    hub: bool,
 }
 
-const ROW: &str = "select e.n, e.id, e.source, e.data, json_extract(p.data, '$.path') \
+impl Row {
+    /// This record as BY names it: in BY's place.
+    fn placed_by(&self, by: &Row) -> Row {
+        Row {
+            n: self.n,
+            id: self.id.clone(),
+            source: self.source.clone(),
+            data: self.data.clone(),
+            root: by.root.clone(),
+            hub: by.hub,
+        }
+    }
+}
+
+const ROW: &str = "select e.n, e.id, e.source, e.data, json_extract(p.data, '$.path'), e.hub \
     from entity e left join entity p on p.n = e.project";
 
 fn row(r: &urdr::Row<'_>) -> Result<Row, urdr::SqliteError> {
@@ -246,6 +288,7 @@ fn row(r: &urdr::Row<'_>) -> Result<Row, urdr::SqliteError> {
         source: r.get(2)?,
         data: serde_json::from_str(&data).unwrap_or(Value::Null),
         root: r.get(4)?,
+        hub: r.get(5)?,
     })
 }
 
@@ -272,6 +315,16 @@ fn records(c: &Tx, ids: &[String]) -> Result<Vec<(String, Vec<Tied>)>, CoordErro
             .query_map((r.n, SENTINEL), row)?
             .collect::<Result<Vec<_>, _>>()?;
         for t in targets {
+            // a `file:` or `symbol:` record is a name that many records share: whoever names it places it, and its
+            // own place counts only when it is a project's checkout (never the project of who named it first)
+            if (t.id.starts_with("file:") || t.id.starts_with("symbol:"))
+                && (r.root.is_some() || r.hub)
+            {
+                tied.extend(all_ties(c, &t.placed_by(&r))?);
+                if t.root.is_none() {
+                    continue;
+                }
+            }
             tied.extend(all_ties(c, &t)?);
             // the second step of a reply: the record its thread's first comment is on
             if t.id.starts_with("comment:") {
@@ -303,7 +356,7 @@ fn all_ties(c: &Tx, r: &Row) -> Result<Vec<Tied>, CoordError> {
         tied.extend(job_ties(c, job)?);
     }
     if let Some(plan) = named("plan") {
-        tied.extend(plan_ties(c, plan, r.root.as_deref())?);
+        tied.extend(plan_ties(c, plan, r.root.as_deref(), r.hub)?);
     }
     Ok(tied)
 }
@@ -314,11 +367,11 @@ fn by_id(c: &Tx, id: &str) -> Result<Option<Row>, CoordError> {
     Ok(st.query_map([id], row)?.next().transpose()?)
 }
 
-/// The ties of PLAN, a plan's id or its file (relative: under ROOT).
-fn plan_ties(c: &Tx, plan: &str, root: Option<&str>) -> Result<Vec<Tied>, CoordError> {
+/// The ties of PLAN, a plan's id or its file (relative: under ROOT, as [`under`] reads it for HUB).
+fn plan_ties(c: &Tx, plan: &str, root: Option<&str>, hub: bool) -> Result<Vec<Tied>, CoordError> {
     Ok(match by_id(c, plan)? {
         Some(record) => ties(&record),
-        None => vec![under(Path::new(plan), root)],
+        None => vec![under(Path::new(plan), root, hub)],
     })
 }
 
@@ -335,7 +388,7 @@ fn job_ties(c: &Tx, job: &str) -> Result<Vec<Tied>, CoordError> {
         .next()
         .transpose()?;
     match found {
-        Some((Some(plan), repo)) => plan_ties(c, &plan, repo.as_deref()),
+        Some((Some(plan), repo)) => plan_ties(c, &plan, repo.as_deref(), false),
         _ => Ok(Vec::new()),
     }
 }
@@ -396,7 +449,7 @@ fn clash_ties(c: &Tx, data: &Value) -> Result<Vec<Tied>, CoordError> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|f| under(Path::new(f), root.as_deref()))
+        .map(|f| under(Path::new(f), root.as_deref(), false))
         .collect())
 }
 
@@ -411,17 +464,20 @@ fn ties(r: &Row) -> Vec<Tied> {
     if let Some(file) = r.id.strip_prefix("file:") {
         paths.push(PathBuf::from(file));
     }
+    if let Some((file, _)) = r.id.strip_prefix("symbol:").and_then(|s| s.split_once('#')) {
+        paths.push(PathBuf::from(file));
+    }
     if let Some(all) = r.data.get("paths").and_then(Value::as_str) {
         paths.extend(
             all.split([',', ' ', '\n'])
                 .filter(|p| !p.is_empty())
-                .map(literal),
+                .map(PathBuf::from),
         );
     }
     // a lane's `owns`, a task's `owned`
     for key in ["owns", "owned"] {
         if let Some(owns) = r.data.get(key).and_then(Value::as_array) {
-            paths.extend(owns.iter().filter_map(Value::as_str).map(literal));
+            paths.extend(owns.iter().filter_map(Value::as_str).map(PathBuf::from));
         }
     }
     for list in ["sources", "test_edits"] {
@@ -435,44 +491,185 @@ fn ties(r: &Row) -> Vec<Tied> {
         }
     }
     if let Some(at) = r.data.get("locator").and_then(Value::as_str)
-        && !at.contains("://")
-        && at.contains('/')
+        && crate::write::research::names_a_file(at)
     {
         paths.push(PathBuf::from(at));
     }
     paths
         .into_iter()
-        .map(|p| under(&p, r.root.as_deref()))
+        .map(|p| under(&p, r.root.as_deref(), r.hub))
         .collect()
 }
 
-/// The part of the pattern PATH before its first wildcard: the folder a `dir/**` names.
-fn literal(path: &str) -> PathBuf {
-    let kept: PathBuf = Path::new(path)
-        .components()
-        .take_while(|c| {
-            !c.as_os_str()
-                .to_string_lossy()
-                .contains(['*', '?', '[', '{'])
-        })
-        .collect();
-    if kept.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        kept
-    }
-}
-
-/// PATH as it is judged: itself when absolute, else under ROOT.
-fn under(path: &Path, root: Option<&str>) -> Tied {
+/// PATH as it is judged: itself when absolute, `~/…` below HOME, else under ROOT. With no root, a relative path of a
+/// record of the hub itself (HUB) lies below the records' folder; of any other record it has no place.
+fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
     if path.is_absolute() {
         return Tied::At(path.to_owned(), root.map(PathBuf::from));
     }
-    let home = matches!(path.components().next(), Some(Component::Normal(first)) if first == "~");
-    match root {
-        Some(root) if !home => Tied::At(Path::new(root).join(path), Some(root.into())),
-        _ => Tied::NoRoot,
+    let mut parts = path.components();
+    let first = match parts.next() {
+        Some(Component::Normal(first)) => first.to_string_lossy(),
+        _ => Default::default(),
+    };
+    if first == "~" {
+        return Tied::Home(parts.as_path().to_owned());
     }
+    match root {
+        Some(root) => Tied::At(Path::new(root).join(path), Some(root.into())),
+        // another user's folder and a variable name no place below the records' folder
+        None if hub && !first.starts_with(['~', '$']) => Tied::Records(path.to_owned()),
+        None => Tied::NoPlace,
+    }
+}
+
+/// A records' folder: its path; the checkouts below which a path of it is judged (the repositories directly below it
+/// and their linked worktrees outside it; none when the folder cannot be read); whether it is certainly the records'
+/// folder; and the resolved places whose entries of the list can mean its files.
+type Folder = (PathBuf, Option<Vec<PathBuf>>, bool, Vec<PathBuf>);
+type Folders = Vec<Folder>;
+
+/// The judgement of the ties of one call, on a blocking thread.
+struct Judged {
+    list: Arc<DenyList>,
+    /// Listed when the first tie asks for them.
+    records: Vec<PathBuf>,
+    folders: Option<Folders>,
+    /// Records share files: each path is resolved once in this call.
+    seen: HashMap<(PathBuf, Option<PathBuf>), bool>,
+}
+
+impl Judged {
+    fn new(list: Arc<DenyList>, records: Vec<PathBuf>) -> Judged {
+        Judged {
+            list,
+            records,
+            folders: None,
+            seen: HashMap::new(),
+        }
+    }
+
+    /// Why a record with the ties TIES stays out; none when it may go. A denied file says more than a lost one.
+    fn why(&mut self, b: &saman::Blocking, ties: &[Tied]) -> Option<Why> {
+        // while the list cannot be read, that is the reason for every record with a tie, whatever its path says
+        if !ties.is_empty() && self.list.closed().is_some() {
+            return Some(Why::Denied);
+        }
+        let mut out = None;
+        for tie in ties {
+            match self.tie(b, tie) {
+                Some(Why::Denied) => return Some(Why::Denied),
+                why => out = out.or(why),
+            }
+        }
+        out
+    }
+
+    fn tie(&mut self, b: &saman::Blocking, tie: &Tied) -> Option<Why> {
+        match tie {
+            Tied::At(path, home) => self.denied(b, path, home.as_deref()).then_some(Why::Denied),
+            Tied::Home(rest) => match self.list.home().map(|home| home.join(rest)) {
+                Some(path) => self.denied(b, &path, None).then_some(Why::Denied),
+                None => Some(Why::NoPlace),
+            },
+            Tied::Records(rel) => self.below(b, rel),
+            Tied::NoPlace => Some(Why::NoPlace),
+        }
+    }
+
+    /// REL, relative to the records' folder: denied when any file that it can mean is, or when the list names a file
+    /// below a certain records' folder that ends as REL does.
+    fn below(&mut self, b: &saman::Blocking, rel: &Path) -> Option<Why> {
+        let records = &self.records;
+        let folders = self
+            .folders
+            .get_or_insert_with(|| records.iter().map(|r| listed(b, r)).collect())
+            .clone();
+        // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
+        let known = folders.iter().any(|(_, _, certain, _)| *certain)
+            && folders
+                .iter()
+                .all(|(_, checkouts, _, _)| checkouts.is_some());
+        let out = (!known).then_some(Why::NoPlace);
+        for (folder, checkouts, certain, places) in &folders {
+            if *certain && self.named(places, rel) {
+                return Some(Why::Denied);
+            }
+            let checkouts = checkouts.as_deref().unwrap_or_default();
+            let Some(files) = records_folder::meanings(folder, checkouts, rel) else {
+                return Some(Why::NoPlace);
+            };
+            for (base, file) in files {
+                if self.denied(b, &file, Some(base)) {
+                    return Some(Why::Denied);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the list names, at or below one of PLACES, a file that REL can end.
+    fn named(&self, places: &[PathBuf], rel: &Path) -> bool {
+        crate::checkout::forms(rel).iter().any(|form| {
+            let prefix = crate::checkout::pattern_folder(form);
+            places.iter().any(|place| match &prefix {
+                Some(prefix) => self.list.names_within(place, prefix),
+                None => self.list.names_ending(place, form),
+            })
+        })
+    }
+
+    /// Whether the list keeps the file PATH from agents, under any name it can mean: as written and without a suffix
+    /// ([`crate::checkout::forms`]), and for a pattern any file below its folder.
+    fn denied(&mut self, b: &saman::Blocking, path: &Path, home: Option<&Path>) -> bool {
+        let list = &self.list;
+        *self
+            .seen
+            .entry((path.to_owned(), home.map(Path::to_path_buf)))
+            .or_insert_with(|| {
+                let denies = |path: &Path, pattern: bool| {
+                    let (names, all) = crate::checkout::names(b, path, home);
+                    names.iter().any(|p| {
+                        crate::privacy::path_denied(b, list, p) || (pattern && list.names_below(p))
+                    }) || (!all && list.names_files())
+                };
+                crate::checkout::forms(path)
+                    .iter()
+                    .any(|form| denies(form, false))
+                    || crate::checkout::pattern_folder(path)
+                        .is_some_and(|folder| denies(&folder, true))
+            })
+    }
+}
+
+/// The records' folder FOLDER as [`Folders`] holds it. A linked worktree below FOLDER is no checkout of its own here:
+/// there can be hundreds, and [`Judged::named`] compares the list's entries below FOLDER with no look at the disk.
+fn listed(b: &saman::Blocking, folder: &Path) -> Folder {
+    let repos = records_folder::repos(b, folder);
+    let certain = repos
+        .as_deref()
+        .is_some_and(|repos| records_folder::certain(b, folder, repos));
+    let resolved = |path: PathBuf| crate::deny::resolve(b, &path).unwrap_or(path);
+    let below = resolved(folder.to_owned());
+    let checkouts = repos.map(|mut all| {
+        let outside: Vec<PathBuf> = std::iter::once(folder)
+            .chain(all.iter().map(PathBuf::as_path))
+            .flat_map(|repo| records_folder::worktrees(b, repo))
+            .map(resolved)
+            .filter(|worktree| !worktree.starts_with(&below))
+            .collect();
+        all.extend(outside);
+        all
+    });
+    // a repository that is a link out of the folder holds its files where it lies, and so do the list's entries
+    let mut places: Vec<PathBuf> = checkouts
+        .iter()
+        .flatten()
+        .map(|checkout| resolved(checkout.clone()))
+        .filter(|checkout| !checkout.starts_with(&below))
+        .collect();
+    places.push(below);
+    (folder.to_owned(), checkouts, certain, places)
 }
 
 /// The judgement of one answer from DB, with LIST.
@@ -497,12 +694,11 @@ pub async fn held_paths(deny: &SharedDeny, root: Option<String>, paths: Vec<Stri
     let list = deny.look().await.door();
     saman::blocking::FS
         .run("files-kept-out", move |b| {
-            paths
+            let ties: Vec<Tied> = paths
                 .iter()
-                .any(|p| match under(Path::new(p), root.as_deref()) {
-                    Tied::NoRoot => true,
-                    Tied::At(at, home) => denied(b, &list, &at, home.as_deref()),
-                })
+                .map(|p| under(Path::new(p), root.as_deref(), false))
+                .collect();
+            Judged::new(list, Vec::new()).why(b, &ties).is_some()
         })
         .await
         .unwrap_or(true)

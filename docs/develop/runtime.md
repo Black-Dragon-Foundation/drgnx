@@ -853,6 +853,15 @@ tail holds `job proposed`: each stage of `job/propose` (plan, pack, id, project,
 milliseconds of the hub's clock and `commit_ms`, the last batch's COMMIT, beside the write's whole wait. Unit test
 `scenario::tests::on_failure_is_requests_with_ids`.
 
+**What a failure keeps of a hub and its services:** first the hubs' threads and log tails, then the row's own
+`on_failure` answers. What is left of the row's bound is for the rest, asked of each hub that still lives: for each
+service that the hub runs as a process, what its threads wait on (the question takes at most 2 s and half of what is
+left); and the hub's dump (`debug stacks`, at most 5 s and half of what is left), which holds what the jobs service says
+of its queue. The service writes its own dump after the hub's, so the failure waits for that file too, inside the same
+time, and says so when it did not come. The evidence folder keeps the log files and dumps of the hub and of each
+service. A connect to a hub ends with the row's wait too, also into a full accept queue. Unit tests
+`harness::a_failed_row_*`, `harness::each_ask_for_a_dump_*` and `harness::a_row_whose_hub_takes_no_connection_*`.
+
 **Tags** (`requires`): `v1` (hello v1: every row), `sudo` (euid 0, or `sudo -n true` succeeds), `test-hooks` (the
 binary's `version --json` says `"test_hooks": true`), `linux`, `macos`, `perf`, `agent-locks`, `podman` (`podman` is on
 the PATH; an excused skip otherwise), `rootless` (`podman info` says the podman is rootless, as the networked container
@@ -1347,7 +1356,7 @@ the first chunk of a key the view sees. A tombstone hides the base's file; a tre
 `now` reads the view's root (the caller builds it), so a hit is found again in T's file. The lag is the view's: the
 base's counts the base's content only, and a tree's adds its rows' chunks and takes away the base chunks it
 shadows, read through `chunk_parse (parse, embed, key)`; the answer's view line (`QueryView::line()`) says "worktree
-KEY at HEAD: N files differ from the base at BASE" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
+KEY at HEAD: N files differ from the base at BASE (main checkout, with uncommitted files)" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
 
 **Worktrees in the hub** (`search::project`). `Project::view_for(root, touched)` resolves a query's root: the main
 checkout (or a folder in it) is the base; a linked worktree is registered under history's `WorktreeId` (the same key

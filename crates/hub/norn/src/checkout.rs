@@ -79,6 +79,36 @@ pub fn names(b: &saman::Blocking, path: &Path, home: Option<&Path>) -> (Vec<Path
     (names, all)
 }
 
+/// PATH as written, and without each suffix that can follow a file's name: a line (`:12`), a commit or a hash
+/// (`@abc1234`) and a section (`#Name`), as a research locator ([`crate::write::research`]) and an anchor
+/// ([`crate::write::memory::Anchor`]) write them. A name may hold these characters, so each cut is one more file that the
+/// path can mean, never one in its place.
+pub fn forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = vec![path.to_owned()];
+    if let Some(text) = path.to_str() {
+        forms.extend(
+            text.match_indices([':', '@', '#'])
+                .map(|(at, _)| &text[..at])
+                .filter(|head| !head.is_empty() && !head.ends_with(['/', '~']))
+                .map(PathBuf::from),
+        );
+    }
+    forms
+}
+
+/// The folder that the pattern PATH names its files below: its part before the first wildcard. None for a path with no
+/// wildcard.
+pub fn pattern_folder(path: &Path) -> Option<PathBuf> {
+    let wild = |c: &std::path::Component<'_>| {
+        c.as_os_str()
+            .to_string_lossy()
+            .contains(['*', '?', '[', '{'])
+    };
+    path.components()
+        .any(|c| wild(&c))
+        .then(|| path.components().take_while(|c| !wild(c)).collect())
+}
+
 /// FILE's checkout top folder and its main checkout's real path.
 fn top_and_main(b: &saman::Blocking, file: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut dir = file.parent()?;

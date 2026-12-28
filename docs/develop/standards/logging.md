@@ -24,6 +24,8 @@ annall::raw_err().write_all(b"Proceed? [y/N] ")?;          // a diagnostic that 
   the same JSON lines, on stderr instead of the state log.
 - Fields are structured (`files = n`), not formatted into the message.
 - A value that holds a secret goes through `annall::redact` (data-hygiene).
+- A panic goes into the log through `annall::log_panics`: its place and its kind. The message of a `panic!` with no value
+  in it is logged whole; any other (that of `expect` too) is not, since it can quote a user's text.
 
 **The hub's log** is `annall::daily` (the hub's own process; `crates/std/annall/src/daily.rs`): daily JSON files
 `hub-YYYY-MM-DD.jsonl` under the state folder (mode 0600, the newest `daily::KEEP` = 7 kept), and a stderr layer for

@@ -84,10 +84,10 @@ async fn git_quiet(
     .map_err(|e| failed(e.message().to_owned()))
 }
 
-/// The environment of one user command: the login shell of SHELL is read once for it.
-async fn user_env(shell: &ShellEnv) -> Result<UserEnv, Error> {
-    let shell = shell.clone();
-    crate::clock::blocking(move |b| UserEnv::read(b, &shell, None))
+/// The environment of one user command in ROOT: the login shell of SHELL is read once for it.
+async fn user_env(shell: &ShellEnv, root: &Path) -> Result<UserEnv, Error> {
+    let (shell, root) = (shell.clone(), root.to_owned());
+    crate::clock::blocking(move |b| UserEnv::read(b, &shell, &root, None))
         .await
         .map_err(|e| failed(e.to_string()))
 }
@@ -100,7 +100,7 @@ async fn user_git(
     stdin: Option<Vec<u8>>,
     deadline: Duration,
 ) -> Result<Vec<u8>, Error> {
-    let env = user_env(shell).await?;
+    let env = user_env(shell, &root).await?;
     git_quiet(&root, As::User(env), args, stdin, deadline).await
 }
 
@@ -179,7 +179,7 @@ pub async fn commit(shell: &ShellEnv, p: Commit) -> Result<Committed, Error> {
 
 async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Committed, Error> {
     // one command of the user, so one read for both of its git calls
-    let env = user_env(shell).await?;
+    let env = user_env(shell, root).await?;
     if let Some(why) = env.refusal() {
         return Err(failed(format!(
             "nothing is committed: the login shell's variables were not read ({why}): repair the shell's startup files"
@@ -280,7 +280,7 @@ pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Err
                 ]]
             }
         };
-        let env = UserEnv::read(b, &shell, Some(&cancel));
+        let env = UserEnv::read(b, &shell, &root2, Some(&cancel));
         let mut result: Result<Vec<u8>, GitError> = Ok(Vec::new());
         for s in steps {
             let args: Vec<&str> = s.iter().map(String::as_str).collect();

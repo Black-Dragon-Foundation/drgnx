@@ -23,6 +23,9 @@ pub const PEAK_EVERY: Duration = Duration::from_secs(1);
 /// OS other than Linux and macOS), said once in the log: the command's end is then looked for at this pace.
 pub const NO_PIDFD_EVERY: Duration = Duration::from_millis(100);
 
+/// Whether `Wait::watch_lock` hears that a file was closed: Linux says it, a Mac's kqueue does not.
+pub const HEARS_CLOSE: bool = cfg!(target_os = "linux");
+
 /// What a wait ended for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Woke {
@@ -33,7 +36,7 @@ pub struct Woke {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::Wait;
+pub use linux::{Ringer, Wait};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -52,16 +55,36 @@ mod linux {
         watches: Mutex<Vec<Watch>>,
     }
 
+    /// The pidfd of process PID.
+    fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+        // SAFETY: pidfd_open(2) with a pid and no flag: a new descriptor of ours, or -1.
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor from `pidfd_open`, owned by nothing else.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw as i32) })
+    }
+
+    /// Wakes a [`Wait`] from another thread, for an event that is not a file's nor a process's (a signal of the user's
+    /// bus). A ring before the wait begins is kept.
+    #[derive(Clone)]
+    pub struct Ringer(Arc<std::fs::File>);
+
+    impl Ringer {
+        /// Wakes the wait: it returns with `changed`.
+        pub fn ring(&self) {
+            // the counter of an eventfd takes any number of writes; a full one (never) is a wake already
+            if (&*self.0).write_all(&1u64.to_ne_bytes()).is_err() {
+                tracing::debug!("the wait's wake was full");
+            }
+        }
+    }
+
     impl Wait {
         /// The wait for process PID (a child of ours, not reaped yet: its pidfd is readable when it ends).
         pub fn new(pid: u32) -> io::Result<Wait> {
-            // SAFETY: pidfd_open(2) with a pid and no flag: a new descriptor of ours, or -1.
-            let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-            if raw < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: a fresh descriptor from `pidfd_open`, owned by nothing else.
-            let exit = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+            let exit = pidfd(pid)?;
             // SAFETY: a plain syscall with constant flags.
             let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
             if raw < 0 {
@@ -76,6 +99,18 @@ mod linux {
             })
         }
 
+        /// Watches the end of process PID from now on, in place of the one before. The watched paths and their words stay.
+        /// `ESRCH`: no such process, so it has ended. A process that ends before this call is a word too.
+        pub fn watch_end(&mut self, pid: u32) -> io::Result<()> {
+            self.exit = pidfd(pid)?;
+            Ok(())
+        }
+
+        /// What wakes this wait from another thread.
+        pub fn ringer(&self) -> Ringer {
+            Ringer(self.wake.clone())
+        }
+
         /// Watches folder DIR for a file made or moved into it.
         pub fn watch_made(&self, dir: &Path) -> io::Result<()> {
             self.watch(dir, Kinds::CREATE | Kinds::MOVED_IN)
@@ -86,21 +121,21 @@ mod linux {
             self.watch(path, Kinds::MODIFY)
         }
 
+        /// Watches the lock file PATH for a write, and for the close of a descriptor that could write it: the last one
+        /// closes when the last program that holds the lock lets it go ([`HEARS_CLOSE`]).
+        pub fn watch_lock(&self, path: &Path) -> io::Result<()> {
+            self.watch(path, Kinds::MODIFY | Kinds::CLOSE_WRITE)
+        }
+
         /// Watches PATH for the changes KINDS names: a change writes the wake.
         fn watch(&self, path: &Path, kinds: Kinds) -> io::Result<()> {
-            let wake = self.wake.clone();
+            let ringer = self.ringer();
             let spec = Spec {
                 path: path.to_path_buf(),
                 kinds,
                 recursive: false,
             };
-            let w = watch_with(spec, move |_| {
-                // the counter of an eventfd takes any number of writes; a full one (never) is a wake already
-                if (&*wake).write_all(&1u64.to_ne_bytes()).is_err() {
-                    tracing::debug!("the job wait's wake was full");
-                }
-            })
-            .map_err(io::Error::other)?;
+            let w = watch_with(spec, move |_| ringer.ring()).map_err(io::Error::other)?;
             saman::lock(&self.watches).push(w);
             Ok(())
         }
@@ -148,6 +183,20 @@ mod linux {
             }
         }
 
+        /// How many words came since the last look, each event made before this call among them. They are read off.
+        #[cfg(test)]
+        pub(super) fn words(&self) -> u64 {
+            if let Some(w) = saman::lock(&self.watches).first() {
+                w.flush();
+            }
+            let mut count = [0u8; 8];
+            // an empty counter gives nothing to read
+            match (&*self.wake).read_exact(&mut count) {
+                Ok(()) => u64::from_ne_bytes(count),
+                Err(_) => 0,
+            }
+        }
+
         /// Reads off the wake (it is non-blocking: one read takes the whole counter, and an empty one is `EAGAIN`).
         fn drain(&self) {
             let mut buf = [0u8; 8];
@@ -178,6 +227,8 @@ mod macos {
     /// The queue of the events, and the descriptors that keep the watched paths open (a vnode event needs one).
     pub struct Wait {
         queue: OwnedFd,
+        /// The process whose end is heard.
+        pid: u32,
         held: Mutex<Vec<OwnedFd>>,
     }
 
@@ -209,10 +260,29 @@ mod macos {
             unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
             let wait = Wait {
                 queue,
+                pid,
                 held: Mutex::new(Vec::new()),
             };
             wait.add(&change(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))?;
             Ok(wait)
+        }
+
+        /// Watches the end of process PID from now on, in place of the one before. The watched paths and their words stay.
+        /// `ESRCH`: no such process, so it has ended.
+        pub fn watch_end(&mut self, pid: u32) -> io::Result<()> {
+            // asked also for the same process: one that has ended is `ESRCH`
+            self.add(&change(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))?;
+            if pid == self.pid {
+                return Ok(());
+            }
+            let mut old = change(self.pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT);
+            old.flags = libc::EV_DELETE;
+            // an ended process has left the queue by itself
+            if let Err(e) = self.add(&old) {
+                tracing::trace!("the process before was not watched any more: {e}");
+            }
+            self.pid = pid;
+            Ok(())
         }
 
         /// Watches folder DIR for a file made or moved into it.
@@ -223,6 +293,11 @@ mod macos {
         /// Watches file PATH for a write.
         pub fn watch_written(&self, path: &Path) -> io::Result<()> {
             self.watch(path, libc::NOTE_WRITE | libc::NOTE_EXTEND)
+        }
+
+        /// Watches the lock file PATH for a write (a close is no event here: [`HEARS_CLOSE`]).
+        pub fn watch_lock(&self, path: &Path) -> io::Result<()> {
+            self.watch_written(path)
         }
 
         /// Watches PATH for the changes FFLAGS names (`libc::NOTE_*`): the path is opened for events only (it is not read).
@@ -306,11 +381,19 @@ impl Wait {
         Ok(Wait)
     }
 
+    pub fn watch_end(&mut self, _pid: u32) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn watch_made(&self, _dir: &Path) -> io::Result<()> {
         Ok(())
     }
 
     pub fn watch_written(&self, _path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn watch_lock(&self, _path: &Path) -> io::Result<()> {
         Ok(())
     }
 
@@ -360,6 +443,62 @@ mod tests {
             assert_eq!(wait.until(b, Duration::ZERO), Woke::default());
             drop(long.kill());
             drop(long.wait());
+        })
+        .unwrap();
+    }
+
+    /// [D] The process that is watched can change while the wait stands: a word of a watched folder that came before the
+    /// change is kept, the new process's end is a word, and one that is gone is `ESRCH`.
+    #[test]
+    fn a_change_of_the_watched_process_keeps_the_words_of_the_paths() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut long = command(b, "sleep", &["600"]);
+            let mut wait = Wait::new(std::process::id()).unwrap();
+            wait.watch_made(d.path()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&d.path().join("a")), b"x").unwrap();
+            wait.watch_end(long.id()).unwrap();
+            let woke = wait.until(b, Duration::from_secs(5));
+            assert!(woke.changed && !woke.exit, "{woke:?}");
+            drop(long.kill());
+            assert!(wait.until(b, Duration::from_secs(5)).exit);
+            drop(long.wait());
+            let gone = wait.watch_end(long.id()).unwrap_err();
+            assert_eq!(gone.raw_os_error(), Some(libc::ESRCH));
+        })
+        .unwrap();
+    }
+
+    /// [D] The close of a lock file that was open for writing is a word, the close of one that was open for reading is not
+    /// (each look at a lock opens it so).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_close_of_a_held_lock_file_is_a_word() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("l");
+            let held = eitri::open_lock(b, &path, 0o600).unwrap();
+            let wait = Wait::new(std::process::id()).unwrap();
+            wait.watch_lock(&path).unwrap();
+            drop(eitri::fs::open(b, &path).unwrap());
+            drop(held);
+            // the events come in their order, so a word of the first close would be here with that of the second
+            assert_eq!(wait.words(), 1, "the close of the held file, and no other");
+        })
+        .unwrap();
+    }
+
+    /// [D] A ring from another thread is a word, also one that came before the wait began.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_ring_is_a_word_and_an_early_one_is_kept() {
+        saman::entry(|b| {
+            let wait = Wait::new(std::process::id()).unwrap();
+            let ringer = wait.ringer();
+            let other = saman::spawn_thread("ringer", move |_| ringer.ring()).unwrap();
+            saman::join(b, other).unwrap();
+            assert!(wait.until(b, Duration::from_secs(5)).changed);
+            assert_eq!(wait.until(b, Duration::ZERO), Woke::default(), "read off");
         })
         .unwrap();
     }
