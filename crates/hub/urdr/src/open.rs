@@ -276,6 +276,17 @@ pub fn open_store_within(
             keys_on(&conn)?;
             Ok(conn)
         }
+        (
+            None,
+            schema::Opened::Refused {
+                found,
+                why: schema::RefuseWhy::NeedsUpdate,
+            },
+        ) => Err(Error::Refused(format!(
+            "{} at {}",
+            schema::needs_update(chain.file, found, chain.target()),
+            spec.path.display()
+        ))),
         (None, opened) => Err(Error::Refused(format!(
             "{} at {}: {opened:?}",
             chain.file,

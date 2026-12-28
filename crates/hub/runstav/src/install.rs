@@ -115,6 +115,9 @@ pub struct State {
     /// More folders that stay until the next checked update: what an earlier way back or roll back left.
     #[serde(default)]
     pub held: Vec<Place>,
+    /// The versions whose stores are among `held`: their folders under `versions/` stay as long.
+    #[serde(default)]
+    pub held_versions: Vec<String>,
     /// The folders that may be deleted. The writer of the file adds them.
     #[serde(default)]
     pub retired: Vec<Retired>,
@@ -173,7 +176,10 @@ pub fn read(b: &saman::Blocking, data: &Path) -> villa::Result<Option<State>> {
     // the way out of a file that does not read
     let broken = |e: String| {
         wrong(format!(
-            "{e}. No store is opened and nothing is deleted. Put {FILE} back from a backup of the data folder"
+            "{e}. No store is opened and nothing is deleted. Put {FILE} back from a backup of the data folder. With no \
+             backup, move {} to another place and run the command again: it opens each store at its first place, or \
+             lists the numbered folders and the steps",
+            at.display()
         ))
     };
     let absolute = std::path::absolute(&at).map_err(|e| wrong(e.to_string()))?;
@@ -250,6 +256,7 @@ mod tests {
                 before: None,
                 left: None,
                 held: Vec::new(),
+                held_versions: Vec::new(),
                 retired: Vec::new(),
                 linked: true,
             };

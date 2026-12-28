@@ -731,8 +731,12 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
                   --back` serves its older copy"
             )),
             "refused" if why == "NeedsUpdate" => out.push_str(&format!(
-                 "\n{file}: it has schema {from} and this program reads {to}; only `drgnx update` changes it (`drgnx store \
-                  apply` when this version is installed already), so it is left as it is"
+                "\n{}",
+                urdr::schema::needs_update(
+                    file,
+                    u32::try_from(row["from"].as_u64().unwrap_or(0)).unwrap_or(0),
+                    u32::try_from(to).unwrap_or(0)
+                )
             )),
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
@@ -814,7 +818,7 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 v["running"] = json!(true);
                 annall::out_line(&v.to_string());
             } else {
-                annall::out_line(&(summary(&v)).to_string());
+                annall::out_line(&format!("{}{}", summary(&v), unlisted_lines(b, env)));
             }
             0
         }
@@ -849,6 +853,25 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             }
         },
     }
+}
+
+/// Each numbered folder of a store that the record of the install does not name: it is not in use, and only the user can
+/// say what it is (a record put back from a backup leaves the newer folders so).
+fn unlisted_lines(b: &saman::Blocking, env: &Env) -> String {
+    let data = paths::data_dir(env);
+    let Ok(Some(state)) = runstav::install::read(b, &data) else {
+        return String::new();
+    };
+    runstav::stores::unlisted_folders(b, &state, &data, &runstav::stores::hub_dir(env))
+        .into_iter()
+        .map(|folder| {
+            format!(
+                "\n{}: this folder of a store is not in {}; no version uses it, and nothing removes it",
+                folder.display(),
+                runstav::install::path(&data).display()
+            )
+        })
+        .collect()
 }
 
 /// The beats the control socket's `status` C calls stale, one phrase (the `stale` ones, each with its label and age).
@@ -1022,7 +1045,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     if json_out {
         annall::out_line(&v.to_string());
     } else {
-        annall::out_line(&(text(&v, &sandbox)).to_string());
+        annall::out_line(&format!("{}{}", text(&v, &sandbox), unlisted_lines(b, env)));
     }
     0
 }

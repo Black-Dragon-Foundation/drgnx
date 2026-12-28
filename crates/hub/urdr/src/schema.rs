@@ -212,6 +212,15 @@ pub enum RefuseWhy {
     NeedsUpdate,
 }
 
+/// The text of [`RefuseWhy::NeedsUpdate`] for the store FILE at schema FOUND, when this program reads READS: the one
+/// text of the start of the hub, of each open and of the doctor.
+pub fn needs_update(file: &str, found: u32, reads: u32) -> String {
+    format!(
+        "{file} has schema {found} and this program reads {reads}; only `drgnx update` changes it (`drgnx store apply` \
+         when this version is installed already), so it is left as it is"
+    )
+}
+
 impl Opened {
     /// A word for `doctor` and the logs.
     pub fn word(&self) -> &'static str {

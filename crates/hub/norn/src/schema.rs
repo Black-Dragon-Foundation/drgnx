@@ -330,10 +330,7 @@ fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
         );
     }
     if matches!(why, urdr::schema::RefuseWhy::NeedsUpdate) {
-        return format!(
-            "work.db has schema {found} and this program reads {SCHEMA}; only `drgnx update` changes it (`drgnx store \
-             apply` when this version is installed already), so it is left as it is"
-        );
+        return urdr::schema::needs_update("work.db", found, SCHEMA);
     }
     format!(
         "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \

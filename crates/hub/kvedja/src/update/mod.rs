@@ -956,6 +956,7 @@ fn forward(
             before: None,
             left: None,
             held: Vec::new(),
+            held_versions: Vec::new(),
             retired: Vec::new(),
             linked: true,
         };
@@ -1110,6 +1111,9 @@ fn forward(
         before,
         left: known.as_ref().and_then(|s| s.left.clone()),
         held: known.as_ref().map_or_else(Vec::new, |s| s.held.clone()),
+        held_versions: known
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.held_versions.clone()),
         retired: known.as_ref().map_or_else(Vec::new, |s| s.retired.clone()),
         linked: false,
     };
@@ -1240,6 +1244,7 @@ fn record_checked(b: &saman::Blocking, env: &Env, mut state: State) -> villa::Re
     state.checked = true;
     state.left = None;
     state.held = Vec::new();
+    state.held_versions = Vec::new();
     record::write(b, env, &state)
 }
 
@@ -1900,23 +1905,25 @@ fn way_back_asked(
         let texts = way_back::texts(&stores, &from, &target, host.now())?;
         let moved = way_back::moved(&from, &target.version)?;
         let older_jobs = older.file(Kind::Jobs);
-        if moved.contains(&Kind::Jobs)
-            && eitri::fs::present(b, &older_jobs)
-            && let Err(e) = way_back::jobs_now(
-                b,
-                &way_back::stores_of(&stores, &from)?.file(Kind::Jobs),
-            )
-        {
-            return Err(villa::Error::invalid(format!(
-                "{e}. A way back would bring back the older permissions of the runners, with nothing to replace them. \
-                 Make the jobs store of this version readable first (`drgnx store restore jobs.db <file>`, then `drgnx \
-                 store apply`), from your own backup or from the older copy {}",
-                older_jobs.display()
-            )));
+        // read now: it stands in when the store does not read after the hub's stop
+        let mut jobs = None;
+        if moved.contains(&Kind::Jobs) && eitri::fs::present(b, &older_jobs) {
+            let newer = way_back::stores_of(&stores, &from)?.file(Kind::Jobs);
+            match way_back::jobs_now(b, &newer) {
+                Ok(read) => jobs = Some(read),
+                Err(e) => {
+                    return Err(villa::Error::invalid(format!(
+                        "{e}. A way back would bring back the older permissions of the runners, with nothing to replace \
+                         them. Make the jobs store of this version readable first (`drgnx store restore jobs.db <file>`, \
+                         then `drgnx store apply`), from your own backup or from the older copy {}",
+                        older_jobs.display()
+                    )));
+                }
+            }
         }
-        Ok((stores, target, texts, moved))
+        Ok((stores, target, texts, moved, jobs))
     });
-    let (stores, target, texts, moved) = match chosen {
+    let (stores, target, texts, moved, jobs) = match chosen {
         Ok(c) => c,
         Err(e) => return refused(Step::Choose, 2, format!("{e}; nothing changed")),
     };
@@ -1976,7 +1983,7 @@ fn way_back_asked(
             );
         }
     };
-    let lines = match way_back::prepare(b, &stores, &from, &target, None) {
+    let lines = match way_back::prepare(b, &stores, &from, &target, jobs.as_ref()) {
         Ok(lines) => lines,
         Err(e) => {
             return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));

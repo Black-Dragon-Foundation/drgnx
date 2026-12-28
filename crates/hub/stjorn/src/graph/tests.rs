@@ -1310,6 +1310,33 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
     })
 }
 
+/// A `work.db` that the record does not list can be the only copy of newer days: it is named and never removed.
+#[test]
+fn the_excise_never_removes_a_work_db_that_can_be_the_only_copy() {
+    saman::block_on_current(async move {
+        const TEXT: &str = "secret title of the task";
+        let (dir, w, _, _) = fixture().await;
+        let made = task_write(&w, json!({"op": "create", "title": TEXT, "project": MINE})).await;
+        let id = made["id"].as_str().unwrap().to_owned();
+        let older = dir.path().join("stores/work.3/work.db");
+        eitri::fs::create_dir_all_async(older.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&older, format!("row {TEXT} end"))
+            .await
+            .unwrap();
+        let p = json!({"target": id, "reason": "r", "rotate_backups": true});
+        let a = excise_of(&w, None, &user(), serde_json::from_value(p).unwrap())
+            .await
+            .unwrap();
+        assert!(eitri::fs::present_async(&older).await, "{a}");
+        assert_eq!(a["backups_removed"], json!([]), "{a}");
+        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
+        assert!(a["older_goes"].is_string(), "{a}");
+    })
+}
+
 /// Without the flags both copies stay as they were and the answer lists them as still holding the text.
 #[test]
 fn the_excise_leaves_the_copies_alone_unless_asked() {

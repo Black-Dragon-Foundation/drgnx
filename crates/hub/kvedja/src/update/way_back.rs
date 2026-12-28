@@ -280,8 +280,8 @@ fn number_of(path: &Path, key: &str) -> villa::Result<Option<u64>> {
 
 /// The older stores made ready, before the write that makes TARGET current: a new `instance` for each that comes back,
 /// an `epoch` of the jobs store above the newer one's, and the allow-lists of now. START is what the jobs store held
-/// when this update started (a roll back): it stands in when the store of now does not read. A stop part way changes
-/// no version and costs nothing: it is done again.
+/// when this command started: it stands in when the store of now does not read. A stop part way changes no version and
+/// costs nothing: it is done again.
 pub fn prepare(
     b: &saman::Blocking,
     stores: &Stores,
@@ -301,7 +301,7 @@ pub fn prepare(
             (Ok(read), _) => jobs = Some(read),
             (Err(e), Some(start)) => {
                 lines.push(format!(
-                    "WARNING: {e}. The allow-lists that this update read when it started are used"
+                    "WARNING: {e}. The allow-lists that this command read when it started are used"
                 ));
                 jobs = Some(start.clone());
             }
@@ -344,8 +344,14 @@ pub fn state_after(
     prior: Option<&State>,
 ) -> villa::Result<State> {
     let mut held: BTreeSet<Place> = prior.iter().flat_map(|s| &s.held).cloned().collect();
+    let mut versions: BTreeSet<String> = prior
+        .iter()
+        .flat_map(|s| &s.held_versions)
+        .cloned()
+        .collect();
     if let Some(left) = prior.and_then(|s| s.left.as_ref()) {
         held.extend(places_of(left)?.into_iter().map(place));
+        versions.insert(left.id.clone());
     }
     if target.streams_kept {
         held.insert(place((Kind::Streams, target.older_streams)));
@@ -358,6 +364,7 @@ pub fn state_after(
         before: None,
         left: Some(from.clone()),
         held: held.into_iter().collect(),
+        held_versions: versions.into_iter().collect(),
         retired: prior.map_or_else(Vec::new, |s| s.retired.clone()),
         linked: false,
     })

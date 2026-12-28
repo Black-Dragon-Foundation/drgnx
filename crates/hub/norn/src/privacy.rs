@@ -57,6 +57,9 @@ pub struct PrivacyReport {
     /// The exports that still hold one: the user's own files, only listed.
     #[serde(default)]
     pub exports_holding: Vec<PathBuf>,
+    /// The files of the older folders of the hub's other stores that hold one: only listed ([`OLDER_GOES`]).
+    #[serde(default)]
+    pub older_holding: Vec<PathBuf>,
     /// The user's own deny entries added and removed (`kind:path`).
     #[serde(default)]
     pub denied_added: Vec<String>,
@@ -298,14 +301,24 @@ pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr
     Ok(())
 }
 
+/// [`apply_in`] with no hub folder: the older folders of the hub's other stores are not searched.
+pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {
+    apply_in(writer, deny, None).await
+}
+
 /// Apply DENY, the list just loaded (and already in force, so no door lets back in what goes here), against the
 /// applied state in `meta`: what it now denies is retired and excised, then the applied state and the notice are
 /// written in one tx, then the store is scrubbed. Nothing is written when nothing changed. The caller loads DENY;
-/// this reads no file but the store.
+/// this reads no file but the store and, after an excise, the copies it searches: with HUB (`<state>/hub`), the older
+/// folders of the hub's other stores too.
 ///
 /// A list with a fault ([`DenyList::waits`]) is no decision of the user, and what goes does not come back: it deletes
 /// nothing and leaves the applied state, so the file that is right again is compared with the last list that was.
-pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {
+pub async fn apply_in(
+    writer: &WriterHandle,
+    deny: Arc<DenyList>,
+    hub: Option<&Path>,
+) -> villa::Result<PrivacyReport> {
     if let Some(why) = deny.waits() {
         return Ok(PrivacyReport {
             ignored: deny.warnings().to_vec(),
@@ -422,19 +435,27 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))?;
+    let mut text = text;
     if !found.is_empty() {
         if let Err(e) = excise::scrub(writer).await {
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
-        // the byte search reads every backup and export: on a blocking class, never on a runtime worker
+        // the byte search reads every backup, export and older store: on a blocking class, never on a runtime worker
         let data = writer.data().to_path_buf();
         let live = writer.path().to_path_buf();
-        let (deletable, holding) = saman::blocking::FS
+        let hub = hub.map(Path::to_path_buf);
+        let (deletable, holding, older, note) = saman::blocking::FS
             .run("privacy-copies", move |b| {
                 #[cfg(test)]
                 tests::hooks::copies(&live);
                 let holding = excise::holding(b, &kept_copies(b, &data, &live), &needles);
-                (deletable_copies_in(b, &data, &live), holding)
+                let mut older =
+                    hub.map_or_else(Vec::new, |h| older_holding(b, &data, &h, &needles));
+                let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) =
+                    holding.into_iter().partition(|f| !only_copy(b, &data, f));
+                older.extend(only);
+                let note = way_back_note(b, &data, &holding);
+                (deletable_copies_in(b, &data, &live), holding, older, note)
             })
             .await?;
         for f in holding {
@@ -444,30 +465,83 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
                 report.exports_holding.push(f);
             }
         }
+        report.older_holding = older;
+        // the user may have no other word of it: a change of the files by a plain write has no command that answers
+        let n = in_older_folders(
+            writer.data(),
+            &report.older_holding,
+            &report.backups_holding,
+        );
+        if n > 0 {
+            let files = if n == 1 { "file" } else { "files" };
+            text.push_str(&format!(
+                "; older store folders still hold removed text ({n} {files})"
+            ));
+        }
+        if let Some(note) = note {
+            text.push_str(&format!("; {note}"));
+        }
         // the copies found are the store's (`held_copy`): once the values are excised nothing could find them again,
         // so every later answer, a restart's included, offers them from these rows until they are deleted or gone
-        if !report.backups_holding.is_empty() {
-            let held: Vec<String> = report
-                .backups_holding
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            writer
-                .write(meta(), move |tx| {
-                    for p in &held {
-                        tx.sql().execute(
-                            "insert into held_copy (path, at) values (?1, ?2) on conflict (path) do nothing",
-                            (p, now()),
-                        )?;
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|e| villa::Error::internal(e.to_string()))?;
-        }
+        let held = [&report.backups_holding[..], &report.older_holding[..]].concat();
+        hold(writer, &held).await?;
     }
     report.notice = Some(text);
     Ok(report)
+}
+
+/// The copies FOUND holding removed text, kept in `held_copy`.
+pub async fn hold(writer: &WriterHandle, found: &[PathBuf]) -> villa::Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    let held: Vec<String> = found
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    writer
+        .write(meta(), move |tx| {
+            for p in &held {
+                tx.sql().execute(
+                    "insert into held_copy (path, at) values (?1, ?2) on conflict (path) do nothing",
+                    (p, now()),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| villa::Error::internal(e.to_string()))
+}
+
+/// The files of the older folders of the stores of the hub's folder HUB that hold one of NEEDLES: the one search of them,
+/// for an excise and for a revoke. Nothing in them is ever removed: a way back reads them. A folder that cannot be listed
+/// is HUB itself: not shown to be free of the text.
+pub fn older_holding(
+    b: &saman::Blocking,
+    data: &Path,
+    hub: &Path,
+    needles: &[Vec<u8>],
+) -> Vec<PathBuf> {
+    match runstav::stores::other_hub_files(b, data, hub) {
+        Ok(files) => excise::holding(b, &files, needles),
+        Err(e) => {
+            tracing::warn!("the older store folders were not searched: {e}");
+            vec![hub.to_path_buf()]
+        }
+    }
+}
+
+/// When a file of an older store folder goes, said with every answer that names one.
+pub const OLDER_GOES: &str = "An older store folder still holds removed text. The next checked `drgnx update` removes \
+     it when no version needs it, and no command removes it before: it can be the only copy of newer days. It stays when \
+     a program wrote to it or has it open, or when the record of the install does not list it: remove it yourself then, \
+     when you do not need it.";
+
+/// How many of the files that hold removed text are in an older store folder: all of OLDER, and the `work.db` files of
+/// other versions among COPIES, in the data folder DATA.
+pub fn in_older_folders(data: &Path, older: &[PathBuf], copies: &[PathBuf]) -> usize {
+    older.len() + copies.iter().filter(|p| of_a_version(data, p)).count()
 }
 
 /// The copies of the content of the file LIVE that the install with the data folder DATA keeps: [`excise::kept_copies_in`]
@@ -481,12 +555,40 @@ pub fn kept_copies(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf
 /// The copies that a revoke may delete: [`kept_copies`] without the exports, which are the user's own files. A way back
 /// to a version whose `work.db` is deleted is refused from then on.
 pub fn deletable_copies_in(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
-    let export = data.join("export");
     kept_copies(b, data, live)
         .into_iter()
-        .filter(|p| !p.starts_with(&export))
+        .filter(|p| !p.starts_with(data.join("export")) && !only_copy(b, data, p))
         .collect()
 }
+
+/// True when FILE is a `work.db` of another version that can be the only copy of newer days: it is named, and never
+/// removed on request.
+pub fn only_copy(b: &saman::Blocking, data: &Path, file: &Path) -> bool {
+    of_a_version(data, file)
+        && runstav::stores::work_copy(b, data, file) == runstav::stores::WorkCopy::OnlyCopy
+}
+
+/// True when FILE is a `work.db`, or a side file of one, in the folder of a version in the data folder DATA.
+fn of_a_version(data: &Path, file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("work.db"))
+        && (file.parent() == Some(data) || file.starts_with(data.join(runstav::stores::NUMBERED)))
+}
+
+/// Said before the `work.db` of the version before is deleted, when FILES has it.
+pub fn way_back_note(b: &saman::Blocking, data: &Path, files: &[PathBuf]) -> Option<&'static str> {
+    files
+        .iter()
+        .any(|f| {
+            of_a_version(data, f)
+                && runstav::stores::work_copy(b, data, f) == runstav::stores::WorkCopy::Before
+        })
+        .then_some(WAY_BACK_LOST)
+}
+
+/// What the deletion of the `work.db` of the version before costs.
+pub const WAY_BACK_LOST: &str = "One of the backups that hold the text is the work.db of the version before. Once it is \
+     deleted, `drgnx update --back` is not possible.";
 
 /// [`deletable_copies_in`] the folder of WORK_DB.
 #[cfg(test)]

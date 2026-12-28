@@ -149,8 +149,10 @@ pub(super) fn set_link(
 pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()> {
     if !eitri::fs::is_dir(b, layout.version(id)) {
         return Err(villa::Error::invalid(format!(
-            "no version {id} under {}",
-            layout.versions().display()
+            "no version {id} under {}. When {install} names it, put that folder back from a backup; with none, move \
+             {install} to another place and run the command again: it says how to choose the folder of each store",
+            layout.versions().display(),
+            install = runstav::install::path(&layout.root).display()
         )));
     }
     // previous first: a crash in between leaves `current` and `previous` the same, never a `current` that has no

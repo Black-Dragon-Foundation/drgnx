@@ -550,7 +550,16 @@ the store; the user's commands write them (call 8; question 5).
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/`) and `exports_holding`. The excise op also searches the older folders of the hub's other stores and the older `streams` folders (`runstav::stores::other_hub_files`) and lists a hit in `backups_holding`; no op removes such a file. **`apply` and `tick` never delete a file:** a
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/` and the
+  other versions' `work.db`) and `exports_holding`. **The older folders of the hub's other stores** and the older
+  `streams` folders are searched by one function, `norn::privacy::older_holding` (`runstav::stores::other_hub_files`),
+  for an excise and for a revoke (`apply_in`, with the hub folder that `CoordDb::set_hub_folder` holds); a hit is
+  `older_holding`, is kept in `held_copy` so that each later `graph/privacy` names it until the file is gone, and no op
+  removes it. A `work.db` of another version that can be the only copy of newer days (`runstav::stores::work_copy`:
+  the one that `--back` left, one that the record does not list or that was written to since, each one when there is no
+  record) is treated the same way. `older_goes` (`OLDER_GOES`) says when such a folder goes, and a revoke's notice
+  counts the files. When a deletable copy is the `work.db` of the version before, the answer says first that its
+  deletion ends `update --back` (`way_back_note`). **`apply` and `tick` never delete a file:** a
   change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
   {delete_copies}` (user only) calls it, which the revoke and deny commands send after

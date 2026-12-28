@@ -220,10 +220,8 @@ pub(super) enum Decision {
     Rebuild {
         from: u32,
         why: RebuildWhy,
-        /// Back up first (a source or live store).
+        /// Keep the file it replaces (a source or live store).
         backup: bool,
-        /// The file cannot be read, so it is moved aside, not copied.
-        aside: bool,
     },
     Refuse {
         found: u32,
@@ -241,7 +239,7 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
             found: 0,
             why: RefuseWhy::WouldLoseData(RebuildWhy::Unreadable(e.clone())),
         },
-        Probe::Unreadable(e) => lossy(s, by, 0, RebuildWhy::Unreadable(e.clone()), true),
+        Probe::Unreadable(e) => lossy(s, by, 0, RebuildWhy::Unreadable(e.clone())),
         Probe::Found { app_id, number } => {
             if *app_id != 0 && *app_id != APPLICATION_ID {
                 return Decision::Refuse {
@@ -262,8 +260,8 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
                         found: n,
                         why: RefuseWhy::NewerSource,
                     },
-                    Class::Live => rebuild(n, RebuildWhy::Newer, true, false),
-                    Class::Derived => rebuild(n, RebuildWhy::Newer, false, false),
+                    Class::Live => rebuild(n, RebuildWhy::Newer, true),
+                    Class::Derived => rebuild(n, RebuildWhy::Newer, false),
                 }
             } else if kept_at_start {
                 Decision::Refuse {
@@ -271,7 +269,7 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
                     why: RefuseWhy::NeedsUpdate,
                 }
             } else if n < s.base {
-                lossy(s, by, n, RebuildWhy::BelowBase, false)
+                lossy(s, by, n, RebuildWhy::BelowBase)
             } else {
                 Decision::Migrate { from: n }
             }
@@ -280,11 +278,11 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
 }
 
 /// A rebuild that costs data when the store is a source: refused unless the user's own command opens it.
-pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy, aside: bool) -> Decision {
+pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy) -> Decision {
     match s.class {
-        Class::Derived => rebuild(from, why, false, false),
-        Class::Live => rebuild(from, why, true, aside),
-        Class::Source if by.may_lose_source() => rebuild(from, why, true, aside),
+        Class::Derived => rebuild(from, why, false),
+        Class::Live => rebuild(from, why, true),
+        Class::Source if by.may_lose_source() => rebuild(from, why, true),
         Class::Source => Decision::Refuse {
             found: from,
             why: RefuseWhy::WouldLoseData(why),
@@ -292,11 +290,6 @@ pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy, aside: bool)
     }
 }
 
-fn rebuild(from: u32, why: RebuildWhy, backup: bool, aside: bool) -> Decision {
-    Decision::Rebuild {
-        from,
-        why,
-        backup,
-        aside,
-    }
+fn rebuild(from: u32, why: RebuildWhy, backup: bool) -> Decision {
+    Decision::Rebuild { from, why, backup }
 }

@@ -264,7 +264,8 @@ pub fn next_number(
         })
 }
 
-/// The files of KIND's store at number 0 removed: the store and its side files, and for the streams their segments and
+/// The files of KIND's store at number 0 removed, the database first: what a stop leaves then is never taken for a
+/// store, and the next clean-up removes it. Removed are the store and its side files, and for the streams their segments and
 /// seal key; the journals and worktrees stay. The caller asks only for a folder that the state file lists as left.
 pub fn remove_first(
     b: &saman::Blocking,
@@ -277,8 +278,9 @@ pub fn remove_first(
     for side in ["-shm", LEASE] {
         names.push(format!("{}.db{side}", kind.name()).into());
     }
-    // deepest first: a folder goes after what it holds
-    names.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    // the database, then deepest first: a folder goes after what it holds
+    let database = PathBuf::from(format!("{}.db", kind.name()));
+    names.sort_by_key(|p| (*p != database, std::cmp::Reverse(p.components().count())));
     let mut removed = Vec::new();
     for name in names {
         let at = folder.join(name);

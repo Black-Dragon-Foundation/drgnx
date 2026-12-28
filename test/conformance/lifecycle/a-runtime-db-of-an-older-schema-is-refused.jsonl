@@ -5,5 +5,6 @@
 {"do": "sqlite", "path": "$STATE/hub/runtime.db", "sql": ["update meta set value = '1' where key = 'schema'"]}
 {"do": "start", "hub": "h2", "same_root_as": "h", "wait": false}
 {"do": "expect_exit", "hub": "h2", "code": 1}
+{"do": "file", "path": "$STATE/hub/log/hub-*.jsonl", "contains": "drgnx store apply"}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select value from meta where key = 'schema'", "rows": [["1"]]}
 {"do": "file", "path": "$DATA/backup", "exists": false}

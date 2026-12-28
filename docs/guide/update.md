@@ -175,7 +175,7 @@ The steps, in order:
    file does not name as current does not serve the stores.
 10. If the check fails, the update rolls back (exit 6): the old build is current again with its own folders, and the hub
     starts from it. Writes made to the changed stores after the copy are lost in the old version, and the update says
-    which. The allow-lists that the update read when it started, or those of now, are carried over, as at `--back`. When
+    which. The allow-lists that the command read when it started, or those of now, are carried over, as at `--back`. When
     the jobs store cannot be read at all, the roll back still goes on, and each allow-list is empty (`drgnx jobs allow`
     sets one again). The new folders stay until the next checked update.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
@@ -300,19 +300,31 @@ update names it. Remove it yourself when you do not need it.
 ## The record of the store folders
 
 `<data>/install.json` says which folder each version uses. When that file is not there and a store is in a numbered
-folder, drgnx cannot know which folder is current. Then no store is opened, nothing is deleted, and the message names
-both and says what to do: put `install.json` back from a backup of your data folder. With no backup, move the files of
-the folder that you want to the first place of its store, move each `stores` folder to another place, and start again.
+folder, drgnx cannot know which folder is current. Then no store is opened, nothing is deleted, and the message lists
+each numbered folder with the first place of its store. Put `install.json` back from a backup of your data folder. With
+no backup, do these steps:
+
+1. For each store in the list, choose one folder.
+2. Move away what is at the first place of that store: `NAME.db` with `NAME.db-wal` and `NAME.db-shm`; for the streams
+   also the folder `segments` and the file `seal.key`. An old `-wal` beside a new file damages it.
+3. Move the files of the chosen folder to the first place.
+4. Move each `stores` folder to another place, and start again.
+
+When `install.json` is there and cannot be read, move it to another place and do the same.
+
+When `install.json` was put back from an older backup, a numbered folder that it does not name can be there.
+`drgnx doctor`, `drgnx status` and each update name such a folder; nothing reads or removes it.
 
 ## What is kept
 
 After the next checked update, drgnx removes only the folders that the record lists as left and that no version of it
 needs, with the old store files at their first places and the backup sets of older programs. It keeps a folder that was
 written to since it was left, or that a program has open, and says so. A numbered folder that the record does not list is
-named and stays. A version folder is removed when the record names it no more and neither `current` nor `previous`
-does. The first run also removes the debris the old updater left (`pre-*` and
-`aside-*` folders, and old search and work databases). It lists each path first, and does it once. The clean step removes
-only what an update made or left: your own `*.bak-*` copies of the binary and the bundle stay.
+named and stays. A store that drgnx makes again is kept in `<data>/backup/replaced/`, which no clean-up touches. A
+version folder is removed when the record names it no more and neither `current` nor `previous` does. The first run also
+removes the debris the old updater left (`pre-*` and `aside-*` folders, and old search and work databases). It lists each
+path first, and does it once. The clean step removes only what an update made or left: your own `*.bak-*` copies of the
+binary and the bundle stay.
 
 ## A hub of another build
 

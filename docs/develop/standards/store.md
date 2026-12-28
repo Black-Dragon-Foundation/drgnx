@@ -62,8 +62,12 @@ The folder of a kept store has a number, so that an update can give one store a 
   lost. Nothing is opened and nothing is deleted.
 - A store folder is deleted only when the record lists it as `retired`: a folder that this install made and that an update
   or a way back left. It goes only when no version names it, no program holds its lease, and its fingerprint (size and
-  newest write) is the one of when it was left. A folder that the record does not list is said and stays. No other code
-  deletes a store folder.
+  newest write) is the one of when it was left. A folder that the record does not list is said and stays. The clean-up
+  renames a folder to `*.removing` before it removes it; at number 0 it removes the database first. The one other
+  deletion is the user's `work.db` removal (excise, revoke), and only of a copy that `runstav::stores::work_copy` does
+  not call the only one.
+- A file that is put aside because a store is replaced is kept by `urdr::schema::keep` under `<data>/backup/replaced/`
+  (`store reset`, `store restore`, and a rebuild that has no copy of its own). No clean-up removes it.
 - Each start of a hub takes the leases that the update holds by value, so that they are dropped before it.
 - The hub reads the numbers once, at its start, and gives them to its processes in their start arguments
   (`drgnx service NAME DIR SOCKET STORES`). A process that gets no numbers, or not all of them, does not start.
@@ -320,8 +324,8 @@ as written is in the file.
 What an open does, by number and class: no file is made; the target is kept; between `base` and the target is migrated in
 one `BEGIN IMMEDIATE` transaction after a backup (`VACUUM INTO` and `integrity_check`, under
 `<data>/backup/pre-<commit>/`), with `foreign_key_check`, `quick_check` and a schema compare against `create` before the
-commit; below the base, a failed step or a failed check is a rebuild (backup first for a source or live store, none for
-a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
+commit; below the base, a failed step or a failed check is a rebuild (the file kept first under `backup/replaced/` for a
+source or live store, none for a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
 a source store that a rebuild would empty is refused and left as it is; only `drgnx update` with the user's answer
 and `drgnx store reset NAME` rebuild it. A file of another application (`application_id`) is refused. A backup that
 cannot finish is a refusal, never a change.
@@ -349,7 +353,8 @@ A copy of a store is urdr's: `urdr::schema` makes the checked copy before a chan
 (`<hub>/records-backup/<date>/work.db`): `VACUUM INTO` through `<file>.tmp`, an integrity check of the copy, then the
 rename (the folder 0700, the copy 0600). No other code copies a store.
 
-The user's own commands, `store reset` and `store restore`, keep the file they replace with `urdr::schema::keep`: the bytes
+The user's own commands, `store reset` and `store restore`, and a rebuild keep the file they replace with
+`urdr::schema::keep` (a rebuild inside an update's copy makes none: the older folder is the file as it was): the bytes
 of the file, its `-wal` and its `-shm`, under the next free number at `backup/replaced/<path>.<N>`. It is not a `VACUUM INTO`:
 a file that cannot be read must be kept too, and a `-wal` that belongs to another file would be read into the copy. The
 check runs on the copy and only says whether it passes. The rotation of the `pre-<commit>` sets never removes these copies,

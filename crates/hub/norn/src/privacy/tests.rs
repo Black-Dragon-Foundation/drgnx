@@ -14,6 +14,36 @@ fn put_file(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>)
 }
 
 /// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
+/// The record of an install at DATA: the version before has `work.db` in folder BEFORE.
+fn record(b: &saman::Blocking, data: &Path, before: u32) {
+    use runstav::install::{Folder, State, Version};
+    let version = |id: &str, number: u32| {
+        Version::new(id, 1, |_| Folder {
+            number,
+            made: true,
+            copied: None,
+        })
+    };
+    let state = State {
+        form: 1,
+        needs: 1,
+        current: version("c2", before + 1),
+        checked: true,
+        before: Some(version("c1", before)),
+        left: None,
+        held: Vec::new(),
+        held_versions: Vec::new(),
+        retired: Vec::new(),
+        linked: true,
+    };
+    put_file(
+        b,
+        runstav::install::path(data),
+        serde_json::to_vec(&state).unwrap(),
+    );
+}
+
+/// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
 pub(super) mod hooks {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -577,11 +607,16 @@ fn the_stores_of_other_versions_are_copies_and_the_one_in_use_is_not() {
                 put_file(b, &file, "an older store");
                 theirs.push(file);
             }
-            // a folder of another store, and the store in use: neither is a copy of work.db
+            // with no record, each can be the only copy of newer days: named, never removed
             let jobs = data.join("stores/jobs.1/work.db");
             eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
             put_file(b, &jobs, "not work");
+            assert_eq!(deletable_copies(b, f.writer.path()), Vec::<PathBuf>::new());
+            assert!(delete_copies(b, f.writer.path(), &theirs).is_empty());
+            // the version before: it may go, and the deletion says its cost
+            record(b, data, 1);
             assert_eq!(deletable_copies(b, f.writer.path()), theirs);
+            assert_eq!(way_back_note(b, data, &theirs), Some(WAY_BACK_LOST));
             assert_eq!(delete_copies(b, f.writer.path(), &theirs), theirs);
             assert!(eitri::fs::present_async(f.writer.path()).await);
             assert!(eitri::fs::present_async(&jobs).await);

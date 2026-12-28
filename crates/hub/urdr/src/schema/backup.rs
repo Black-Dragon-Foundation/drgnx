@@ -14,18 +14,13 @@ pub struct Backup {
     pub from: u32,
 }
 
-/// The snapshot's path for the file at PATH: `<backup_root>/pre-<commit>/<PATH under the backup root's parent>`, else the
-/// last three components of PATH.
-pub(super) fn dest_of(path: &Path, install: &Install) -> PathBuf {
-    snapshot_path(path, &install.backup_root, install.commit)
-}
-
-/// [`dest_of`] for a commit that is not this binary's: `ratatoskr update` backs up for the build it installs.
+/// The snapshot's path for the file at PATH: `<backup_root>/pre-<commit>/<PATH under the backup root's parent>`, else
+/// the last three components of PATH.
 pub fn snapshot_path(path: &Path, backup_root: &Path, commit: &str) -> PathBuf {
     place_in(path, backup_root, &format!("pre-{commit}"))
 }
 
-/// The place of the file at PATH in the folder SET of BACKUP_ROOT ([`dest_of`]).
+/// The place of the file at PATH in the folder SET of BACKUP_ROOT ([`snapshot_path`]).
 fn place_in(path: &Path, backup_root: &Path, set: &str) -> PathBuf {
     let base = backup_root.parent();
     let rel: PathBuf = match base.and_then(|b| path.strip_prefix(b).ok()) {
@@ -176,35 +171,6 @@ pub fn backup_at(
         remove_if_there(b, &tmp)?;
         return Err(e);
     }
-    Ok(Backup {
-        bytes: eitri::fs::metadata(b, &dest)?.len(),
-        path: dest,
-        from,
-    })
-}
-
-/// Move the unreadable file at PATH into the backup folder (a snapshot cannot be taken of it), with no `-wal` or `-shm`
-/// left behind to be taken for the next file's.
-pub(super) fn move_aside(
-    b: &saman::Blocking,
-    path: &Path,
-    install: &Install,
-    from: u32,
-) -> Result<Backup> {
-    let dest = dest_of(path, install);
-    if let Some(dir) = dest.parent() {
-        private_dir(b, dir)?;
-    }
-    let dest = if eitri::fs::present(b, &dest) {
-        // an earlier snapshot of this install is kept; the unreadable file gets a name beside it
-        let mut name = dest.as_os_str().to_owned();
-        name.push(".unreadable");
-        PathBuf::from(name)
-    } else {
-        dest
-    };
-    eitri::fs::rename(b, path, &dest)?;
-    drop_wal(b, path)?;
     Ok(Backup {
         bytes: eitri::fs::metadata(b, &dest)?.len(),
         path: dest,

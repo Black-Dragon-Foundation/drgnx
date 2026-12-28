@@ -219,7 +219,8 @@ mod tests {
             .contains(&n.as_str())),
             "schema {found}: only the file and its backup folder: {names:?}"
         );
-        let backup = dir.path().join("backup").join("pre-dev").join("runtime.db");
+        // the file that is replaced is kept where no clean-up removes it
+        let backup = dir.path().join("backup/replaced/runtime.db.1");
         let old = urdr::open_readonly(&backup).unwrap();
         old.prepare("select x from gone").unwrap();
         assert_eq!(

@@ -691,6 +691,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "server",
         );
     }
+    // before the schema task's first look, which applies the deny-list: its search reads the hub's older store folders
+    front.writer.db.set_hub_folder(hub_dir.clone());
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,

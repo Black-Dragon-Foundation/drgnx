@@ -25,6 +25,22 @@ state file `<data>/install.json`, says which folder each version uses. When a ne
 Indexes are read again from your files, so they are not copied. `drgnx doctor` lists each file that was made again or
 refused.
 
+## Text that you removed
+
+An older store folder is a copy of your data as it was. A text that you remove later (`drgnx graph excise`, a
+personal-notes opt-in that you take away, a new deny entry) stays in that copy until the next checked `drgnx update`
+removes the folder, when no version needs it. A folder that a program wrote to or has open, or that the record of the
+install does not list, stays until you delete it yourself. drgnx names each such file: in the answer of
+`drgnx graph excise`, in the hub's answer to `graph/privacy`, and in the notice of a change of your lists (a count,
+with no path).
+
+Of the older folders, only `work.db` can be removed sooner, and only one that no newer work can be in:
+`drgnx graph excise --rotate-backups` removes the `work.db` of the version before, when it holds the excised text (the
+command says it first: `drgnx update --back` is then not possible), and of a folder that the record lists as left and
+that no version needs. It never removes the version that `--back` left, a folder that the record does not list, or one
+that was written to after it was left: the answer names it. No command removes a file of the older folders of the other
+stores or of the edit histories sooner.
+
 ## A file the hub refuses
 
 Your records (`work.db`) and your edit histories are never made again by the hub's own start. If the hub refuses one,
@@ -39,11 +55,13 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 
 Each time, both commands keep the file they replace in a new file under `<data>/backup/replaced/`: `work.db.1`, then
 `work.db.2`, and for a file of the state folder its path too (`drgnx/hub/jobs.db.1`). The file is kept as it was, with its
-`-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
-removes these files: delete them yourself when you do not need them.
+`-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". A store that `drgnx store apply`
+or the update makes again is kept there too. No update and no later command removes these files: delete them yourself
+when you do not need them.
 
-Both commands, and `drgnx store apply`, hold the hub's lock for the whole change: they refuse while a hub runs
-(`drgnx stop` first), and no hub starts until they end. They ask once, on a terminal; off a terminal they need `--yes`.
+`store reset`, `store restore` and `store apply` hold the hub's lock for the whole change: they refuse while a hub runs
+(`drgnx stop` first), and no hub starts until they end. `store reset` and `store restore` ask once, on a terminal; off a
+terminal they need `--yes`. `store apply` does not ask.
 
 ## A damaged row in `jobs.db`
 

@@ -296,6 +296,7 @@ fn name_current(b: &saman::Blocking, data: &Path, id: &str, linked: bool) {
         left: None,
         held: Vec::new(),
         retired: Vec::new(),
+        held_versions: Vec::new(),
         linked,
     };
     eitri::fs::create_dir_all(b, data).unwrap();

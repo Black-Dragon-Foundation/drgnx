@@ -513,6 +513,12 @@ pub struct ExciseAnswer {
     pub backups_removed: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_holding: Vec<String>,
+    /// The files of older folders of the hub's stores that hold the text: never removed by a request.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub older_holding: Vec<String>,
+    /// When the files of older store folders named here go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_goes: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_redacted: Vec<String>,
 }
@@ -841,6 +847,12 @@ pub struct PrivacyAnswer {
     pub exports_holding: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_removed: Vec<String>,
+    /// The files of older folders of the hub's stores that hold one: never removed by a request.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub older_holding: Vec<String>,
+    /// When the files of older store folders named here or in `backups_holding` go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_goes: Option<String>,
     /// What the user should hear about it, in words that name no path: the text of the hub's `privacy-opt-ins` notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,

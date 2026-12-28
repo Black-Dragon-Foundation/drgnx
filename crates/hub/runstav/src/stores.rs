@@ -13,6 +13,7 @@
 
 use crate::paths::{Env, data_dir, state_dir};
 use std::fmt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -313,9 +314,11 @@ impl Stores {
     }
 }
 
-/// An error that names the state file and a numbered folder, when there is such a folder and no state file.
+/// An error that names the state file and each numbered folder, when there is such a folder and no state file. Its steps
+/// are the way out: each folder is named with the first place of its store, a line `FOLDER -> FIRST PLACE` for each.
 fn lost_record(b: &saman::Blocking, env: &Env) -> villa::Result<()> {
     let (data, hub) = (data_dir(env), hub_dir(env));
+    let mut found: Vec<(Kind, PathBuf)> = Vec::new();
     for side in [&data, &hub] {
         let dir = side.join(NUMBERED);
         let entries = match eitri::fs::read_dir(b, &dir) {
@@ -323,35 +326,42 @@ fn lost_record(b: &saman::Blocking, env: &Env) -> villa::Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", dir.display()))),
         };
-        let mut found: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                name.split_once('.').is_some_and(|(store, number)| {
-                    Kind::ALL.iter().any(|k| k.name() == store)
-                        && number.parse::<u32>().is_ok_and(|n| n > 0)
-                })
-            })
-            .map(|e| e.path())
-            .collect();
-        found.sort();
-        if let Some(folder) = found.first() {
-            return Err(villa::Error::invalid(format!(
-                "{} is not there, but {} is: a store is in a numbered folder, and only that file says which folder is \
-                 current. No store is opened and nothing is deleted. Put {} back from a backup of the data folder. With \
-                 no backup: move the files of the folder that you want to the first place of its store ({} for work.db, \
-                 {} for jobs.db, runtime.db, decisions.db and search.db, {} for the streams), move each `stores` folder \
-                 to another place, and start again",
-                crate::install::path(&data).display(),
-                folder.display(),
-                crate::install::FILE,
-                data.display(),
-                hub.display(),
-                streams_under(&hub).display(),
-            )));
-        }
+        found.extend(entries.flatten().filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let (store, number) = name.split_once('.')?;
+            let kind = Kind::ALL.into_iter().find(|k| k.name() == store)?;
+            number
+                .parse::<u32>()
+                .is_ok_and(|n| n > 0)
+                .then(|| (kind, e.path()))
+        }));
     }
-    Ok(())
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort_by(|a, b| (a.0.name(), &a.1).cmp(&(b.0.name(), &b.1)));
+    let first = Stores::at(&data, &hub, Numbers::WITHOUT_STATE_FILE);
+    let list: Vec<String> = found
+        .iter()
+        .map(|(kind, folder)| {
+            format!(
+                "  {} -> {}",
+                folder.display(),
+                first.folder(*kind).display()
+            )
+        })
+        .collect();
+    Err(villa::Error::invalid(format!(
+        "{} is not there, but a store is in a numbered folder, and only that file says which folder is current. No store \
+         is opened and nothing is deleted. The numbered folders, each with the first place of its store:\n{}\nPut {} \
+         back from a backup of the data folder. With no backup, do these steps.\n1. For each store in the list, choose \
+         one folder.\n2. Move away what is at the first place of that store: NAME.db with NAME.db-wal and NAME.db-shm; \
+         for the streams also the folder `segments` and the file `seal.key`.\n3. Move the files of the chosen folder to \
+         the first place.\n4. Move each `stores` folder to another place, and start again.",
+        crate::install::path(&data).display(),
+        list.join("\n"),
+        crate::install::FILE,
+    )))
 }
 
 /// The folder of a side that holds the numbered folders of its stores.
@@ -401,6 +411,110 @@ pub fn other_work_files(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<Pa
     out
 }
 
+/// What a `work.db` file in the folder of another version is to the install.
+/// The numbered folders under DATA and HUB that STATE, the record of the install, names nowhere: of no version, not held
+/// and not listed as left. Nothing removes them, and nothing reads them.
+pub fn unlisted_folders(
+    b: &saman::Blocking,
+    state: &crate::install::State,
+    data: &Path,
+    hub: &Path,
+) -> Vec<PathBuf> {
+    let versions = || {
+        std::iter::once(&state.current)
+            .chain(state.before.as_ref())
+            .chain(state.left.as_ref())
+    };
+    let named = |kind: Kind, number: u32| {
+        versions().any(|v| v.folder(kind).is_ok_and(|f| f.number == number))
+            || state
+                .held
+                .iter()
+                .any(|p| p.store == kind.name() && p.number == number)
+            || state
+                .retired
+                .iter()
+                .any(|r| r.store == kind.name() && r.number == number)
+    };
+    let mut out = Vec::new();
+    for (side, in_data) in [(data, true), (hub, false)] {
+        let Ok(entries) = eitri::fs::read_dir(b, side.join(NUMBERED)) else {
+            continue;
+        };
+        out.extend(entries.flatten().filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let (store, number) = name.split_once('.')?;
+            let kind = Kind::ALL.into_iter().find(|k| k.name() == store)?;
+            let number = number.parse::<u32>().ok().filter(|n| *n > 0)?;
+            (kind.in_data() == in_data && !named(kind, number)).then(|| entry.path())
+        }));
+    }
+    out.sort();
+    out
+}
+
+/// What a `work.db` file in the folder of another version is to the install.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkCopy {
+    /// It can be the only copy of newer days: the folder that `update --back` left, a folder that the record does not list
+    /// or that was written to after it was left, and each folder when there is no record. Nothing removes it on request.
+    OnlyCopy,
+    /// The store of the version that `update --back` starts.
+    Before,
+    /// The record lists its folder as left, and no version needs it.
+    Unneeded,
+}
+
+/// What FILE, one of [`other_work_files`], is to the install of the data folder DATA.
+pub fn work_copy(b: &saman::Blocking, data: &Path, file: &Path) -> WorkCopy {
+    let Some(folder) = file.parent() else {
+        return WorkCopy::OnlyCopy;
+    };
+    let prefix = format!("{}.", Kind::Work.name());
+    let number = if folder == data {
+        Some(0)
+    } else {
+        folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(&prefix))
+            .and_then(|n| n.parse::<u32>().ok())
+    };
+    let Some(number) = number else {
+        return WorkCopy::OnlyCopy;
+    };
+    let Ok(Some(state)) = crate::install::read(b, data) else {
+        return WorkCopy::OnlyCopy;
+    };
+    let of = |v: &crate::install::Version| v.folder(Kind::Work).map(|f| f.number).ok();
+    let is = |store: &str, n: u32| store == Kind::Work.name() && n == number;
+    if state.before.as_ref().and_then(of) == Some(number) {
+        return WorkCopy::Before;
+    }
+    if state.left.as_ref().and_then(of) == Some(number)
+        || state.held.iter().any(|p| is(&p.store, p.number))
+    {
+        return WorkCopy::OnlyCopy;
+    }
+    let Some(retired) = state.retired.iter().find(|r| is(&r.store, r.number)) else {
+        return WorkCopy::OnlyCopy;
+    };
+    let changed_since = ["", "-wal"].iter().any(|side| {
+        let at = folder.join(format!("{}.db{side}", Kind::Work.name()));
+        eitri::fs::symlink_metadata(b, &at).is_ok_and(|m| {
+            let secs = u64::try_from(m.mtime()).unwrap_or(0);
+            let nanos = u64::try_from(m.mtime_nsec()).unwrap_or(0);
+            m.len() > 0
+                && secs.saturating_mul(1_000_000_000).saturating_add(nanos) > retired.changed
+        })
+    });
+    if changed_since {
+        WorkCopy::OnlyCopy
+    } else {
+        WorkCopy::Unneeded
+    }
+}
+
 /// The files of the stores of the hub's folder HUB that the version in use does not use: its older folders, and the
 /// first place of a store that has moved. For a search of them; `work.db` is [`other_work_files`]'s. The streams' files
 /// are their database and segments, not their journals, worktrees or seal key. DATA holds the state file.
@@ -426,8 +540,12 @@ pub fn other_hub_files(
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let older = name.split_once('.').and_then(|(store, number)| {
                     let kind = kinds().find(|k| k.name() == store)?;
-                    let number = number.parse::<u32>().ok()?;
-                    (number != numbers.number(kind)).then_some(kind)
+                    // what a stopped removal left holds its text still
+                    let older = match number.strip_suffix(".removing") {
+                        Some(_) => true,
+                        None => number.parse::<u32>().ok()? != numbers.number(kind),
+                    };
+                    older.then_some(kind)
                 });
                 if let Some(kind) = older {
                     folders.push((kind, entry.path()));

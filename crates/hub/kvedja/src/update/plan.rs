@@ -287,6 +287,15 @@ pub fn plan_with(
                     .or_insert((0, side.clone()));
                 on.0 = on.0.saturating_add(bytes.saturating_mul(TIMES));
             }
+            // a rebuild of a store that the update does not copy (`store apply`, an update by an older program) keeps the
+            // file that it replaces under `<data>/backup/replaced/`
+            if act == Act::RebuildLosesData {
+                copied = copied.saturating_add(r.bytes);
+                let on = need
+                    .entry(folders::device(b, &data))
+                    .or_insert((0, data.clone()));
+                on.0 = on.0.saturating_add(r.bytes);
+            }
             rows.push(Row {
                 file: r.file,
                 path,
@@ -519,13 +528,20 @@ pub fn run_apply(
     match apply_with(b, env, &all, crate::version::commit(), accept_loss, copies) {
         Ok(done) => {
             if json {
+                // an update reads the outcomes, also one of an older program: its exit code says that they were written
                 annall::out_line(&serde_json::to_string(&done).unwrap_or_default());
-            } else {
-                for a in &done {
-                    annall::out_line(&format!("  {:<28} {}", a.file, a.outcome));
-                }
+                return 0;
             }
-            0
+            let mut code = 0;
+            for a in &done {
+                let why = a.why.as_ref().filter(|_| a.outcome == "refused");
+                let why = why.map_or_else(String::new, |w| {
+                    code = 1;
+                    format!(" ({w})")
+                });
+                annall::out_line(&format!("  {:<28} {}{why}", a.file, a.outcome));
+            }
+            code
         }
         Err(e) => {
             annall::err_line(&format!("drgnx store apply: {e}"));

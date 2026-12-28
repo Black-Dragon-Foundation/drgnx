@@ -1100,10 +1100,13 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             for (key, text) in [
                 (
                     "backups_holding",
-                    "still holds the text (--rotate-backups removes a backup or an export, never an older folder of a \
-                     store)",
+                    "still holds the text (--rotate-backups removes such a file)",
                 ),
                 ("backups_removed", "removed"),
+                (
+                    "older_holding",
+                    "still holds the text (an older folder of a store: nothing removes a file in it on request)",
+                ),
                 (
                     "transcripts_holding",
                     "still holds the text (run again with --transcripts to redact it)",
@@ -1112,15 +1115,10 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             ] {
                 for f in list(&a[key]) {
                     out.push_str(&format!("{f}: {text}\n"));
-                    let work = format!("/{}.db", runstav::stores::Kind::Work.name());
-                    let of_a_version =
-                        f.ends_with(&work) && !f.contains("/backup/") && !f.contains("/export/");
-                    if key == "backups_removed" && of_a_version {
-                        out.push_str(
-                            "  `drgnx update --back` to the version that used it is refused from now on\n",
-                        );
-                    }
                 }
+            }
+            if let Some(when) = a["older_goes"].as_str() {
+                out.push_str(&format!("{when}\n"));
             }
         }
         Sub::Scrub => {
@@ -1228,6 +1226,10 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
     (out, ok)
 }
 
+/// Said before the question of an excise with `--rotate-backups`, and with `--yes` too.
+const ROTATE_COSTS: &str = "--rotate-backups removes each backup that holds the text. When the work.db of the version before \
+     holds it, it is removed too, and `drgnx update --back` is then not possible.";
+
 /// `graph …`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
@@ -1252,10 +1254,14 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
         target,
         yes,
         reason,
+        rotate_backups,
         ..
     } = &cmd.sub
     {
         let stdin = std::io::stdin();
+        if *rotate_backups {
+            annall::err_line(ROTATE_COSTS);
+        }
         match confirm(*yes, stdin.is_terminal()) {
             Confirm::Go => {}
             Confirm::Refuse => {
@@ -1804,7 +1810,8 @@ mod tests {
         );
         assert!(t.contains("work-1.db: still holds"), "{t}");
         assert!(
-            t.contains("jobs.1/jobs.db: still holds the text\n") && t.contains("it goes later"),
+            t.contains("jobs.1/jobs.db: still holds the text (an older folder")
+                && t.contains("it goes later"),
             "{t}"
         );
         let (_, ok) = render(

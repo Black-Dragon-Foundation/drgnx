@@ -943,6 +943,20 @@ async fn compact_of(
     }))
 }
 
+/// What an answer says of the older store files that it names: when they go, and NOTE, what the deletion of one costs.
+fn older_goes(
+    data: &Path,
+    older: &[PathBuf],
+    copies: &[String],
+    note: Option<&str>,
+) -> Option<String> {
+    let copies: Vec<PathBuf> = copies.iter().map(PathBuf::from).collect();
+    let goes = (norn::privacy::in_older_folders(data, older, &copies) > 0)
+        .then_some(norn::privacy::OLDER_GOES);
+    let said: Vec<&str> = goes.into_iter().chain(note).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text (removed or
 /// redacted on request).
 async fn excise_of(
@@ -993,17 +1007,27 @@ async fn excise_of(
     }
     let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
     let kept_needles = rep.needles.clone();
-    let holding = crate::clock::blocking(move |b| {
-        excise::holding(
+    let rotate = p.rotate_backups == Some(true);
+    let (holding, only, note) = crate::clock::blocking(move |b| {
+        let found = excise::holding(
             b,
             &norn::privacy::kept_copies(b, &data, &live),
             &kept_needles,
-        )
+        );
+        // a copy that can be the only one of newer days is named, never removed
+        let deletable = norn::privacy::deletable_copies_in(b, &data, &live);
+        let export = data.join("export");
+        let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) = found
+            .into_iter()
+            .partition(|f| deletable.contains(f) || f.starts_with(&export));
+        // read before the removal: it is what the removal costs
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        (holding, only, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
     for f in holding {
-        if p.rotate_backups == Some(true) {
+        if rotate {
             let gone = f.clone();
             match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
                 Ok(Ok(())) => {
@@ -1016,32 +1040,26 @@ async fn excise_of(
         }
         a.backups_holding.push(show(&f));
     }
-    // the older folders of the hub's stores hold the text too (the streams' segments hold file texts). Nothing in them is
-    // ever removed: a way back reads them.
+    // the older folders of the hub's stores hold the text too (the streams' segments hold file texts)
+    let mut older = only;
     if let Some(d) = dirs {
         let (data, hub, needles) = (
             writer.data().to_path_buf(),
             d.hub.clone(),
             rep.needles.clone(),
         );
-        let older = crate::clock::blocking(move |b| {
-            runstav::stores::other_hub_files(b, &data, &hub)
-                .map(|files| excise::holding(b, &files, &needles))
-        })
-        .await;
-        match older {
-            Ok(Ok(files)) => a.backups_holding.extend(files.iter().map(|f| show(f))),
-            Ok(Err(e)) => {
-                // not searched, so not shown to be free of the text
-                tracing::warn!("the older store folders were not searched: {e}");
-                a.backups_holding.push(show(&d.hub));
-            }
-            Err(e) => {
-                tracing::warn!("the older store folders were not searched: {e}");
-                a.backups_holding.push(show(&d.hub));
-            }
-        }
+        older.extend(
+            crate::clock::blocking(move |b| norn::privacy::older_holding(b, &data, &hub, &needles))
+                .await
+                .map_err(|e| internal(e.to_string()))?,
+        );
     }
+    // kept, so that `graph/privacy` names them again until they are gone
+    norn::privacy::hold(&writer, &older)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    a.older_holding = older.iter().map(|f| show(f)).collect();
+    a.older_goes = older_goes(writer.data(), &older, &a.backups_holding, note);
     if let Some(d) = dirs {
         // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);
@@ -2233,7 +2251,7 @@ async fn privacy(
     }
     let r = match lane {
         Some(l) => crate::records::mirror::apply_privacy(l, &w.db, &g.writer, looked.now()).await,
-        None => norn::privacy::apply(&g.writer, looked.now()).await,
+        None => norn::privacy::apply_in(&g.writer, looked.now(), w.db.hub_folder()).await,
     }
     .map_err(|t| internal(format!("graph/privacy: {t}")))?;
     if r.notice.is_some() {
@@ -2258,15 +2276,37 @@ async fn privacy(
     copies::forget(&w.db, &removed)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    let holding = copies::held(&w.db)
+    let held = copies::held(&w.db)
         .await
         .map_err(|e| internal(e.to_string()))?;
+    // the hub's older store files, and a `work.db` that can be the only one of newer days, are never offered for
+    // deletion
+    let (data, hub) = (
+        g.writer.data().to_path_buf(),
+        w.db.hub_folder().map(Path::to_path_buf),
+    );
+    let (older, holding, note) = crate::clock::blocking(move |b| {
+        let (older, holding): (Vec<PathBuf>, Vec<PathBuf>) = held.into_iter().partition(|f| {
+            hub.as_ref().is_some_and(|hub| f.starts_with(hub))
+                || norn::privacy::only_copy(b, &data, f)
+        });
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        (older, holding, note)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
+    let mut older: std::collections::BTreeSet<PathBuf> = older.into_iter().collect();
+    older.extend(r.older_holding);
+    let older: Vec<PathBuf> = older.into_iter().collect();
+    let backups_holding = paths(&holding);
     Ok(json!(api::PrivacyAnswer {
         added: paths(&r.added),
         removed: paths(&r.removed),
         ignored: r.ignored,
         excised: r.excised,
-        backups_holding: paths(&holding),
+        older_goes: older_goes(g.writer.data(), &older, &backups_holding, note),
+        older_holding: paths(&older),
+        backups_holding,
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
         notice: r.notice,

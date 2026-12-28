@@ -15,6 +15,9 @@ use super::folders;
 use super::swap::Layout;
 use super::way_back;
 
+/// The end of the name of a folder that is being removed.
+const REMOVING: &str = ".removing";
+
 /// The file that says the old debris was removed.
 pub const DEBRIS_DONE: &str = ".debris-cleaned";
 
@@ -171,6 +174,7 @@ pub fn clean(
             .into_iter()
             .flatten()
             .map(|v| v.id.as_str())
+            .chain(record.held_versions.iter().map(String::as_str))
             .collect();
             list.into_iter()
                 .filter(|v| !v.held && !named.contains(&v.name.as_str()))
@@ -241,6 +245,14 @@ fn clean_stores(
     out: &mut Cleaned,
 ) -> villa::Result<()> {
     let named = way_back::named(Some(record))?;
+    // what a stopped removal left
+    for side in [stores.data(), stores.hub()] {
+        for left in matching(b, &side.join(runstav::stores::NUMBERED), "", REMOVING) {
+            say(&format!("removing what is left of {}", left.display()));
+            remove(b, &left)?;
+            out.stores.push(left);
+        }
+    }
     for retired in &record.retired {
         let Some(kind) = way_back::kind_of(&retired.store) else {
             continue;
@@ -249,17 +261,11 @@ fn clean_stores(
             remove_left(b, stores, kind, retired, say, out)?;
         }
     }
-    for (kind, number, dir) in folders::all_numbered(b, stores)? {
-        let listed = record
-            .retired
-            .iter()
-            .any(|r| r.store == kind.name() && r.number == number);
-        if !listed && !named.contains(&(kind, number)) {
-            say(&format!(
-                "{} is not in the record of this install: it is not removed",
-                dir.display()
-            ));
-        }
+    for dir in runstav::stores::unlisted_folders(b, record, stores.data(), stores.hub()) {
+        say(&format!(
+            "{} is not in the record of this install: it is not removed",
+            dir.display()
+        ));
     }
     for set in matching(b, &layout.backup_root(), "pre-", "") {
         say(&format!("removed the old backup set {}", name_of(&set)));
@@ -283,12 +289,15 @@ fn remove_left(
     let at = stores.in_folder(kind, number);
     let file = at.file(kind);
     let folder = at.folder(kind);
-    let there = if number == 0 {
-        eitri::fs::present(b, &file)
-    } else {
-        eitri::fs::present(b, &folder)
-    };
-    if !there {
+    if number == 0 && !eitri::fs::present(b, &file) {
+        // the database goes first: with none, the rest is what a stopped removal left
+        for gone in folders::remove_first(b, stores, kind)? {
+            say(&format!("removed the old store file {}", gone.display()));
+            out.stores.push(gone);
+        }
+        return Ok(());
+    }
+    if number != 0 && !eitri::fs::present(b, &folder) {
         return Ok(());
     }
     let what = if number == 0 { &file } else { &folder };
@@ -317,7 +326,11 @@ fn remove_left(
             out.stores.push(gone);
         }
     } else {
-        remove(b, &folder)?;
+        // renamed first, so that a removal that stops half way leaves nothing that is taken for a store
+        let going = folder.with_extension(format!("{number}{REMOVING}"));
+        eitri::fs::rename(b, &folder, &going)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", folder.display())))?;
+        remove(b, &going)?;
         say(&format!(
             "removed the old store folder {}",
             folder.display()

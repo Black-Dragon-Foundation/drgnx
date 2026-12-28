@@ -10,10 +10,16 @@ fn bad(class: Class) -> urdr::schema::Schema {
     with(class, BAD, 1, create)
 }
 
+/// Where a file that is replaced is kept (no clean-up removes it), and not in the set of an install's snapshots.
+fn kept_as_replaced(b: &Backup) -> bool {
+    let path = b.path.to_string_lossy();
+    path.contains("backup/replaced/") && !path.contains("pre-")
+}
+
 fn assert_backup_at(b2: &saman::Blocking, b: &Backup, number: u32, rows_in: i64) {
     assert!(eitri::fs::present(b2, &b.path), "{}", b.path.display());
     assert!(
-        b.path.to_string_lossy().contains("pre-test"),
+        b.path.to_string_lossy().contains("pre-test") || kept_as_replaced(b),
         "{:?}",
         b.path
     );
@@ -99,6 +105,7 @@ fn a_step_that_fails_rolls_back_to_found_for_a_live_store_then_rebuilds() {
             panic!("{opened:?}");
         };
         assert_backup_at(b2, &b, 1, 1);
+        assert!(kept_as_replaced(&b), "{:?}", b.path);
         drop(conn);
         assert_eq!(meta(&path, "schema").as_deref(), Some("3"), "made again");
         assert_eq!(rows(&path), 0, "the rows are gone from the live file");
@@ -243,6 +250,30 @@ fn without_the_users_answer_a_source_store_that_would_lose_data_is_refused() {
         );
     })
     .unwrap();
+    // with the loss taken, the unreadable file is the only whole copy: kept where no clean-up removes it
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        eitri::replace_file(b, &path, b"not a database, the only whole copy of the rows").unwrap();
+        let before = eitri::fs::read(b, &path).unwrap();
+        let (conn, opened) = open(
+            b,
+            &t(Class::Source),
+            &path,
+            &install(dir.path(), By::Update { accept_loss: true }),
+        )
+        .unwrap();
+        assert!(conn.is_some(), "{opened:?}");
+        let Opened::Rebuilt {
+            backup: Some(kept), ..
+        } = opened
+        else {
+            panic!("{opened:?}");
+        };
+        assert!(kept_as_replaced(&kept), "{}", kept.path.display());
+        assert_eq!(eitri::fs::read(b, &kept.path).unwrap(), before);
+    })
+    .unwrap();
 }
 
 const GOOD_FROM_TWO: &[urdr::schema::Step] = &[GOOD[1]];
@@ -344,6 +375,7 @@ fn a_newer_live_store_is_backed_up_and_rebuilt() {
             panic!("{opened:?}");
         };
         assert!(eitri::fs::present(b2, &b.path));
+        assert!(kept_as_replaced(&b), "{:?}", b.path);
         assert_eq!(b.from, 9);
         assert_eq!(meta(&path, "schema").as_deref(), Some("3"));
     })
