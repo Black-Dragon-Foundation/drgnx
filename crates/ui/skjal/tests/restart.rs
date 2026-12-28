@@ -149,6 +149,56 @@ fn a_save_over_a_changed_file_is_refused_and_the_text_stays() {
     .unwrap();
 }
 
+/// "Keep mine" after a refused save: the next save replaces the text that the refusal saw, and no other one.
+#[test]
+fn a_save_after_keep_mine_replaces_the_text_that_was_refused() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(sb.home().join("journals"));
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        eitri::fs::write(b, &path, "theirs").expect("another program");
+        d.save(b).expect_err("another text is in the file");
+        d.transition(skjal::DocEvent::KeepMine).expect("keep mine");
+        d.save(b).expect("saves over the refused text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world"
+        );
+    })
+    .unwrap();
+}
+
+/// A save that put the text in the file and did not come to its end: the document holds that the file has it.
+#[test]
+fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(sb.home().join("journals"));
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        drop(d.save_job().expect("the job"));
+        eitri::fs::write(b, &path, "hello world").expect("the write landed");
+        d.save_failed(&skjal::SaveFailed {
+            error: villa::Error::io("a folder was not synced".to_string()),
+            found: Some(Some(skra::content_hash(b"hello world"))),
+            written: true,
+        })
+        .expect("the save ends");
+        d.edit(b, ME, ins(11, "!")).expect("typing");
+        d.save(b).expect("saves over its own text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world!"
+        );
+    })
+    .unwrap();
+}
+
 /// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
 /// the document is told.
 #[test]

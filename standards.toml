@@ -1233,6 +1233,9 @@ why = "a search for a project: what it does not find makes a record that no agen
 # The modules that write files of a project (rule `project-write-past-safe-write`, docs/develop/standards/files.md "The
 # safe write"): they write through `eitri::safe` only, so a file that holds a text nobody saw is never replaced. A module
 # that begins to write files of a project is added here in the same change.
+# Not listed, with the reason: `mirror/hidden.rs` keeps its own exchange (the swap file is a state of the mirror, and
+# the comment there says why); `skyggna/src/views.rs` and `laekr/src/undo/branches.rs` are switched off (the hub refuses
+# them); `laekr/src/snapshot.rs` `restore_links` writes links, which have no text to compare.
 [project_writes]
 files = [
     "crates/ui/skjal/src/document.rs",
@@ -1242,6 +1245,9 @@ files = [
     "crates/hub/einherjar/src/session/files.rs",
     "crates/hub/holl/src/view/search/apply.rs",
     "crates/hub/laekr/src/streams/worktrees.rs",
+    "crates/hub/leidangr/src/runners/returned_write.rs",
+    "crates/hub/bok/src/book.rs",
+    "crates/hub/kvedja/src/agents_kit/setup.rs",
 ]
 apis = [
     "eitri::replace_file",
@@ -1280,7 +1286,24 @@ apis = [
     "rustix::fs::renameat",
     "rustix::fs::renameat_with",
     "rustix::fs::unlinkat",
+    "snapshot::restore_into",
 ]
+
+# In the files that hold texts of the user, a file is removed by the one rule of what may be deleted (`eitri::safe`):
+# the functions `fns` and no other.
+[project_writes.removal]
+files = [
+    "crates/hub/eitri/src/safe.rs",
+    "crates/hub/stjorn/src/records/mirror/hidden.rs",
+]
+apis = [
+    "std::fs::remove_file",
+    "rustix::fs::unlinkat",
+    "eitri::fs::remove_file",
+    "eitri::fs::remove_file_async",
+    "eitri::remove_beneath",
+]
+fns = ["dispose_at", "remove_record"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

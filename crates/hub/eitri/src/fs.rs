@@ -60,24 +60,97 @@ pub async fn write_async(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io:
     on_fs("eitri-write", move |b| write(b, path, bytes)).await
 }
 
-/// BYTES in a new file at PATH, never over one that is there (`AlreadyExists`): a reader sees no file or all of it.
-pub fn write_new(_b: &Blocking, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    #[cfg(any(test, feature = "test-support"))]
-    disk::gate(path.as_ref());
-    let path = absolute(path.as_ref())?;
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // a side name ([`crate::safe::is_side`]): no reader takes it for a file of the project
-    let tmp = path.with_file_name(format!(".drgnx-new-{}-{n}", std::process::id()));
-    crate::write::replace_file(&tmp, bytes.as_ref()).map_err(io_of)?;
-    let renamed = crate::write::rename_new(&tmp, &path).map_err(io_of);
-    if !matches!(renamed, Ok(true)) {
-        std::fs::remove_file(&tmp)?;
+/// A folder made whole beside its place: its files are written with no sync, one sync of the file system puts all of
+/// them on disk, and the folder takes its place in one rename. So a folder that a crash cut short is never at its place.
+/// It writes into its own new folder only, never over a file of a project.
+pub struct Staged {
+    tmp: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    /// What `publish` moved aside from `dir`.
+    old: Option<std::path::PathBuf>,
+}
+
+impl Staged {
+    /// A new, empty folder that is to become DIR; what an earlier process left of one for DIR goes.
+    pub fn start(b: &Blocking, dir: &Path) -> io::Result<Staged> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = absolute(dir)?;
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+        else {
+            return Err(io::Error::other("the folder has no name"));
+        };
+        std::fs::create_dir_all(parent)?;
+        let prefix = format!("{name}.drgnx-new-");
+        let ours = format!("{prefix}{}-", std::process::id());
+        for entry in std::fs::read_dir(parent)? {
+            let left = entry?.file_name();
+            let Some(left) = left.to_str() else { continue };
+            if left.starts_with(&prefix) && !left.starts_with(&ours) {
+                crate::remove_tree(b, parent, Path::new(left))?;
+            }
+        }
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!("{ours}{n}"));
+        std::fs::create_dir(&tmp)?;
+        Ok(Staged {
+            tmp,
+            dir,
+            old: None,
+        })
     }
-    if renamed? {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::AlreadyExists.into())
+
+    /// The file at REL holds BYTES; none: there is no file at REL.
+    pub fn put(&self, _b: &Blocking, rel: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+        use std::path::Component;
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(io::Error::other("a path that leaves the folder"));
+        }
+        let at = self.tmp.join(rel);
+        let Some(bytes) = bytes else {
+            return match std::fs::remove_file(&at) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        };
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&at, bytes)
+    }
+
+    /// Every file that was put is on disk.
+    pub fn sync(&self, _b: &Blocking) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        disk::gate(&self.dir);
+        crate::write::sync_fs(&self.tmp).map_err(io_of)
+    }
+
+    /// The folder at its place. What was there is moved aside, and goes when this value is dropped, so that the call is
+    /// two renames; drop it where a thread may wait for the disk. It syncs nothing: after a crash the folder is whole or
+    /// not there.
+    pub fn publish(&mut self, _b: &Blocking) -> io::Result<()> {
+        let mut aside = self.tmp.clone().into_os_string();
+        aside.push(".old");
+        match std::fs::rename(&self.dir, &aside) {
+            Ok(()) => self.old = Some(aside.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&self.tmp, &self.dir)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // after `publish` nothing is at `tmp`
+        for gone in [Some(&self.tmp), self.old.as_ref()].into_iter().flatten() {
+            if let (Some(parent), Some(name)) = (gone.parent(), gone.file_name())
+                && let Err(e) = crate::tree::remove_tree(parent, Path::new(name))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("a folder that is not used stays: {e}");
+            }
+        }
     }
 }
 

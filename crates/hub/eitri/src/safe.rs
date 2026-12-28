@@ -7,9 +7,11 @@
 //! or with a writer, is exchanged back. No step waits for another program. A write that a crash cut short is brought to
 //! its end by the next write of the path, or when its checkout is opened, from the record.
 //!
-//! After the exchange a side file is removed only when it holds the text that the write can spare and nobody writes it.
-//! Else the file itself moves to the kept texts.
+//! A file that can hold a text of the user (the side file, the displaced file) is removed in one place, [`dispose`]:
+//! only when the caller can spare the text and no program can write the file. Else the file itself moves to the kept
+//! texts.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write as _};
 use std::os::fd::AsFd;
@@ -17,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::XattrFlags;
+use rustix::fs::{Access, XattrFlags};
 use saman::Blocking;
 use sha2::Digest;
 
@@ -57,13 +59,60 @@ pub struct Request<'a> {
     pub root: Option<&'a Path>,
 }
 
-/// A write that was done.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// A write that was done. A caller takes both parts of it, so that no kept text is dropped with no word.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a text that the write set aside must be told of"]
 pub struct Done {
-    /// The extended attributes that the new file does not have.
-    pub lost: Vec<String>,
-    /// The files that hold a text which came at the write and is not at the path.
-    pub kept: Vec<PathBuf>,
+    lost: Vec<String>,
+    kept: Vec<PathBuf>,
+}
+
+impl Done {
+    /// The extended attributes that the new file does not have, and the files that hold a text which came at the write
+    /// and is not at the path ([`kept_note`]).
+    pub fn into_parts(self) -> (Vec<String>, Vec<PathBuf>) {
+        (self.lost, self.kept)
+    }
+}
+
+/// What to tell of the KEPT files; none when there is none.
+pub fn kept_note(kept: &[PathBuf]) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = kept.iter().map(|k| k.display().to_string()).collect();
+    Some(format!(
+        "a text that is not in its file is kept in {}",
+        names.join(" and ")
+    ))
+}
+
+/// What [`dispose`] did with a file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Disposed {
+    /// There was no file.
+    Absent,
+    /// The file is removed: the caller spared its text, and no program could write it.
+    Removed,
+    /// The file is at another name; TOLD when the user must hear of it.
+    Moved { to: PathBuf, told: bool },
+}
+
+/// "May this file be deleted?", answered in one place for every file that can hold a text of the user. PATH is removed
+/// only when SPARED says that its text needs no other place and no program can write it. Else the file itself moves to
+/// the name that ASIDE gives for its text (which is told whether the text was spared), so what a program writes into it
+/// later is not lost.
+pub fn dispose(
+    _b: &Blocking,
+    path: &Path,
+    spared: &mut dyn FnMut(&[u8]) -> bool,
+    aside: &mut dyn FnMut(&[u8], bool) -> io::Result<PathBuf>,
+) -> io::Result<Disposed> {
+    dispose_at(path, spared, aside, &mut |_| Flow::Go).map_err(|stop| match stop {
+        Stop::Fs(FsError::Io(e)) => e,
+        Stop::Fs(e) => io::Error::other(e.to_string()),
+        _ => io::Error::other("the file stays"),
+    })
 }
 
 /// Why nothing was written over the file.
@@ -119,7 +168,8 @@ impl std::fmt::Display for Refused {
             }
             Why::ChangedAtTheWrite => {
                 f.write_str("the file got another text as it was written")?;
-                if self.kept.is_empty() {
+                // where the new text stayed in the file, the other one is not in it
+                if !self.written && self.kept.is_empty() {
                     f.write_str(", and that text is in the file")?;
                 }
             }
@@ -183,6 +233,8 @@ enum At {
     Intent,
     /// The compare passed.
     Compare,
+    /// A file that may go was looked at, and is not read yet.
+    Look,
     /// The names are exchanged.
     Swap,
     /// The displaced file holds the expected text.
@@ -240,30 +292,35 @@ fn recover_at(
         recover_place(&place, &mut kept, step)
     })();
     match ended {
+        // a side file with no record that a program writes: nothing of its write is at the path
+        Ok(None) if !kept.is_empty() => Ok(Some(Recovery {
+            ended: Recovered::Refused,
+            kept,
+        })),
         Ok(ended) => Ok(ended.map(|ended| Recovery { ended, kept })),
         Err(stop) => Err(Box::new(refused(path, &target, None, stop, kept))),
     }
 }
 
-/// The writes of the checkout at ROOT that a crash cut short, each brought to its end.
-pub fn recover_checkout(b: &Blocking, root: &Path) -> Vec<(PathBuf, Recovery)> {
-    let Some(state) = git_dir(root).map(|g| g.join("drgnx")) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(state) else {
-        return Vec::new();
+/// The writes that a crash cut short in the checkout of FROM, a folder in it, each brought to its end. Where there is no
+/// git folder to hold the records they are beside their files, at FROM or below.
+#[must_use = "a text that a recovered write set aside must be told of"]
+pub fn recover_checkout(b: &Blocking, from: &Path) -> Vec<(PathBuf, Recovery)> {
+    // the checkout as a write of a file in FROM finds it
+    let below = from.join("file");
+    let root = checkout_of(&below).unwrap_or(from);
+    let records = match checkout_of(&below).and_then(state_dir) {
+        Some(state) => records_in(&state),
+        None => records_beside(root),
     };
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let record = entry.path();
-        if record.extension().is_none_or(|x| x != "intent") {
-            continue;
-        }
-        // the second line of a record names the file
-        let Ok(text) = std::fs::read_to_string(&record) else {
-            continue;
-        };
-        let Some(target) = text.lines().nth(1).map(PathBuf::from) else {
+    for record in records {
+        let read = std::fs::read(&record).ok();
+        let Some(Record { target, .. }) = read.and_then(|r| record_of(&r)) else {
+            tracing::warn!(
+                "the record of an unfinished write cannot be read: {}",
+                record.display()
+            );
             continue;
         };
         match recover(b, &target, Some(root)) {
@@ -273,6 +330,40 @@ pub fn recover_checkout(b: &Blocking, root: &Path) -> Vec<(PathBuf, Recovery)> {
         }
     }
     out
+}
+
+/// The records in drgnx's folder STATE of a git folder.
+fn records_in(state: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(state) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "intent"))
+        .collect()
+}
+
+/// The records beside their files at ROOT and below it, but not in another checkout.
+fn records_beside(root: &Path) -> Vec<PathBuf> {
+    let (mut found, mut folders) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                // a checkout's records are with it
+                if name != ".git" && std::fs::symlink_metadata(path.join(".git")).is_err() {
+                    folders.push(path);
+                }
+            } else if is_side(&path) && name.as_bytes().ends_with(b".drgnx-intent") {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// Why a write stopped.
@@ -319,7 +410,7 @@ struct Place {
     /// The lock file; none locks the parent folder (there is no git folder).
     lock: Option<PathBuf>,
     kept_dir: PathBuf,
-    kept_prefix: String,
+    kept_prefix: OsString,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -344,6 +435,15 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(root.join(at)).ok()
 }
 
+/// drgnx's folder in the git folder of the checkout at ROOT, when it takes files: the records, the locks and the side
+/// files are there. None keeps them beside the file.
+fn state_dir(root: &Path) -> Option<PathBuf> {
+    let state = git_dir(root)?.join("drgnx");
+    std::fs::create_dir_all(&state).ok()?;
+    rustix::fs::access(&state, Access::WRITE_OK | Access::EXEC_OK).ok()?;
+    Some(state)
+}
+
 fn no_file() -> Stop {
     Stop::Fs(FsError::Io(io::Error::other("the path names no file")))
 }
@@ -365,14 +465,19 @@ impl Place {
         let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
             return Err(no_file());
         };
-        let (parent, name) = (parent.to_path_buf(), name.to_string_lossy().into_owned());
+        let (parent, name) = (parent.to_path_buf(), name.to_os_string());
         let hash = hex(&id(target.as_os_str().as_bytes())[..16]);
-        let beside = |what: &str| parent.join(format!(".{name}.drgnx-{what}"));
-        let kept_beside = format!(".{name}.drgnx-kept-");
-        let state = checkout_of(&target)
-            .and_then(git_dir)
-            .map(|g| g.join("drgnx"));
-        let Some(state) = state else {
+        // `.NAME.drgnx-WHAT`, the name byte for byte
+        let named = |what: &str| {
+            let mut full = OsString::from(".");
+            full.push(&name);
+            full.push(".drgnx-");
+            full.push(what);
+            full
+        };
+        let beside = |what: &str| parent.join(named(what));
+        let kept_beside = named("kept-");
+        let Some(state) = checkout_of(&target).and_then(state_dir) else {
             return Ok(Place {
                 side: beside("save"),
                 intent: beside("intent"),
@@ -382,7 +487,6 @@ impl Place {
                 target,
             });
         };
-        std::fs::create_dir_all(&state)?;
         // an exchange of names works in one mount of one file system only
         let same = std::fs::metadata(&state)?.dev() == std::fs::metadata(&parent)?.dev()
             && mount_of(&state) == mount_of(&parent);
@@ -400,7 +504,7 @@ impl Place {
                 parent.clone()
             },
             kept_prefix: if same {
-                format!("{hash}-")
+                format!("{hash}-").into()
             } else {
                 kept_beside
             },
@@ -410,7 +514,8 @@ impl Place {
 
     /// Where a text with the id TEXT is kept.
     fn kept(&self, text: &Id) -> PathBuf {
-        let name = format!("{}{}", self.kept_prefix, hex(&text[..8]));
+        let mut name = self.kept_prefix.clone();
+        name.push(hex(&text[..8]));
         self.kept_dir.join(name)
     }
 
@@ -427,12 +532,24 @@ impl Place {
         }
         at
     }
+
+    /// [`Place::free_kept`] for the bytes TEXT, with the folder made.
+    fn keep_name(&self, text: &[u8]) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.kept_dir)?;
+        Ok(self.free_kept(&id(text)))
+    }
 }
 
 /// Whether a program has the file at PATH open for writing now, so that a change of the name at PATH would send what it
 /// writes into a file that is no longer there. False where the system cannot tell.
 pub fn has_writer(path: &Path) -> bool {
     matches!(writers(path), Writers::Busy)
+}
+
+/// A free name in the kept texts for BYTES, a text of the file at PATH; its folder is there then.
+pub fn kept_place(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let place = Place::of(path, None).map_err(|_| io::Error::other("the path names no file"))?;
+    place.keep_name(bytes)
 }
 
 /// Whether PATH names a side file of a safe write that is beside its file: a write under way, never a file of the
@@ -470,12 +587,43 @@ fn id_of(path: &Path) -> Result<Option<Id>, Stop> {
     }
 }
 
-fn remove(path: &Path) -> Result<(), Stop> {
-    match std::fs::remove_file(path) {
+/// The intent record of a write that ended goes; it holds no text of the file.
+fn remove_record(intent: &Path) -> Result<(), Stop> {
+    match std::fs::remove_file(intent) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// The rule of [`dispose`]: the one place where a file that can hold a text is removed. First the look for a program
+/// that writes the file, then the read: a writer that closes between the two shows in the text.
+fn dispose_at(
+    path: &Path,
+    spared: &mut dyn FnMut(&[u8]) -> bool,
+    aside: &mut dyn FnMut(&[u8], bool) -> io::Result<PathBuf>,
+    step: Steps<'_>,
+) -> Result<Disposed, Stop> {
+    let writers = writers(path);
+    at(step, At::Look)?;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::fs::disk::gate(&path.join("look"));
+    let Some(mut file) = open_regular(path)? else {
+        return Ok(Disposed::Absent);
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let spare = spared(&bytes);
+    // what a system cannot tell counts as "a program may write it"
+    if spare && writers == Writers::Gone {
+        std::fs::remove_file(path)?;
+        return Ok(Disposed::Removed);
+    }
+    let to = aside(&bytes, spare)?;
+    std::fs::rename(path, &to)?;
+    // where the system does not say who writes a file, a text that was seen is set aside and is no news
+    let told = !(spare && writers == Writers::Unknown);
+    Ok(Disposed::Moved { to, told })
 }
 
 fn sync_parent(path: &Path) -> Result<(), Stop> {
@@ -727,6 +875,7 @@ impl Job {
     /// The displaced file looked at one time: it holds EXPECTED and nobody writes it, or it goes back to the path.
     fn settle(&mut self, expected: Id, step: Steps<'_>) -> Result<End, Stop> {
         let open = writers(&self.place.side) == Writers::Busy;
+        at(step, At::Look)?;
         let held = id_of(&self.place.side)?;
         if held.is_none() {
             return Err(io::Error::other("the displaced file is gone").into());
@@ -778,46 +927,54 @@ impl Job {
         Ok(())
     }
 
-    /// The side file goes when it holds ALLOWED and nobody writes it. Else the file itself moves to the kept texts.
-    fn discard(&mut self, allowed: Option<Id>) -> Result<(), Stop> {
-        let Some(text) = id_of(&self.place.side)? else {
-            return Ok(());
-        };
-        let writers = writers(&self.place.side);
-        let spent = Some(text) == allowed;
-        if spent && writers == Writers::Gone {
-            return remove(&self.place.side);
-        }
-        std::fs::create_dir_all(&self.place.kept_dir)?;
-        let kept = self.place.free_kept(&text);
-        std::fs::rename(&self.place.side, &kept)?;
-        // where the system does not say who writes a file, a text that was seen is set aside and is no news
-        if !(spent && writers == Writers::Unknown) {
-            tracing::warn!(
-                "{} holds a text that is not at {}",
-                kept.display(),
-                self.place.target.display()
-            );
-            self.kept.push(kept);
+    /// The side file goes when SPARED says that its text needs no other place and nobody writes it. Else the file itself
+    /// moves to the kept texts ([`dispose`]).
+    fn discard(
+        &mut self,
+        spared: &mut dyn FnMut(&[u8]) -> bool,
+        step: Steps<'_>,
+    ) -> Result<(), Stop> {
+        let place = &self.place;
+        let done = dispose_at(
+            &place.side,
+            spared,
+            &mut |text, _| place.keep_name(text),
+            step,
+        )?;
+        if let Disposed::Moved { to, told } = done {
+            if told {
+                tracing::warn!(
+                    "{} holds a text that is not at {}",
+                    to.display(),
+                    place.target.display()
+                );
+                self.kept.push(to.clone());
+            }
+            sync_parent(&to)?;
         }
         Ok(())
     }
 
-    /// The side file, then the syncs of the folders, then the record. A sync that fails is told after the rest is done.
+    /// The side file, then the syncs of the folders, then the record. The record stays while a folder is not synced: the
+    /// next write of the path ends this one then.
     fn clean(&mut self, allowed: Option<Id>, step: Steps<'_>) -> Result<(), Stop> {
-        self.discard(allowed)?;
-        let synced = at(step, At::Sync)
-            .and_then(|()| sync_parent(&self.place.target))
-            .and_then(|()| sync_parent(&self.place.side));
+        self.discard(&mut |text| Some(id(text)) == allowed, step)?;
+        at(step, At::Sync)?;
+        sync_parent(&self.place.target)?;
+        sync_parent(&self.place.side)?;
         at(step, At::Clean)?;
-        remove(&self.place.intent)?;
-        let recorded = sync_parent(&self.place.intent);
-        synced.and(recorded)
+        remove_record(&self.place.intent)?;
+        sync_parent(&self.place.intent)
+    }
+
+    /// A write that moved no name: its side file, which holds a text that OWN knows as this write's, and its record go.
+    fn undo(&mut self, own: &mut dyn FnMut(&[u8]) -> bool, step: Steps<'_>) -> Result<(), Stop> {
+        self.discard(own, step)?;
+        remove_record(&self.place.intent)
     }
 
     /// The new text in the side file, with the mode, the owner and the attributes of the file, on disk.
     fn write_side(&mut self, bytes: &[u8], mode: Option<u32>) -> Result<(), Stop> {
-        remove(&self.place.side)?;
         let old = open_regular(&self.place.target)?;
         let st = old.as_ref().map(File::metadata).transpose()?;
         let mode = mode.or(st.as_ref().map(|s| s.mode() & 0o7777));
@@ -846,18 +1003,41 @@ impl Job {
             self.write_side(bytes, request.mode)?;
             at(step, At::Side)?;
         }
-        let record = format!(
-            "{}\n{}\n{}\n{}\n{}\n",
+        let mut record = format!(
+            "{}\n{}\n{}\n{}\n",
             request.op,
-            self.place.target.display(),
             branch_of(&self.place.target),
             id_text(self.expected),
             id_text(self.new),
-        );
-        crate::write::replace_file_mode(&self.place.intent, record.as_bytes(), 0o600)?;
+        )
+        .into_bytes();
+        record.extend_from_slice(self.place.target.as_os_str().as_bytes());
+        crate::write::replace_file_mode(&self.place.intent, &record, 0o600)?;
         sync_parent(&self.place.intent)?;
         at(step, At::Intent)
     }
+}
+
+/// What an intent record says of its write.
+struct Record {
+    expected: Option<Id>,
+    new: Option<Id>,
+    target: PathBuf,
+}
+
+/// An intent record read: the id of the operation, the branch, the ids of the expected and of the new text, each on a
+/// line, and then the file's path byte for byte, so that every name can be in it.
+fn record_of(bytes: &[u8]) -> Option<Record> {
+    let mut parts = bytes.splitn(5, |b| *b == b'\n').skip(2);
+    let id = |part: &[u8]| id_from(std::str::from_utf8(part).ok()?);
+    let expected = id(parts.next()?)?;
+    let new = id(parts.next()?)?;
+    let target = PathBuf::from(OsStr::from_bytes(parts.next()?));
+    Some(Record {
+        expected,
+        new,
+        target,
+    })
 }
 
 /// The write of PLACE that a crash cut short, brought to its end from its record; none when there is none.
@@ -866,20 +1046,20 @@ fn recover_place(
     kept: &mut Vec<PathBuf>,
     step: Steps<'_>,
 ) -> Result<Option<Recovered>, Stop> {
-    let record = match std::fs::read_to_string(&place.intent) {
+    let record = match std::fs::read(&place.intent) {
         Ok(record) => record,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             // the record is on disk before any exchange: a side file without one holds its write's own text
-            remove(&place.side)?;
+            let aside = &mut |text: &[u8], _| place.keep_name(text);
+            let done = dispose_at(&place.side, &mut |_| true, aside, step)?;
+            if let Disposed::Moved { to, told: true } = done {
+                kept.push(to);
+            }
             return Ok(None);
         }
         Err(e) => return Err(e.into()),
     };
-    let mut lines = record.lines().rev();
-    let (Some(new), Some(expected)) = (
-        lines.next().and_then(id_from),
-        lines.next().and_then(id_from),
-    ) else {
+    let Some(Record { expected, new, .. }) = record_of(&record) else {
         return Err(io::Error::other(format!(
             "the record of an unfinished write cannot be read: {}",
             place.intent.display()
@@ -964,10 +1144,13 @@ fn prepare_at(
     };
     if let Err(stop) = job.prepare(request, step) {
         if !stop.died() {
-            for of_this in [&job.place.side, &job.place.intent] {
-                if let Err(Stop::Fs(e)) = remove(of_this) {
-                    tracing::warn!("a safe write leaves {}: {e}", of_this.display());
-                }
+            // what the side file holds is this write's new text, or a part of it
+            let new = request.new.unwrap_or_default();
+            if let Err(Stop::Fs(e)) = job.undo(&mut |text| new.starts_with(text), step) {
+                tracing::warn!(
+                    "a safe write of {} leaves its files: {e}",
+                    request.path.display()
+                );
             }
         }
         return Err(Box::new(refused(
@@ -1037,10 +1220,11 @@ impl Landed {
                 }
             },
             Err(stop) => {
+                let new = job.new;
                 let cleaned = if job.swapped {
-                    job.clean(job.new, step)
+                    job.clean(new, step)
                 } else {
-                    remove(&job.place.side).and_then(|()| remove(&job.place.intent))
+                    job.undo(&mut |text| Some(id(text)) == new, step)
                 };
                 if let Err(Stop::Fs(e)) = cleaned {
                     tracing::warn!("a safe write of {} did not end: {e}", path.display());
@@ -1048,9 +1232,9 @@ impl Landed {
                 stop
             }
         };
-        let put_back = matches!(stop, Stop::Refuse(_));
+        let (swapped, new) = (job.swapped, job.new);
         let mut out = refused(&path, &job.place.target, job.expected, stop, job.kept);
-        out.written = job.swapped && !put_back && out.found == job.new;
+        out.written = swapped && out.found == new;
         Err(Box::new(out))
     }
 }

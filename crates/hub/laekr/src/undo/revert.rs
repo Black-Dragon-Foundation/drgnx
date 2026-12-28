@@ -308,7 +308,7 @@ async fn target_of(f: &dyn Host, p: &w::RevertPreviewParams) -> Result<Target, E
 /// The plan for reverting to T, from the session's steps and checkpoints and the files now.
 async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
     let (profile, cwd, _) = rewind::source_of(f.agent_hub(), f, &t.sid).await?;
-    recover_writes(&cwd).await;
+    let recovered = recover_writes(&cwd).await;
     let row = session::read_rows(f.agent_hub(), Some(&t.sid))
         .await
         .into_iter()
@@ -477,7 +477,8 @@ fn classify(
         restore: Vec::new(),
         merges: Vec::new(),
         overlaps: Vec::new(),
-        skipped: Vec::new(),
+        // what a write that a crash cut short set aside is told on the card
+        skipped: recovered,
     };
     let mut cards = Vec::new();
     // a stream's paths are from the top of the checkout, a checkpoint's from the session's folder
@@ -746,8 +747,8 @@ fn targets(s: &Saved) -> Vec<PathBuf> {
     v
 }
 
-/// The paths a write wrote, and those it left with the reason.
-type Wrote = (Vec<PathBuf>, Vec<(PathBuf, String)>);
+/// The paths a write wrote, those it left with the reason, and those it wrote that have a text set aside to tell of.
+type Wrote = (Vec<PathBuf>, Vec<(PathBuf, String)>, Vec<(PathBuf, String)>);
 
 /// The files written by S's mode and choices, by content (a second run writes the same): the written paths and the
 /// skipped ones. Each file goes through the safe write, over the text it had at the preview: a file that got another
@@ -758,6 +759,8 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
     let p = &s.plan;
     let mut skipped = p.skipped.clone();
     let mut written = Vec::new();
+    // the files that are written, and whose write set a text aside
+    let mut aside = Vec::new();
     if s.mode != RevertMode::RollBackMine {
         for (i, (path, _)) in p.overlaps.iter().enumerate() {
             if matches!(s.choices.get(i), Some(RevertChoice::KeepUsers) | None) {
@@ -859,7 +862,12 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
             root: Some(&p.cwd),
         };
         match eitri::safe::write(b, &request) {
-            Ok(_) => written.push(rel),
+            Ok(done) => {
+                if let Some(note) = eitri::safe::kept_note(&done.into_parts().1) {
+                    aside.push((rel.clone(), format!("written, and {note}")));
+                }
+                written.push(rel);
+            }
             // a run that a crash cut short wrote it, or another program did
             Err(e)
                 if new.as_deref().map_or_else(
@@ -886,12 +894,11 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         }
     }
     if !links.is_empty() {
-        let r =
-            snapshot::restore_into(b, &p.root, &p.cwd, &p.cwd, &p.checkpoint, Some(&links), &[])?;
+        let r = snapshot::restore_links(b, &p.root, &p.cwd, &p.checkpoint, &links)?;
         written.extend(r.written);
         skipped.extend(r.skipped);
     }
-    Ok((written, skipped))
+    Ok((written, skipped, aside))
 }
 
 /// The bytes of the regular file at PATH; none for a file that is not there and for a link.
@@ -963,13 +970,22 @@ fn streams_of(f: &dyn Host) -> villa::Result<std::sync::Arc<crate::streams::Serv
         .ok_or_else(|| villa::Error::unavailable("the streams are not started"))
 }
 
-/// The writes of the checkout at ROOT that a crash cut short, ended before anything reads its files.
-pub(crate) async fn recover_writes(root: &Path) {
+/// The writes of the checkout at ROOT that a crash cut short, ended before anything reads its files: with each file
+/// whose recovery set a text aside, what to tell of it.
+#[must_use = "a text that a recovered write set aside must be told of"]
+pub(crate) async fn recover_writes(root: &Path) -> Vec<(PathBuf, String)> {
     let at = root.to_path_buf();
-    let ran = crate::clock::blocking(move |b| eitri::safe::recover_checkout(b, &at)).await;
-    if let Err(e) = ran {
+    let ran = crate::clock::blocking(move |b| {
+        eitri::safe::recover_checkout(b, &at)
+            .into_iter()
+            .filter_map(|(path, done)| Some((path, eitri::safe::kept_note(&done.kept)?)))
+            .collect::<Vec<_>>()
+    })
+    .await;
+    ran.unwrap_or_else(|e| {
         tracing::warn!("the unfinished writes of a checkout were not ended: {e}");
-    }
+        Vec::new()
+    })
 }
 
 /// What the streams hold of files a revert or a redo leaves: a path and its text, none where the file is gone.  A link, a
@@ -1229,8 +1245,10 @@ async fn steps(
                     .map_err(|e| villa::Error::internal(e.to_string()))
                     .and_then(|r| r);
                 match wrote {
-                    Ok((_, skipped)) => {
+                    Ok((_, skipped, aside)) => {
                         out.skipped = skipped_of(&skipped);
+                        // written, and told: the takes go by what was left, not by these
+                        out.skipped.extend(skipped_of(&aside));
                         match record_takes(f, &s, skipped).await {
                             Ok(o) => {
                                 out.op = o;
@@ -1432,7 +1450,9 @@ pub async fn finish_pending(f: &dyn Host) {
         };
         saved.id = id;
         let _held = f.reverts().hold(&saved.plan.cwd);
-        recover_writes(&saved.plan.cwd).await;
+        for (path, note) in recover_writes(&saved.plan.cwd).await {
+            tracing::warn!("{}: {note}", path.display());
+        }
         match run(f, saved, true).await {
             Ok(a) => {
                 for left in &a.skipped {

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use skjal::surface::Surface;
 use skjal::{
-    CloseWhy, DocEvent, DocState, Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel,
+    CloseWhy, DocEvent, DocState, Docs, Document, Excerpts, SaveFailed, SaveJob, SaveReceipt, Sel,
     TextProjection, View,
 };
 use skra::{DocId, WriterId};
@@ -360,9 +360,9 @@ impl DocStore {
         self.change(doc, |d| d.saved(receipt)).map(|_| ())
     }
 
-    /// The save of document DOC did not reach the file: the state is `Conflicted` with the failure's KIND.
-    pub fn save_failed(&self, doc: DocId, kind: villa::Kind) -> villa::Result<()> {
-        self.change(doc, |d| d.save_failed(kind)).map(|_| ())
+    /// The save of document DOC did not come to its end: the state is `Conflicted` with the failure's kind.
+    pub fn save_failed(&self, doc: DocId, failed: &SaveFailed) -> villa::Result<()> {
+        self.change(doc, |d| d.save_failed(failed)).map(|_| ())
     }
 
     /// Wait until every document's journal is on disk (a close, a test's restart): the handles are taken under the

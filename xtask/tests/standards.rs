@@ -2057,6 +2057,23 @@ fn a_write_past_the_safe_write_is_refused_in_a_module_that_writes_project_files(
     .unwrap();
 }
 
+/// In a module that holds files with texts, only the one function removes a file.
+#[test]
+fn a_removal_outside_the_one_function_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/removal.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["10"], "{out}");
+    })
+    .unwrap();
+}
+
 /// The seccomp listener is njosn's alone: each name of one is a finding outside the owner.
 #[test]
 fn no_listener_outside_owner_refuses_each_pattern() {

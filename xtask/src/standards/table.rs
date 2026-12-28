@@ -123,6 +123,21 @@ pub struct ProjectWrites {
     /// Paths as a call is written (`eitri::replace_file`).
     #[serde(default)]
     pub apis: Vec<String>,
+    /// The files that hold texts, where a file is removed in one function only.
+    #[serde(default)]
+    pub removal: Removal,
+}
+
+/// `[project_writes.removal]`: in FILES, a call of one of APIS is a finding outside the functions FNS.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub apis: Vec<String>,
+    #[serde(default)]
+    pub fns: Vec<String>,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.

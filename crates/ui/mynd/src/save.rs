@@ -80,13 +80,14 @@ pub fn run(
             let written = saman::blocking::FS
                 .run("mynd-file-save", move |b| job.run(b))
                 .await
+                .map_err(skjal::SaveFailed::from)
                 .and_then(|r| r);
             match written {
                 Ok(receipt) => store.saved(doc, receipt),
-                Err(err) => {
+                Err(failed) => {
                     // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
-                    store.save_failed(doc, err.kind())?;
-                    Err(err)
+                    store.save_failed(doc, &failed)?;
+                    Err(failed.error)
                 }
             }
         }

@@ -3,8 +3,11 @@
 //! the store has it.  A text of the user that has no other place goes to a save file beside the mirror's file.
 //!
 //! Two rules keep each save of the user.  A text in the swap file goes only when the hub knows it (a render, or a text that
-//! the store has); any other text moves to a save file first ([`Hidden::clear`]).  A save file gets a name that is free, and
-//! the hub never writes to it again ([`Hidden::keep`]).
+//! the store has); any other text moves to a save file ([`Hidden::clear`]).  A save file gets a name that is free, and the
+//! hub never writes to it again ([`Hidden::keep`]).  Every removal goes through [`eitri::safe::dispose`].
+//!
+//! The exchange of the swap file with the mirror's file is this module's own, not [`eitri::safe::write`]: what the exchange
+//! displaces stays at the swap name until the store has it, which a safe write does not do.
 
 use super::{Digest, disk, io};
 use saga::view;
@@ -45,7 +48,7 @@ impl Hidden {
         if !expected.contains(&view::digest(&text)) {
             return Ok(Some(text));
         }
-        self.remove(b)?;
+        self.dispose(b, &mut |now| is_one_of(now, expected))?;
         Ok(None)
     }
 
@@ -99,30 +102,21 @@ impl Hidden {
         Ok(true)
     }
 
-    /// The swap file removed.  Its text goes to a save file first, unless the hub KNOWS it: whether that made one.
+    /// The swap file gone.  A text that the hub does not KNOW, and that neither the mirror's file nor a save file has,
+    /// makes it a save file: whether that made one that the user is told of.
     pub(super) fn clear(&self, b: &saman::Blocking, known: &[Digest]) -> villa::Result<bool> {
-        let bytes = match eitri::fs::read(b, &self.swap) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io(&self.swap, e)),
-        };
-        // a program still writes it: the file itself becomes a save file, so that what it writes on is not lost
-        if eitri::safe::has_writer(&self.swap) {
-            let at = self.free_save(b)?;
-            eitri::fs::rename(b, &self.swap, &at).map_err(|e| io(&at, e))?;
-            self.told(&at);
-            return Ok(true);
-        }
-        let is_known = std::str::from_utf8(&bytes).is_ok_and(|t| known.contains(&view::digest(t)));
-        let kept = !is_known && self.keep(b, &bytes)?;
-        self.remove(b)?;
-        Ok(kept)
+        self.dispose(b, &mut |text| {
+            text.is_empty() || is_one_of(text, known) || self.has_elsewhere(b, text)
+        })
     }
 
     /// The swap file removed when it holds exactly RENDER, byte for byte.
     pub(super) fn drop_render(&self, b: &saman::Blocking, render: &str) -> villa::Result<()> {
         match eitri::fs::read(b, &self.swap) {
-            Ok(bytes) if bytes == render.as_bytes() => self.remove(b),
+            Ok(bytes) if bytes == render.as_bytes() => {
+                self.dispose(b, &mut |now| now == render.as_bytes())?;
+                Ok(())
+            }
             Ok(_) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io(&self.swap, e)),
@@ -132,15 +126,17 @@ impl Hidden {
     /// BYTES, a save of the user, in a new save file: whether one was made.  None is when the mirror's file or a save file
     /// has these bytes already.
     pub(super) fn keep(&self, b: &saman::Blocking, bytes: &[u8]) -> villa::Result<bool> {
-        let same = |p: &Path| eitri::fs::read(b, p).is_ok_and(|t| t == bytes);
-        if bytes.is_empty() || same(&self.file) || self.saves(b)?.iter().any(|p| same(p)) {
+        if bytes.is_empty() || self.has_elsewhere(b, bytes) {
             return Ok(false);
         }
         // the name is taken only when it is free, so two saves never get one name
         let at = self.free_save(b)?;
         if let Err(e) = eitri::fs::write(b, &at, bytes) {
             // the save stays where it was, and the empty file that has its name goes
-            annall::done(eitri::fs::remove_file(b, &at), "records");
+            let held = eitri::safe::dispose(b, &at, &mut |now| now.is_empty(), &mut |_, _| {
+                Err(std::io::Error::other("a save file keeps what it holds"))
+            });
+            annall::done(held, "records");
             return Err(io(&at, e));
         }
         self.told(&at);
@@ -166,8 +162,8 @@ impl Hidden {
         }
         eitri::exchange(b, &self.swap, &self.file)?;
         if is_render(self.swapped(b)) {
-            self.remove(b)?;
-            return Ok(kept);
+            let render = std::slice::from_ref(render);
+            return Ok(self.dispose(b, &mut |now| is_one_of(now, render))? || kept);
         }
         // the user saved in that moment: that text goes back, and TEXT is a save beside it.  The hub may know TEXT from its
         // store, so it is kept by name; what else is in the swap file is one more save of the user
@@ -175,6 +171,44 @@ impl Hidden {
         let text_kept = self.keep(b, text.as_bytes())?;
         let other_kept = self.clear(b, &[])?;
         Ok(kept || text_kept || other_kept)
+    }
+
+    /// The swap file removed when SPARED says that its text needs no other place and no program could write it; else it
+    /// moves: whether it became a save file that the user is told of.
+    fn dispose(
+        &self,
+        b: &saman::Blocking,
+        spared: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> villa::Result<bool> {
+        let mut aside = |bytes: &[u8], spare: bool| {
+            // a spared text that a program may still write waits in the kept texts, not beside the mirror's file
+            if spare {
+                eitri::safe::kept_place(&self.swap, bytes)
+            } else {
+                self.free_save(b).map_err(std::io::Error::other)
+            }
+        };
+        let done = eitri::safe::dispose(b, &self.swap, spared, &mut aside)
+            .map_err(|e| io(&self.swap, e))?;
+        match done {
+            eitri::safe::Disposed::Moved { to, told: true } => {
+                // a save file is the user's alone
+                eitri::fs::set_permissions(b, &to, Permissions::from_mode(0o600))
+                    .map_err(|e| io(&to, e))?;
+                self.told(&to);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether the mirror's file or a save file has BYTES.
+    fn has_elsewhere(&self, b: &saman::Blocking, bytes: &[u8]) -> bool {
+        let same = |p: &Path| eitri::fs::read(b, p).is_ok_and(|t| t == bytes);
+        same(&self.file)
+            || self
+                .saves(b)
+                .is_ok_and(|saves| saves.iter().any(|p| same(p)))
     }
 
     /// The save files that are there.
@@ -190,10 +224,6 @@ impl Hidden {
             }
         }
         Ok(found)
-    }
-
-    fn remove(&self, b: &saman::Blocking) -> villa::Result<()> {
-        eitri::fs::remove_file(b, &self.swap).map_err(|e| io(&self.swap, e))
     }
 
     /// A name for a save file, taken by an empty file that is made only when the name is free.
@@ -217,6 +247,11 @@ impl Hidden {
     }
 }
 
+/// Whether BYTES are a text with one of the DIGESTS.
+fn is_one_of(bytes: &[u8], digests: &[Digest]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|t| digests.contains(&view::digest(t)))
+}
+
 /// The refusal of an exchange while a program writes the mirror's file at PATH.
 fn open_for_writing(path: &Path) -> villa::Error {
     villa::Error::unavailable(format!(
@@ -229,6 +264,7 @@ fn open_for_writing(path: &Path) -> villa::Error {
 mod tests {
     //! test-pattern: real disk (a temporary folder), the other program is an open file of this process.
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn a_mirror_that_a_program_writes_is_not_exchanged() {
@@ -247,5 +283,47 @@ mod tests {
             assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), "render\n");
         })
         .unwrap();
+    }
+
+    /// OP on the hidden files of a mirror whose swap file holds `render`, while a program writes a line into the swap
+    /// file between the look at it and its read: the text is in a save file.
+    fn written_under(op: fn(&saman::Blocking, &Hidden) -> villa::Result<()>) {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("plan.md");
+            eitri::fs::write(b, &file, "old\n").unwrap();
+            Hidden::of(&file).write(b, "render\n", &[]).unwrap();
+            let swap = norn::hidden::swap(&file);
+            let held = eitri::fs::disk::slow(&swap.join("look"));
+            let at = file.clone();
+            let run = saman::spawn_thread("hidden-op", move |b| op(b, &Hidden::of(&at))).unwrap();
+            held.reached();
+            let mut writer = eitri::fs::append(b, &swap, false).unwrap();
+            writer.write_all(b"more\n").unwrap();
+            drop(writer);
+            held.release();
+            saman::join(b, run).unwrap().unwrap();
+            let save = norn::hidden::save(&file, 1);
+            assert_eq!(
+                eitri::fs::read_to_string(b, &save).ok().as_deref(),
+                Some("render\nmore\n")
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_text_written_into_the_swap_file_as_it_is_cleared_stays() {
+        written_under(|b, h| h.clear(b, &[view::digest("render\n")]).map(|_| ()));
+    }
+
+    #[test]
+    fn a_text_written_into_the_swap_file_as_the_render_is_dropped_stays() {
+        written_under(|b, h| h.drop_render(b, "render\n"));
+    }
+
+    #[test]
+    fn a_text_written_into_the_displaced_file_as_it_is_dropped_stays() {
+        written_under(|b, h| h.displaced(b, &[view::digest("render\n")]).map(|_| ()));
     }
 }

@@ -71,7 +71,7 @@ impl Files for Disk {
             op: "tx-commit",
             root: Some(root),
         };
-        Ok(eitri::safe::write(b, &request)?.kept)
+        Ok(eitri::safe::write(b, &request)?.into_parts().1)
     }
 }
 

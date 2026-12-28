@@ -220,10 +220,11 @@ pub fn write(
         record,
         Some(CHANGED),
     )?;
-    if !done.lost.is_empty() {
-        tracing::info!(file = %real.display(), "a pair write did not keep: {}", done.lost.join(", "));
+    let (lost, kept) = done.into_parts();
+    if !lost.is_empty() {
+        tracing::info!(file = %real.display(), "a pair write did not keep: {}", lost.join(", "));
     }
-    Ok((new, done.kept))
+    Ok((new, kept))
 }
 
 /// The bytes of REAL (resolved, inside ROOT) replaced by what MAKE gives for its bytes now (none: it does not exist),
@@ -457,7 +458,8 @@ mod tests {
             if user {
                 assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
             }
-            assert!(lost.lost.is_empty(), "{:?}", lost.lost);
+            let (lost, _) = lost.into_parts();
+            assert!(lost.is_empty(), "{lost:?}");
         })
         .unwrap();
     }

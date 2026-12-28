@@ -92,6 +92,8 @@ pub struct Change {
     pub what: Vec<String>,
     /// The file's new text; none: the file goes (it held only drgnx's entries).
     pub text: Option<String>,
+    /// The id of the text that the plan was made from; none when there was no file.
+    pub seen: Option<eitri::safe::Id>,
     /// The file holds comments or trailing commas (JSONC, as Zed's settings): a rewrite would lose them, so the change
     /// is the user's to make by hand and [`apply`] writes nothing.
     pub by_hand: bool,
@@ -675,6 +677,7 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
         path: p.to_path_buf(),
         what,
         text: new,
+        seen: old.map(|o| eitri::safe::id(o.as_bytes())),
         by_hand: false,
     })
 }
@@ -925,7 +928,7 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
     Ok(by_hand(out, &jsonc))
 }
 
-/// Writes CHANGES (each file replaced whole, through a rename; a file with no text removed).
+/// Writes CHANGES, each by the safe write over the text that the plan was made from (a file with no text is removed).
 pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
     // a JSONC file is never rewritten: nothing is written at all, so a setup is never half done
     if let Some(c) = changes.iter().find(|c| c.by_hand) {
@@ -941,31 +944,46 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
         )));
     }
     for c in changes {
-        match &c.text {
-            Some(t) => {
-                if let Some(dir) = c.path.parent() {
-                    eitri::fs::create_dir_all(b, dir)?;
-                }
-                eitri::fs::write_atomic(b, &c.path, t)?;
-            }
-            None => {
-                match eitri::fs::remove_file(b, &c.path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-                // drgnx's own folder (a skill's, `.opencode/drgnx`) goes when it is left empty
-                if let Some(dir) = c.path.parent()
-                    && dir
-                        .file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
-                {
-                    annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
-                }
-            }
+        if let (Some(_), Some(dir)) = (&c.text, c.path.parent()) {
+            eitri::fs::create_dir_all(b, dir)?;
+        }
+        write_over(b, c)?;
+        // drgnx's own folder (a skill's, `.opencode/drgnx`) goes when it is left empty
+        if c.text.is_none()
+            && let Some(dir) = c.path.parent()
+            && dir
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
+        {
+            annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
         }
     }
     Ok(())
+}
+
+/// The file of change C written, when it still holds what the plan was made from.
+fn write_over(b: &saman::Blocking, c: &Change) -> villa::Result<()> {
+    let new = c.text.as_deref().map(str::as_bytes);
+    let request = eitri::safe::Request {
+        path: &c.path,
+        expected: c.seen,
+        new,
+        mode: None,
+        op: "agents-setup",
+        // a settings file can be a link into another folder of the user's
+        root: Some(Path::new("/")),
+    };
+    match eitri::safe::write(b, &request) {
+        Ok(done) => {
+            if let Some(note) = eitri::safe::kept_note(&done.into_parts().1) {
+                tracing::warn!(file = %c.path.display(), "{note}");
+            }
+            Ok(())
+        }
+        Err(r) if new.is_some_and(|n| r.is_saved_already(eitri::safe::id(n))) => Ok(()),
+        Err(r) if new.is_none() && r.why == eitri::safe::Why::Gone && r.kept.is_empty() => Ok(()),
+        Err(r) => Err((*r).into()),
+    }
 }
 
 /// The program of drgnx's server entry in S's servers file, when it is an absolute path.

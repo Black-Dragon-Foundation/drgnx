@@ -160,7 +160,20 @@ fn saving_writes_the_runs_outputs_and_leaves_stale_ones_as_the_file_had_them() {
     })
     .unwrap();
 }
-
+/// A save does not write over a text that another program put into the file.
+#[test]
+fn saving_over_a_file_that_changed_is_refused() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("n.ipynb");
+        eitri::fs::write(b2, &path, NB).unwrap();
+        let mut b = Book::open(&path, NB.to_string()).unwrap();
+        eitri::fs::write(b2, &path, "theirs").unwrap();
+        b.save(b2).expect_err("another text is in the file");
+        assert_eq!(eitri::fs::read_to_string(b2, &path).unwrap(), "theirs");
+    })
+    .unwrap();
+}
 #[test]
 fn a_file_over_the_size_limit_is_refused_before_it_is_parsed() {
     let e = Book::open(

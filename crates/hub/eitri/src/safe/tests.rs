@@ -854,3 +854,215 @@ fn random_writers_and_crashes_lose_no_text() {
     })
     .unwrap();
 }
+
+/// The side file of the write under way below DIR.
+fn side_of(dir: &Path) -> PathBuf {
+    files_below(dir)
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|x| x == "side"))
+        .expect("a side file")
+}
+
+#[test]
+fn a_text_written_into_the_displaced_file_between_the_look_and_the_read_stays() {
+    saman::entry(|b| {
+        // the first look is that of the check after the exchange, the second that of the removal
+        for nth in [1u32, 2] {
+            let r = repo();
+            let mut looks = 0;
+            let done = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+                if at == At::Look {
+                    looks += 1;
+                    if looks == nth {
+                        let mut f = appending(&side_of(r.dir.path()));
+                        f.write_all(b"more\n").unwrap();
+                    }
+                }
+                Flow::Go
+            });
+            assert!(looks >= nth, "look {nth} is no step of the write");
+            assert!(
+                all_texts(r.dir.path()).contains(&b"old\nmore\n".to_vec()),
+                "look {nth}: {done:?}"
+            );
+            if nth == 2 {
+                let (_, kept) = done.expect("the write was done").into_parts();
+                assert_eq!(kept.len(), 1, "{kept:?}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_side_file_with_no_record_that_a_program_writes_is_not_removed() {
+    saman::entry(|b| {
+        let r = repo();
+        write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Side {
+                return Flow::Crash;
+            }
+            Flow::Go
+        })
+        .expect_err("a write that died is not done");
+        let mut held = appending(&side_of(r.dir.path()));
+        recover(b, &r.file, None).unwrap();
+        held.write_all(b"more\n").unwrap();
+        assert!(all_texts(r.dir.path()).contains(&b"new\nmore\n".to_vec()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_that_a_program_writes_is_moved_not_removed() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("spare");
+        let to = dir.path().join("aside");
+        let moved = Disposed::Moved {
+            to: to.clone(),
+            told: true,
+        };
+        fs::write(&at, "spare\n").unwrap();
+        let mut held = appending(&at);
+        let done = dispose(b, &at, &mut |_| true, &mut |_, _| Ok(to.clone())).unwrap();
+        assert_eq!(done, moved);
+        held.write_all(b"more\n").unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"spare\nmore\n");
+        drop(held);
+        // a text that the caller does not spare moves with no program on it
+        fs::write(&at, "other\n").unwrap();
+        let done = dispose(b, &at, &mut |_| false, &mut |_, _| Ok(to.clone())).unwrap();
+        assert_eq!(done, moved);
+        // a spared text that no program writes goes
+        fs::write(&at, "spare\n").unwrap();
+        let done = dispose(b, &at, &mut |_| true, &mut |_, _| Ok(to.clone())).unwrap();
+        assert_eq!(done, Disposed::Removed);
+        assert!(!at.exists());
+    })
+    .unwrap();
+}
+
+/// A write of FILE that died at STEP.
+fn cut(b: &Blocking, file: &Path, step: At) {
+    let mut reached = false;
+    write_at(b, &request(file, Some(OLD), Some(NEW)), &mut |at| {
+        if at == step {
+            reached = true;
+            return Flow::Crash;
+        }
+        Flow::Go
+    })
+    .expect_err("a write that died is not done");
+    assert!(reached, "{step:?} is not a step of the write");
+}
+
+#[test]
+fn recovery_finds_the_checkout_from_a_folder_below_it() {
+    saman::entry(|b| {
+        let r = repo();
+        let below = r.dir.path().join("src/deep");
+        fs::create_dir_all(&below).unwrap();
+        cut(b, &r.file, At::Swap);
+        let ended = recover_checkout(b, &below);
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0].1.ended, Recovered::Done);
+        assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+    })
+    .unwrap();
+}
+
+#[test]
+fn recovery_finds_the_records_beside_files_where_there_is_no_git() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let below = dir.path().join("src/deep");
+        fs::create_dir_all(&below).unwrap();
+        let file = below.join("a.txt");
+        fs::write(&file, OLD).unwrap();
+        cut(b, &file, At::Compare);
+        let ended = recover_checkout(b, dir.path());
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(files_below(dir.path()), vec![file.clone()]);
+        assert_eq!(fs::read(&file).unwrap(), OLD);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_name_with_a_line_break_or_that_is_no_text_is_recovered() {
+    use std::os::unix::ffi::OsStrExt;
+    saman::entry(|b| {
+        for name in [&b"a\nb.txt"[..], b"a\xffb.txt"] {
+            let r = repo();
+            let file = r.dir.path().join(std::ffi::OsStr::from_bytes(name));
+            fs::write(&file, OLD).unwrap();
+            cut(b, &file, At::Swap);
+            let ended = recover_checkout(b, r.dir.path());
+            assert_eq!(ended.len(), 1, "{name:?}: {ended:?}");
+            assert_eq!(ended[0].0, file, "{name:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_git_folder_that_takes_no_record_does_not_stop_the_write() {
+    saman::entry(|b| {
+        let r = repo();
+        // drgnx's folder in it cannot be made
+        fs::write(r.dir.path().join(".git/drgnx"), "").unwrap();
+        write(b, &request(&r.file, Some(OLD), Some(NEW))).unwrap();
+        assert_eq!(fs::read(&r.file).unwrap(), NEW);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_text_that_cannot_go_back_leaves_the_answer_saying_what_is_at_the_path() {
+    saman::entry(|b| {
+        let r = repo();
+        let refused = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            match at {
+                At::Compare => fs::write(&r.file, "theirs\n").unwrap(),
+                // the exchange back then fails
+                At::Back => fs::remove_file(side_of(r.dir.path())).unwrap(),
+                _ => {}
+            }
+            Flow::Go
+        })
+        .expect_err("another text came");
+        assert_eq!(fs::read(&r.file).unwrap(), NEW);
+        assert!(refused.written, "{refused}");
+        assert!(
+            refused.to_string().contains("the new text is in the file"),
+            "{refused}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_record_stays_when_a_folder_cannot_be_synced() {
+    saman::entry(|b| {
+        let r = repo();
+        write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Sync {
+                return Flow::Fail;
+            }
+            Flow::Go
+        })
+        .expect_err("the sync failed");
+        let ended = recover(b, &r.file, None).unwrap().map(|r| r.ended);
+        assert_eq!(ended, Some(Recovered::Done));
+        assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_kept_file_is_told_in_words() {
+    assert_eq!(kept_note(&[]), None);
+    let note = kept_note(&[PathBuf::from("/p/kept/x")]).unwrap_or_default();
+    assert!(note.contains("/p/kept/x"), "{note}");
+}
