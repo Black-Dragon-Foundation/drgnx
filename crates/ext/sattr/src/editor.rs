@@ -457,7 +457,7 @@ impl Editor {
         };
         let _turn = turn.enter(b);
         let write = {
-            let mut ed = saman::lock(editor);
+            let ed = saman::lock(editor);
             // read again in the turn: another action may have ended this notice while the user chose
             let (command, from) = ed
                 .rebinds
