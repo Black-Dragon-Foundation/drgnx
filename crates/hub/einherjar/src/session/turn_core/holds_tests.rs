@@ -327,3 +327,37 @@ fn a_wheel_taken_idle_is_held_and_given_back() {
     assert!(started(&fx), "{fx:?}");
     assert_eq!(core.wheel(), None);
 }
+
+/// The user's Stop of a turn that the hub already cancelled: no second cancel, and the queue is the user's to release, so
+/// the job's result does not start a turn.
+#[test]
+fn a_users_stop_after_the_hubs_own_holds_the_queue_against_the_jobs_result() {
+    let mut core = busy();
+    core.step(TurnEvent::HubStop);
+    let fx = core.step(TurnEvent::Stop);
+    assert!(!fx.contains(&TurnEffect::CancelTurn), "{fx:?}");
+    let turn = core.turn();
+    core.step(TurnEvent::PromptDone {
+        turn,
+        cancelled: true,
+        jobs: true,
+    });
+    let fx = core.step(TurnEvent::Send {
+        item: Queued::new(Out::user("[job x1 done]".into()), Origin::Hub)
+            .keyed(Some("wake:x1".into())),
+        steer_mode: false,
+        if_free: false,
+    });
+    assert!(!started(&fx), "{fx:?} {:?}", core.holds());
+}
+
+/// A new process launches while a turn's prompt has not reached the one before it: the prompt is the queue's again, not
+/// gone with the old turn.
+#[test]
+fn a_launch_keeps_the_prompt_that_reached_no_agent() {
+    let mut core = TurnCore::new();
+    core.ready();
+    assert!(started(&core.step(send("one"))));
+    core.launched();
+    assert_eq!(core.kept().texts(), ["one"]);
+}

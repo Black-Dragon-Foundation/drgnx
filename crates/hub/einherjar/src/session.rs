@@ -24,6 +24,8 @@ pub mod blocks;
 mod cell_tests;
 pub mod life;
 #[cfg(test)]
+mod life_order_tests;
+#[cfg(test)]
 mod life_tests;
 pub mod panel;
 pub mod store;
@@ -43,7 +45,7 @@ mod turn;
 
 pub use cleanup::Going;
 mod cell;
-pub use cell::SessionCell;
+pub use cell::{SessionCell, Woke};
 pub use files::*;
 pub use permission::*;
 pub use resume::*;

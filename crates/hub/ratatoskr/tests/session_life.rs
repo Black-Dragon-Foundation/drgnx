@@ -262,6 +262,8 @@ struct Model {
     /// Exits the shell feeds next (a kill it did).
     exits: Vec<AgentExit>,
     jobs: u32,
+    /// The job results that arrived: each is another job's, with an id of its own.
+    results: u32,
     process_gone: u32,
     processes: u32,
     session_end: u32,
@@ -295,6 +297,7 @@ impl Model {
             socket_open: true,
             exits: Vec::new(),
             jobs: 0,
+            results: 0,
             process_gone: 0,
             processes: 0,
             session_end: 0,
@@ -525,7 +528,8 @@ impl Model {
                     return Ok(());
                 }
                 self.jobs -= 1;
-                let job = format!("x{}", self.jobs);
+                let job = format!("x{}", self.results);
+                self.results += 1;
                 self.apply(Event::Wake {
                     item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
                     job,
@@ -1084,4 +1088,49 @@ proptest! {
     fn stop_works_from_every_state(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
         stop_after(policy, &ops).map_err(TestCaseError::fail)?;
     }
+}
+
+/// A policy that keeps the session and relaunches nothing.
+fn waits_after_an_exit() -> Policy {
+    Policy {
+        after_exit: AfterExit::Wait,
+        relaunch_limit: 0,
+        close_idle: None,
+    }
+}
+
+/// A job's result waits behind the hub's own Stop, then another job's result arrives: it lifts that hold.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_over_the_first_that_waits() {
+    let ops = [
+        Op::LaunchOk,
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::HubStop,
+        Op::JobStart,
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
+}
+
+/// The same, with the first result queued before the launch landed and an error's hold beside the hub's.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_beside_an_errors() {
+    let ops = [
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::JobStart,
+        Op::LaunchOk,
+        Op::HubStop,
+        Op::Answer {
+            cancelled: true,
+            jobs: false,
+        },
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
 }

@@ -39,6 +39,23 @@ pub struct SessionCell {
     armed: AtomicBool,
 }
 
+/// What became of a job's result at its session's cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Woke {
+    /// It is turn TURN's prompt.
+    Started { turn: u64 },
+    /// It waits in the queue: behind HOLDS, for the turn that runs (STATUS), or for a process (LIFE).
+    Queued {
+        status: SessionStatus,
+        holds: life::Holds,
+        life: life::Life,
+    },
+    /// The session had it already.
+    HeldAlready,
+    /// No core took it: the handle it reached runs another launch than the row (LIFE) says.
+    Ignored { life: life::Life },
+}
+
 /// What the door did with a prompt ([`SessionCell::prompt`]).
 enum Taken {
     /// Not taken: asked only when free, and the session is not.
@@ -287,14 +304,6 @@ impl SessionCell {
         let policy = self.policy();
         let fx = {
             let mut row = self.lock_row();
-            if let life::Event::Wake { item, .. } = &ev
-                && item
-                    .key
-                    .as_deref()
-                    .is_some_and(|k| lock(&self.core).queue().has_key(k))
-            {
-                return Vec::new();
-            }
             life::transition(&mut row, &mut lock(&self.core), ev, now_ms(), &policy)
         };
         self.changed();
@@ -443,6 +452,78 @@ impl SessionCell {
         let watch = self.watch();
         let fx = self.apply(ev);
         self.commit(wake).await;
+        self.follow(front, fx, watch).await
+    }
+
+    /// A job's result at the door ([`life::Event::Wake`] as EV, keyed KEY, of JOB), and what became of it: read right
+    /// after the step, before the writes and the waits.
+    pub async fn woken(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        ev: life::Event,
+        job: &str,
+        key: &str,
+    ) -> Result<Woke, Error> {
+        // one that waits in the queue goes to the row's step, which launches a closed session for it: a prompt taken
+        // back after its entry was written stands in the transcript too.  Else, with no process there is no transcript
+        // read in: the one on disk says whether the session had the wake (one that cannot be read: the row stays)
+        let queued = lock(&self.core).queue().has_key(key);
+        let had = !queued
+            && match self.process() {
+                Some(p) => p.holds_key(key),
+                None => crate::wake::transcript_holds(front, &self.id, job)
+                    .await
+                    .map_err(|e| internal(format!("the transcript cannot be read: {e}")))?,
+            };
+        if had {
+            self.commit(Some(job)).await;
+            return Ok(Woke::HeldAlready);
+        }
+        let watch = self.watch();
+        let fx = self.apply(ev);
+        let woke = self.became(key);
+        // the job's `wake` row goes only when the wake was taken: one that no core took stays, and is delivered again
+        // only at a gap in the job events or when the hub starts again.  An ended session takes nothing any more
+        let lost =
+            matches!(&woke, Woke::Ignored { life } if !matches!(life, life::Life::Ended { .. }));
+        self.commit((!lost).then_some(job)).await;
+        self.follow(front, fx, watch).await?;
+        Ok(woke)
+    }
+
+    /// Where the prompt keyed KEY, which the session did not hold before the step, is now.
+    fn became(&self, key: &str) -> Woke {
+        let life = self.life();
+        let (queued, sending, turn, status, holds) = {
+            let core = lock(&self.core);
+            (
+                core.queue().has_key(key),
+                core.carries(key),
+                core.turn(),
+                core.status(),
+                core.holds(),
+            )
+        };
+        if queued {
+            Woke::Queued {
+                status,
+                holds,
+                life,
+            }
+        } else if sending || self.holds_key(key) {
+            Woke::Started { turn }
+        } else {
+            Woke::Ignored { life }
+        }
+    }
+
+    /// What FX asks after a door's step, the row written: the launch it started, or a wait for the one under way.
+    async fn follow(
+        self: &Arc<Self>,
+        front: &dyn Host,
+        fx: Vec<life::Effect>,
+        watch: tokio::sync::watch::Receiver<u64>,
+    ) -> Result<Option<Arc<Session>>, Error> {
         for e in fx {
             match e {
                 life::Effect::Launch { epoch, .. } => {

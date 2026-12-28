@@ -491,12 +491,16 @@ impl Session {
     /// put it back in the queue since it began.  Each wait before the send has a limit, and at the limit the turn goes on
     /// or ends: a disk that gives no answer is no turn that runs for ever.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
+        // each step before the send is logged: a turn that never sends shows how far it came
+        tracing::debug!(sid = %self.id, turn, "turn: taken");
         // the history's place before that tree: what comes after it is newer than every tree of the turn
         let mark = self.history_mark().await;
+        tracing::debug!(sid = %self.id, turn, "turn: the history mark done");
         // the turn's first step holds the tree as it is before the agent hears of the turn: taken by the step writer
         // once that step is written, it could already hold the turn's first write.  The prompt is still the queue's
         // while git runs: a Stop, an exit or the hub's end takes the turn back at once
         let before = self.tree_before().await;
+        tracing::debug!(sid = %self.id, turn, "turn: the tree done");
         // the list is asked again now that the prompt leaves the queue: it may have waited for long, over a restart too
         if let Some(facts) = item.facts() {
             let front = self.front();
@@ -563,6 +567,7 @@ impl Session {
         // its entry is the agent's now: in the transcript file first, then off the queue in the row (a hub that dies
         // between the two runs the prompt again at the next start; it never loses it), both landed before it goes
         self.flush_transcript();
+        tracing::debug!(sid = %self.id, turn, "turn: the transcript handed to its writer");
         // the test's delay below counts from here: a scenario moves its clock once it sees the row, and a delay that began
         // after the row could miss that move and never end
         #[cfg(feature = "test-hooks")]
@@ -570,7 +575,9 @@ impl Session {
         let mut kept = Ok(());
         let landed = async {
             self.disk.written().await;
+            tracing::debug!(sid = %self.id, turn, "turn: the transcript on disk");
             kept = self.keep_row(None).await;
+            tracing::debug!(sid = %self.id, turn, "turn: the row kept");
         };
         // timer: deadline: a disk (or a store) that does not answer tells nobody, so only the clock can end this wait
         if let Err(late) = crate::clock::timeout(DISK_WITHIN, landed).await {
