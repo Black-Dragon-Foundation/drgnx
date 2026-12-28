@@ -237,16 +237,35 @@ fn boxes(app: &mut App) -> Vec<Value> {
         .collect()
 }
 
-/// The link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state.
-pub(crate) fn first_failure(b: &saman::Blocking, app: &mut App) -> villa::Result<()> {
-    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-    while app.hub_state().is_some_and(|s| s.failure().is_none()) && stund::Instant::now() < deadline
-    {
+/// How long the first dial of a scene's link may take. It ends at once by itself: the bound only ends a scene that would hang.
+const FIRST_DIAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until APP's own copy of the link's state says how the first dial ended, so that the frame holds it: the pages draw the
+/// copy, not the link. Each change of the link is a message, so the wait is for the next one. A dial that does not end
+/// within BOUND is an error, never a scene without the hub's state.
+pub(crate) fn first_dial(
+    b: &saman::Blocking,
+    app: &mut App,
+    bound: std::time::Duration,
+) -> villa::Result<()> {
+    use erindi::State::{Connecting, Handshake};
+    let start = stund::Instant::now();
+    loop {
         app.poll_hub(b)?;
-        stund::sleep_blocking(std::time::Duration::from_millis(10));
+        let m = app.models();
+        let now = m.engine.peek(m.hub.cell());
+        if now.failed.is_some() || !matches!(now.state, Connecting { .. } | Handshake { .. }) {
+            return Ok(());
+        }
+        let left = bound.saturating_sub(start.elapsed());
+        if left.is_zero() || !app.wait_told(b, left)? {
+            return Err(villa::Error::unavailable(format!(
+                "The scene is not drawn: the first dial of its hub link did not end in {bound:?}."
+            )));
+        }
     }
-    Ok(())
 }
+
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
@@ -286,7 +305,7 @@ pub fn render(
             &pool,
         );
         let mut app = App::with_hub(b, hub, pool)?;
-        first_failure(b, &mut app)?;
+        first_dial(b, &mut app, FIRST_DIAL)?;
         app
     };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
