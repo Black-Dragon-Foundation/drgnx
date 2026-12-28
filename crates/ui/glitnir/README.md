@@ -59,8 +59,10 @@ views (`kernels::{Pixels, PixelsMut, Mask}`).
 
 There is no scene tree and no global store. A host's frame is a list of `layer::LayerCommit`s; a content layer
 carries its primitives as an immutable `Arc<committed::Committed>` (`PrimLayer`s: an id, a rectangle and the
-primitives), made with `Committed::one(rect, prims)`. `backing::Backing` rasterises a `Committed` into the damage of a
-caller-owned pixel buffer. `damage::Damage` is a caller-owned damage region (`add`, `scroll`, `take`; `damage::ALL`
+primitives), made with `Committed::one(rect, prims)`. `paint::paint` paints a list of rectangles of `Committed`s into the
+target of a window's `pool::Pool`: the pool is the one owner of the states of the shared buffers, and `slots::Slots` is the
+rule of the choice, the ages and what each one owes. `backing::Backing` is a picture in plain memory for what no compositor
+reads (a scene for a file, a test). `damage::Damage` is a caller-owned damage region (`add`, `scroll`, `take`; `damage::ALL`
 is the whole frame). The shell (`skel`) puts the layers on compositor subsurfaces; the render plan (`plan`) chooses
 how each is drawn. Each caller owns its state; nothing here takes a process-wide lock.
 

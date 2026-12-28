@@ -97,12 +97,56 @@ device exists only while `Ready`.
 
 ### In the editor
 
-The editor's raster thread (`app/src/raster.rs`) holds the plan and the GPU (`raster::Units`, made in `app/src/run.rs`
-with the stored cost model). For each frame with damage it builds the change (the damaged pixels, the glyphs and the
-primitives of the window's layers) and asks `Plan::decide`:
+The editor's raster thread (`app/src/raster.rs`) paints each picture straight into the buffer that the compositor reads.
+There is no picture beside it and no copy on the way. Three names are used here and in the code (`glitnir::pool`):
+
+- the **source** is the buffer that the window committed last: the next picture is made from it;
+- the **target** is the buffer that the next picture is painted into;
+- the **leases** are a counted hold on the memory of both, for the whole paint.
+
+One picture goes this way:
+
+1. `run::submit` asks for the target of a window that has something to draw (`skel::shell::Window::target`), before the app
+   builds the frame. With no buffer free there is no frame: the window stays as it is, and the compositor's next release
+   wakes the loop. The frame that is drawn then shows the newest state.
+2. The raster thread writes the parts of the target (`glitnir::paint::Parts`), each pixel once at most:
+   - **moved**: the panes that a scroll moved, from the source;
+   - **owed**: what changed in the pictures since this buffer was on the screen, from the source, without the moved panes
+     and the painted parts;
+   - **painted**: the damage, from the scenes.
+3. `run::present` commits the buffer with the damage. Each other buffer of the window owes this damage from then on.
+
+**The states of a buffer.** `glitnir::pool::Pool` is their one owner. The shell has one for each window, on the UI thread.
+
+| State | Its pixels | Who writes them | What ends it |
+|---|---|---|---|
+| free | known, or not | nobody | the pick for the next picture |
+| target | not known from the first write on | the raster, through the leases | the commit, or the leases come back unpainted |
+| held | known; an older one owes the damage since | nobody | the compositor's release |
+
+The rules that keep a damaged picture off the screen:
+
+- **The target is never the source**, also when the compositor gave the source back early. A window has three buffers at most.
+- **A picture that was begun and not committed leaves unknown pixels.** The buffer owes everything then: its next picture
+  copies or paints all of it. Only the commit makes the pixels known.
+- **The memory stays until the last lease ends.** A window that closes, a new size, a lost connection or the trim of idle
+  buffers can end a buffer while the raster writes into it. The mapping is counted apart from the `wl_buffer`
+  (`skel/src/wayland/shm.rs`), so the raster's memory goes with its leases.
+- **An answer counts only for the target that is open.** The connection can go during a paint: the buffers of that picture
+  go with it, and its answer shows nothing. The new connection's first picture is whole.
+- **A new size during a paint** does not lose the picture: it is shown, and the next one has the new size. A new scale does
+  lose it (its text has the wrong size), and the next picture is whole.
+
+macOS has the same rule for the choice, the age and what a buffer owes (`glitnir::slots`), with two exceptions that
+`slots::Rules` names: it may write into a held buffer after a wait, and into the newest one when it is alone. Its shell keeps
+a picture of its own and copies from it.
+
+The raster thread also holds the plan and the GPU (`raster::Units`, made in `app/src/run.rs` with the stored cost model). For
+each frame with damage it builds the change (the damaged pixels, the glyphs and the primitives of the window's layers) and
+asks `Plan::decide`:
 
 - `Unit::Gpu`: each layer's list goes to `Gpu::raster` per damaged rectangle; a list the GPU refuses, or a failure, is
-  drawn on the CPU (`Backing::compose_layers`). The time goes to `Plan::observe` for the unit that drew.
+  drawn on the CPU (`glitnir::paint::rects`). The time goes to `Plan::observe` for the unit that drew.
 - A wake the plan asks for starts the device on the work pool; the CPU draws until it is ready.
 - The device's drop timer exists only while the device does: the raster thread's wait is bounded by
   `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
@@ -111,8 +155,8 @@ primitives of the window's layers) and asks `Plan::decide`:
 ### A scroll moves the picture
 
 A view that scrolled by less than its height is not painted again. Its frame has a **move** (`glitnir::layer::Move`): the
-view's band and a distance in rows. The raster moves the pixels of the band first (`Backing::scroll`), and then it paints
-the damage: the new rows and what does not go with the text.
+view's band and a distance in rows. The raster copies the pixels of the band from their old place in the source to the new
+place in the target, and then it paints the damage: the new rows and what does not go with the text.
 
 - **Who makes it:** `mynd::layers`, the one store of what a window drew last. It keeps where each view's text stood. The
   same view in the same place with another scroll is a move; anything else (another size, scale, tab or line height, a
@@ -122,26 +166,32 @@ the damage: the new rows and what does not go with the text.
   nothing. An item that stayed (the card, its hairline, a notice over the text) costs only the parts in which it is not
   the same from row to row (`Prim::uneven`), at the old and at the new place. What an opaque surface covers at both places
   costs nothing. So a wrong move can cost time, but it cannot show a wrong picture.
-- **A frame that waits** behind a busy raster and is replaced gives its move to the newer frame: two moves of one band are
-  one move of the sum. Frames of two scales, or bands that overlap, move nothing, and the bands are painted whole.
-- **The window's buffers:** `Composed::damage` has each moved band whole, because the screen has the old picture there. The
-  buffer that shows the last picture gets this damage; an older one gets the whole picture.
+- **A frame that waits** behind a busy raster can be replaced by a newer one (`Raster::replace`): the newer one takes over its
+  leases, its damage and its move. Two moves of one band are one move of the sum. Frames of two scales, or bands that
+  overlap, move nothing, and the bands are painted whole.
+- **The window's buffers:** the damage of the commit has each moved band whole, because the screen has the old picture there.
+  An older buffer owes the same. The band itself is written whole for each picture, so a buffer never owes a part of a pane
+  that moves now.
 - **A glyph that is missing:** the atlas can clear a page between the layout of a text and its paint. The part of the
   picture without the glyph stays damaged (`Work::missing`), a move takes that damage along, and the window's next picture
   paints it. A glyph with no mask, such as a space, is not missing (`Atlas::is_blank`).
 - **After a lost picture** (`App::uncommitted`) each layer sends its scene, also an empty one: the raster holds the scenes
   from before, and `mynd::layers` does not know them any more.
 
-`app/tests/moved.rs` compares each picture after a move with one that is painted whole.
+`app/tests/moved.rs` compares each picture after a move with one that is painted whole, and counts the pixels that the raster
+wrote.
 
 ### What a picture costs
 
 Each compose counts its work (`glitnir::prim::Work`): the pixels composed, the colours worked out for shapes, the
-primitives drawn, the masks asked of the atlases, the bytes of the picture copied, and the pixels that a scroll moved.
-`prim::compose` and
-`Backing::compose_layers` answer it, the raster puts it with its copy in `raster::Composed::work`, and `run::present` says
-the bytes that went into the window's buffer. The tests hold these counts (`crates/ui/glitnir/tests/shapes.rs`), so a
-slower way to draw fails on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
+primitives drawn, the pixels that they lay (a pixel under two of them counts twice), the masks asked of the atlases, the
+bytes that the buffer owed, and the pixels that a scroll moved. The raster answers it in `raster::Painted::work`. The tests
+hold these counts (`crates/ui/glitnir/tests/shapes.rs`, `crates/ui/glitnir/tests/buffers.rs`), so a slower way to draw fails
+on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
+
+**No hidden work.** A damaged part gets only the items that touch it, and nothing below the uppermost opaque item that covers
+all of it: not the items, and not the background. A large part that is mostly below one opaque item is cut in two for it, so
+round corners do not bring the background back under a whole pane (`glitnir::paint::rects`).
 
 The CPU draws a shape by its parts (`crates/ui/glitnir/src/shape.rs`), and the pixels are those of a calculation of each
 pixel, bit for bit:
@@ -159,13 +209,8 @@ pixel, bit for bit:
 Damages that overlap are cut first (`glitnir::geom::disjoint`), so each pixel is painted once: a translucent shape that is
 laid twice has a wrong colour.
 
-The raster gives the UI thread a copy of the picture (`Backing::picture`). The copy goes into the memory of the copy
-before it, which the UI thread has dropped by then. New memory for each picture (33 MB at 4K) can come from the system each
-time, 8,100 pages that the kernel fills one by one, which takes longer than the paint.
-
-The raster keeps these two pictures for the windows that show only. With each turn the run loop says which windows are open
-and which of them show (`App::on_screen`, `Raster::windows`). A closed window's pictures and scenes go; a hidden window's
-pictures go, and its next frame is painted whole.
+The raster keeps the last scenes of the open windows only: with each turn the run loop says which these are
+(`Raster::windows`). A hidden window is not painted and gets no buffer; its idle buffers go, all but the newest.
 
 ## Seeing the decisions
 

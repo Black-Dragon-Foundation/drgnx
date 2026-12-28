@@ -207,8 +207,8 @@ pub struct ChildDesc {
     pub flags: u32,
 }
 
-/// A pixel buffer to draw into until the next `present_commit`.  `age` is how many presents ago these pixels were
-/// last shown (0: contents undefined, draw everything).  Valid until `present_commit` or the next `present_begin`.
+/// A pixel buffer of an OS layer to draw into, until it is set on its layer or the next one is asked for.  `age` is how
+/// many commits ago these pixels were last shown (0: contents undefined, draw everything).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NhShellBuffer {

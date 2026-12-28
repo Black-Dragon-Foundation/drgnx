@@ -472,7 +472,7 @@ fn what_a_picture_costs_at_4k() {
             let at = (pane.x.0 + pane.w.0 - 6.0, pane.y.0 + y * pane.h.0);
             pointer_at(at, 1.0, state)
         };
-        let mut step = |app: &mut App, ev| {
+        let step = |app: &mut App, ev| {
             app.step(Record::new(ev, id, 0)).unwrap();
             common::turn_only(app, b);
         };
