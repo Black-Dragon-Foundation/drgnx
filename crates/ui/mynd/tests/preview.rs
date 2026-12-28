@@ -234,16 +234,19 @@ fn a_text_in_a_line_has_room_beside_it_and_whole_lines_have_the_width_of_the_vie
         let (x, wide) = letters[0];
         assert_eq!(x, 60, "{letters:?}");
         assert_eq!(letters[1].0, x + wide + 3, "{letters:?}");
-        let band = docs.preview_rows(block)[0];
-        let edges = (band.x.round() as i32, (band.x + band.w).round() as i32);
-        assert_eq!(edges, (56, x + wide + 3));
+        let edges = |band: &mynd::LpRect| {
+            (
+                band.x.0.round() as i32,
+                (band.x.0 + band.w.0).round() as i32,
+            )
+        };
+        assert_eq!(edges(&docs.preview_rows(block)[0]), (56, x + wide + 3));
         docs.place_cursors(&mut e, v, &[[(1, 0), (1, 0)]]);
         docs.show_preview(&mut e, v, ("X\nY", None), "text")
             .expect("the preview");
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         for band in docs.preview_rows(block) {
-            let edges = (band.x.round() as i32, (band.x + band.w).round() as i32);
-            assert_eq!(edges, (49, 800));
+            assert_eq!(edges(&band), (49, 800));
         }
     })
     .unwrap();
