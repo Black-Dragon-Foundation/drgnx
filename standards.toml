@@ -1241,6 +1241,7 @@ files = [
     "crates/hub/einherjar/src/pair/disk.rs",
     "crates/hub/einherjar/src/session/files.rs",
     "crates/hub/holl/src/view/search/apply.rs",
+    "crates/hub/laekr/src/streams/worktrees.rs",
 ]
 apis = [
     "eitri::replace_file",
@@ -1259,6 +1260,26 @@ apis = [
     "eitri::fs::rename_async",
     "eitri::fs::remove_file",
     "eitri::fs::remove_file_async",
+    "eitri::fs::write_mode",
+    "eitri::fs::write_atomic",
+    "eitri::fs::write_in_place",
+    "eitri::fs::write_via",
+    "eitri::write_in_place",
+    "eitri::replace_via",
+    "eitri::rename_file",
+    "eitri::rename_dir",
+    "eitri::create_new",
+    "eitri::exchange_async",
+    "std::fs::write",
+    "std::fs::rename",
+    "std::fs::copy",
+    "std::fs::remove_file",
+    "std::fs::File::create",
+    "std::fs::File::create_new",
+    "std::fs::OpenOptions::new",
+    "rustix::fs::renameat",
+    "rustix::fs::renameat_with",
+    "rustix::fs::unlinkat",
 ]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).

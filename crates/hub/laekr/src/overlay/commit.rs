@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use stofn::user_env::UserEnv;
 
@@ -22,7 +22,8 @@ use stofn::user_env::UserEnv;
 pub trait Files {
     /// The bytes of PATH under ROOT; none for a file that is not there.
     fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>>;
-    /// PATH under ROOT made equal to BYTES (none: removed), only when it holds EXPECTED (none: no file).
+    /// PATH under ROOT made equal to BYTES (none: removed), only when it holds EXPECTED (none: no file): the files that
+    /// hold a text which the write set aside.
     fn write(
         &self,
         b: &saman::Blocking,
@@ -30,7 +31,7 @@ pub trait Files {
         path: &str,
         expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()>;
+    ) -> villa::Result<Vec<PathBuf>>;
 }
 
 /// The disk, through `eitri`.
@@ -55,7 +56,7 @@ impl Files for Disk {
         path: &str,
         expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<PathBuf>> {
         let abs = root.join(path);
         if bytes.is_some()
             && let Some(dir) = abs.parent()
@@ -70,8 +71,7 @@ impl Files for Disk {
             op: "tx-commit",
             root: Some(root),
         };
-        eitri::safe::write(b, &request)?;
-        Ok(())
+        Ok(eitri::safe::write(b, &request)?.kept)
     }
 }
 
@@ -191,6 +191,8 @@ impl fmt::Display for Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Written {
     pub files: Vec<String>,
+    /// The files that hold a text which is not at its path ([`eitri::safe::Done::kept`]).
+    pub kept: Vec<PathBuf>,
 }
 
 /// The paths of TEXTS whose UNSAVED text in the editor is not the text on disk.
@@ -270,6 +272,7 @@ pub fn write_all(
     // left as it is. Its path is judged again, so that a folder that became a link leads no write elsewhere
     let mut failed: BTreeSet<String> = BTreeSet::new();
     let mut why: Vec<String> = Vec::new();
+    let mut kept: Vec<PathBuf> = Vec::new();
     for (path, text) in req.texts {
         if super::door::real_path(b, req.root, path).is_err() {
             failed.insert(path.clone());
@@ -280,11 +283,15 @@ pub fn write_all(
             continue;
         };
         let bytes = text.as_deref().map(str::as_bytes);
-        if let Err(e) = files.write(b, req.root, path, expected, bytes) {
-            why.push(e.to_string());
-            failed.insert(path.clone());
+        match files.write(b, req.root, path, expected, bytes) {
+            Ok(set_aside) => kept.extend(set_aside),
+            Err(e) => {
+                why.push(e.to_string());
+                failed.insert(path.clone());
+            }
         }
     }
+    // 5) every file is read back: success is what the disk holds, never what the write said
     for (path, text) in req.texts {
         let held = files.read(b, req.root, path);
         let same = match (&held, text) {
@@ -303,6 +310,10 @@ pub fn write_all(
             .filter(|p| !failed.contains(*p))
             .cloned()
             .collect();
+        why.extend(
+            kept.iter()
+                .map(|p| format!("a text is kept in {}", p.display())),
+        );
         return Err(Refusal::NotWritten {
             files: failed.into_iter().collect(),
             written,
@@ -311,6 +322,7 @@ pub fn write_all(
     }
     Ok(Written {
         files: req.texts.keys().cloned().collect(),
+        kept,
     })
 }
 

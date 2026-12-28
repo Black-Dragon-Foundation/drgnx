@@ -211,7 +211,7 @@ fn a_crash_at_each_step_ends_done_or_refused_and_leaves_no_side_file() {
             })
             .expect_err("a write that died is not done");
             assert!(reached, "{crash:?} is not a step of the write");
-            let ended = recover(b, &r.file, None).unwrap();
+            let ended = recover(b, &r.file, None).unwrap().map(|r| r.ended);
             let text = fs::read(&r.file).unwrap();
             match crash {
                 At::Lock | At::Side => assert_eq!((ended, &*text), (None, OLD), "{crash:?}"),
@@ -250,7 +250,10 @@ fn a_crash_at_each_step_ends_done_or_refused_and_leaves_no_side_file() {
             })
             .expect_err("a write that died is not done");
             assert!(reached, "{crash:?} is not a step of the write");
-            assert_eq!(recover(b, &r.file, None).unwrap(), Some(Recovered::Refused));
+            assert_eq!(
+                recover(b, &r.file, None).unwrap().map(|r| r.ended),
+                Some(Recovered::Refused)
+            );
             assert_eq!(fs::read(&r.file).unwrap(), b"theirs\n", "{crash:?}");
             assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
         }
@@ -304,26 +307,263 @@ fn git_clean_during_a_write_loses_nothing() {
     .unwrap();
 }
 
+/// The inode of `a.txt`.
+fn inode_of(path: &Path) -> u64 {
+    inode(path).expect("a file")
+}
+
+fn appending(path: &Path) -> fs::File {
+    OpenOptions::new().append(true).open(path).unwrap()
+}
+
+/// The texts of every file below DIR.
+fn all_texts(dir: &Path) -> Vec<Vec<u8>> {
+    files_below(dir)
+        .into_iter()
+        .map(|p| fs::read(p).unwrap())
+        .collect()
+}
+
 #[test]
-fn a_program_that_still_has_the_file_open_is_waited_for_by_its_close_event() {
+fn a_file_that_a_program_has_open_for_writing_is_refused_and_not_changed() {
+    saman::entry(|b| {
+        for new in [Some(NEW), None] {
+            let r = repo();
+            // it never closes while the write runs
+            let mut held = appending(&r.file);
+            let before = inode_of(&r.file);
+            let refused = write(b, &request(&r.file, Some(OLD), new))
+                .expect_err("a program has the file open");
+            assert_eq!(refused.why, Why::OpenForWriting, "{refused}");
+            assert_eq!(inode_of(&r.file), before);
+            assert_eq!(fs::read(&r.file).unwrap(), OLD);
+            assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+            assert_eq!(kept_texts(r.dir.path()), Vec::<Vec<u8>>::new());
+            held.write_all(b"late\n").unwrap();
+            assert_eq!(fs::read(&r.file).unwrap(), b"old\nlate\n");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_writer_that_came_after_the_compare_gets_the_same_file_back() {
+    saman::entry(|b| {
+        for new in [Some(NEW), None] {
+            let r = repo();
+            let before = inode_of(&r.file);
+            let mut held = None;
+            let refused = write_at(b, &request(&r.file, Some(OLD), new), &mut |at| {
+                if at == At::Compare {
+                    held = Some(appending(&r.file));
+                }
+                Flow::Go
+            })
+            .expect_err("a program has the file open");
+            assert_eq!(refused.why, Why::OpenForWriting, "{refused}");
+            assert_eq!(inode_of(&r.file), before, "not a copy: {new:?}");
+            held.unwrap().write_all(b"late\n").unwrap();
+            assert_eq!(fs::read(&r.file).unwrap(), b"old\nlate\n");
+            assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+            assert_eq!(kept_texts(r.dir.path()), Vec::<Vec<u8>>::new());
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_text_that_a_program_writes_over_the_file_as_it_is_written_stays() {
     saman::entry(|b| {
         let r = repo();
-        let mut held = Some(OpenOptions::new().append(true).open(&r.file).unwrap());
-        let mut waited = false;
-        let outcome = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
-            if at == At::Waiting
-                && let Some(mut file) = held.take()
-            {
-                waited = true;
-                file.write_all(b"late\n").unwrap();
+        let refused = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Compare {
+                // open for reading and writing, emptied, written, closed
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&r.file)
+                    .unwrap();
+                f.set_len(0).unwrap();
+                f.write_all(b"theirs\n").unwrap();
             }
             Flow::Go
-        });
-        assert!(waited, "the write did not wait: {outcome:?}");
-        let refused = outcome.expect_err("the late text is another text");
-        assert_eq!(refused.why, Why::ChangedAtTheWrite);
-        assert_eq!(fs::read(&r.file).unwrap(), b"old\nlate\n");
+        })
+        .expect_err("another text came");
+        assert_eq!(refused.why, Why::ChangedAtTheWrite, "{refused}");
+        assert_eq!(fs::read(&r.file).unwrap(), b"theirs\n");
         assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_writer_open_over_a_crash_loses_nothing() {
+    saman::entry(|b| {
+        for moved_on in [false, true] {
+            let r = repo();
+            let mut held = None;
+            write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+                match at {
+                    At::Compare => held = Some(appending(&r.file)),
+                    At::Swap => return Flow::Crash,
+                    _ => {}
+                }
+                Flow::Go
+            })
+            .expect_err("a write that died is not done");
+            if moved_on {
+                let tmp = r.dir.path().join("a.swp");
+                fs::write(&tmp, "third\n").unwrap();
+                fs::rename(&tmp, &r.file).unwrap();
+            }
+            let ended = recover(b, &r.file, None)
+                .unwrap()
+                .expect("a write to recover");
+            assert_eq!(ended.ended, Recovered::Refused);
+            held.unwrap().write_all(b"late\n").unwrap();
+            if moved_on {
+                assert_eq!(fs::read(&r.file).unwrap(), b"third\n");
+                assert_eq!(ended.kept.len(), 1, "{ended:?}");
+                assert_eq!(fs::read(&ended.kept[0]).unwrap(), b"old\nlate\n");
+            } else {
+                assert_eq!(fs::read(&r.file).unwrap(), b"old\nlate\n");
+            }
+            assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_error_after_the_exchange_loses_no_text_and_says_what_is_at_the_path() {
+    saman::entry(|b| {
+        for (fail, theirs) in [
+            (At::Swap, true),
+            (At::Swap, false),
+            (At::Sync, true),
+            (At::Sync, false),
+            (At::Check, false),
+            (At::Back, true),
+            (At::Clean, true),
+            (At::Clean, false),
+        ] {
+            let case = (fail, theirs);
+            let r = repo();
+            let mut reached = false;
+            let refused = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+                if theirs && at == At::Compare {
+                    fs::write(&r.file, "theirs\n").unwrap();
+                }
+                if at == fail {
+                    reached = true;
+                    return Flow::Fail;
+                }
+                Flow::Go
+            })
+            .expect_err("the step failed");
+            assert!(reached, "{case:?}");
+            let now = fs::read(&r.file).unwrap();
+            assert_eq!(refused.written, now == NEW, "{case:?}: {refused}");
+            assert_eq!(
+                refused.to_string().contains("the new text is in the file"),
+                now == NEW,
+                "{case:?}: {refused}"
+            );
+            if theirs {
+                assert!(
+                    all_texts(r.dir.path()).contains(&b"theirs\n".to_vec()),
+                    "{case:?}"
+                );
+            }
+            recover(b, &r.file, None).unwrap();
+            if theirs {
+                assert!(
+                    all_texts(r.dir.path()).contains(&b"theirs\n".to_vec()),
+                    "{case:?}"
+                );
+            }
+            let now = fs::read(&r.file).unwrap();
+            write(b, &request(&r.file, Some(&now), Some(b"next\n"))).unwrap();
+            assert_eq!(
+                side_files(r.dir.path(), &r.file),
+                Vec::<PathBuf>::new(),
+                "{case:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_folder_that_cannot_be_synced_after_the_exchange_is_told_truly() {
+    saman::entry(|b| {
+        for theirs in [false, true] {
+            let r = repo();
+            let sub = r.dir.path().join("sub");
+            fs::create_dir(&sub).unwrap();
+            let file = sub.join("a.txt");
+            fs::write(&file, OLD).unwrap();
+            // entries are reached and renamed, and the folder cannot be opened to sync it
+            fs::set_permissions(&sub, fs::Permissions::from_mode(0o300)).unwrap();
+            let refused = write_at(b, &request(&file, Some(OLD), Some(NEW)), &mut |at| {
+                if theirs && at == At::Compare {
+                    fs::write(&file, "theirs\n").unwrap();
+                }
+                Flow::Go
+            });
+            fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+            let refused = refused.expect_err("the sync failed");
+            if theirs {
+                assert!(!refused.written, "{refused}");
+                assert!(
+                    all_texts(r.dir.path()).contains(&b"theirs\n".to_vec()),
+                    "{refused}"
+                );
+            } else {
+                assert!(refused.written, "{refused}");
+                assert_eq!(fs::read(&file).unwrap(), NEW);
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_unfinished_writes_of_a_checkout_are_ended_together() {
+    saman::entry(|b| {
+        let r = repo();
+        write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Swap {
+                Flow::Crash
+            } else {
+                Flow::Go
+            }
+        })
+        .expect_err("a write that died is not done");
+        let ended = recover_checkout(b, r.dir.path());
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0].1.ended, Recovered::Done);
+        assert_eq!(side_files(r.dir.path(), &r.file), Vec::<PathBuf>::new());
+    })
+    .unwrap();
+}
+
+#[test]
+fn only_a_file_that_had_the_text_before_the_write_counts_as_saved() {
+    saman::entry(|b| {
+        let r = repo();
+        fs::write(&r.file, NEW).unwrap();
+        let before = write(b, &request(&r.file, Some(OLD), Some(NEW))).expect_err("another text");
+        assert!(before.is_saved_already(id(NEW)), "{before}");
+        fs::write(&r.file, OLD).unwrap();
+        let at_the_write = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+            if at == At::Compare {
+                fs::write(&r.file, NEW).unwrap();
+            }
+            Flow::Go
+        })
+        .expect_err("another text came");
+        assert!(!at_the_write.is_saved_already(id(NEW)), "{at_the_write}");
     })
     .unwrap();
 }
@@ -540,52 +780,57 @@ fn order(b: &Blocking, form: Form, seed: u64) -> Vec<String> {
         if w.rng.below(3) == 0 {
             w.act();
         }
-        let step = |at: At, w: &mut World| {
+        let step = |at: At, w: &mut World, faults: bool| {
             // the write found the expected text in the displaced file: it is done, whatever comes after
             if at == At::Check {
                 w.landed = true;
             }
-            // a writer that the write waits for closes its file
-            if at == At::Waiting {
-                w.finish();
-                return Flow::Go;
-            }
             if w.rng.below(3) == 0 {
                 w.act();
             }
-            if w.rng.below(40) == 0 {
+            if faults && w.rng.below(40) == 0 {
                 return Flow::Crash;
+            }
+            if faults && w.rng.below(25) == 0 {
+                return Flow::Fail;
             }
             Flow::Go
         };
         let done = match form {
             Form::Safe => {
                 let request = request(&r.file, seen.as_deref(), Some(&new));
-                write_at(b, &request, &mut |at| step(at, &mut w)).is_ok()
+                match write_at(b, &request, &mut |at| step(at, &mut w, true)) {
+                    Ok(_) => true,
+                    // a write that died answers nobody: only its recovery says how it ended
+                    Err(refused) => {
+                        refused.written && refused.why != Why::Io(std::io::ErrorKind::Interrupted)
+                    }
+                }
             }
             Form::Blind => {
-                step(At::Compare, &mut w) == Flow::Go && fs::write(&r.file, &new).is_ok()
+                step(At::Compare, &mut w, true) == Flow::Go && fs::write(&r.file, &new).is_ok()
             }
             Form::CompareFirst => {
                 fs::read(&r.file).ok() == seen
-                    && step(At::Compare, &mut w) == Flow::Go
+                    && step(At::Compare, &mut w, true) == Flow::Go
                     && fs::write(&r.file, &new).is_ok()
             }
         };
-        w.finish();
+        // a writer may still have its file open here: it stays open over the crash and its recovery
         let recovered = match form {
-            Form::Safe => recover(b, &r.file, None).unwrap(),
+            Form::Safe => recover_at(b, &r.file, None, &mut |at| step(at, &mut w, false)).unwrap(),
             _ => None,
         };
         // a done write wrote over the text that the caller saw, and no other; its own text must be at the path now, or
         // written over by a program. A write that died after its check is done, though its recovery finds another text
         // at the path and cannot tell.
         let landed = std::mem::take(&mut w.landed);
-        if done || landed || recovered == Some(Recovered::Done) {
+        if done || landed || recovered.is_some_and(|r| r.ended == Recovered::Done) {
             saw.extend(seen);
             w.wrote.push((new, u64::MAX));
         }
     }
+    w.finish();
     w.lost(r.dir.path(), &saw)
 }
 

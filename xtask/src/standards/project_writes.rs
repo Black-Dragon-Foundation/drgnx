@@ -42,20 +42,19 @@ struct V<'a> {
 impl V<'_> {
     /// The write that the call PATH names: written out (`eitri::replace_file`), or a bare name a `use` brought in.
     fn api_of(&self, path: &[String]) -> Option<&str> {
+        // the first name may be one a `use` brought in: `use std::fs;` makes `fs::write` the write of `std`
+        let full: Vec<&str> = match self
+            .imports
+            .iter()
+            .map(|i| i.strip_suffix(&["self".to_owned()]).unwrap_or(i))
+            .find(|i| i.last() == path.first())
+        {
+            Some(i) => i.iter().chain(&path[1..]).map(String::as_str).collect(),
+            None => path.iter().map(String::as_str).collect(),
+        };
         self.apis.iter().map(String::as_str).find(|api| {
             let want: Vec<&str> = api.split("::").collect();
-            let written = path.len() >= want.len()
-                && path[path.len() - want.len()..]
-                    .iter()
-                    .zip(&want)
-                    .all(|(p, w)| p == w);
-            let imported = path.len() == 1
-                && want.last().copied() == path.last().map(String::as_str)
-                && self
-                    .imports
-                    .iter()
-                    .any(|i| i.iter().map(String::as_str).eq(want.iter().copied()));
-            written || imported
+            full.ends_with(&want)
         })
     }
 }
@@ -85,7 +84,11 @@ impl<'ast> Visit<'ast> for V<'_> {
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
-            if let Some(api) = self.api_of(&path) {
+            // `unlinkat` with `REMOVEDIR` removes an empty folder only: no text goes with it
+            let folder = c.args.iter().any(|a| {
+                matches!(a, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "REMOVEDIR"))
+            });
+            if let Some(api) = self.api_of(&path).filter(|_| !folder) {
                 let message = format!(
                     "`{api}` writes a file of a project with no compare: use the safe write (eitri::safe::write) (docs/develop/standards/files.md)"
                 );

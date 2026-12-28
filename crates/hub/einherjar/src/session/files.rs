@@ -699,10 +699,10 @@ pub(super) async fn write_whole(
         };
         let parent = eitri::fs::canonicalize(b, parent)?;
         let make = |_: Option<&[u8]>| Ok(content.into_bytes());
-        let lost = crate::pair::disk::replace(b, &parent, &parent.join(name), make, record, None)
+        let done = crate::pair::disk::replace(b, &parent, &parent.join(name), make, record, None)
             .map_err(|r| villa::Error::io(r.0))?;
-        if !lost.is_empty() {
-            tracing::info!(file = %real.display(), "a write did not keep: {}", lost.join(", "));
+        if !done.lost.is_empty() {
+            tracing::info!(file = %real.display(), "a write did not keep: {}", done.lost.join(", "));
         }
         // the rename survives a crash; after the record's step, which no sync holds up
         Ok(eitri::sync::dir(b, &parent)?)

@@ -202,4 +202,4 @@ conformance = "crates/owner/tests/conformance.rs"
 
 [project_writes]
 files = ["crates/bad/src/project_write.rs"]
-apis = ["eitri::replace_file", "eitri::fs::write"]
+apis = ["eitri::replace_file", "eitri::fs::write", "std::fs::write", "rustix::fs::unlinkat"]

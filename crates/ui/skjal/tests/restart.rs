@@ -115,8 +115,6 @@ fn unsaved_and_untitled_text_survive_a_restart() {
     .unwrap();
 }
 
-/// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
-/// the document is told.
 /// A save writes only over the text the document holds: a file that another program changed is not written over, the
 /// typed text stays, and after a save the next one expects the saved text.
 #[test]
@@ -151,6 +149,8 @@ fn a_save_over_a_changed_file_is_refused_and_the_text_stays() {
     .unwrap();
 }
 
+/// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
+/// the document is told.
 #[test]
 fn save_writes_the_file_and_the_save_point_together() {
     saman::entry(|b| {

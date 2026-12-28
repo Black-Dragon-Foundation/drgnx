@@ -187,8 +187,8 @@ pub fn is_temporary(path: &Path) -> bool {
 }
 
 /// The write of KIND to REAL (resolved, inside ROOT) over the session's read SERVED: atomic, its form and attributes
-/// kept, RECORD told the bytes before the rename.  The new canonical text, or why not (and then nothing is left
-/// behind).  Blocking.
+/// kept, RECORD told the bytes before the rename.  The new canonical text and the files that hold a text which the write
+/// set aside, or why not (and then nothing is left behind).  Blocking.
 pub fn write(
     b: &saman::Blocking,
     root: &Path,
@@ -196,9 +196,9 @@ pub fn write(
     served: Option<&Served>,
     kind: &WriteKind,
     record: Option<Record>,
-) -> Result<String, Refusal> {
+) -> Result<(String, Vec<std::path::PathBuf>), Refusal> {
     let mut new = String::new();
-    replace(
+    let done = replace(
         b,
         root,
         real,
@@ -219,20 +219,18 @@ pub fn write(
         },
         record,
         Some(CHANGED),
-    )
-    .map(|lost| {
-        if !lost.is_empty() {
-            tracing::info!(file = %real.display(), "a pair write did not keep: {}", lost.join(", "));
-        }
-    })?;
-    Ok(new)
+    )?;
+    if !done.lost.is_empty() {
+        tracing::info!(file = %real.display(), "a pair write did not keep: {}", done.lost.join(", "));
+    }
+    Ok((new, done.kept))
 }
 
 /// The bytes of REAL (resolved, inside ROOT) replaced by what MAKE gives for its bytes now (none: it does not exist),
 /// by the safe write ([`eitri::safe`]): atomic, its mode, owner and attributes kept, RECORD given the bytes and the
 /// write. A file that no longer holds the bytes that were read is left as it is: the refusal is RACED, or without it the
-/// safe write's own words. Why not, else the names of the attributes not kept; a refusal leaves nothing behind.
-/// Blocking.
+/// safe write's own words. Why not, else what the write did not keep and the texts that it set aside; a refusal leaves
+/// nothing behind. Blocking.
 pub fn replace(
     b2: &saman::Blocking,
     root: &Path,
@@ -240,7 +238,7 @@ pub fn replace(
     make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, Refusal>,
     record: Option<Record>,
     raced: Option<&str>,
-) -> Result<Vec<String>, Refusal> {
+) -> Result<eitri::safe::Done, Refusal> {
     let root = eitri::fs::canonicalize(b2, root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
         .strip_prefix(&root)
@@ -295,54 +293,77 @@ pub fn replace(
     let bytes = make(raw.as_deref())?;
     // the checks passed: the folders, the record, the write
     let mut made = Vec::new();
-    let done = (|| -> Result<Vec<String>, Refusal> {
+    let done = (|| -> Result<eitri::safe::Done, Refusal> {
         if parent.is_none() {
             folders(b2, root_fd.fd.as_fd(), &names, true, &mut made)?
                 .ok_or_else(|| Refusal("a folder could not be made".into()))?;
         }
-        let lost = Arc::new(Mutex::new(Vec::new()));
+        let expected = raw.as_deref().map(eitri::safe::id);
+        let request = eitri::safe::Request {
+            path: real,
+            expected,
+            new: Some(&bytes),
+            mode: None,
+            op: "pair-write",
+            root: Some(&root),
+        };
+        // the files and their syncs here: the record's thread only compares and exchanges
+        let prepared = eitri::safe::prepare(b2, &request).map_err(|r| refusal(&r, raced))?;
+        let waits = Arc::new(Mutex::new(Some(prepared)));
+        let exchanged = Arc::new(Mutex::new(None));
         let landing = Landing::new({
-            let (path, root, new) = (real.to_path_buf(), root.clone(), bytes.clone());
-            let expected = raw.as_deref().map(eitri::safe::id);
-            let (raced, lost) = (raced.map(str::to_owned), lost.clone());
-            move |b| {
-                let request = eitri::safe::Request {
-                    path: &path,
-                    expected,
-                    new: Some(&new),
-                    mode: None,
-                    op: "pair-write",
-                    root: Some(&root),
+            let (waits, exchanged) = (waits.clone(), exchanged.clone());
+            move |_| {
+                let Some(prepared) = saman::lock(&waits).take() else {
+                    return Err(villa::Error::internal("the write of the file ran before"));
                 };
-                match eitri::safe::write(b, &request) {
-                    Ok(done) => {
-                        *saman::lock(&lost) = done.lost;
-                        Ok(())
-                    }
-                    Err(refused) => Err(match raced {
-                        Some(words)
-                            if refused.kept.is_empty()
-                                && !matches!(refused.why, eitri::safe::Why::Io(_)) =>
-                        {
-                            villa::Error::refused(words)
-                        }
-                        _ => refused.into(),
-                    }),
+                let landed: eitri::safe::Landed = prepared.land();
+                let written = landed.is_written();
+                *saman::lock(&exchanged) = Some(landed);
+                if written {
+                    Ok(())
+                } else {
+                    Err(villa::Error::refused("the file was not written"))
                 }
             }
         });
         if let Some(r) = record {
             r(b2, real, &bytes, &landing);
         }
-        landing.end(b2).map_err(|e| Refusal(e.to_string()))?;
-        Ok(std::mem::take(&mut *saman::lock(&lost)))
+        let ran = landing.end(b2);
+        let Some(landed) = saman::lock(&exchanged).take() else {
+            return Err(Refusal(match ran {
+                Ok(()) => "the write of the file did not end".into(),
+                Err(e) => e.to_string(),
+            }));
+        };
+        landed.finish().map_err(|r| refusal(&r, raced))
     })();
     match done {
-        Ok(lost) => Ok(lost),
+        Ok(done) => Ok(done),
         Err(e) => {
             unmake(b2, made);
             Err(e)
         }
+    }
+}
+
+/// What a refused safe write says to the caller: RACED for a file that got another text, where no text was set aside;
+/// else the safe write's own words, which name the file, the reason and the kept texts.
+fn refusal(refused: &eitri::safe::Refused, raced: Option<&str>) -> Refusal {
+    use eitri::safe::Why;
+    match raced {
+        Some(words)
+            if refused.kept.is_empty()
+                && !refused.written
+                && matches!(
+                    refused.why,
+                    Why::ChangedBefore | Why::ChangedAtTheWrite | Why::Gone
+                ) =>
+        {
+            Refusal(words.into())
+        }
+        _ => Refusal(refused.to_string()),
     }
 }
 
@@ -436,7 +457,29 @@ mod tests {
             if user {
                 assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
             }
-            assert!(lost.is_empty(), "{lost:?}");
+            assert!(lost.lost.is_empty(), "{:?}", lost.lost);
+        })
+        .unwrap();
+    }
+
+    /// [D] A file that a program has open for writing is not written, at once, and the words say why.
+    #[test]
+    fn a_file_that_a_program_writes_is_refused_and_named() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let f = root.join("a.txt");
+            eitri::fs::write(b, &f, "one\n").unwrap();
+            let held = eitri::fs::append(b, &f, false).unwrap();
+            let refused = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, Some(CHANGED))
+                .expect_err("a program has the file open");
+            assert!(
+                refused.0.contains("open for writing") && refused.0.contains("a.txt"),
+                "{}",
+                refused.0
+            );
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "one\n");
+            drop(held);
         })
         .unwrap();
     }
@@ -451,7 +494,7 @@ mod tests {
             let co = root.join("co");
             let f = co.join("x/y/new.txt");
             assert_eq!(
-                write(b, &co, &f, None, &whole("hi\n"), None).unwrap(),
+                write(b, &co, &f, None, &whole("hi\n"), None).unwrap().0,
                 "hi\n"
             );
             assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "hi\n");

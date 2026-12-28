@@ -565,7 +565,7 @@ impl TreeHistory for InTree {
         let task = task_of(&cause);
         let (top, landing) = (self.top.clone(), landing.clone());
         // the rename and the record are one call of the store: a claim reads the disk in a call of its own, so it never
-        // sees the one without the other. Only the rename waits here; the bytes are on the disk already
+        // sees the one without the other. Only the safe write's compare and exchange run here (no sync, no wait)
         let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
             // the file as it is comes first, as the disk's: an outside change before this write is not the agent's, and

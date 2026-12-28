@@ -307,6 +307,8 @@ impl Service {
         branch: &str,
     ) -> villa::Result<(StreamId, Cursor)> {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
+        // a write that a crash cut short is ended before the editor reads the files
+        crate::undo::revert::recover_writes(root).await;
         let journals = self.journal_dir(root);
         let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self

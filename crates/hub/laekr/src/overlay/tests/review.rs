@@ -186,7 +186,7 @@ impl commit::Files for Breaks {
         _: &str,
         _: Option<eitri::safe::Id>,
         _: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<std::path::PathBuf>> {
         panic!("the disk breaks")
     }
 }
@@ -604,7 +604,7 @@ impl commit::Files for FailsOn {
         path: &str,
         expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<std::path::PathBuf>> {
         if saman::lock(&self.0).take_if(|f| f == path).is_some() {
             return Err(villa::Error::invalid("the disk does not take it"));
         }

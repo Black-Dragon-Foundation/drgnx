@@ -81,12 +81,21 @@ impl Hidden {
     }
 
     /// The text of the swap file put into the mirror's file: whether that displaced a text, which is in the swap file then.
+    /// Not while a program has the mirror's file open for writing: what it writes would be in the displaced file.
     pub(super) fn swap_in(&self, b: &saman::Blocking) -> villa::Result<bool> {
+        if eitri::safe::has_writer(&self.file) {
+            return Err(open_for_writing(&self.file));
+        }
         // this rename replaces nothing, so a file that the user makes in this moment is displaced as any other
         if eitri::rename_new(b, &self.swap, &self.file)? {
             return Ok(false);
         }
         eitri::exchange(b, &self.swap, &self.file)?;
+        // it was opened in that moment: the same file goes back
+        if eitri::safe::has_writer(&self.swap) {
+            eitri::exchange(b, &self.swap, &self.file)?;
+            return Err(open_for_writing(&self.file));
+        }
         Ok(true)
     }
 
@@ -97,6 +106,13 @@ impl Hidden {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(io(&self.swap, e)),
         };
+        // a program still writes it: the file itself becomes a save file, so that what it writes on is not lost
+        if eitri::safe::has_writer(&self.swap) {
+            let at = self.free_save(b)?;
+            eitri::fs::rename(b, &self.swap, &at).map_err(|e| io(&at, e))?;
+            self.told(&at);
+            return Ok(true);
+        }
         let is_known = std::str::from_utf8(&bytes).is_ok_and(|t| known.contains(&view::digest(t)));
         let kept = !is_known && self.keep(b, &bytes)?;
         self.remove(b)?;
@@ -120,25 +136,14 @@ impl Hidden {
         if bytes.is_empty() || same(&self.file) || self.saves(b)?.iter().any(|p| same(p)) {
             return Ok(false);
         }
-        let mut n = 1;
-        let at = loop {
-            let at = norn::hidden::save(&self.file, n);
-            // the name is taken only when it is free, so two saves never get one name
-            if eitri::create_new(b, &at, 0o600)? {
-                break at;
-            }
-            n += 1;
-        };
+        // the name is taken only when it is free, so two saves never get one name
+        let at = self.free_save(b)?;
         if let Err(e) = eitri::fs::write(b, &at, bytes) {
             // the save stays where it was, and the empty file that has its name goes
             annall::done(eitri::fs::remove_file(b, &at), "records");
             return Err(io(&at, e));
         }
-        tracing::warn!(
-            "a text of {} that is not in it is in {}",
-            self.file.display(),
-            at.display()
-        );
+        self.told(&at);
         Ok(true)
     }
 
@@ -152,7 +157,7 @@ impl Hidden {
         known: &[Digest],
     ) -> villa::Result<bool> {
         let is_render = |t: Option<String>| t.is_some_and(|t| view::digest(&t) == *render);
-        if !is_render(disk(b, &self.file)) {
+        if !is_render(disk(b, &self.file)) || eitri::safe::has_writer(&self.file) {
             return self.keep(b, text.as_bytes());
         }
         let mut kept = false;
@@ -189,5 +194,58 @@ impl Hidden {
 
     fn remove(&self, b: &saman::Blocking) -> villa::Result<()> {
         eitri::fs::remove_file(b, &self.swap).map_err(|e| io(&self.swap, e))
+    }
+
+    /// A name for a save file, taken by an empty file that is made only when the name is free.
+    fn free_save(&self, b: &saman::Blocking) -> villa::Result<PathBuf> {
+        let mut n = 1;
+        loop {
+            let at = norn::hidden::save(&self.file, n);
+            if eitri::create_new(b, &at, 0o600)? {
+                return Ok(at);
+            }
+            n += 1;
+        }
+    }
+
+    fn told(&self, at: &Path) {
+        tracing::warn!(
+            "a text of {} that is not in it is in {}",
+            self.file.display(),
+            at.display()
+        );
+    }
+}
+
+/// The refusal of an exchange while a program writes the mirror's file at PATH.
+fn open_for_writing(path: &Path) -> villa::Error {
+    villa::Error::unavailable(format!(
+        "{}: another program has the file open for writing, so it is not written",
+        path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: real disk (a temporary folder), the other program is an open file of this process.
+    use super::*;
+
+    #[test]
+    fn a_mirror_that_a_program_writes_is_not_exchanged() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("plan.md");
+            eitri::fs::write(b, &file, "old\n").unwrap();
+            let hidden = Hidden::of(&file);
+            hidden.write(b, "render\n", &[]).unwrap();
+            let writer = eitri::fs::append(b, &file, false).unwrap();
+            let refused = hidden.swap_in(b).unwrap_err().to_string();
+            assert!(refused.contains("open for writing"), "{refused}");
+            assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), "old\n");
+            drop(writer);
+            assert!(hidden.swap_in(b).unwrap());
+            assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), "render\n");
+        })
+        .unwrap();
     }
 }

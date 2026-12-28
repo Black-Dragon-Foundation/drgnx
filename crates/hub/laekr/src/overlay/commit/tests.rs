@@ -184,7 +184,7 @@ impl Files for Torn {
         path: &str,
         expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<PathBuf>> {
         Disk.write(b, root, path, expected, bytes.map(|x| &x[..x.len() / 2]))
     }
 }
@@ -234,7 +234,7 @@ impl Files for Faulty {
         path: &str,
         expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<PathBuf>> {
         if let Some(other) = self.user_saves
             && path == "a.rs"
         {

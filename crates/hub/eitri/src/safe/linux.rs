@@ -1,60 +1,50 @@
-//! Linux: a read lease is refused while any program has the file open for writing, so the lease answers the question and
-//! the close event of the watch owner ends the wait. No timer: a program that never closes holds the write.
+//! Linux: a read lease is refused while any program has the file open for writing, so one try of a lease answers the
+//! question. Nothing here waits.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use saman::Blocking;
-
 use super::Writers;
-use crate::watch::{Kinds, Spec, watch};
 
 /// `F_SETSIG` of `fcntl` (asm-generic): the signal that a broken lease sends.
 const F_SETSIG: libc::c_int = 10;
 
-/// Waits until no program has the file at PATH open for writing. WAITING is told before each wait and ends it with
-/// false.
-pub(super) fn writers_gone(
-    b: &Blocking,
-    path: &Path,
-    waiting: &mut dyn FnMut() -> bool,
-) -> Writers {
-    // the watch before the first look, so that a close between the two is not missed
-    let spec = Spec {
-        path: path.to_path_buf(),
-        kinds: Kinds::CLOSE_WRITE,
-        recursive: false,
-    };
-    let (_watch, events) = match watch(spec) {
-        Ok(w) => w,
+/// Whether a program has the file at PATH open for writing now.
+pub(super) fn writers(path: &Path) -> Writers {
+    match leased(path) {
+        Ok(true) => Writers::Gone,
+        Ok(false) => Writers::Busy,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Writers::Gone,
         Err(e) => {
-            tracing::warn!("a safe write cannot watch {}: {e}", path.display());
-            return Writers::Unknown;
-        }
-    };
-    loop {
-        match leased(path) {
-            Ok(true) => return Writers::Gone,
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!("a safe write gets no lease on {}: {e}", path.display());
-                return Writers::Unknown;
-            }
-        }
-        if !waiting() {
-            return Writers::Stopped;
-        }
-        if saman::recv(b, &events).is_err() {
-            return Writers::Unknown;
+            tracing::warn!("a safe write gets no lease on {}: {e}", path.display());
+            Writers::Unknown
         }
     }
 }
 
+/// The mount that PATH is in: two mounts of one file system share a device number, and no name moves between them.
+pub(super) fn mount_of(path: &Path) -> Option<u64> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)
+        .ok()
+        .map(|st| st.stx_mnt_id)
+}
+
 /// Takes and drops a read lease: false while a program has the file open for writing.
 fn leased(path: &Path) -> io::Result<bool> {
-    let file = File::open(path)?;
+    // nonblocking: the open of a file with another program's write lease fails at once, and that program writes it
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        Err(e) => return Err(e),
+    };
     let fd = file.as_raw_fd();
     // an open for writing while the lease is held sends a signal, by default SIGIO, which ends the process; SIGURG is
     // ignored by default

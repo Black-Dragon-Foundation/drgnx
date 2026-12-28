@@ -60,6 +60,27 @@ pub async fn write_async(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io:
     on_fs("eitri-write", move |b| write(b, path, bytes)).await
 }
 
+/// BYTES in a new file at PATH, never over one that is there (`AlreadyExists`): a reader sees no file or all of it.
+pub fn write_new(_b: &Blocking, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    let path = absolute(path.as_ref())?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // a side name ([`crate::safe::is_side`]): no reader takes it for a file of the project
+    let tmp = path.with_file_name(format!(".drgnx-new-{}-{n}", std::process::id()));
+    crate::write::replace_file(&tmp, bytes.as_ref()).map_err(io_of)?;
+    let renamed = crate::write::rename_new(&tmp, &path).map_err(io_of);
+    if !matches!(renamed, Ok(true)) {
+        std::fs::remove_file(&tmp)?;
+    }
+    if renamed? {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+}
+
 /// [`write`] for a file others must not read: the new file has exactly MODE (less the umask).
 pub fn write_mode(
     _b: &Blocking,

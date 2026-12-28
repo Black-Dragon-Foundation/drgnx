@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use skra::{StreamId, WriterId};
 use spor::{Cause, Store, WorktreeState, WriterKind, WriterSpec, WtEvent};
 
-use super::disk::{remove_file_in, remove_tree};
+use super::disk::remove_tree;
 use super::door::tool_writer;
 use super::edit::{Agent, By, agent_writer, take_disk};
 use super::{Hooks, Service, door, paths};
@@ -84,7 +84,8 @@ fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> 
         if let Some(p) = abs.parent() {
             eitri::fs::create_dir_all(b, p)?;
         }
-        eitri::fs::write(b, &abs, &bytes)?;
+        // the folder is new: a write that only makes a file can take no text away
+        eitri::fs::write_new(b, &abs, &bytes)?;
         wrote(b, st, s, dir, &path, &bytes)?;
     }
     Ok(())
@@ -104,7 +105,83 @@ pub(super) fn agent_of(st: &mut Store, s: StreamId) -> Option<Agent> {
     })
 }
 
-/// The files `changed` in stream `s`'s worktree `dir`, as `check_worktree` takes them, on the store's thread.
+/// A file outside the declared paths that goes back to the stream's text.
+pub(super) struct PutBack {
+    rel: PathBuf,
+    /// The text that was found on disk (none: no file): what the write must still find.
+    found: Option<eitri::safe::Id>,
+    /// The stream's text (none: the stream has no such file).
+    current: Option<Vec<u8>>,
+}
+
+/// The files of BACK put back under DIR, each by the safe write: with each, why it was not.
+pub(super) fn write_back(
+    b: &saman::Blocking,
+    dir: &Path,
+    back: Vec<PutBack>,
+) -> Vec<(PutBack, Option<String>)> {
+    let mut out = Vec::new();
+    for file in back {
+        let abs = dir.join(&file.rel);
+        let parents = match (abs.parent(), &file.current) {
+            (Some(parent), Some(_)) => eitri::fs::create_dir_all(b, parent),
+            _ => Ok(()),
+        };
+        let why = match parents {
+            Err(e) => Some(e.to_string()),
+            Ok(()) => eitri::safe::write(
+                b,
+                &eitri::safe::Request {
+                    path: &abs,
+                    expected: file.found,
+                    new: file.current.as_deref(),
+                    mode: None,
+                    op: "put-back",
+                    root: Some(dir),
+                },
+            )
+            .err()
+            .map(|refused| refused.to_string()),
+        };
+        out.push((file, why));
+    }
+    out
+}
+
+/// What [`write_back`] did, noted in the store: the stream's text is on disk, and the agent is told.
+pub(super) fn record_back(
+    b: &saman::Blocking,
+    st: &mut Store,
+    who: &Agent,
+    dir: &Path,
+    s: StreamId,
+    done: Vec<(PutBack, Option<String>)>,
+) -> villa::Result<()> {
+    for (file, why) in done {
+        let outcome = match why {
+            None => {
+                if let Some(bytes) = &file.current {
+                    wrote(b, st, s, dir, &file.rel, bytes)?;
+                }
+                "the file was put back".to_owned()
+            }
+            Some(why) => format!("the file could not be put back: {why}"),
+        };
+        st.notice(
+            s,
+            &format!("outside-write:{}:{}", who.sid, file.rel.display()),
+            &format!(
+                "{} wrote {} outside the files its task declares; {outcome}.",
+                who.sid,
+                file.rel.display()
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// The files `changed` in stream `s`'s worktree `dir`, as `check_worktree` takes them, on the store's thread: the
+/// violations, and the files that must go back.
 pub(super) fn check_inner(
     b2: &saman::Blocking,
     st: &mut Store,
@@ -113,7 +190,7 @@ pub(super) fn check_inner(
     dir: &Path,
     s: StreamId,
     changed: &[PathBuf],
-) -> villa::Result<Vec<Violation>> {
+) -> villa::Result<(Vec<Violation>, Vec<PutBack>)> {
     let task = st.stream(s)?.task;
     let declared = task.and_then(|t| (hooks.declared)(t)).unwrap_or_default();
     let w = agent_writer(st, who)?;
@@ -121,6 +198,7 @@ pub(super) fn check_inner(
         st.worktree_event(s, &WtEvent::Attach(w))?;
     }
     let mut out = Vec::new();
+    let mut back = Vec::new();
     for rel in changed {
         // the hub's own write under way is no write of the agent: its rename needs the file
         if !plain(rel) || einherjar::pair::disk::is_temporary(rel) {
@@ -140,25 +218,12 @@ pub(super) fn check_inner(
             continue;
         }
         if !paths::allowed(&declared, rel) {
-            match &current {
-                Some(bytes) => {
-                    if let Some(p) = abs.parent() {
-                        eitri::fs::create_dir_all(b2, p)?;
-                    }
-                    eitri::fs::write(b2, &abs, bytes)?;
-                    wrote(b2, st, s, dir, rel, bytes)?;
-                }
-                None => remove_file_in(b2, dir, rel)?,
-            }
-            st.notice(
-                s,
-                &format!("outside-write:{}:{}", who.sid, rel.display()),
-                &format!(
-                    "{} wrote {} outside the files its task declares; the file was put back.",
-                    who.sid,
-                    rel.display()
-                ),
-            )?;
+            // the write of the file syncs: it runs off the store's thread ([`write_back`])
+            back.push(PutBack {
+                rel: rel.clone(),
+                found: disk.as_deref().map(eitri::safe::id),
+                current,
+            });
             out.push(Violation {
                 agent: who.sid.clone(),
                 stream: s,
@@ -180,7 +245,7 @@ pub(super) fn check_inner(
         };
         take_disk(b2, st, s, rel, text, By(w, task), &cause)?;
     }
-    Ok(out)
+    Ok((out, back))
 }
 
 impl Service {
@@ -250,9 +315,16 @@ impl Service {
             self.worktree_path(s),
         );
         let h = hooks.clone();
-        let found = self
-            .call(move |b, st| check_inner(b, st, &h, &who, &dir, s, &changed))
+        let (w, d) = (who.clone(), dir.clone());
+        let (found, back) = self
+            .call(move |b, st| check_inner(b, st, &h, &w, &d, s, &changed))
             .await??;
+        if !back.is_empty() {
+            let d = dir.clone();
+            let done = crate::clock::blocking(move |b| write_back(b, &d, back)).await?;
+            self.call(move |b, st| record_back(b, st, &who, &dir, s, done))
+                .await??;
+        }
         for v in &found {
             (hooks.note)(v);
         }

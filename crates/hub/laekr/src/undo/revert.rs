@@ -308,6 +308,7 @@ async fn target_of(f: &dyn Host, p: &w::RevertPreviewParams) -> Result<Target, E
 /// The plan for reverting to T, from the session's steps and checkpoints and the files now.
 async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
     let (profile, cwd, _) = rewind::source_of(f.agent_hub(), f, &t.sid).await?;
+    recover_writes(&cwd).await;
     let row = session::read_rows(f.agent_hub(), Some(&t.sid))
         .await
         .into_iter()
@@ -859,12 +860,26 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         };
         match eitri::safe::write(b, &request) {
             Ok(_) => written.push(rel),
-            Err(e) if e.found == new.as_deref().map(eitri::safe::id) => written.push(rel),
+            // a run that a crash cut short wrote it, or another program did
+            Err(e)
+                if new.as_deref().map_or_else(
+                    || e.why == eitri::safe::Why::Gone && e.kept.is_empty(),
+                    |n| e.is_saved_already(eitri::safe::id(n)),
+                ) =>
+            {
+                written.push(rel);
+            }
             Err(e) => {
                 tracing::warn!("a revert leaves a file: {e}");
                 let why = match e.why {
-                    eitri::safe::Why::Io(_) => e.to_string(),
-                    _ => KEPT.to_owned(),
+                    eitri::safe::Why::ChangedBefore
+                    | eitri::safe::Why::ChangedAtTheWrite
+                    | eitri::safe::Why::Gone
+                        if e.kept.is_empty() =>
+                    {
+                        KEPT.to_owned()
+                    }
+                    _ => e.to_string(),
                 };
                 skipped.push((rel, why));
             }
@@ -946,6 +961,15 @@ fn written_by(b2: &saman::Blocking, s: &Saved) -> Vec<(String, Left)> {
 fn streams_of(f: &dyn Host) -> villa::Result<std::sync::Arc<crate::streams::Service>> {
     crate::streams::service_of(f)
         .ok_or_else(|| villa::Error::unavailable("the streams are not started"))
+}
+
+/// The writes of the checkout at ROOT that a crash cut short, ended before anything reads its files.
+pub(crate) async fn recover_writes(root: &Path) {
+    let at = root.to_path_buf();
+    let ran = crate::clock::blocking(move |b| eitri::safe::recover_checkout(b, &at)).await;
+    if let Err(e) = ran {
+        tracing::warn!("the unfinished writes of a checkout were not ended: {e}");
+    }
 }
 
 /// What the streams hold of files a revert or a redo leaves: a path and its text, none where the file is gone.  A link, a
@@ -1408,6 +1432,7 @@ pub async fn finish_pending(f: &dyn Host) {
         };
         saved.id = id;
         let _held = f.reverts().hold(&saved.plan.cwd);
+        recover_writes(&saved.plan.cwd).await;
         match run(f, saved, true).await {
             Ok(a) => {
                 for left in &a.skipped {

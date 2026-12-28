@@ -243,7 +243,7 @@ pub(super) fn write_disk(
 ) -> Result<(u64, Vec<SearchEdit>, Vec<String>), String> {
     let real = file.canonicalize().map_err(|_| GONE.to_owned())?;
     let mut out = None;
-    let lost = crate::pair::disk::replace(
+    let done = crate::pair::disk::replace(
         root,
         &real,
         |raw| {
@@ -264,7 +264,7 @@ pub(super) fn write_disk(
         CHANGED_SINCE_PREVIEW,
     )
     .map_err(|r| r.0)?;
-    out.map(|(after, inverse)| (after, inverse, lost))
+    out.map(|(after, inverse)| (after, inverse, done.lost))
         .ok_or_else(|| GONE.to_owned())
 }
 

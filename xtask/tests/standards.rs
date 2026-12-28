@@ -2052,7 +2052,7 @@ fn a_write_past_the_safe_write_is_refused_in_a_module_that_writes_project_files(
             "[files/project-write-past-safe-write]",
         );
         let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
-        assert_eq!(at, ["9", "10", "11"], "{out}");
+        assert_eq!(at, ["9", "10", "11", "12", "14"], "{out}");
     })
     .unwrap();
 }

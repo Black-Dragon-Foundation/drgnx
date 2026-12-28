@@ -187,18 +187,19 @@ impl SaveJob {
             op: "editor-save",
             root: None,
         };
-        if let Err(refused) = eitri::safe::write(b, &request) {
-            // the file holds this text already (an earlier save wrote it and did not come to its end): nothing is lost
-            if refused.found != Some(hash) {
-                return Err(refused.into());
-            }
-        }
+        let kept = match eitri::safe::write(b, &request) {
+            Ok(done) => done.kept,
+            // the file held this text already (an earlier save wrote it and did not come to its end): nothing is lost
+            Err(refused) if refused.is_saved_already(hash) => Vec::new(),
+            Err(refused) => return Err(refused.into()),
+        };
         if let Some(j) = &self.journal {
             j.mark_saved(b, self.doc, self.upto, self.seqs)?;
         }
         Ok(SaveReceipt {
             doc: self.doc,
             hash,
+            kept,
         })
     }
 
@@ -225,6 +226,15 @@ pub struct SaveReceipt {
     doc: DocId,
     /// The hash of the text that is in the file now.
     hash: [u8; 32],
+    /// The files that hold a text which the save set aside ([`eitri::safe::Done::kept`]).
+    kept: Vec<PathBuf>,
+}
+
+impl SaveReceipt {
+    /// The files that hold a text which the save set aside: what the user is told of.
+    pub fn kept(&self) -> &[PathBuf] {
+        &self.kept
+    }
 }
 
 /// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
