@@ -15,7 +15,7 @@ use glitnir::prim::Prim;
 use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
-const W: u64 = 7;
+pub(crate) const W: u64 = 7;
 const SEARCH: &str = "Search files, commands, symbols";
 
 fn configure(serial: u32, size: (i32, i32)) -> Record {
@@ -32,7 +32,7 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
 }
 
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
-fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
+pub(crate) fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     first_frame(b, size).0
 }
 
@@ -443,6 +443,20 @@ fn windows_that_tile_a_rectangle_are_one_card() {
         assert_eq!(b.x.0 + b.w.0 + 6.0, right.x.0);
     })
     .unwrap();
+}
+
+/// A window of 1440 x 900 with a project, a file pinned and the centre split in two groups, drawn and shown; the
+/// project's folder.
+pub(crate) fn two_groups(b: &saman::Blocking) -> (App, tempfile::TempDir) {
+    let mut app = shown(b, (1440, 900));
+    let dir = open_project(b, &mut app);
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(b, &mut app);
+    crate::common::shown(&mut app, W);
+    (app, dir)
 }
 
 /// A click runs the command of the button under it: the title row's buttons ask the shell; a click on the gap runs

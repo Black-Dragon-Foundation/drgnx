@@ -91,6 +91,23 @@ mod pointer {
         .unwrap();
     }
 
+    /// A compositor with no fractional scale says the integer buffer scale, and the unit is the same one.
+    #[test]
+    fn motion_in_device_px_at_an_integer_scale() {
+        saman::entry(|b| {
+            let (rec, mut shell, _) = setup(b, "no-fractional");
+            rec.control(b, r#"{"cmd":"scale","value120":240}"#);
+            wait_for(
+                &mut shell,
+                |e| matches!(e.event, ShellEvent::Scale(s) if s.scale120 == 240),
+            );
+            rec.control(b, r#"{"cmd":"pointer","pos":[100,50]}"#);
+            let e = pointer_ev(&wait_event(&mut shell, Kind::PointerEnter));
+            assert_eq!((e.x, e.y), (200.0, 100.0));
+        })
+        .unwrap();
+    }
+
     #[test]
     fn value120_with_seat_8() {
         saman::entry(|b| {
