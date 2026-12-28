@@ -360,19 +360,17 @@ run!(the_mouse_does_what_the_keys_do, TWO, |b, rt, app, file| {
 });
 
 run!(
-    tab_goes_from_the_list_to_the_filters,
+    tab_goes_from_the_filters_to_the_list_and_back,
     "one\ntwo",
     |b, rt, app, file| {
         // a deletion alone: with the filter Copied there is nothing
         keys(&mut app, b, &["shift+end", "delete", OPEN]);
-        let mut steps = 0;
-        while !app.window_text(1).contains("Nothing copied yet.") {
-            steps += 1;
-            assert!(steps < 16, "no Tab came to the filters");
-            keys(&mut app, b, &["tab", "right"]);
-        }
+        keys(&mut app, b, &["shift+tab", "shift+tab", "right"]);
+        shows(&mut app, 1, "Nothing copied yet.");
         keys(&mut app, b, &["left"]);
         hides(&mut app, 1, "Nothing copied yet.");
+        keys(&mut app, b, &["tab", "tab", "enter"]);
+        assert_eq!(app.window_rows(1), ["one", "two"]);
     }
 );
 
@@ -399,6 +397,8 @@ run!(
         let left = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(left, 0));
         keys(&mut app, b, &["shift+end", "ctrl+c", "end", OPEN]);
+        // the list has the keys after the frame, and what shows then comes with the next one
+        common::turn(&mut app, b, 1);
         shows(&mut app, 1, "Shown in long.txt, line 1, not pasted yet.");
         assert!(app.unsaved_tabs().is_empty());
         assert_eq!(on_disk(b, &file), "one\ntwo");
@@ -674,19 +674,34 @@ fn no_deletion_of_a_denied_or_ignored_file_is_handed_over() {
             for known in [false, true] {
                 let rt = pool();
                 let dir = tempfile::tempdir().unwrap();
-                let (stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc");
-                stub.answer(ASKS, says(word));
+                let (mut stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc");
                 if known {
+                    stub.answer(ASKS, says(word));
                     common::type_keys(&mut app, b, 1, "my ");
                     save(b, &rt, &mut app);
                     until_app(b, &rt, &mut app, |app| app.journals_asked() == 0);
+                } else {
+                    stub.hold(ASKS);
                 }
                 keys(&mut app, b, &["shift+end", "delete"]);
+                // a text with changes that are not saved stays after its tab
+                save(b, &rt, &mut app);
                 app.close_file_tab(1, &file).unwrap();
                 common::turn(&mut app, b, 1);
                 let left = app.pieces().left().len();
                 assert_eq!(left, usize::from(!known), "{word}, known: {known}");
-                until_app(b, &rt, &mut app, |app| app.pieces().left().is_empty());
+                // the word for each ask that waits
+                stub.answer(ASKS, says(word));
+                let hub = std::cell::RefCell::new(&mut stub);
+                until_app(b, &rt, &mut app, |app| {
+                    let mut hub = hub.borrow_mut();
+                    while let Some(ask) = hub.try_next() {
+                        if ask["method"] == ASKS && !known {
+                            hub.push(&json!({ "id": ask["id"], "result": says(word) }));
+                        }
+                    }
+                    app.pieces().left().is_empty()
+                });
                 drop((stub, app, rt));
             }
         }
