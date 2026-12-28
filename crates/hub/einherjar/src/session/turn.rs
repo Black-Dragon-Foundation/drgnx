@@ -317,7 +317,10 @@ impl Session {
                         stderr_tail: stderr,
                         stop_due,
                     };
-                    let fx = self.apply(life::Event::Exited(exit));
+                    let done = self
+                        .cell
+                        .step(life::Event::Exited(exit), super::cell::By::Process(self));
+                    let (fx, leaving) = self.cell.performed(done);
                     if !fx.contains(&life::Effect::ProcessGone) {
                         self.changed();
                         return;
@@ -330,7 +333,7 @@ impl Session {
                         st.orphan_running("agent-exited");
                     }
                     self.drain_steps();
-                    self.clean_up(&fx, Going::Exited).await;
+                    self.cell.clean_up(&fx, leaving, Going::Exited).await;
                     self.launch_again(&fx);
                 }
             }

@@ -24,22 +24,25 @@ pub enum Going {
     Killed,
 }
 
-impl Session {
-    /// The lists FX names, run in order once the row and the transcript have landed (what follows reads them).
-    pub async fn clean_up(self: &Arc<Self>, fx: &[life::Effect], going: Going) {
-        let gone = fx.contains(&life::Effect::ProcessGone);
+impl cell::Leaving {
+    /// The lists of the process that left, run in order once the row and the transcript have landed (what follows reads
+    /// them): its own, then the session's when FX ends it.
+    pub(super) async fn clean_up(self, fx: &[life::Effect], going: Going) {
         let end = fx.iter().find_map(|e| match e {
             life::Effect::SessionEnd(reason) => Some(reason.clone()),
             _ => None,
         });
-        if !gone && end.is_none() {
-            return;
-        }
-        let me = self.clone();
-        self.uncut(async move { me.run_lists(gone, end, going).await })
-            .await;
+        let me = self.process.clone();
+        let run = me.clone();
+        me.uncut(async move {
+            run.run_lists(end, going).await;
+            drop(self);
+        })
+        .await;
     }
+}
 
+impl Session {
     /// RUN in a task of its own, counted by the hub until it ends.  The caller waits for it, but a caller that is cut
     /// (the hub's stop ends the task that ran a kill) leaves it to run to its end: a clean-up cut part way drops the
     /// session's network without its end.
@@ -55,21 +58,16 @@ impl Session {
         );
     }
 
-    /// The lists of [`Session::clean_up`].
-    async fn run_lists(self: Arc<Self>, gone: bool, end: Option<life::EndReason>, going: Going) {
-        // the slot follows the transition: `Install` put this process there, `ProcessGone` takes it out (a newer
-        // process in the slot stays), so a door that finds no process sees the session as it is
-        if gone {
-            // `going` is the typed reason: exited on its own, closed, stopped (`agents/stop`), killed
-            tracing::info!(sid = self.id, ?going, "a session's process leaves its cell");
-            self.cell.uninstall(&self);
-        }
+    /// The lists of [`cell::Leaving::clean_up`].
+    async fn run_lists(self: Arc<Self>, end: Option<life::EndReason>, going: Going) {
+        // `going` is the typed reason: exited on its own, closed, stopped (`agents/stop`), killed
+        tracing::info!(sid = self.id, ?going, "a session's process leaves its cell");
         self.flush_transcript();
+        // what changed last, to the views that are open: the cell publishes this process no more
+        self.emit();
         self.commit().await;
         self.disk.written().await;
-        if gone {
-            self.process_gone(going).await;
-        }
+        self.process_gone(going).await;
         if let Some(reason) = end {
             self.session_end(&reason).await;
         }

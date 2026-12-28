@@ -1,5 +1,8 @@
 //! test-pattern: property (random orders of a session's events, from fixed seeds)
 //!
+//! For the slot this is proof of the rule ([`slot_after`] against the row), not of `SessionCell::step`, which needs a
+//! process.
+//!
 //! A wake is not lost and not given twice, in any order of prompts, holds, turn ends, stops, kills, swaps, exits,
 //! launches and restarts of the hub: after each event of the pure transition, a live session that is idle and not held
 //! has no waiting prompt, each job's result is waiting, on its way to the agent, or with the agent, a Stop ends the turn
@@ -8,6 +11,7 @@
 //! This proves the core only.  Whether a wake that comes twice is queued again is the cell's own check, which the model
 //! stands in for (`Session::holds`); the cell's row is `the_same_wake_twice_reaches_the_agent_once` in `holl`.
 
+use super::cell::{SlotMove, slot_after};
 use super::life::{
     AgentExit, CloseWhy, Effect, Event, How, LaunchFail, Life, Policy, Row, Source, Stamp,
     SwapKind, Timer, TurnMark, WheelOp, core_of, process, restart, transition,
@@ -55,6 +59,8 @@ fn wake_of(job: &str) -> Event {
 }
 
 struct Session {
+    /// The epoch of the process in the cell's slot, moved as [`slot_after`] says.
+    held: Option<u64>,
     row: Row,
     core: TurnCore,
     /// The keys of the wakes sent.
@@ -73,6 +79,7 @@ impl Session {
         let row = Row::new();
         let core = core_of(&row);
         Session {
+            held: None,
             row,
             core,
             sent: BTreeSet::new(),
@@ -117,7 +124,17 @@ impl Session {
             })
         );
         let before = self.current.clone();
+        let lands = match &ev {
+            Event::Launched { epoch } => Some(*epoch),
+            _ => None,
+        };
         let fx = self.apply(ev);
+        let arriving = lands.filter(|e| fx.contains(&Effect::Install { epoch: *e }));
+        match slot_after(process(&self.row.life), self.held, arriving) {
+            SlotMove::Put => self.held = arriving,
+            SlotMove::Take => self.held = None,
+            SlotMove::Keep => {}
+        }
         self.ending |= hub_ends;
         if written && let Some(key) = before.clone() {
             assert!(
@@ -170,6 +187,7 @@ impl Session {
         let (row, _) = restart(&self.row, NOW);
         self.core = core_of(&row);
         self.row = row;
+        self.held = None;
         self.current = None;
         self.ending = false;
     }
@@ -182,6 +200,12 @@ impl Session {
     }
 
     fn check(&self) {
+        assert_eq!(
+            self.held,
+            process(&self.row.life),
+            "the slot holds another process than the row runs:\n{}",
+            self.said.join("\n")
+        );
         if matches!(self.row.life, Life::Ended { .. }) {
             return;
         }

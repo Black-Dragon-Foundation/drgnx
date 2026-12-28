@@ -8,8 +8,11 @@
 //! process serving it, else on the cell's own core (nothing starts on it with no process).  A launch is single-flight:
 //! only the step that took the row to `Resuming` launches; a second door meanwhile joins it ([`life::Effect::Join`]).
 //!
-//! Lock order: the hub's table, then the cell (its row, then its process slot), then the process's `State`; no
-//! `.await` while any is held.
+//! The process slot has one writer, [`SessionCell::step`]: it holds the process of launch E exactly while the row is
+//! `Live{E}`.  Every event that can change the session's life goes through it.
+//!
+//! Lock order: the hub's table, then the cell's row, then the process's `State`, then the turn core; the slot and the
+//! record are leaves.  No `.await` while any is held.
 
 use super::*;
 
@@ -24,15 +27,15 @@ pub struct SessionCell {
     core: Arc<Mutex<TurnCore>>,
     /// Moves at every event applied to the row, and when the process serving it changes: what a joiner waits on.
     life_tx: tokio::sync::watch::Sender<u64>,
-    /// The process serving the session now (none: none was launched since the hub started, or it is gone).
-    process: Mutex<Option<Arc<Session>>>,
+    /// The process serving the session (none: none was launched since the hub started, or it is gone), written by
+    /// [`SessionCell::step`] only.
+    slot: Mutex<Option<Slot>>,
+    /// The processes that left the slot and are being cleaned up.
+    leaving: tokio::sync::watch::Sender<usize>,
     /// The hub, for what the cell does on its own: a timer, a launch, its end (none until the front is bound).
     host: Arc<crate::host::HubCell>,
     /// What `asession` records of the session (name, profile, role, folder …): a processless cell's snapshot.
     rec: Mutex<Option<Row>>,
-    /// The turns the core started for a cell no process served (a launch landed and was not installed yet): the core
-    /// counts them as running, so the install starts them ([`SessionCell::install`]).  Last in the lock order.
-    unstarted: Mutex<Vec<TurnEffect>>,
     /// The cell itself, for the publish a change arms.
     me: std::sync::Weak<SessionCell>,
     /// A publish is armed and not told yet: the changes that come before it are told by it ([`SessionCell::changed`]).
@@ -102,10 +105,10 @@ impl SessionCell {
             row: Mutex::new(row),
             core,
             life_tx: tokio::sync::watch::channel(0).0,
-            process: Mutex::new(None),
+            slot: Mutex::new(None),
+            leaving: tokio::sync::watch::channel(0).0,
             host,
             rec: Mutex::new(None),
-            unstarted: Mutex::new(Vec::new()),
             me: me.clone(),
             armed: AtomicBool::new(false),
         })
@@ -203,9 +206,36 @@ impl SessionCell {
         self.life_tx.subscribe()
     }
 
-    /// The process serving the session now.
+    /// The process serving the session now: the one in the slot, which [`SessionCell::step`] alone writes.
     pub fn process(&self) -> Option<Arc<Session>> {
-        lock(&self.process).clone()
+        lock(&self.slot).as_ref().map(|s| s.process.clone())
+    }
+
+    /// Is S the process serving the session?  A launch asks after its row has landed: a kill, a stop or a swap may
+    /// have taken its process meanwhile.
+    pub(super) fn serves(&self, s: &Arc<Session>) -> bool {
+        lock(&self.slot)
+            .as_ref()
+            .is_some_and(|x| Arc::ptr_eq(&x.process, s))
+    }
+
+    /// Returns once no process that left this cell is still being cleaned up: its transcript is on the disk, and what
+    /// it ends by the session's id (the asks, the presence) has ended.  A launch waits for it.
+    pub(super) async fn left(&self) {
+        let mut leaving = self.leaving.subscribe();
+        let gone =
+            async move { annall::done(leaving.wait_for(|n| *n == 0).await.map(drop), "session") };
+        tokio::pin!(gone);
+        // timer: deadline: a clean-up that hangs tells nobody.  It only says so in the log: no launch goes over it
+        tokio::select! {
+            _ = &mut gone => return,
+            () = crate::clock::sleep(DISK_WITHIN) => tracing::warn!(
+                sid = self.id,
+                "the process before has not been cleaned up after {} s; the launch waits",
+                DISK_WITHIN.as_secs()
+            ),
+        }
+        gone.await;
     }
 
     /// The process serving the session: now, or once the launch under way installs it (a restart's resume).  An error
@@ -214,45 +244,6 @@ impl SessionCell {
         // watched before the look, so the install is never missed
         let watch = self.watch();
         super::resume::join(self, 0, watch).await
-    }
-
-    /// S serves the session from now on, unless a newer launch of it does (a launch of an older epoch that lands late
-    /// is not the session's): false then.
-    pub fn install(&self, s: Arc<Session>) -> bool {
-        {
-            let mut slot = lock(&self.process);
-            if let Some(o) = slot.as_ref()
-                && o.epoch() > s.epoch()
-            {
-                tracing::warn!(
-                    sid = self.id,
-                    kept = o.epoch(),
-                    late = s.epoch(),
-                    "a late launch is not installed"
-                );
-                return false;
-            }
-            *slot = Some(s.clone());
-        }
-        // a turn the core started while no process served the cell starts now
-        s.start_unstarted();
-        self.changed();
-        true
-    }
-
-    /// S serves the session no more (a newer process in the slot stays): its `ProcessGone`, or the session's end.
-    pub fn uninstall(&self, s: &Arc<Session>) {
-        let gone = {
-            let mut slot = lock(&self.process);
-            let mine = slot.as_ref().is_some_and(|o| Arc::ptr_eq(o, s));
-            if mine {
-                *slot = None;
-            }
-            mine
-        };
-        if gone {
-            self.changed();
-        }
     }
 
     /// What `asession` records of the session is REC (read back at the hub's start, or written by its start): the hub's
@@ -293,46 +284,230 @@ impl SessionCell {
             .map_or_else(life::Policy::default, |f| policy_of(f.settings()))
     }
 
-    /// EV applied to the row by its one writer ([`life::transition`]): through the process serving it, else here, on the
-    /// same core (with no process nothing starts on it, what reaches it waits in its queue).  The timers it
-    /// arms are the cell's; the rest (a launch, a join, an end) returned for the caller, who writes the row first
-    /// ([`SessionCell::commit`]).  A keyed wake the session holds already is not taken twice.
+    /// EV applied to the session by [`SessionCell::step`] and what it decided done.  The timers it arms are the cell's;
+    /// the rest (a launch, a join, an end) returned for the caller, who writes the row first
+    /// ([`SessionCell::commit`]).  For an event that takes the process out of the slot, use [`SessionCell::end_by`]:
+    /// the caller of this one waits for no process's end.
     pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
-        if let Some(p) = self.process() {
-            return p.apply(ev);
-        }
-        let policy = self.policy();
-        let fx = {
-            let mut row = self.lock_row();
-            life::transition(&mut row, &mut lock(&self.core), ev, now_ms(), &policy)
-        };
-        self.changed();
-        let mut rest = Vec::new();
-        for e in fx {
-            match e {
-                life::Effect::Arm { at, timer } => self.arm(at, timer),
-                life::Effect::Turn(TurnEffect::Discard(items)) => self.put_back(items),
-                // with no process there is nothing to act on; a refusal of the core reaches the door as the row's
-                life::Effect::Turn(TurnEffect::NotFree) => {
-                    rest.push(life::Effect::Refused(life::Refusal::NotFree));
-                }
-                life::Effect::Turn(TurnEffect::Exited) => {
-                    rest.push(life::Effect::Refused(life::Refusal::Exited));
-                }
-                // a turn the core started: it counts it as running, so it is kept for the process that installs
-                life::Effect::Turn(e @ TurnEffect::StartTurn { .. }) => {
-                    lock(&self.unstarted).push(e);
-                }
-                life::Effect::Turn(_) => {}
-                e => rest.push(e),
-            }
-        }
-        rest
+        self.apply_by(ev, By::Door)
     }
 
-    /// The turns the core started while no process served the cell, taken once ([`SessionCell::install`] starts them).
-    pub(super) fn take_unstarted(&self) -> Vec<TurnEffect> {
-        std::mem::take(&mut *lock(&self.unstarted))
+    /// [`SessionCell::apply`] for the event of BY.
+    pub(super) fn apply_by(self: &Arc<Self>, ev: life::Event, by: By<'_>) -> Vec<life::Effect> {
+        let done = self.step(ev, by);
+        let (fx, leaving) = self.performed(done);
+        if let Some(leaving) = leaving {
+            tracing::error!(
+                sid = self.id,
+                "a process left the session by a step that does not end it"
+            );
+            let fx = fx.clone();
+            crate::clock::spawn("session:left", async move {
+                leaving.clean_up(&fx, Going::Killed).await;
+            });
+        }
+        fx
+    }
+
+    /// [`SessionCell::end_by`], with LOOK run after the step and before the clean-up: for the row that reads the hub's
+    /// count while a process that left is held.
+    #[cfg(feature = "test-support")]
+    pub async fn end_by_looking(
+        self: &Arc<Self>,
+        ev: life::Event,
+        going: Going,
+        look: impl FnOnce() + Send,
+    ) {
+        let done = self.step(ev, By::Door);
+        let (fx, leaving) = self.performed(done);
+        look();
+        self.clean_up(&fx, leaving, going).await;
+    }
+
+    /// The one writer of the process slot, and the one way an event that can change the session's life reaches its row
+    /// ([`life::transition`]).  Under the row's lock: EV goes through the process BY names (else, with none, to the row
+    /// and the core here), and the slot then follows the row ([`slot_after`]).  So the slot holds the process of launch
+    /// E exactly while the row is `Live{E}`, also between two steps.  Nothing is performed here
+    /// ([`SessionCell::performed`]).
+    ///
+    /// Lock order: the hub's table, then the cell's row, then the process's `State`, then the turn core; the slot and
+    /// the record (`rec`) are leaves (under the slot only the host's handle and two clean-up counts are taken).  No
+    /// `.await` while any is held.  What is called in other crates under these (the queue, the jobs port, the agent's
+    /// connection, the pairing door, the asks) does not come back into the row, the state or the core.
+    pub(super) fn step(self: &Arc<Self>, ev: life::Event, by: By<'_>) -> Step {
+        // the settings the step reads, taken before any lock: the process's, where one takes the step
+        let policy = match &by {
+            By::Door => self.process().map(|s| s.policy()),
+            By::Process(s) | By::Landing { process: s, .. } => Some(s.policy()),
+        }
+        .unwrap_or_else(|| self.policy());
+        let mut row = self.lock_row();
+        let (on, arriving, told) = match by {
+            By::Door => (self.process(), None, None),
+            By::Process(s) => (Some(s.clone()), None, None),
+            By::Landing {
+                process,
+                epoch,
+                told,
+                hold,
+            } => {
+                lock(&process.state).epoch = epoch;
+                let told =
+                    (told.is_some() || hold).then_some(life::Event::Told { item: told, hold });
+                (Some(process.clone()), Some(epoch), told)
+            }
+        };
+        let out = match &on {
+            Some(s) => {
+                let mut st = lock(&s.state);
+                // a keyed wake the session holds already (in its queue, its transcript) is not taken twice
+                if let life::Event::Wake { item, .. } = &ev
+                    && item.key.as_deref().is_some_and(|k| st.holds(k))
+                {
+                    return Step::default();
+                }
+                // a prompt is steered when the profile's mode is `steer`
+                let ev = match ev {
+                    life::Event::Prompt { mut item, if_free } => {
+                        item.steer = s.mode == Some(Mode::Steer);
+                        life::Event::Prompt { item, if_free }
+                    }
+                    ev => ev,
+                };
+                st.policy = policy;
+                if let Some(told) = told {
+                    st.life_step(ByCell(()), &mut row, told);
+                }
+                st.life_step(ByCell(()), &mut row, ev)
+            }
+            None => alone(life::transition(
+                &mut row,
+                &mut lock(&self.core),
+                ev,
+                now_ms(),
+                &policy,
+            )),
+        };
+        // a launch that the row refused never takes the slot
+        let arriving =
+            arriving.filter(|&epoch| out.life.contains(&life::Effect::Install { epoch }));
+        let (moved, leaving) = self.follow_row(&row, on.as_ref().zip(arriving));
+        drop(row);
+        if moved {
+            self.changed();
+        }
+        Step { out, on, leaving }
+    }
+
+    /// The slot as ROW says it is ([`slot_after`]), with ARRIVING the process of a launch that lands; whether it moved,
+    /// and the process that left.  Its clean-up is counted before the slot is empty: the hub's end, which finds no
+    /// process there, waits for it ([`crate::Hub::shutdown`]).  Called under the row's lock only.
+    fn follow_row(
+        &self,
+        row: &life::Row,
+        arriving: Option<(&Arc<Session>, u64)>,
+    ) -> (bool, Option<Leaving>) {
+        let mut slot = lock(&self.slot);
+        let moving = slot_after(
+            life::process(&row.life),
+            slot.as_ref().map(|s| s.epoch),
+            arriving.map(|a| a.1),
+        );
+        if moving == SlotMove::Keep {
+            return (false, None);
+        }
+        let counted = slot.is_some().then(|| {
+            self.leaving.send_modify(|n| *n += 1);
+            (
+                self.front().map(|f| f.agent_hub().cleaning()),
+                Counted(self.leaving.clone()),
+            )
+        });
+        let old = match moving {
+            SlotMove::Put => std::mem::replace(
+                &mut *slot,
+                arriving.map(|(process, epoch)| Slot {
+                    epoch,
+                    process: process.clone(),
+                }),
+            ),
+            _ => slot.take(),
+        };
+        let leaving = old.zip(counted).map(|(old, (hub, cell))| Leaving {
+            process: old.process,
+            _hub: hub,
+            _cell: cell,
+        });
+        (true, leaving)
+    }
+
+    /// What STEP decided, done: by the process it went through, else by the cell.  Returns what the caller does (a
+    /// launch, a join, an end), and the process the step took out of the slot, whose clean-up is the caller's
+    /// ([`SessionCell::clean_up`]).
+    pub(super) fn performed(self: &Arc<Self>, step: Step) -> (Vec<life::Effect>, Option<Leaving>) {
+        let Step {
+            mut out,
+            on,
+            leaving,
+        } = step;
+        let (arms, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut out.life)
+            .into_iter()
+            .partition(|e| matches!(e, life::Effect::Arm { .. }));
+        match on {
+            Some(s) => {
+                out.life = arms;
+                s.perform(out);
+            }
+            None => {
+                for e in arms {
+                    if let life::Effect::Arm { at, timer } = e {
+                        self.arm(at, timer);
+                    }
+                }
+                self.perform_alone(out.fx);
+            }
+        }
+        self.changed();
+        (rest, leaving)
+    }
+
+    /// What the core decided while no process serves the session: what it keeps, and what it drops.  It starts and
+    /// cancels nothing here; an effect that needs a process is a fault of the transition.
+    fn perform_alone(self: &Arc<Self>, fx: Vec<TurnEffect>) {
+        for e in fx {
+            match e {
+                TurnEffect::Persist if self.front().is_some() => {
+                    let me = self.clone();
+                    crate::clock::spawn("session:persist", async move { me.commit(None).await });
+                }
+                TurnEffect::Discard(items) => self.put_back(items),
+                // held with no process to take its boundary: the editors still learn that the wheel is theirs
+                TurnEffect::WheelHeld => {
+                    let Some(front) = self.front() else { continue };
+                    front.editors().broadcast(
+                        "agent-wheel",
+                        json!(AgentWheel {
+                            id: self.id.clone(),
+                            state: WheelState::Held,
+                        }),
+                    );
+                }
+                TurnEffect::Withdraw { card } => {
+                    let Some(front) = self.front() else { continue };
+                    let (w, sid) = (front.writer().clone(), self.id.clone());
+                    crate::clock::spawn("session:card-withdraw", async move {
+                        super::withdraw_cards(&w, &sid, vec![card]).await;
+                    });
+                }
+                e @ (TurnEffect::StartTurn { .. }
+                | TurnEffect::CancelTurn
+                | TurnEffect::ArmStopDeadline { .. }
+                | TurnEffect::PutBack { .. }) => {
+                    tracing::error!(sid = self.id, ?e, "an effect with no process to do it");
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The prompts an end discarded that the store gave the session: they wait in the store again, for its next
@@ -596,19 +771,36 @@ impl SessionCell {
     /// The session ends by EV (a stop, a kill), its process going as GOING: the row a tombstone, and the cleanup lists
     /// run.  One that does not end by it (a Stop of a running turn) is left to its core.
     pub async fn end_by(self: &Arc<Self>, ev: life::Event, going: Going) {
-        if let Some(p) = self.process() {
-            return p.end_by(ev, going).await;
-        }
-        let fx = self.apply(ev);
-        self.commit(None).await;
-        self.clean_up(&fx, going).await;
+        self.leave(ev, By::Door, going).await;
     }
 
-    /// The lists FX names, once the row has landed: the process's ([`Session::clean_up`]), else (no process ran
-    /// since the hub started) the session's own.
-    pub(super) async fn clean_up(self: &Arc<Self>, fx: &[life::Effect], going: Going) {
-        if let Some(p) = self.process() {
-            return p.clean_up(fx, going).await;
+    /// EV, which may take the process out of the slot (an end, a close, a swap), applied and its clean-up run.
+    pub(super) async fn leave(
+        self: &Arc<Self>,
+        ev: life::Event,
+        by: By<'_>,
+        going: Going,
+    ) -> Vec<life::Effect> {
+        let done = self.step(ev, by);
+        let (fx, leaving) = self.performed(done);
+        // the clean-up of a process that left writes the row itself
+        if leaving.is_none() {
+            self.commit(None).await;
+        }
+        self.clean_up(&fx, leaving, going).await;
+        fx
+    }
+
+    /// The lists FX names, once the row has landed: the lists of the process that left (LEAVING), else (no process was
+    /// in the slot) the session's own.
+    pub(super) async fn clean_up(
+        self: &Arc<Self>,
+        fx: &[life::Effect],
+        leaving: Option<Leaving>,
+        going: Going,
+    ) {
+        if let Some(leaving) = leaving {
+            return leaving.clean_up(fx, going).await;
         }
         let end = fx.iter().find_map(|e| match e {
             life::Effect::SessionEnd(reason) => Some(reason.clone()),
@@ -634,7 +826,7 @@ impl SessionCell {
     }
 
     /// What is bound to the session of ROLE, gone: it ended for REASON.  The one list, for a session with a process
-    /// ([`Session::clean_up`]) and without; its cell leaves the hub's table, its row stays the tombstone.
+    /// ([`Leaving::clean_up`]) and without; its cell leaves the hub's table, its row stays the tombstone.
     pub(super) async fn end_bound(self: &Arc<Self>, reason: &life::EndReason, role: Role) {
         tracing::info!(sid = self.id, ?reason, "session ended");
         let Some(front) = self.front() else { return };
@@ -739,10 +931,118 @@ impl SessionCell {
     }
 }
 
-/// A process's `State` locked with its cell's row, in the lock order (the row first): what a step of the session's
-/// life holds.  It reads as the `State`.
+/// The process in the slot, with the epoch of its launch (kept here, so that no `State` is locked to compare it).
+struct Slot {
+    epoch: u64,
+    process: Arc<Session>,
+}
+
+/// Proof that a step of the session's life comes from [`SessionCell::step`], which alone can make it: only there does
+/// an event that can change the life reach a process's `State` ([`State::life_step`]).
+pub(super) struct ByCell(());
+
+/// Whose event a step applies.
+pub(super) enum By<'a> {
+    /// The user's or the hub's: it goes through the process in the slot, whatever handle the caller holds.
+    Door,
+    /// What this process did or asks of itself: it changes nothing once the row runs a newer one.
+    Process(&'a Arc<Session>),
+    /// The launch of `epoch` lands: `process` takes the slot if the row takes the launch.  `told` goes first in its
+    /// queue, held when `hold` ([`life::Event::Told`]).
+    Landing {
+        process: &'a Arc<Session>,
+        epoch: u64,
+        told: Option<Queued>,
+        hold: bool,
+    },
+}
+
+/// What [`SessionCell::step`] decided, not yet done ([`SessionCell::performed`]).
+#[derive(Default)]
+pub(super) struct Step {
+    pub(super) out: Stepped,
+    on: Option<Arc<Session>>,
+    leaving: Option<Leaving>,
+}
+
+/// What the slot does after a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlotMove {
+    Keep,
+    /// The process of the launch that landed goes in.
+    Put,
+    /// The one in it leaves.
+    Take,
+}
+
+/// The one rule of the slot: it holds the process of launch E exactly while the row is `Live{E}`.  RUNNING is the
+/// row's, HELD the slot's, ARRIVING the epoch of a launch that lands.
+pub(super) fn slot_after(
+    running: Option<u64>,
+    held: Option<u64>,
+    arriving: Option<u64>,
+) -> SlotMove {
+    if arriving.is_some() && arriving == running {
+        SlotMove::Put
+    } else if held.is_some() && held != running {
+        SlotMove::Take
+    } else {
+        SlotMove::Keep
+    }
+}
+
+/// A process that left the slot, until its clean-up has ended: the hub's end and the session's next launch wait for it.
+#[must_use]
+pub(super) struct Leaving {
+    pub(super) process: Arc<Session>,
+    _hub: Option<crate::Cleaning>,
+    _cell: Counted,
+}
+
+/// One clean-up of this cell's under way, until dropped.
+struct Counted(tokio::sync::watch::Sender<usize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+/// What the row's writer decided with no process, as a [`Stepped`]: the core's effects, and the rest for the caller.
+/// The core's refusals reach the door as the row's.
+fn alone(fx: Vec<life::Effect>) -> Stepped {
+    let mut out = Stepped::default();
+    for e in fx {
+        match e {
+            life::Effect::Refused(r) => {
+                out.fx.push(match r {
+                    life::Refusal::NotFree => TurnEffect::NotFree,
+                    _ => TurnEffect::Exited,
+                });
+                out.life.push(life::Effect::Refused(r));
+            }
+            life::Effect::Turn(t) => {
+                match t {
+                    TurnEffect::NotFree => {
+                        out.life.push(life::Effect::Refused(life::Refusal::NotFree))
+                    }
+                    TurnEffect::Exited => {
+                        out.life.push(life::Effect::Refused(life::Refusal::Exited))
+                    }
+                    _ => {}
+                }
+                out.fx.push(t);
+            }
+            e => out.life.push(e),
+        }
+    }
+    out
+}
+
+/// A process's `State` locked with its cell's row, in the lock order (the row first): what a step of the process's turn
+/// holds.  It reads as the `State`.  It takes turn events only: none of them changes the session's life.
 pub(super) struct Locked<'a> {
-    pub(super) row: MutexGuard<'a, life::Row>,
+    row: MutexGuard<'a, life::Row>,
     st: MutexGuard<'a, State>,
 }
 
@@ -770,12 +1070,6 @@ impl Locked<'_> {
     pub(super) fn proc_step(&mut self, ev: TurnEvent) -> Stepped {
         let row = &mut *self.row;
         self.st.proc_step(row, ev)
-    }
-
-    /// EV through the session's one writer ([`State::life_step`]).
-    pub(super) fn life_step(&mut self, ev: life::Event) -> Stepped {
-        let row = &mut *self.row;
-        self.st.life_step(row, ev)
     }
 }
 
