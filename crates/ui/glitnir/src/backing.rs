@@ -160,6 +160,7 @@ mod tests {
             color: WHITE,
             clip: all,
             ellipsis: None,
+            masks: Default::default(),
         };
         let text = Committed::one(all, vec![Prim::Text { id: 1, run }]);
         let block = Mask {

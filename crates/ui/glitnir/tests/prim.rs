@@ -74,6 +74,7 @@ fn run(glyphs: Vec<PlacedGlyph>, color: u32, clip: Rect) -> Prim {
             color,
             clip,
             ellipsis: None,
+            masks: Default::default(),
         },
     }
 }
@@ -223,6 +224,7 @@ fn ellipsis_clips_at_the_run_clip() {
             adv: 5,
             kind: AtlasKind::A8,
         }),
+        masks: Default::default(),
     };
     let v = r.visible();
     // room 24 − 5 = 19: glyphs ending at 2+5, 2+10, 2+15 fit, then the ellipsis at pen 15

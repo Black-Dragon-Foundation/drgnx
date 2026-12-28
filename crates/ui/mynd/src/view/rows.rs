@@ -246,9 +246,6 @@ impl Emit<'_> {
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, Role::Code, self.scale);
         let mut run = run.clone();
         run.x = row_r.x;
@@ -257,6 +254,7 @@ impl Emit<'_> {
         // a line that runs past the view is cut at its edge, with no ellipsis
         run.ellipsis = None;
         run.clip = row_r.intersect(&clip);
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         self.push_content(Prim::Text { id, run });
         Ok(())
     }
@@ -817,10 +815,8 @@ impl Emit<'_> {
                 },
             );
             let run = self.cache.get(b, self.fonts, Role::Caption, n, None, s);
-            for g in &run.glyphs {
-                stafr::rasterise(self.fonts, g.key, self.atlases)?;
-            }
             let mut run = (*run).clone();
+            stafr::place_masks(self.fonts, &mut run, self.atlases)?;
             run.x = l.rect.x + pad;
             run.baseline = l.rect.y + (l.rect.h + m.ascent.0 - m.descent.0) / 2;
             run.color = self.theme.colour(Token::OnAccent).to_argb();

@@ -533,6 +533,8 @@ The time of one picture is in the rows `perf::scroll_p99_under_8_3ms_at_4k` and 
 (`app/tests/perf.rs`, `#[ignore]`: a quiet desktop). They go the whole way: the command, the frame, the raster, which paints
 into the window's buffer, and the commit on a `ritari` display. Each prints the middle and the 99th percentile of each part,
 the pictures that miss a vblank at 120 Hz, and the counts of the last picture (`glitnir::prim::Work`).
+`perf::more_threads_paint_a_picture_sooner_at_4k` says the raster's time with 1, 2, 4 and 8 threads, for a scroll of one line
+and for a jump of the scroll bar.
 
 ## The document host
 

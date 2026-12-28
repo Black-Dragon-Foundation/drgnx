@@ -28,6 +28,7 @@ pub use settings::{FontSettings, Role, RoleFont};
 
 use glitnir::atlas::{Atlases, GlyphId};
 use glitnir::geom::Rect;
+use glitnir::masks::{Masks, Place};
 use glitnir::text::{PlacedGlyph, TextRun};
 use kvardi::{Px, Scale};
 use shape::Inner;
@@ -165,6 +166,7 @@ pub fn shape(
         color: 0,
         clip: Rect::default(),
         ellipsis: None,
+        masks: Masks::default(),
     }
 }
 
@@ -195,17 +197,28 @@ pub fn glyph_of(g: &GlyphId) -> u32 {
     raster::split(g.glyph).0
 }
 
-/// Put glyph G's mask into the atlases AT (once: a glyph that is there stays). A glyph of a closed generation, or one
-/// with no picture (a space), is no error and adds nothing.
-pub fn rasterise(f: &Fonts, g: GlyphId, at: &mut Atlases) -> villa::Result<()> {
+/// Put glyph G's mask into the atlases AT (once: a glyph that is there stays), and say where it is. A glyph of a closed
+/// generation is [`Place::Missing`], one with no picture (a space) [`Place::Blank`]: both are no error and add nothing.
+pub fn rasterise(f: &Fonts, g: GlyphId, at: &mut Atlases) -> villa::Result<Place> {
     let inner = f.inner.borrow();
     let Some(face) = inner.faces.by_id(g.font) else {
-        return Ok(());
+        return Ok(Place::Missing);
     };
     let kind = match face.kind(raster::split(g.glyph).0) {
         glitnir::atlas::AtlasKind::A8 if g.glyph & lcd::LCD != 0 => glitnir::atlas::AtlasKind::Lcd,
         k => k,
     };
-    at.get_or_insert(kind, g, || raster::mask(&inner.faces, &g));
+    let slot = at.get_or_insert(kind, g, || raster::mask(&inner.faces, &g));
+    Ok(slot.map_or(Place::Blank, Place::At))
+}
+
+/// The masks of all glyphs of RUN, and of its ellipsis, into the atlases AT ([`rasterise`]). The run knows their places
+/// then, so its paint looks for none of them.
+pub fn place_masks(f: &Fonts, run: &mut TextRun, at: &mut Atlases) -> villa::Result<()> {
+    let mut masks = Masks::new(at);
+    for (_, key) in run.keys() {
+        masks.push(rasterise(f, key, at)?);
+    }
+    run.masks = masks;
     Ok(())
 }
