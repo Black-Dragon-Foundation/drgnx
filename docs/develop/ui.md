@@ -420,7 +420,8 @@ with damage does, a commit with none (a configure that changed nothing) does not
 `App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
 pacer then posts `FRAME_READY`, and the run loop passes it on only when `window_ready` says that the window may draw. A
 `FRAME_READY` can also say that a commit is owed: the run loop then sends a bare commit (`present_bare`). That is how a
-window asks again for a callback that the compositor never answers, after a configure. Presentation feedback
+window asks again for a callback that the compositor never answers, after a configure. The answer to the first callback
+still frees the window: it can cross the second ask on its way. Presentation feedback
 (`FrameDone`) is statistics and the first-presented trace: a compositor may discard it or have no `wp_presentation`. The
 editor does not reconnect today: `DISCONNECTED` ends it. No timer takes part.
 
