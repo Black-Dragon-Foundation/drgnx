@@ -49,7 +49,9 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - `item_row(says, f)` is for a list whose item has more than its row (a heading over the first of a group): the selection is
   drawn on this row and not on the whole item, a click on the heading selects nothing, and SAYS computes what an assistive
   technology calls the item. The row can have a `press` for a click; Tab stops at the list and not at the row.
+- `.strong_selected()` on a text or an icon gives it the colour of the text while it is on a selection's surface.
 - `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text.
+- `decorate(list, Deco::Match)` on a view tints what a search found, with a hairline in the accent round it.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
 ## The kit
@@ -72,12 +74,14 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
-| `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides |
+| `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `mark` (the code font, 11 px 600) and
+`list-code` (the code font, 12.5 px: code in the row of a list). `Style::Link` and `Style::LinkSmall` are words in a row that
+a click runs something on: the `button` roles in the accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's

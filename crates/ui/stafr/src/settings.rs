@@ -14,6 +14,8 @@ pub enum Role {
     /// The code font in italic (a comment). It is made from [`Role::Code`] and has no settings of its own.
     CodeItalic,
     SmallCode,
+    /// Code in a list's row (12.5 px, as the row's other text).
+    ListCode,
     Heading,
     Caption,
     Title,
@@ -36,12 +38,13 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 16] = [
+    pub const ALL: [Role; 17] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
         Role::Code,
         Role::SmallCode,
+        Role::ListCode,
         Role::Heading,
         Role::Caption,
         Role::Title,
@@ -64,6 +67,7 @@ impl Role {
             Role::Code => "code",
             Role::CodeItalic => "code-italic",
             Role::SmallCode => "small-code",
+            Role::ListCode => "list-code",
             Role::Heading => "heading",
             Role::Caption => "caption",
             Role::Title => "title",
@@ -112,7 +116,7 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 16],
+    roles: [RoleFont; 17],
     /// [`Role::Code`] in italic, kept by [`FontSettings::set`].
     code_italic: RoleFont,
     quality: TextQuality,
@@ -138,6 +142,7 @@ impl Default for FontSettings {
                 },
                 code(13.5, 21.0),
                 code(12.0, 18.0),
+                code(12.5, 18.0),
                 ui(15.0, 600, 22.0),
                 ui(11.0, 400, 15.0),
                 ui(13.0, 600, 18.0),

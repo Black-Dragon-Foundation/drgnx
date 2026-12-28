@@ -383,6 +383,14 @@ impl Documents {
         self.text.colour = Some(h);
     }
 
+    /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they
+    /// are there, and the next frame draws them.
+    pub fn colours_wait(&self) -> bool {
+        let mut previews = self.text.panes.values().filter_map(|p| p.preview.as_ref());
+        self.text.highlights.values().any(Highlighter::waits)
+            || previews.any(preview::Preview::waits)
+    }
+
     /// View V is gone.
     pub fn close_view(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.remove(&v.key()) {

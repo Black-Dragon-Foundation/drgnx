@@ -351,6 +351,11 @@ impl Highlighter {
             .is_some_and(|l| l.parsed && l.version == buf.local_version())
     }
 
+    /// Whether a parse runs, or its tree waits for the next [`Highlighter::sync`].
+    pub fn waits(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn off(&self) -> Option<&HighlightOff> {
         self.off.as_ref()
     }

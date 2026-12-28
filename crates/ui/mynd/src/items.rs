@@ -354,7 +354,7 @@ impl Emit<'_> {
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
-            _ if selected && hc => Token::Fg,
+            _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
             Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
             c => c,
         };
@@ -591,7 +591,7 @@ impl Emit<'_> {
                     let fg = if icon.is_some() {
                         Token::Subtle
                     } else {
-                        Token::Fg
+                        Token::Muted
                     };
                     (None, fg)
                 } else {

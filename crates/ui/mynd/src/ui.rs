@@ -290,6 +290,10 @@ impl BlockRef<'_> {
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))
     }
+    /// On a selection's surface the text or the icon has the colour of the text, not its own.
+    pub fn strong_selected(&mut self) -> &mut Self {
+        self.mods(|m| m.strong_selected = true)
+    }
     /// A button with no surface of its own.
     pub fn flat(&mut self) -> &mut Self {
         self.mods(|m| m.flat = true)

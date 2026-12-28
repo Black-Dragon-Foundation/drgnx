@@ -89,6 +89,8 @@ const FOLD_CHEVRON: u64 = 0xf9;
 /// The tint and the bar of a preview, and the word on it.
 pub(super) const PREVIEW: u64 = 0xf8;
 pub(super) const PREVIEW_CHIP: u64 = 0xf7;
+/// The hairline round what a search found.
+const MATCH: u64 = 0xf6;
 
 /// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
 /// piece 1.
@@ -973,6 +975,23 @@ impl Emit<'_> {
                         _ => row_r,
                     });
                     quads.push(q);
+                    // what a search found has a hairline round its tint
+                    if bk.deco == Deco::Match {
+                        let line = HAIRLINE.to_px(s).0.max(1);
+                        let rect = Rect::new(
+                            Px(row_r.x - line),
+                            Px(row_r.y + inset - line),
+                            Px(row_r.w + 2 * line),
+                            Px(row_r.h - 2 * inset + 2 * line),
+                        );
+                        quads.push(Prim::Ring {
+                            id: piece_id(name, row, MATCH, 0),
+                            rect: rect.intersect(&clip),
+                            radius: radius + line as f32,
+                            width: u32::try_from(line).unwrap_or(1),
+                            argb: self.theme.colour(Token::Accent).to_argb(),
+                        });
+                    }
                     if let Some(rect) = on {
                         quads.push(Prim::Quad {
                             id: piece_id(name, row, GOES_ON, 0),

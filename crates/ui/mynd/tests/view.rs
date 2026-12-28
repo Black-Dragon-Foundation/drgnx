@@ -16,6 +16,7 @@ use glitnir::layer::LayerKind;
 use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
+use mot::Token;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
@@ -303,10 +304,18 @@ fn an_edit_above_moves_decorations_by_anchor() {
                 .height(Lp(600.0))
                 .decorate(marks, Deco::Match);
         });
-        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
         let b = view_block(&docs, i);
         let was = docs.view_decorations(b);
         assert_eq!(was.len(), 1, "the match was not drawn: {was:?}");
+        // the match has a hairline in the accent round it
+        let accent = w.theme.colour(Token::Accent).to_argb();
+        let ring = prims.iter().find_map(|p| match p {
+            Prim::Ring { rect, argb, .. } if *argb == accent => Some(*rect),
+            _ => None,
+        });
+        let ring = ring.expect("no hairline round the match");
+        assert!(ring.w as f32 > was[0].1.w.0, "{ring:?} in {:?}", was[0].1);
         docs.edit(
             b2,
             &mut e,

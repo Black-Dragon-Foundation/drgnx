@@ -273,6 +273,43 @@ fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
 }
 
 #[test]
+fn a_flat_button_is_muted_until_the_pointer_is_on_it() {
+    let ink = |state: Option<State>| {
+        let (prims, _, t) = drawn(move |ui| {
+            let mut b = ui.command_button("a.run");
+            b.flat();
+            if let Some(s) = state {
+                b.shows(s);
+            }
+        });
+        (runs(&prims)[0].2, t)
+    };
+    let (rest, t) = ink(None);
+    assert_eq!(rest, t.colour(Token::Muted).to_argb());
+    assert_eq!(ink(Some(State::Hover)).0, t.colour(Token::Fg).to_argb());
+}
+
+#[test]
+fn a_strong_text_has_the_ink_of_the_text_on_a_selection_only() {
+    let inks = |selected: bool| {
+        let (prims, _, t) = drawn(move |ui| {
+            let mut row = ui.list_row(|ui| {
+                ui.label("strong").colour(Token::Muted).strong_selected();
+                ui.label("link").colour(Token::Accent);
+            });
+            if selected {
+                row.shows(State::Selected);
+            }
+        });
+        (runs(&prims).iter().map(|r| r.2).collect::<Vec<_>>(), t)
+    };
+    let (rest, t) = inks(false);
+    let c = |x: Token| t.colour(x).to_argb();
+    assert_eq!(rest, [c(Token::Muted), c(Token::Accent)]);
+    assert_eq!(inks(true).0, [c(Token::Fg), c(Token::Accent)]);
+}
+
+#[test]
 fn a_field_box_shows_the_one_ring_of_its_plain_field() {
     let (prims, _, t) = drawn(|ui| {
         let q = ui.state("q", String::new());

@@ -642,6 +642,41 @@ max = 400.0
 doc = "The height of a line of small code, in logical pixels."
 
 [[setting]]
+name = "font.list-code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of code in the row of a list."
+
+[[setting]]
+name = "font.list-code.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of code in the row of a list, in logical pixels."
+
+[[setting]]
+name = "font.list-code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of code in the row of a list, 100 to 900."
+
+[[setting]]
+name = "font.list-code.italic"
+kind = "bool"
+default = false
+doc = "Whether code in the row of a list is italic."
+
+[[setting]]
+name = "font.list-code.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of code in the row of a list, in logical pixels."
+[[setting]]
 name = "font.heading.family"
 kind = "str"
 default = "Adwaita Sans"

@@ -82,6 +82,12 @@ pub enum Style {
     Section,
     /// A git letter (code font, 11 px, 600).
     Mark,
+    /// Code in a list's row (12.5 px).
+    ListCode,
+    /// Words in a row that a click runs something on (12.5 px, 500, the accent), and the smaller ones in a line of
+    /// [`Style::Small`] (12 px).
+    Link,
+    LinkSmall,
 }
 
 /// A track's padding, logical px.
@@ -279,6 +285,8 @@ pub(crate) struct Mods {
     pub marks: Vec<(usize, usize)>,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
+    /// On a selection's surface the text or the icon has the colour of the text, not its own.
+    pub strong_selected: bool,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.

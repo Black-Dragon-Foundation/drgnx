@@ -185,6 +185,11 @@ impl Preview {
         self.place.stand(buf, |_| false);
     }
 
+    /// Whether its colours are still on their way.
+    pub(super) fn waits(&self) -> bool {
+        self.colours.as_ref().is_some_and(Highlighter::waits)
+    }
+
     /// The copy for a view of ROWS rows over BUF. None when there is nothing to show: no cursor is in sight.
     pub(super) fn through(
         &mut self,
