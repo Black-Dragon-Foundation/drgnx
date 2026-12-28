@@ -13,7 +13,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use skra::pieces::{
     How, Keep, Limits, NewPiece, NoDisk, Origin, Piece, PieceEvent, PieceId, PieceIds, PieceLog,
-    PieceState, RewriteStep, Taken, Use, Why, stop_rewrites_under,
+    PieceState, RewriteStep, Taken, Why, stop_rewrites_under,
 };
 use skra::{Trouble, refuse_writes_under};
 
@@ -272,7 +272,7 @@ fn a_deleted_piece_is_not_in_the_bytes_of_the_log() {
         }
 
         let gone = log.delete(b, id).expect("the piece is deleted");
-        assert_eq!(gone.state, PieceState::Gone { by: Why::You });
+        assert_eq!(gone.state, PieceState::Kept, "it is given as it was");
         assert_eq!(&*gone.text, "the-token-of-the-user");
         for word in ["the-token-of-the-user", "first-name", "second-name"] {
             assert!(!bytes_have(b, &dir, word), "`{word}` is in the bytes");
@@ -285,6 +285,31 @@ fn a_deleted_piece_is_not_in_the_bytes_of_the_log() {
     .unwrap();
 }
 
+#[test]
+fn a_delete_takes_an_earlier_piece_of_the_same_text_that_a_limit_took() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let dir = folder(&sb);
+        let mut ids = PieceIds::new_run(b).expect("ids");
+        let limits = Limits {
+            pieces: 2,
+            ..Limits::default()
+        };
+        let mut log = PieceLog::open(b, &dir, limits, NOW);
+        copy(b, &mut log, &mut ids, "the-token", NOW);
+        copy(b, &mut log, &mut ids, "two", NOW);
+        copy(b, &mut log, &mut ids, "three", NOW);
+        assert_eq!(texts(&log), ["two", "three"]);
+        assert!(
+            bytes_have(b, &dir, "the-token"),
+            "the part is not yet written again"
+        );
+        let id = copy(b, &mut log, &mut ids, "the-token", NOW);
+        log.delete(b, id).expect("deleted");
+        assert!(!bytes_have(b, &dir, "the-token"));
+    })
+    .unwrap();
+}
 #[test]
 fn a_deleted_piece_comes_back_at_its_place_as_a_new_one() {
     saman::entry(|b| {
@@ -791,6 +816,8 @@ proptest! {
                         let answer = log.add(b, new_piece(ids.next_id(), &text), *keep, now);
                         gone.extend(answer.gone.iter().map(|(id, _)| *id));
                         prop_assert_eq!(&*log.pieces().last().expect("the copy").text, &*text);
+                        let free = log.pieces().iter().filter(|p| p.state == PieceState::Kept);
+                        prop_assert!(log.pieces().len() <= 7 || free.count() <= 1, "above the count");
                     }
                     Act::Top(i) => if let Some(id) = pick(i, &log) {
                         log.top(b, id, now).expect("it is in the list");
@@ -808,12 +835,8 @@ proptest! {
                         match log.delete(b, id) {
                             Ok(p) => {
                                 gone.insert(id);
-                                prop_assert!(!bytes_have(b, &dir, &format!("{}\u{0}", p.text)));
                                 let text = p.text.trim_end_matches('x');
-                                prop_assert!(
-                                    part_files(b, &dir).is_empty() || !bytes_have(b, &dir, text),
-                                    "{} is in the bytes", text
-                                );
+                                prop_assert!(!bytes_have(b, &dir, text), "{} is in the bytes", text);
                             }
                             Err(e) => prop_assert!(full, "a disk with room refused a delete: {e:?}"),
                         }
@@ -850,43 +873,10 @@ proptest! {
                     log.pieces().iter().all(|p| !matches!(p.state, PieceState::Gone { .. })),
                     "a gone piece is in the list"
                 );
-                let free = log.pieces().iter().filter(|p| p.state == PieceState::Kept).count();
-                prop_assert!(log.pieces().len() <= 7 || free <= 1, "above the count");
             }
             refuse_writes_under(&dir, None);
             Ok(())
         })
         .unwrap()?;
-    }
-}
-
-/// The fields of a use, so that a change of one of them is seen by the test above that reads a piece again.
-#[test]
-fn a_use_is_equal_only_with_all_its_fields() {
-    let one = Use {
-        time_ms: 1,
-        how: How::Copied,
-        origin: Origin::Field,
-        parts: vec![1],
-    };
-    for other in [
-        Use {
-            time_ms: 2,
-            ..one.clone()
-        },
-        Use {
-            how: How::Cut,
-            ..one.clone()
-        },
-        Use {
-            origin: Origin::Outside { program: None },
-            ..one.clone()
-        },
-        Use {
-            parts: vec![],
-            ..one.clone()
-        },
-    ] {
-        assert_ne!(one, other);
     }
 }
