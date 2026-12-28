@@ -334,7 +334,7 @@ fn a_refused_agent_learns_nothing_of_the_projects_from_project_send() {
 /// midnight are no day with enough load, and five after it are one.
 #[test]
 fn the_days_of_the_disk_report_change_at_the_local_midnight() {
-    use forseti::disk_learn::{Minute, Rule, Run, Span, report};
+    use forseti::disk_learn::{Acting, Minute, Rule, Run, Span, report};
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let f = crate::runner::graph_plan_tests::front(d.path()).await;
@@ -374,7 +374,7 @@ fn the_days_of_the_disk_report_change_at_the_local_midnight() {
                 days: 30,
                 day_of: &day,
             };
-            report("r1", &runs, &span, &Rule::default()).join("\n")
+            report("r1", &runs, &span, &Acting::default(), &Rule::default()).join("\n")
         };
         let split = load(midnight - 120);
         assert!(split.contains("0 of 7 days"), "{split}");
