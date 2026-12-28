@@ -62,6 +62,21 @@ pub(crate) fn look(b: &saman::Blocking, d: Document, path: &Path) -> Document {
     .0
 }
 
+/// The user chooses "Keep mine", as the store does it.
+pub(crate) fn keep_mine(b: &saman::Blocking, d: Document) -> Document {
+    owned(d, |one| {
+        match one.with(|d| Ok(d.mine())).expect("the question") {
+            Some(merge) => {
+                let merged = merge.run().expect("the texts compare");
+                let took = take_in(b, one, ME, merged).expect("the choice");
+                assert_eq!(took, Took::In);
+            }
+            None => keep_mine_in(b, one).expect("keep mine"),
+        }
+    })
+    .0
+}
+
 fn root(sb: &raun::Sandbox) -> PathBuf {
     sb.home().join("journals")
 }
@@ -209,7 +224,7 @@ fn a_dirty_document_becomes_conflicted_on_an_outside_change() {
         typed(&mut d, b, 0, "> ");
         d.save(b).expect_err("the user did not choose");
         // "Keep mine": a crash before the save does not ask again
-        d = owned(d, |one| keep_mine_in(b, one).expect("keep mine")).0;
+        d = keep_mine(b, d);
         is_dirty(&d);
         d = crash(b, &sb, d, &path);
         is_dirty(&d);
@@ -223,7 +238,7 @@ fn a_dirty_document_becomes_conflicted_on_an_outside_change() {
             Conflict::DiskChanged { hash },
             "the user's line 3 is another"
         );
-        d = owned(d, |one| keep_mine_in(b, one).expect("keep mine")).0;
+        d = keep_mine(b, d);
         d.save(b).expect("saves over the text that the user saw");
         assert_eq!(
             eitri::fs::read_to_string(b, &path).expect("reads"),
@@ -233,6 +248,119 @@ fn a_dirty_document_becomes_conflicted_on_an_outside_change() {
     .unwrap();
 }
 
+/// "Keep mine" after one outside change of the user's line and of another one: the user's line stays, the other one comes
+/// in, and one undo takes the choice back.
+#[test]
+fn keep_mine_keeps_the_lines_that_both_changed_and_takes_the_others() {
+    let theirs = "one\nZWEI\nthree\nfour\nFIVE\n";
+    let mine = "one\ntwo!\nthree\nfour\nfive\n";
+    let both = "one\ntwo!\nthree\nfour\nFIVE\n";
+    let hash = skra::content_hash(theirs.as_bytes());
+    // the undo comes at once, or after a crash
+    for crashes in [false, true] {
+        saman::entry(|b| {
+            let sb = raun::Sandbox::new();
+            let (mut d, path) = on_main(b, &sb, "one\ntwo\nthree\nfour\nfive\n");
+            let file = |b: &saman::Blocking| eitri::fs::read_to_string(b, &path).expect("reads");
+            typed(&mut d, b, 7, "!");
+            write(b, &path, theirs);
+            d = look(b, d, &path);
+            assert_eq!(why(&d), Conflict::DiskChanged { hash });
+            assert!(!d.keeps_whole());
+            d = keep_mine(b, d);
+            assert_eq!(text(&d), both);
+            is_dirty(&d);
+            assert_eq!(
+                d.came_lines(),
+                [CameLines {
+                    rows: 4..5,
+                    lines: 1
+                }]
+            );
+            assert_eq!(file(b), theirs, "nothing is written until the save");
+            if crashes {
+                d = crash(b, &sb, d, &path);
+                assert_eq!(text(&d), both);
+                is_dirty(&d);
+            }
+            assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+            for start in 0..2 {
+                assert_eq!(text(&d), mine, "start {start}");
+                assert_eq!(why(&d), Conflict::DiskChanged { hash }, "start {start}");
+                d = crash(b, &sb, d, &path);
+            }
+            d.save(b).expect_err("the question is there again");
+            d = keep_mine(b, d);
+            // what the user types after the choice goes first
+            typed(&mut d, b, 0, "> ");
+            assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+            assert_eq!(text(&d), both);
+            is_dirty(&d);
+            d.save(b).expect("over the text that the user saw");
+            assert_eq!(file(b), both);
+            is_clean(&d);
+            // a save is the end of the choice: the undo is one of the text only
+            assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+            assert_eq!(text(&d), mine);
+            is_dirty(&d);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_choice_that_brings_no_lines_is_taken_back_by_one_undo_too() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, path) = on_main(b, &sb, "one\n");
+        typed(&mut d, b, 0, "1 ");
+        write(b, &path, "uno\n");
+        d = look(b, d, &path);
+        d = keep_mine(b, d);
+        is_dirty(&d);
+        typed(&mut d, b, 0, "x");
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        is_dirty(&d);
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        let hash = skra::content_hash(b"uno\n");
+        for start in 0..2 {
+            assert_eq!(text(&d), "1 one\n", "start {start}");
+            assert_eq!(why(&d), Conflict::DiskChanged { hash }, "start {start}");
+            d = crash(b, &sb, d, &path);
+        }
+    })
+    .unwrap();
+}
+
+/// A kept text of which nobody knows what it was made on: no merge is possible, and the document says so.
+#[test]
+fn with_no_base_keep_mine_keeps_the_whole_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, path) = on_main(b, &sb, "one\ntwo\nthree\n");
+        typed(&mut d, b, 0, "1 ");
+        let keeping = d.keeping(WhyKept::KeptFile).expect("a file's text");
+        let mut kept = keeping.text().expect("the text");
+        kept.base = None;
+        undo(&mut d, b);
+        is_clean(&d);
+        write(b, &path, "one\ntwo\n3\n");
+        d = look(b, d, &path);
+        let giving = d.giving_back(kept).expect("nothing unsaved");
+        let given = giving.run().expect("runs");
+        (d, _) = owned(d, |one| give_back_in(b, one, ME, given).expect("goes back"));
+        assert!(matches!(why(&d), Conflict::DiskChanged { .. }));
+        assert!(d.keeps_whole());
+        assert!(d.mine().is_none());
+        d = keep_mine(b, d);
+        d.save(b).expect("saves");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "1 one\ntwo\nthree\n"
+        );
+    })
+    .unwrap();
+}
 #[test]
 fn a_change_on_other_lines_comes_in_and_my_undo_leaves_it() {
     saman::entry(|b| {
@@ -399,7 +527,7 @@ fn a_file_that_cannot_be_compared_leaves_the_text_and_the_choice() {
         d = crash(b, &sb, d, &path);
         assert_eq!(why(&d), no_text);
         assert_eq!(text(&d), "1 one\n");
-        d = owned(d, |one| keep_mine_in(b, one).expect("keep mine")).0;
+        d = keep_mine(b, d);
         d.save(b).expect("over the bytes that were there");
         assert_eq!(eitri::fs::read(b, &path).expect("reads"), b"1 one\n");
     })

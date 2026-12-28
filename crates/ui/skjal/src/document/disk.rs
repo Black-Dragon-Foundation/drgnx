@@ -29,6 +29,7 @@ use skra::{
 use skra::{EventId, Version, WriterId, content_hash, content_hash_of};
 use vefr::{Anchor, Bias, Edit, Rope};
 
+use super::choice::{Chosen, KEEP_MINE};
 use super::moves::moves;
 use super::{Document, NewStep, Slot, now_ms, step_in};
 use crate::delta::Delta;
@@ -106,6 +107,8 @@ pub(super) struct Seen {
     pub hash: FileHash,
     pub text: Option<Rope>,
     pub git: Option<Git>,
+    /// The two texts cannot be merged ([`Document::keeps_whole`]).
+    pub whole: bool,
 }
 
 impl Seen {
@@ -117,6 +120,7 @@ impl Seen {
                 Found::Gone | Found::Unreadable { .. } => None,
             },
             git: now.git.clone(),
+            whole: false,
         }
     }
 }
@@ -150,13 +154,15 @@ pub struct CameLines {
 
 /// What a merge is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Turn {
+pub(super) enum Turn {
     /// The file has another text.
     In,
     /// A text that was taken in was another branch's: it goes out again.
     Back,
     /// The user takes the file's text.
     Theirs,
+    /// The user keeps their lines where both changed the same ones (`choice.rs`).
+    Mine,
 }
 
 /// The texts to merge. It holds no document, so it runs on any thread ([`Merge::run`]).
@@ -181,7 +187,7 @@ pub struct Merged {
     git: Option<Git>,
     moved: bool,
     turn: Turn,
-    fit: Option<Fit>,
+    fit: Result<Fit, NoFit>,
 }
 
 /// The changes of the file are on other lines than the user's.
@@ -193,6 +199,13 @@ struct Fit {
     file: Vec<StepEdit>,
     /// Some of the user's text is still not in the file.
     mine: bool,
+}
+
+/// The two changed the same lines, or lines that touch.
+#[derive(Clone, Copy, Debug)]
+struct NoFit {
+    /// Nobody can say which lines: the base is not known or empty, or the comparison came to its bound.
+    whole: bool,
 }
 
 /// What [`take_in`] did.
@@ -243,13 +256,13 @@ impl<'a> Lines<'a> {
     }
 }
 
-fn text_of(rope: &Rope) -> villa::Result<String> {
+pub(super) fn text_of(rope: &Rope) -> villa::Result<String> {
     String::from_utf8(rope.to_vec()?)
         .map_err(|_| villa::Error::invalid("a text to compare is not UTF-8"))
 }
 
 /// What changes the text FROM to the text TO, as the edits of a step: from the last place to the first.
-fn steps_from(from: &str, to: &str) -> Vec<StepEdit> {
+pub(super) fn steps_from(from: &str, to: &str) -> Vec<StepEdit> {
     let (a, z) = (Lines::of(from), Lines::of(to));
     compare(from, to)
         .iter()
@@ -264,13 +277,20 @@ fn steps_from(from: &str, to: &str) -> Vec<StepEdit> {
 }
 
 impl Fit {
-    /// None when the two changed the same lines, or lines that touch.
-    fn of(base: &str, ours: &str, theirs: &str) -> Option<Fit> {
+    /// None when the two changed the same lines, or lines that touch. With KEEP the lines of the user stay there.
+    fn of(base: &str, ours: &str, theirs: &str, keep: bool) -> Result<Fit, NoFit> {
         let (o, t) = (Lines::of(ours), Lines::of(theirs));
         let mut fit = Fit::default();
-        for region in merge3(base, ours, theirs).regions {
+        let merge = merge3(base, ours, theirs);
+        for region in merge.regions {
             match region {
-                Region::Conflict { .. } => return None,
+                Region::Conflict { .. } if keep && !merge.coarse => fit.mine = true,
+                Region::Conflict { .. } => {
+                    return Err(NoFit {
+                        // with an empty base each text is one new block
+                        whole: merge.coarse || base.is_empty(),
+                    });
+                }
                 Region::Clean {
                     from: Side::Theirs,
                     ours,
@@ -284,7 +304,7 @@ impl Fit {
             }
         }
         fit.file = steps_from(base, theirs);
-        Some(fit)
+        Ok(fit)
     }
 }
 
@@ -296,16 +316,18 @@ impl Merge {
     /// Compares the texts: the work is in this call, so it is not for the thread that draws.
     pub fn run(self) -> villa::Result<Merged> {
         let (ours, theirs) = (text_of(&self.ours)?, text_of(&self.now.text)?);
+        let base = self.base.as_ref().map(text_of).transpose()?;
+        let keep = self.turn == Turn::Mine;
         let fit = if ours == theirs {
             // the document has it all already
-            let base = self.base.as_ref().map(text_of).transpose()?;
-            Some(Fit {
+            Ok(Fit {
                 file: base.map_or_else(Vec::new, |base| steps_from(&base, &theirs)),
+                mine: keep,
                 ..Fit::default()
             })
         } else {
-            let base = self.base.as_ref().map(text_of).transpose()?;
-            base.and_then(|base| Fit::of(&base, &ours, &theirs))
+            base.ok_or(NoFit { whole: true })
+                .and_then(|base| Fit::of(&base, &ours, &theirs, keep))
         };
         Ok(Merged {
             version: self.version,
@@ -418,6 +440,8 @@ pub struct Given {
     /// The text that the kept one was made on, and what leads to it from the file's, when both changed the same lines: the
     /// user chooses then.
     stands: Option<(FileText, Vec<StepEdit>)>,
+    /// The two texts cannot be merged ([`Document::keeps_whole`]).
+    whole: bool,
     head: Option<Head>,
 }
 
@@ -432,7 +456,7 @@ impl Giving {
             // nobody knows what it was made on: the file's text is as good as none
             None => (content_hash(b""), String::new()),
         };
-        let fit = Fit::of(&base, &ours, &text);
+        let fit = Fit::of(&base, &ours, &text, false);
         let whole = || {
             let edits = steps_from(&ours, &text);
             edits
@@ -444,7 +468,7 @@ impl Giving {
                 })
                 .collect()
         };
-        let stands = fit.is_none().then(|| {
+        let stands = fit.is_err().then(|| {
             let file = FileText {
                 text: Rope::from_bytes(base.as_bytes()),
                 hash,
@@ -454,15 +478,17 @@ impl Giving {
         Ok(Given {
             version: self.version,
             disk: self.disk,
-            edits: fit.map_or_else(whole, |f| f.edits),
+            whole: matches!(fit, Err(NoFit { whole: true })),
+            edits: fit.map_or_else(|_| whole(), |f| f.edits),
             stands,
             head: self.kept.what.head,
         })
     }
 }
 
-/// Takes what a merge gave into the document that `slot` holds; `by` is the writer for the disk. The journal has it
-/// before the text shows it. The caller keeps other steps of the document out until this returns (the store's one writer).
+/// Takes what a merge gave into the document that `slot` holds; `by` is the writer for the disk, or the user for a "Keep
+/// mine" ([`Document::mine`]). The journal has it before the text shows it. The caller keeps other steps of the document out
+/// until this returns (the store's one writer).
 pub fn take_in<S: Slot>(
     b: &saman::Blocking,
     slot: &S,
@@ -491,8 +517,8 @@ pub fn take_in<S: Slot>(
     Ok(if back { Took::LookAgain } else { Took::In })
 }
 
-/// The user keeps the text of the document that `slot` holds over the other one: the next save writes over that one and no
-/// other.
+/// The user keeps the whole text of the document that `slot` holds over the other one: the next save writes over that one
+/// and no other. For a file whose same lines changed, [`Document::mine`] comes first.
 pub fn keep_mine_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<()> {
     // what leads from the file's text that the document knows to the other one: a restart then has both
     let texts = slot.with(|d| Ok(d.file.clone().zip(d.other_text().cloned())))?;
@@ -501,7 +527,11 @@ pub fn keep_mine_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<()>
         None => Vec::new(),
     };
     let record = slot.with(|d| {
+        let chosen = d.choosing();
         d.transition(DocEvent::KeepMine)?;
+        d.chosen = chosen;
+        // an undo stops at the text of the choice
+        d.history.seal_all();
         let file = d.disk;
         let journal = d.journal_of_step();
         Ok(file.zip(journal).map(|(file, j)| {
@@ -592,6 +622,7 @@ pub fn give_back_in<S: Slot>(
                 hash: Some(hash),
                 text: Some(seen.text),
                 git: head.map(Git::at),
+                whole: given.whole,
             });
             d.transition(DocEvent::Outside {
                 why: Conflict::DiskChanged { hash },
@@ -682,14 +713,14 @@ impl Document {
         matches!((&self.head, now), (Some(a), Some(z)) if place(a) != place(z))
     }
 
-    fn merge(&self, now: FileText, git: Option<Git>, moved: bool, turn: Turn) -> Merge {
+    pub(super) fn merge(&self, now: FileText, git: Option<Git>, moved: bool, turn: Turn) -> Merge {
         let ours = self.buffer.rope().clone();
         Merge {
             version: self.version.clone(),
             disk: self.disk,
             base: match turn {
                 Turn::Theirs => Some(ours.clone()),
-                Turn::In | Turn::Back => {
+                Turn::In | Turn::Back | Turn::Mine => {
                     let same = self.disk == Some(now.hash);
                     self.file.clone().or_else(|| same.then(|| now.text.clone()))
                 }
@@ -790,13 +821,13 @@ impl Document {
         let (turn, moved) = (merged.turn, merged.moved);
         let other = self.disk != Some(merged.now.hash);
         let fit = match merged.fit {
-            Some(fit) if turn != Turn::In || !(moved && other && fit.mine) => fit,
+            Ok(fit) if turn != Turn::In || !(moved && other && fit.mine) => fit,
             // the user typed in the lines that go out: their text stays as it is
-            None if turn == Turn::Back => Fit {
+            Err(_) if turn == Turn::Back => Fit {
                 mine: true,
                 ..Fit::default()
             },
-            _ => {
+            fit => {
                 let hash = merged.now.hash;
                 let head = merged.git.as_ref().and_then(|g| g.head.clone());
                 let why = if moved {
@@ -812,11 +843,14 @@ impl Document {
                     hash: Some(hash),
                     text: Some(merged.now.text),
                     git: merged.git,
+                    whole: fit.is_err_and(|no| no.whole),
                 });
                 return Ok(Stage::Not(Took::Apart));
             }
         };
         let edits = self.step_edits(fit.edits, (false, false))?;
+        // the user's own choice is a step of the user, which an undo takes back
+        let user = turn == Turn::Mine;
         let step = (!edits.is_empty()).then(|| {
             let at = edits.last().map_or(0, |e| e.at);
             Step {
@@ -828,8 +862,12 @@ impl Document {
                 parents: self.version.clone(),
                 time_ms: now_ms(),
                 kind: StepKind::Typed { continues: false },
-                user: false,
-                made: Made::Disk,
+                user,
+                made: if user {
+                    Made::Command(KEEP_MINE.to_owned())
+                } else {
+                    Made::Disk
+                },
                 group: None,
                 line: self.buffer.line_of_char(at) as u64,
                 edits,
@@ -868,9 +906,14 @@ impl Document {
     /// The end of [`take_in`]: the text comes into the buffer, the file's text and its branch are the new ones, and the
     /// state follows.
     pub fn commit_disk(&mut self, s: StagedDisk) -> villa::Result<()> {
+        let choice = s.turn == Turn::Mine;
         if let Some(step) = &s.step {
             self.apply_step(step)?;
-            self.history.others(&Delta::of_step(&step.edits));
+            if choice {
+                self.history.record(step, None);
+            } else {
+                self.history.others(&Delta::of_step(&step.edits));
+            }
             if s.owes {
                 self.version = Version(vec![step.last()]);
                 self.last_journaled = Some(step.last());
@@ -879,11 +922,19 @@ impl Document {
         self.unkept |= s.owes && !s.kept && self.journal_root.is_some();
         let head = s.head();
         let was = self.disk.zip(self.file.take());
+        let was = was.map(|(hash, text)| FileText { text, hash });
+        if !s.mine || s.turn == Turn::Back {
+            self.chosen = None;
+        } else if choice {
+            let (step, node) = (s.step.as_ref().map(|s| s.first), self.history.node());
+            let of = |file| Chosen::new(file, self.head.clone(), step, node);
+            self.chosen = was.clone().map(of);
+        }
         let same = self.disk == Some(s.now.hash);
         let goes_back = s.turn == Turn::In && s.mine && !s.moved && !same;
         let was = was.filter(|_| goes_back).zip(s.git);
-        self.before = was.map(|((hash, text), git)| Before {
-            file: FileText { text, hash },
+        self.before = was.map(|(file, git)| Before {
+            file,
             head: self.head.clone(),
             git,
         });

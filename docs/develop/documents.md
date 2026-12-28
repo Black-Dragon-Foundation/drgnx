@@ -186,7 +186,7 @@ folder of it, where the document had one gives `Gone`, not `SaveFailed`.
 
 **Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
 when nothing is unsaved. Then the document looks at its file as at any other time, so a question that waited comes again. A
-choice "keep mine" is a record, so it is not asked again. A property test
+choice "keep mine" is a record, so it is not asked again, but after an undo of it. A property test
 (`any_order_of_typing_saves_switches_and_crashes_loses_no_text`) runs random typing, saves, changes of the branch and crashes.
 
 ## The file changed
@@ -211,10 +211,19 @@ the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads
 - **git writes the files first and `HEAD` last.** So a text that came in before `HEAD` changed can be of the new branch. Then
   the document takes that step out again and looks once more (`Took::LookAgain`). **Limit:** a crash between the two writes of
   git, after the text came in, leaves the lines of the other branch in the text with no question. No text of the user is lost.
-- **The choices.** `keep_mine_in` makes the other text the one that the next save may replace, and no other one.
-  `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the file's. A text that
-  was kept because of a branch comes back with that branch (`DocStore::give_back`) when the file is open and has nothing
-  unsaved.
+- **"Keep mine"** for the same lines (`Document::mine`, `document/choice.rs`) is the merge of the three texts with the user's
+  side at each conflict: the lines that only the file changed come in. They are one step of the user in the `Disk` record,
+  made by the command `file.keep-mine`. The file's text is the new base, and nothing is written until a save.
+- **One undo takes the choice back.** First a `Disk` record says that the file is known as before the choice, then the step
+  goes out, and the document asks again. A crash between the two leaves the question. A choice that brought no lines has no
+  step: the undo at the text of the choice takes it back. **Limit:** after a restart only a choice with a step can be taken
+  back. A save ends the choice.
+- **No merge is possible** when nobody knows the base, when it was empty, or when the comparison came to its bound (`hlidskjalf::Merge3::coarse`)
+  with a conflict (`Document::keeps_whole`). Then, and for a branch, a file that is gone and one that cannot be read,
+  `keep_mine_in` keeps the whole text and makes the other text the one that the next save may replace, and no other one.
+- **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the
+  file's. A text that was kept because of a branch comes back with that branch (`DocStore::give_back`) when the file is open
+  and has nothing unsaved.
 
 ## Undo
 

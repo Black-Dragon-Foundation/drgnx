@@ -116,9 +116,12 @@ pub(crate) fn new_branch(state: &DocState) -> Option<String> {
     }
 }
 
+/// The word of a strip about the same lines of a file that cannot be merged: "Keep mine" would keep the whole text.
+const WHOLE: &str = "whole";
+
 /// The strip of the file NAME, whose document is in state STATE and has the text of MINE; the empty one when it asks
-/// nothing.
-pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>) -> Strip {
+/// nothing. WHOLE: no merge of the two texts is possible ([`skjal::Document::keeps_whole`]).
+pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>, whole: bool) -> Strip {
     let Some(ask) = ask_of(state) else {
         return Strip::default();
     };
@@ -142,8 +145,17 @@ pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>) -> Str
         Ask::Text | Ask::Read => (plain("changed on disk."), unread_words(state)),
         Ask::Save => (plain("is not saved:"), save_words(state)),
     };
+    let ask = match ask {
+        Ask::Disk if whole => WHOLE,
+        ask => ask.word(),
+    };
+    let rest = if ask == WHOLE {
+        "The two texts cannot be merged.".to_owned()
+    } else {
+        rest
+    };
     Strip {
-        ask: ask.word().to_owned(),
+        ask: ask.to_owned(),
         name: name.to_owned(),
         says,
         branch,
@@ -194,6 +206,17 @@ pub(crate) fn status_of(state: &DocState, came: usize) -> String {
     }
 }
 
+/// What the status bar says of a text that is not saved; REFUSED: what a save of it met, and did not write.
+fn unsaved_words(refused: Option<Ask>) -> String {
+    let why = match refused {
+        None | Some(Ask::Save) => return "Not saved".to_owned(),
+        Some(Ask::Branch | Ask::Absent) => "the branch changed",
+        Some(Ask::Gone) => "the file is gone",
+        Some(Ask::Disk | Ask::Text | Ask::Read) => "the file changed",
+    };
+    format!("Not saved: {why}. Choose first.")
+}
+
 /// What the user chose.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Choice {
@@ -220,6 +243,8 @@ impl Choice {
 pub(crate) struct Told {
     /// Every file that asks, and what: a file is told of once for each question.
     asked: BTreeMap<PathBuf, Ask>,
+    /// The last save that wrote nothing as its file asks something, until that question ends.
+    refused: Option<(DocId, Ask)>,
     /// The files that the notice is about, and the notice.
     hidden: Vec<PathBuf>,
     notice: Option<NoticeId>,
@@ -252,8 +277,10 @@ impl App {
     fn strip_for(&self, path: &Path, doc: DocId) -> Strip {
         let name = name_of(path);
         let docs = self.docs.docs();
-        docs.text_doc(doc, |d| strip_of(d.state(), &name, d.head()))
-            .unwrap_or_default()
+        docs.text_doc(doc, |d| {
+            strip_of(d.state(), &name, d.head(), d.keeps_whole())
+        })
+        .unwrap_or_default()
     }
 
     /// The strip over the text of group GROUP.
@@ -299,15 +326,38 @@ impl App {
         strip.is_some_and(|s| self.docs.documents().focus_shown(os, s.erase()))
     }
 
-    /// A save of tab TAB in window OS must ask first: its file is not as the text knows it. Nothing is written, and the
-    /// strip has the keys. Whether it was so.
+    /// A save of tab TAB in window OS must ask first: its file is not as the text knows it. Nothing is written, the strip
+    /// has the keys, and the status bar says why. Whether it was so.
     pub(crate) fn save_asks(&mut self, os: u64, tab: TabId) -> bool {
-        let ask = self.doc_of_tab(tab).and_then(|doc| self.file_ask(doc));
-        let asks = ask.is_some_and(|ask| ask != Ask::Save);
-        if asks {
+        let doc = self.doc_of_tab(tab);
+        let asks = doc.and_then(|doc| self.file_ask(doc).map(|ask| (doc, ask)));
+        let asks = asks.filter(|(_, ask)| *ask != Ask::Save);
+        if asks.is_some() {
+            self.changed.refused = asks;
             self.keys_to_strip(os, tab);
+            self.sync_chrome();
         }
-        asks
+        asks.is_some()
+    }
+
+    /// What the status bar says of the unsaved text in tab TAB.
+    pub(crate) fn unsaved_said(&self, tab: TabId) -> String {
+        let doc = self.doc_of_tab(tab);
+        let refused = self.changed.refused.filter(|(of, ask)| {
+            // the question that the save met still stands
+            doc == Some(*of) && self.file_ask(*of) == Some(*ask)
+        });
+        unsaved_words(refused.map(|(_, ask)| ask))
+    }
+
+    /// Whether a strip of window OS has the keys.
+    pub(crate) fn in_strip(&mut self, os: u64) -> bool {
+        let docs = self.docs.docs();
+        if docs.focused_view(os).is_some() || docs.text_focused(os) {
+            return false;
+        }
+        let arg = docs.focus_press(os).and_then(|(_, arg)| arg);
+        arg.is_some_and(|a| self.tab_of_strip(a).is_some())
     }
 
     /// Esc in the strip, or in the compare view, of window OS: the text shows and has the keys. Whether it was there.
@@ -522,6 +572,8 @@ impl App {
             .notice
             .is_some_and(|id| self.notices.get(id).is_some());
         let other = shows && paths != self.changed.hidden;
+        let stands = |(doc, ask): &(DocId, Ask)| asks.iter().any(|(_, d, a)| (d, a) == (doc, ask));
+        self.changed.refused = self.changed.refused.filter(stands);
         self.changed.asked = asks.into_iter().map(|(path, _, ask)| (path, ask)).collect();
         self.changed.hidden = paths;
         if !fresh && !other {
@@ -624,7 +676,7 @@ strip_command!(
 strip_command!(
     "file.keep-mine",
     "Keep your text",
-    "Your unsaved text goes on over the file that changed. Nothing is written until you save."
+    "Your unsaved text stays, and the file changes when you save. When the same lines changed in the file, your lines stay and the other lines of the file come in; one undo takes the choice back."
 );
 strip_command!(
     "file.keep-disk",
@@ -676,7 +728,7 @@ mod tests {
 
     /// The words of the strip in the order that it shows them.
     fn words(state: &DocState, mine: Option<&Head>) -> String {
-        let s = strip_of(state, "gateway.rs", mine);
+        let s = strip_of(state, "gateway.rs", mine, false);
         let all = [s.name, s.says, s.branch, s.rest];
         let all: Vec<String> = all.into_iter().filter(|w| !w.is_empty()).collect();
         all.join(" ")
@@ -754,7 +806,7 @@ mod tests {
             kind: villa::Kind::Conflict,
             why: "the file changed".to_owned(),
         });
-        assert_eq!(strip_of(&met, "a", None), Strip::default());
+        assert_eq!(strip_of(&met, "a", None, false), Strip::default());
     }
 
     #[test]
@@ -782,12 +834,37 @@ mod tests {
         assert_eq!(status_of(&clean, 4), "4 lines changed on disk");
     }
 
+    /// With no merge of the two, "Keep mine" would lose lines of the file: the strip says so before the choice.
+    #[test]
+    fn a_file_that_cannot_be_merged_has_other_words() {
+        let state = conflicted(Conflict::DiskChanged { hash: [0; 32] });
+        let strip = strip_of(&state, "a.rs", None, true);
+        assert_eq!(strip.ask, "whole");
+        assert_eq!(strip.rest, "The two texts cannot be merged.");
+        // a question that has no merge anyway stays as it is
+        let gone = strip_of(&conflicted(Conflict::Gone), "a.rs", None, true);
+        assert_eq!(gone.ask, "gone");
+    }
+
+    #[test]
+    fn a_save_that_must_wait_for_a_choice_says_why() {
+        for (ask, says) in [
+            (Ask::Disk, "Not saved: the file changed. Choose first."),
+            (Ask::Branch, "Not saved: the branch changed. Choose first."),
+            (Ask::Gone, "Not saved: the file is gone. Choose first."),
+        ] {
+            assert_eq!(unsaved_words(Some(ask)), says);
+        }
+        assert_eq!(unsaved_words(None), "Not saved");
+    }
+
     #[test]
     fn the_notice_names_one_file_and_counts_more() {
         let one = strip_of(
             &conflicted(Conflict::DiskChanged { hash: [0; 32] }),
             "a.rs",
             None,
+            false,
         );
         assert_eq!(
             told_title(std::slice::from_ref(&one)),

@@ -301,10 +301,14 @@ button (`notices.dismiss`).
 
 - **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
   the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
-- **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button. A save that
-  failed is another question: there a save tries again.
+- **"Keep mine"** is a merge with the user's side at each conflict ([documents](documents.md), "The file changed"). When no
+  merge is possible (`Document::keeps_whole`), the strip has the word `whole` and other words, as the whole text stays then.
+- **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button, and the status
+  bar says why (`Told::refused`, for as long as that question stands). A save that failed is another question: there a save
+  tries again.
 - **The keys.** `strip.focus` goes to the first button. Enter in the text types a new line, always. Esc in the strip goes back
-  to the text (`App::leave_strip`).
+  to the text (`App::leave_strip`). A character that is typed in the strip goes into the text, and the keys with it
+  (`App::field_input`).
 - **A narrow pane.** `ui.strip` gives way in a fixed order: the buttons go to a second row, the second sentence goes, then the
   names end in an ellipsis. A button is never cut.
 - **The compare view** (`app/src/pane/compare.rs`) takes the place of the text in one tab. Its rows are made off the UI thread

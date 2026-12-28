@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
-use skjal::{DocState, Document, Found, Grow, How, NewStep, OnDisk, Undone};
+use skjal::{Conflict, DocState, Document, Found, Grow, How, NewStep, OnDisk, Undone};
 use skra::{
     Caret, Event, EventId, Journal, JournalPos, Made, Op, Record, Segment, Version, WriterId,
 };
@@ -523,6 +523,8 @@ enum Do {
     Switch(bool),
     /// The editor starts again, or only looks at the file.
     Crash(bool),
+    /// The user keeps their text while the document asks. True: and takes the choice back.
+    Mine(bool),
 }
 
 fn any_do() -> impl Strategy<Value = Do> {
@@ -538,6 +540,7 @@ fn any_do() -> impl Strategy<Value = Do> {
         2 => any::<bool>().prop_map(Do::Outside),
         2 => any::<bool>().prop_map(Do::Switch),
         2 => any::<bool>().prop_map(Do::Crash),
+        2 => any::<bool>().prop_map(Do::Mine),
     ]
 }
 
@@ -652,7 +655,22 @@ proptest! {
                             base = file;
                         }
                     }
-                    Do::Back(_) => {}
+                    Do::Mine(back) if matches!(d.state(), DocState::Conflicted { .. }) => {
+                        let asked = d.state().clone();
+                        d = crate::disk::keep_mine(b, d);
+                        let dirty = matches!(d.state(), DocState::Dirty { .. });
+                        prop_assert!(dirty);
+                        let same_lines = matches!(
+                            asked,
+                            DocState::Conflicted { why: Conflict::DiskChanged { .. }, .. }
+                        );
+                        if back && same_lines {
+                            undo(&mut d, b);
+                            prop_assert_eq!(text(&d), before);
+                            prop_assert_eq!(d.state(), &asked);
+                        }
+                    }
+                    Do::Back(_) | Do::Mine(_) => {}
                 }
             }
             // no number is drawn twice, over all restarts

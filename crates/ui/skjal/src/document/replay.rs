@@ -10,8 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use skra::{Caret, DocId, Journal, Unsaved, Version, WriterId};
-use vefr::{Buffer, Rope};
+use vefr::Buffer;
 
+use super::choice::Chosen;
 use super::disk::{self, FileText, Found, OnDisk, Seen};
 use super::{Document, Slot};
 use crate::delta::Delta;
@@ -34,12 +35,14 @@ fn journal_text(unsaved: &Unsaved) -> villa::Result<Option<Text>> {
     Ok(unsaved.base_text()?.map(|text| (text, base)))
 }
 
-/// The text that the file had when the document last took one of it, as the journal has it.
-fn taken_text(unsaved: &Unsaved) -> villa::Result<Option<Rope>> {
-    let (Some(last), Some((mut buffer, _))) = (unsaved.disk.last(), journal_text(unsaved)?) else {
+/// The text that the file had after the document took the first N of the texts that the journal says; with 0, the text that
+/// the unsaved events stand on. None when the journal does not have it.
+pub(super) fn taken_text(unsaved: &Unsaved, n: usize) -> villa::Result<Option<FileText>> {
+    let (Some(taken), Some((mut buffer, base))) = (unsaved.disk.get(..n), journal_text(unsaved)?)
+    else {
         return Ok(None);
     };
-    for e in unsaved.disk.iter().flat_map(|t| &t.edits) {
+    for e in taken.iter().flat_map(|t| &t.edits) {
         let del = e.del.chars().count();
         if e.at + del > buffer.len_chars() {
             return Ok(None);
@@ -55,8 +58,17 @@ fn taken_text(unsaved: &Unsaved) -> villa::Result<Option<Rope>> {
         };
         buffer.apply(edit, nobody)?;
     }
-    let is = skra::content_hash_of(buffer.rope().chunks()) == last.file;
-    Ok(is.then(|| buffer.rope().clone()))
+    let hash = match (taken.last(), unsaved.over) {
+        (Some(last), _) => last.file,
+        (None, None) => base,
+        // a journal that started again stands on the user's text, and not on the file's
+        (None, Some(_)) => return Ok(None),
+    };
+    let is = skra::content_hash_of(buffer.rope().chunks()) == hash;
+    Ok(is.then(|| FileText {
+        text: buffer.rope().clone(),
+        hash,
+    }))
 }
 
 /// Whether the unsaved steps take each other back, also when the file got another text between them.
@@ -450,8 +462,9 @@ fn restored(
     }
     if taken.is_some() {
         d.disk = taken;
-        d.file = taken_text(&unsaved)?;
+        d.file = taken_text(&unsaved, unsaved.disk.len())?.map(|f| f.text);
         d.saved_node = None;
+        d.chosen = Chosen::of_journal(&unsaved)?;
     }
     if loaded.is_some() && d.disk == loaded {
         d.file = file;

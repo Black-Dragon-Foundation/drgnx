@@ -31,10 +31,10 @@ pub use context::{ViewKind, context_of};
 pub use cursors::{CURSORS_MOST, Cursors, Sel, join, walked};
 pub use document::{
     AfterSave, CameLines, Docs, Document, FileText, Found, Given, Giving, How, JournalPlan,
-    JournalSync, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep, OnDisk,
-    SaveFailed, SaveJob, SaveReceipt, Slot, Staged, StagedDisk, Took, Undone, Unread, WhyUnread,
-    edit_in, forget_saved, give_back_in, keep_in, keep_mine_in, scratch_stream, step_in, take_in,
-    undo_in, unsaved_files, waiting,
+    JournalSync, KEEP_MINE, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep,
+    OnDisk, SaveFailed, SaveJob, SaveReceipt, Slot, Staged, StagedDisk, Took, Undone, Unread,
+    WhyUnread, edit_in, forget_saved, give_back_in, keep_in, keep_mine_in, scratch_stream, step_in,
+    take_in, undo_in, unsaved_files, waiting,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

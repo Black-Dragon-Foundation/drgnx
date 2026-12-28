@@ -513,8 +513,9 @@ impl DocStore {
     }
 
     /// Takes back the user's last step in the document of view N, or with REDO brings back the last one that was taken
-    /// back: one step, one version, and the view's cursors go where they were. No hub is asked. With nothing to take back,
-    /// or when others removed what the step did, there is no version, and the text stays.
+    /// back: one step, one version, and the view's cursors go where they were (they stay with their text when nobody knows
+    /// that). No hub is asked. With nothing to take back, or when others removed what the step did, there is no version, and
+    /// the text stays.
     pub fn undo(&self, b: &saman::Blocking, n: u64, redo: bool) -> villa::Result<skjal::Undone> {
         let _turn = self.shared.writer.enter(b);
         let (doc, me, before) = {
@@ -526,7 +527,9 @@ impl DocStore {
         let door = Door { store: self, doc };
         let undone = skjal::undo_in(b, &door, me, true, redo, before)?;
         if let skjal::Undone::Done(after) = &undone {
-            self.landed(doc, me, Some((n, &sels_of(after))))?;
+            let sels = sels_of(after);
+            let at = (!sels.is_empty()).then_some((n, sels.as_slice()));
+            self.landed(doc, me, at)?;
         }
         Ok(undone)
     }
@@ -584,7 +587,8 @@ impl DocStore {
                 return Ok(DiskLook::Done);
             };
             let merged = merge.run()?;
-            match self.take_in(b, doc, merged)? {
+            let by = self.state().disk;
+            match self.take_in(b, doc, by, merged)? {
                 Took::In | Took::Apart => return Ok(DiskLook::Done),
                 Took::Changed => {}
                 // the document knows the text of the branch before again
@@ -597,17 +601,29 @@ impl DocStore {
         &self,
         b: &saman::Blocking,
         doc: DocId,
+        by: WriterId,
         merged: skjal::Merged,
     ) -> villa::Result<Took> {
         let _turn = self.shared.writer.enter(b);
-        let by = self.state().disk;
         let took = skjal::take_in(b, &Door { store: self, doc }, by, merged)?;
         self.publish(doc)?;
         Ok(took)
     }
 
-    /// The user keeps the text of document DOC over what its file has: the next save writes it.
+    /// The user keeps their text of document DOC: where both changed the same lines theirs stay, and the lines that only the
+    /// file changed come in, as one step that one undo takes back with the choice. With another question, or when the two
+    /// cannot be merged ([`Document::keeps_whole`]), the whole text stays. The next save writes it over what the file has. The
+    /// texts are compared here with no lock held.
     pub fn keep_mine(&self, b: &saman::Blocking, doc: DocId) -> villa::Result<()> {
+        loop {
+            let merge = self.state().docs.get(doc)?.mine();
+            let Some(merge) = merge else {
+                break;
+            };
+            if self.take_in(b, doc, self.me(), merge.run()?)? != Took::Changed {
+                return Ok(());
+            }
+        }
         let _turn = self.shared.writer.enter(b);
         skjal::keep_mine_in(b, &Door { store: self, doc })?;
         self.publish(doc)
@@ -637,7 +653,8 @@ impl DocStore {
                 // the text of now has all that this one has
                 KeptText::came_back(b, root, &old)?;
             }
-            if self.take_in(b, doc, merge.run()?)? != Took::Changed {
+            let by = self.state().disk;
+            if self.take_in(b, doc, by, merge.run()?)? != Took::Changed {
                 return Ok(kept);
             }
         }

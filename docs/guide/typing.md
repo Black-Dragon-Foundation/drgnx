@@ -135,7 +135,8 @@ With unsaved text, the editor compares the lines:
   lines went away, and the status bar says "3 lines changed on disk". The marks of a block go when your cursor comes to it,
   and all of them go when you save. An undo never takes these lines out.
 - **The same lines changed**, or the file cannot be compared. Your text stays, and a line above it, the strip, asks what to
-  do. You can type on while it asks. Nothing is written before you choose: a save moves the keys to the strip.
+  do. You can type on while it asks. Nothing is written before you choose: a save moves the keys to the first button of the
+  strip, and the status bar says why nothing is saved. What you type then goes into your text.
 
 | The strip says | You can choose |
 |---|---|
@@ -149,7 +150,12 @@ With unsaved text, the editor compares the lines:
 
 - "See both" and "Compare" show the changed lines in the place of the text: red is the file, green is your text. Press the
   button again, or `escape`, to go back.
-- "Keep mine" and "Keep my text" end the question. The file changes when you save: then it has your text.
+- "Keep mine" keeps your lines where you and the file changed the same ones. The other lines that changed in the file come in
+  beside your text, with their marks. One undo takes the choice back, and the strip asks again.
+- When the editor cannot tell which lines changed, the strip says "The two texts cannot be merged". Then "Keep all of mine"
+  keeps your whole text, and a save writes it over all that the file has.
+- "Keep my text" keeps your whole text over the file of the other branch.
+- After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.
 - "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
 - When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes

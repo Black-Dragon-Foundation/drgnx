@@ -24,10 +24,12 @@ use crate::port::StreamPort;
 use crate::seq::SeqSpace;
 use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
+mod choice;
 mod disk;
 mod moves;
 mod replay;
 
+pub use choice::KEEP_MINE;
 pub use disk::{
     CameLines, FileText, Found, Given, Giving, Keeping, Merge, Merged, OnDisk, StagedDisk, Took,
     give_back_in, keep_mine_in, take_in, waiting,
@@ -146,6 +148,8 @@ pub struct Document {
     saving: Option<Rope>,
     /// What the file's text was before the last change of it came in.
     before: Option<disk::Before>,
+    /// The user's last "Keep mine" since the last save, for an undo of it.
+    chosen: Option<choice::Chosen>,
     /// The lines that came in from the disk beside unsaved text, until the user has been there.
     came: Vec<disk::Came>,
     /// The writers that have edited this document (the numbers are the space's).
@@ -582,7 +586,8 @@ pub fn keep_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<()> {
 }
 
 /// The next undo (or, with `redo`, the next redo) of `by` in the document `slot` holds, with the view's cursors `before`
-/// now. The caller keeps other steps of the document out until this returns (the store's one writer).
+/// now. An undo of the user's "Keep mine" asks the user again (`choice.rs`). The caller keeps other steps of the document out
+/// until this returns (the store's one writer).
 pub fn undo_in<S: Slot>(
     b: &saman::Blocking,
     slot: &S,
@@ -591,11 +596,48 @@ pub fn undo_in<S: Slot>(
     redo: bool,
     before: Vec<Caret>,
 ) -> villa::Result<Undone> {
+    let choice = user && !redo && slot.with(|d| Ok(d.at_choice()))?;
+    if !choice {
+        return undo_step_in(b, slot, by, (user, redo), before);
+    }
+    keep_in(b, slot)?;
+    let mut undone = Undone::Done(before.clone());
+    if let Some(back) = slot.with(|d| Ok(d.unchoosing()))? {
+        let has_step = back.has_step;
+        let kept = back.keep(b)?;
+        slot.with(|d| {
+            d.unchose(kept);
+            Ok(())
+        })?;
+        if has_step {
+            undone = undo_step_in(b, slot, by, (user, redo), before)?;
+        }
+        slot.with(Document::ask_again)?;
+    }
+    Ok(undone)
+}
+
+fn undo_step_in<S: Slot>(
+    b: &saman::Blocking,
+    slot: &S,
+    by: WriterId,
+    (user, redo): (bool, bool),
+    before: Vec<Caret>,
+) -> villa::Result<Undone> {
     let (undone, step) = slot.with(|d| d.undo_step(by, user, redo, before))?;
     if let Some(step) = step {
         step_in(b, slot, step)?;
     }
     Ok(undone)
+}
+
+/// A document that its caller holds alone.
+struct Held<'a>(std::cell::RefCell<&'a mut Document>);
+
+impl Slot for Held<'_> {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        f(&mut self.0.borrow_mut())
+    }
 }
 
 fn now_ms() -> u64 {
@@ -703,6 +745,7 @@ impl Document {
             file: disk.map(|_| buffer.rope().clone()),
             saving: None,
             before: None,
+            chosen: None,
             came: Vec::new(),
             stream: None,
             stream_name: None,
@@ -813,6 +856,7 @@ impl Document {
                     hash,
                     text: None,
                     git: None,
+                    whole: false,
                 });
             }
             None => {}
@@ -841,6 +885,7 @@ impl Document {
             self.seen = None;
         }
         self.before = None;
+        self.chosen = None;
         self.came.clear();
         self.point = receipt.upto;
         self.saved_node = self.saving_node.take();
@@ -1363,6 +1408,7 @@ impl Document {
                     self.head = seen.git.and_then(|g| g.head).or(self.head.take());
                     self.saved_node = None;
                     self.before = None;
+                    self.chosen = None;
                 }
             }
             DocEvent::DiskSame if !matches!(self.state, DocState::Conflicted { .. }) => {
@@ -1429,11 +1475,8 @@ impl Document {
         redo: bool,
         before: Vec<Caret>,
     ) -> villa::Result<Undone> {
-        let (undone, step) = self.undo_step(by, user, redo, before)?;
-        if let Some(step) = step {
-            self.step(b, step)?;
-        }
-        Ok(undone)
+        let held = Held(std::cell::RefCell::new(self));
+        undo_in(b, &held, by, user, redo, before)
     }
 
     /// The next step of `by` is an undo step of its own: the cursors moved, or a command ran.

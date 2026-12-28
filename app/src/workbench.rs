@@ -574,9 +574,8 @@ impl App {
                 changed_opens,
                 // the marks of the tabs were set in this step
                 unsaved: crate::nav::shown_tab(parts, win)
-                    .and_then(|t| parts.tabs.get(&t))
-                    .filter(|t| t.dirty)
-                    .map_or_else(String::new, |_| "Not saved".to_owned()),
+                    .filter(|t| parts.tabs.get(t).is_some_and(|t| t.dirty))
+                    .map_or_else(String::new, |t| self.unsaved_said(t)),
                 not_kept: self.unsaved.not_kept(),
                 pasting: crate::nav::shown_tab(parts, win)
                     .and_then(|t| self.doc_of_tab(t))

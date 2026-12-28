@@ -12,6 +12,9 @@ local answers = {
     { "file.keep-mine", "Keep my text" }, { "file.close-changed", "Close the tab" } },
   disk = { cap = true,
     { "file.compare", "See both" }, { "file.keep-mine", "Keep mine" }, { "file.keep-disk", "Keep the file's" } },
+  -- no merge is possible: then the choice is between the two whole texts, and the words say so
+  whole = { cap = true,
+    { "file.compare", "See both" }, { "file.keep-mine", "Keep all of mine" }, { "file.keep-disk", "Keep the file's" } },
   gone = { cap = true,
     { "file.keep-mine", "Put the file back" }, { "file.close-changed", "Close the tab" } },
   text = { cap = true,
@@ -34,9 +37,9 @@ ui.present("Strip", function(ui, s)
         ui.when(function() return s.branch ~= "" end, function(ui)
           ui.text(function() return s.branch end, { style = "medium", colour = "fg", cut = true })
         end)
-        -- why a save failed is what the strip is there for: it is cut, and does not go
+        -- why a save failed, or why a choice takes the whole text, is what the strip is there for: it is cut, and does not go
         local rest = { style = "label", colour = "muted" }
-        if ask == "save" then rest.cut = true else rest.drop = 1 end
+        if ask == "save" or ask == "whole" then rest.cut = true else rest.drop = 1 end
         ui.text(function() return s.rest end, rest)
       end)
       for i, b in ipairs(buttons) do

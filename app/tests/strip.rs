@@ -66,24 +66,53 @@ run!(
         keys(&mut app, b, &["enter"]);
         assert_eq!(app.window_rows(1), ["my s", "one", "two"]);
         assert!(app.window_text(1).contains("See both"));
-        // a save writes nothing: the keys go to the first button, and Esc brings them back
+        // a save writes nothing: the keys go to the first button, the status bar says why, and Esc brings them back
         keys(&mut app, b, &["ctrl+s"]);
         assert_eq!(app.saves_pending(), 0);
         assert_eq!(on_disk(b, &file), "theirs\ntwo");
-        common::type_keys(&mut app, b, 1, "x");
-        assert_eq!(app.window_rows(1), ["my s", "one", "two"]);
+        let refused = "Not saved: the file changed. Choose first.";
+        assert!(app.window_text(1).contains(refused));
         keys(&mut app, b, &["escape"]);
         common::type_keys(&mut app, b, 1, "x");
         assert_eq!(app.window_rows(1), ["my s", "xone", "two"]);
+        // letters in the strip are the text's: none is lost, and the blank presses no button
+        keys(&mut app, b, &["ctrl+s"]);
+        common::type_keys(&mut app, b, 1, " y");
+        assert_eq!(app.window_rows(1), ["my s", "x yone", "two"]);
+        assert!(app.window_text(1).contains("See both"), "it still asks");
         // the first button, then Tab to the second one: "Keep mine"
         keys(&mut app, b, &["ctrl+f6", "tab", "enter"]);
         quiet(b, &rt, &mut app);
         assert_eq!(on_disk(b, &file), "theirs\ntwo", "nothing is written yet");
         assert_eq!(app.unsaved_tabs(), ["long.txt"]);
+        assert!(!app.window_text(1).contains(refused));
         assert!(notices(&app).is_empty(), "{:?}", notices(&app));
-        common::type_keys(&mut app, b, 1, "y");
+        common::type_keys(&mut app, b, 1, "z");
         save(b, &rt, &mut app);
-        assert_eq!(on_disk(b, &file), "my s\nxyone\ntwo");
+        assert_eq!(on_disk(b, &file), "my s\nx yzone\ntwo");
+    }
+);
+
+run!(
+    keep_mine_takes_the_other_lines_of_the_file_and_one_undo_asks_again,
+    "one\ntwo\nthree\nfour\n",
+    |b, rt, app, file| {
+        common::type_keys(&mut app, b, 1, "my ");
+        let theirs = "ONE\ntwo\nthree\nFOUR\n";
+        eitri::fs::write(b, &file, theirs).unwrap();
+        says(b, &rt, &mut app, "Keep mine");
+        command(&mut app, b, "file.keep-mine");
+        quiet(b, &rt, &mut app);
+        assert_eq!(app.window_rows(1)[..4], ["my one", "two", "three", "FOUR"]);
+        assert_eq!(on_disk(b, &file), theirs, "nothing is written yet");
+        assert_eq!(app.unsaved_tabs(), ["long.txt"]);
+        keys(&mut app, b, &["ctrl+z"]);
+        says(b, &rt, &mut app, "Keep mine");
+        assert_eq!(app.window_rows(1)[..4], ["my one", "two", "three", "four"]);
+        command(&mut app, b, "file.keep-mine");
+        quiet(b, &rt, &mut app);
+        save(b, &rt, &mut app);
+        assert_eq!(on_disk(b, &file), "my one\ntwo\nthree\nFOUR\n");
     }
 );
 

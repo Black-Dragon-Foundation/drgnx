@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use stund::Local;
 
 /// The scenes of this file, by the word after `file-`.
-const SCENES: [&str; 18] = [
+const SCENES: [&str; 20] = [
     "came",
     "seen",
     "branch",
@@ -27,6 +27,8 @@ const SCENES: [&str; 18] = [
     "noread",
     "nosave",
     "stripkeys",
+    "notsaved",
+    "whole",
     "told",
     "several",
     "asks",
@@ -140,6 +142,8 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
     match scene {
         "came" | "seen" => mine(b, app, name, REPLIES, (7, 20, " came in"))?,
         "kept" | "beside" => open_typed(b, app, name, BASE, TYPED)?,
+        // the file was empty: no merge of two new texts is possible
+        "whole" => mine(b, app, name, "", (0, 0, "// What waits for the gateway."))?,
         _ => mine(b, app, name, BASE, TYPED)?,
     }
     let branch = match scene {
@@ -221,6 +225,9 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
         }
         Some("stripkeys") => {
             app.strip_command(WINDOW, "strip.focus", None)?;
+        }
+        Some("notsaved") => {
+            app.save_command(WINDOW)?;
         }
         Some("asks") => {
             app.open_changed(WINDOW)?;

@@ -438,8 +438,12 @@ impl App {
     }
 
     /// TEXT (a typed character, or an input method's preedit or commit) for the field or the file's view that has the focus
-    /// in window OS. A preedit shows nowhere in the field's value.
+    /// in window OS. A preedit shows nowhere in the field's value. What is typed while a strip has the keys goes to the text
+    /// under it, and the keys with it: only Enter, Tab and Esc are the strip's.
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
+        if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
+            self.leave_strip(os);
+        }
         if let Some(view) = self.docs.docs().focused_view(os) {
             return self.view_input(b, os, view, text);
         }

@@ -188,7 +188,8 @@ pub struct Disk {
     pub doc: DocId,
     /// The document's file.
     pub path: Option<PathBuf>,
-    /// What the document's own text took of it, as a step of the writer for the disk; none when it had it all already.
+    /// What the document's own text took of it, as a step of the writer for the disk, or of the user who chose to keep
+    /// their own lines; none when it had it all already.
     pub step: Option<Step>,
     /// The hash of the text that the file has now.
     pub file: [u8; 32],

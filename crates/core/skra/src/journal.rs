@@ -1516,6 +1516,8 @@ pub struct Taken {
     pub file: [u8; 32],
     /// What changed in the file, from the text that it had before.
     pub edits: Vec<StepEdit>,
+    /// The first event of the step that the document's own text took of it.
+    pub step: Option<EventId>,
 }
 
 /// The unsaved text that a journal started again with.
@@ -1646,6 +1648,7 @@ impl Fold {
 
     /// The document took another text of the file.
     fn disk(&mut self, num: u32, d: Disk) {
+        let first = d.step.as_ref().map(|s| s.first);
         if let Some(step) = d.step {
             self.took(num, step);
         }
@@ -1668,6 +1671,7 @@ impl Fold {
         self.out.disk.push(Taken {
             file: d.file,
             edits: d.edits,
+            step: first,
         });
     }
 
