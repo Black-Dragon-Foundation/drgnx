@@ -137,9 +137,8 @@ pub struct WindowPos {
     pub y: f64,
 }
 
-/// How far before a pixel's centre the place that a pixel stands for lies, so that a length that rounds up at a half
-/// (see [`Lp::to_px`]) still holds that pixel.
-const BEFORE_CENTRE: f64 = 1.0 / 512.0;
+/// How far under its pixel a device place may come back from the window's logical px.
+const ROUND_TRIP: f64 = 1.0 / 512.0;
 
 impl Scale {
     /// The pointer's place from the shell, as the window keeps it.
@@ -154,16 +153,28 @@ impl Scale {
     /// The device pixel that AT is in.
     pub fn pixel(&self, at: WindowPos) -> (Px, Px) {
         // a place that went through `window_pos` may come back a hair under its pixel
-        let px = |v: f64| Px((v * f64::from(self.output) + BEFORE_CENTRE).floor() as i32);
+        let px = |v: f64| Px((v * f64::from(self.output) + ROUND_TRIP).floor() as i32);
         (px(at.x), px(at.y))
     }
 
-    /// The logical place of this scale that the pixel at AT stands for. A rectangle that [`Lp::to_px`] paints over that
-    /// pixel holds the place, and no other does: what is under the pointer is what is painted there.
+    /// The logical place of this scale that the pixel at AT stands for: the pixel's centre, as near from below as an
+    /// [`Lp`] can say it. A rectangle that [`Lp::to_px`] paints over that pixel holds the place, and no other does: what
+    /// is under the pointer is what is painted there.
     pub fn lp_at(&self, at: WindowPos) -> (Lp, Lp) {
         let (x, y) = self.pixel(at);
+        let scale = f64::from(self.effective());
+        // the largest length that `to_px` does not round past the pixel: an edge is right of the place when, and only
+        // when, it is painted past the pixel
         let lp = |p: Px| {
-            Lp(((f64::from(p.0) + 0.5 - BEFORE_CENTRE) / f64::from(self.effective())) as f32)
+            let centre = f64::from(p.0) + 0.5;
+            let mut v = (centre / scale) as f32;
+            while f64::from(v) * scale >= centre {
+                v = v.next_down();
+            }
+            while f64::from(v.next_up()) * scale < centre {
+                v = v.next_up();
+            }
+            Lp(v)
         };
         (lp(x), lp(y))
     }
