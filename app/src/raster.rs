@@ -7,7 +7,7 @@
 use glitnir::backing::Backings;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerId};
+use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, Move};
 use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
 use glitnir::prim::{Prim, Target, Work};
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// A window's picture as the raster left it: its pixels (premultiplied ARGB, rows packed), its size, the damage the
-/// compose covered and what it cost.
+/// compose covered (all of each band that a scroll moved is in it) and what it cost.
 #[derive(Debug, Clone)]
 pub struct Composed {
     pub window: u64,
@@ -159,8 +159,14 @@ impl Compose for Scenes {
         size: (i32, i32),
     ) -> Composed {
         let b = backings.ensure(frame.window, size.0, size.1);
+        // the picture moves first: the damage is in the coordinates after the moves
+        let (w, h) = b.size();
+        let all = Rect::new(Px(0), Px(0), Px(w), Px(h));
+        let mut moved_px = 0;
+        let mut bands: Vec<Rect> = Vec::new();
         for m in frame.layers.iter().flat_map(|l| &l.moves) {
-            b.scroll(m.dy, m.band);
+            moved_px += b.scroll(m.dy, m.band);
+            bands.push(m.band.intersect(&all));
         }
         for l in &frame.layers {
             if let Some(s) = &l.scene {
@@ -204,14 +210,22 @@ impl Compose for Scenes {
         } else {
             work = b.compose_layers(&layers, self.bg, None);
         }
-        let pixels = Arc::new(b.pixels().to_vec());
+        work.moved_px += moved_px;
+        let pixels = b.picture();
         work.copied_bytes += std::mem::size_of_val(pixels.as_slice()) as u64;
+        // the screen has the old picture: for it, all of a moved band changed
+        let mut shown = bands.clone();
+        shown.extend(
+            damage
+                .into_iter()
+                .filter(|d| !bands.iter().any(|b| b.intersect(d) == *d)),
+        );
         Composed {
             window: frame.window,
             scale_gen: frame.scale_gen,
             size: b.size(),
             pixels,
-            damage,
+            damage: shown,
             work,
         }
     }
@@ -352,8 +366,37 @@ impl Raster {
     }
 }
 
-/// A newer frame replaced OLD: what OLD would have composed is composed by NEW too.
-fn carry_damage(old: Frame, new: &mut Frame) {
+/// A newer frame replaced OLD: what OLD would have composed is composed by NEW too, and what OLD would have moved NEW
+/// moves too, in one step. When the two sets of moves are not one set (another scale, bands that overlap), nothing moves
+/// and the bands are painted whole.
+fn carry_damage(mut old: Frame, new: &mut Frame) {
+    let taken = |f: &mut Frame| -> Vec<Move> {
+        let each = f.layers.iter_mut();
+        each.flat_map(|l| std::mem::take(&mut l.moves)).collect()
+    };
+    let (before, after) = (taken(&mut old), taken(new));
+    if !before.is_empty() || !after.is_empty() {
+        let one = (old.scale_gen == new.scale_gen)
+            .then(|| joined(&before, &after))
+            .flatten();
+        if one.is_some() {
+            for l in &mut old.layers {
+                l.damage.extend(before.iter().map(Move::exposed));
+                for m in &after {
+                    m.carry(&mut l.damage);
+                }
+            }
+        }
+        // the moves go with the content layer: they are the picture's, not a layer's
+        let content = |l: &LayerCommit| l.kind == LayerKind::Content;
+        let at = new.layers.iter().position(content).unwrap_or(0);
+        if let Some(l) = new.layers.get_mut(at) {
+            match one {
+                Some(moves) => l.moves = moves,
+                None => l.damage.extend(before.iter().chain(&after).map(|m| m.band)),
+            }
+        }
+    }
     // by layer id: a frame's layers come and go (a floating card), so their places in the list differ
     for o in old.layers {
         match new.layers.iter_mut().find(|n| n.id == o.id) {
@@ -362,11 +405,26 @@ fn carry_damage(old: Frame, new: &mut Frame) {
                     n.scene = o.scene;
                 }
                 n.damage.extend(o.damage);
-                n.moves.splice(0..0, o.moves);
             }
             None => new.layers.push(o),
         }
     }
+}
+
+/// The moves BEFORE and then AFTER as one set, in which each band moves once; `None` when two bands overlap and are not
+/// the same.
+fn joined(before: &[Move], after: &[Move]) -> Option<Vec<Move>> {
+    let mut out = before.to_vec();
+    for n in after {
+        if let Some(o) = out.iter_mut().find(|o| o.band == n.band) {
+            o.dy = Px(o.dy.0.saturating_add(n.dy.0));
+        } else if out.iter().all(|o| o.band.intersect(&n.band).is_empty()) {
+            out.push(*n);
+        } else {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// The raster thread: take the oldest window's waiting frame, compose it, hand the picture back.

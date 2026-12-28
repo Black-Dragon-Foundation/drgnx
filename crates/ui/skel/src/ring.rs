@@ -64,31 +64,7 @@ pub struct Ring {
 /// `rects` clipped to `w` x `h` and cut so that none overlaps another (no pixel is copied twice).
 pub fn disjoint(rects: &[Rect], w: i32, h: i32) -> Vec<Rect> {
     let all = Rect::new(Px(0), Px(0), Px(w), Px(h));
-    let mut out: Vec<Rect> = Vec::new();
-    for r in rects {
-        let mut parts = vec![r.intersect(&all)];
-        for o in &out {
-            parts = parts.iter().flat_map(|p| subtract(*p, *o)).collect();
-        }
-        out.extend(parts.into_iter().filter(|p| !p.is_empty()));
-    }
-    out
-}
-
-/// A − B: up to four rectangles, empty ones dropped.
-fn subtract(a: Rect, b: Rect) -> impl Iterator<Item = Rect> {
-    let i = a.intersect(&b);
-    let parts = if i.is_empty() {
-        [a, Rect::default(), Rect::default(), Rect::default()]
-    } else {
-        [
-            Rect::new(Px(a.x), Px(a.y), Px(a.w), Px(i.y - a.y)),
-            Rect::new(Px(a.x), Px(i.y + i.h), Px(a.w), Px(a.y + a.h - (i.y + i.h))),
-            Rect::new(Px(a.x), Px(i.y), Px(i.x - a.x), Px(i.h)),
-            Rect::new(Px(i.x + i.w), Px(i.y), Px(a.x + a.w - (i.x + i.w)), Px(i.h)),
-        ]
-    };
-    parts.into_iter().filter(|r| !r.is_empty())
+    glitnir::geom::disjoint(rects.iter().map(|r| r.intersect(&all)))
 }
 
 impl Ring {

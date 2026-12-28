@@ -193,6 +193,8 @@ surface and its label or icon; a field is its ring and its value or hint. A card
 an id (a canvas's 254th shape and later) are compared together. A shadow's bounds
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
+An item whose clip changed is damaged where only one of the two clips lets it through. A frame in which a view scrolled
+moves the picture first, and its damage is what differs after that (render-plan.md, "A scroll moves the picture").
 
 ## The view block
 

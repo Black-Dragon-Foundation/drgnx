@@ -1,7 +1,9 @@
 //! A window's layers: the `Content` layer, and one `Floating` layer per overlay card (docs/develop/ui.md, "The frame"). A card keeps its layer id while it shows, so a change under it never damages it and moving it is the
 //! layer's position, not a redraw of what it covered.
 //!
-//! This is the one store of what each layer drew last; the frame is its only writer.
+//! This is the one store of what each layer drew last, and of where the text of each view stood then; the frame is its
+//! only writer. A view that scrolled is a [`Move`] of the window's picture: the raster moves the pixels, and the damage is
+//! what differs after it ([`crate::damage`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,9 +61,11 @@ impl Layers {
         stands: Vec<Stand>,
         full: Rect,
     ) -> Vec<LayerCommit> {
-        let moves = self.moves(window, stands);
-        let mut content = self.commit(window, CONTENT, LayerKind::Content, base, full, false);
-        content.moves = moves;
+        // a layer that is not at the window's origin has its items in other coordinates than the picture
+        let still = floats.iter().all(|(_, _, origin)| *origin == (0, 0));
+        let moves = self.moves(window, stands, full, still);
+        let mut content = self.commit(window, CONTENT, base, full, &moves);
+        content.damage.extend(moves.iter().map(Move::exposed));
         let mut out = vec![content];
         let mut live = Vec::with_capacity(floats.len());
         for (b, prims, (x, y)) in floats {
@@ -75,7 +79,7 @@ impl Layers {
                 }
             };
             live.push(id);
-            let mut c = self.commit(window, id, LayerKind::Floating, prims, full, true);
+            let mut c = self.commit(window, id, prims, full, &moves);
             c.props.pos = (Px(x), Px(y));
             out.push(c);
         }
@@ -92,10 +96,13 @@ impl Layers {
                 id,
                 kind: LayerKind::Floating,
                 scene: Some(Committed::one(full, Vec::new())),
-                damage: crate::damage::diff(Some(&old), &[], full),
+                damage: crate::damage::diff(Some(&old), &[], full, &moves).damage,
                 moves: Vec::new(),
                 props: LayerProps::default(),
             });
+        }
+        if let Some(content) = out.first_mut() {
+            content.moves = moves;
         }
         out
     }
@@ -104,47 +111,53 @@ impl Layers {
     /// never showed is drawn again whole).
     pub fn forget(&mut self, window: u64) {
         self.drawn.retain(|(w, _), _| *w != window);
+        self.stands.remove(&window);
     }
 
-    /// The moves of window WINDOW's picture from its last frame to one whose views stand at STANDS.
-    fn moves(&mut self, window: u64, stands: Vec<Stand>) -> Vec<Move> {
+    /// The moves of window WINDOW's picture (FULL) from its last frame to one whose views stand at STANDS: none when the
+    /// layers are not STILL, or when two of them would overlap.
+    fn moves(&mut self, window: u64, stands: Vec<Stand>, full: Rect, still: bool) -> Vec<Move> {
         let old = self
             .stands
             .insert(window, stands.clone())
             .unwrap_or_default();
-        stands
+        let moves: Vec<Move> = stands
             .iter()
             .filter_map(|n| {
                 // the same view in the same place: only how far it is scrolled differs
                 let o = old.iter().find(|o| Stand { at: n.at, ..**o } == *n)?;
                 let dy = i32::try_from(o.at.saturating_sub(n.at)).ok()?;
-                (dy != 0 && dy.saturating_abs() < n.area.h).then_some(Move {
-                    band: n.area,
-                    dy: Px(dy),
-                })
+                let band = n.area.intersect(&full);
+                (dy != 0 && dy.saturating_abs() < band.h).then_some(Move { band, dy: Px(dy) })
             })
-            .collect()
+            .collect();
+        let apart = moves.iter().enumerate().all(|(i, m)| {
+            let rest = &moves[i + 1..];
+            rest.iter().all(|o| o.band.intersect(&m.band).is_empty())
+        });
+        if still && apart { moves } else { Vec::new() }
     }
 
-    /// Layer ID's commit for PRIMS: with its scene when anything changed. A FLOATING layer with nothing drawn before
-    /// covered nothing: its damage is only what it draws now.
+    /// Layer ID's commit for PRIMS after MOVES: with its scene when anything changed. A floating layer with nothing drawn
+    /// before covered nothing: its damage is only what it draws now.
     fn commit(
         &mut self,
         window: u64,
         id: LayerId,
-        kind: LayerKind,
         prims: Vec<Prim>,
         full: Rect,
-        floating: bool,
+        moves: &[Move],
     ) -> LayerCommit {
         let old = self.drawn.get(&(window, id)).map(Vec::as_slice);
-        let old = match old {
-            None if floating => Some(&[][..]),
-            o => o,
+        let (kind, old) = if id == CONTENT {
+            (LayerKind::Content, old)
+        } else {
+            (LayerKind::Floating, old.or(Some(&[])))
         };
-        let damage = crate::damage::diff(old, &prims, full);
-        let scene: Option<Arc<Committed>> =
-            (!damage.is_empty()).then(|| Committed::one(full, prims.clone()));
+        let crate::damage::Diff { damage, changed } = crate::damage::diff(old, &prims, full, moves);
+        // an item that went with the text damages nothing, and its scene is a new one all the same
+        let new_scene = !damage.is_empty() || (changed && !moves.is_empty());
+        let scene: Option<Arc<Committed>> = new_scene.then(|| Committed::one(full, prims.clone()));
         self.drawn.insert((window, id), prims);
         LayerCommit {
             id,

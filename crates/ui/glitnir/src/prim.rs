@@ -153,6 +153,60 @@ impl Prim {
         }
     }
 
+    /// The parts of the primitive (device px) in which it is not the same from one row to the next. A part with no height is
+    /// an edge between two rows. When the pixels below the primitive move up or down and it does not, only these parts are
+    /// not right any more, at the old place and at the new one.
+    pub fn uneven(&self) -> Vec<Rect> {
+        match self {
+            Prim::Quad { rect, radius, .. }
+            | Prim::GradQuad {
+                rect,
+                radius,
+                axis: Axis::H,
+                ..
+            } => ends(*rect, shape::corner(*rect, *radius), 0),
+            Prim::Ring {
+                rect,
+                radius,
+                width,
+                ..
+            } => match shape::ring_corner(*rect, *radius, *width) {
+                Some(k) => ends(*rect, k, i32::try_from(*width).unwrap_or(i32::MAX)),
+                None => vec![*rect],
+            },
+            Prim::Clip { .. } | Prim::Unclip { .. } => Vec::new(),
+            Prim::GradQuad { .. }
+            | Prim::Shadow { .. }
+            | Prim::Sprite { .. }
+            | Prim::Text { .. }
+            | Prim::Path { .. } => vec![self.bounds()],
+        }
+    }
+
+    /// What an opaque quad covers whole (device px): its rectangle without the squares at its corners. Nothing that is
+    /// drawn before it shows there. Any other primitive covers nothing.
+    pub fn covers(&self) -> Vec<Rect> {
+        match self {
+            Prim::Quad {
+                rect, radius, fill, ..
+            } if fill >> 24 == 0xff => {
+                let k = shape::corner(*rect, *radius);
+                if k == 0 {
+                    return vec![*rect];
+                }
+                let Rect { x, y, w, h } = *rect;
+                [
+                    Rect::new(Px(x), Px(y + k), Px(w), Px(h - 2 * k)),
+                    Rect::new(Px(x + k), Px(y), Px(w - 2 * k), Px(h)),
+                ]
+                .into_iter()
+                .filter(|r| !r.is_empty())
+                .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The primitive moved by (DX, DY) device px (a floating layer's items in its own coordinates).
     pub fn translated(&self, dx: i32, dy: i32) -> Prim {
         let mv = |r: &Rect| r.translate(Px(dx), Px(dy));
@@ -190,6 +244,29 @@ impl Prim {
     }
 }
 
+/// The uneven parts of a shape in R whose corners are K x K squares: those, and the DEEP rows at its top and its bottom.
+fn ends(r: Rect, k: i32, deep: i32) -> Vec<Rect> {
+    if 2 * i64::from(k.max(deep)) >= i64::from(r.w.min(r.h)) {
+        return vec![r];
+    }
+    let Rect { x, y, w, h } = r;
+    let mut out = vec![
+        Rect::new(Px(x), Px(y), Px(w), Px(deep)),
+        Rect::new(Px(x), Px(y + h - deep), Px(w), Px(deep)),
+    ];
+    if k > deep {
+        for (x, y) in [
+            (x, y),
+            (x + w - k, y),
+            (x, y + h - k),
+            (x + w - k, y + h - k),
+        ] {
+            out.push(Rect::new(Px(x), Px(y), Px(k), Px(k)));
+        }
+    }
+    out
+}
+
 /// A target: premultiplied ARGB rows of `stride` words, its top-left at `origin` in the prims' coordinates.
 pub struct Target<'a> {
     pub px: &'a mut [u32],
@@ -213,6 +290,8 @@ pub struct Work {
     pub glyphs: u64,
     /// Bytes of the picture copied on its way to the screen.
     pub copied_bytes: u64,
+    /// Pixels that a scroll moved to their new place in the picture: they were not composed.
+    pub moved_px: u64,
 }
 
 impl std::ops::AddAssign for Work {
@@ -222,6 +301,7 @@ impl std::ops::AddAssign for Work {
         self.items += o.items;
         self.glyphs += o.glyphs;
         self.copied_bytes += o.copied_bytes;
+        self.moved_px += o.moved_px;
     }
 }
 

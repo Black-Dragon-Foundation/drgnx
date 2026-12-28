@@ -108,10 +108,32 @@ primitives of the window's layers) and asks `Plan::decide`:
   `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
   only.
 
+### A scroll moves the picture
+
+A view that scrolled by less than its height is not painted again. Its frame has a **move** (`glitnir::layer::Move`): the
+view's band and a distance in rows. The raster moves the pixels of the band first (`Backing::scroll`), and then it paints
+the damage: the new rows and what does not go with the text.
+
+- **Who makes it:** `mynd::layers`, the one store of what a window drew last. It keeps where each view's text stood. The
+  same view in the same place with another scroll is a move; anything else (another size, scale, tab or line height, a
+  repaint, two bands that overlap) is an ordinary frame. The key is the window and the view's block, so a scroll moves one
+  pane of one window. The strip of the scroll bar is not in the band.
+- **What is damaged:** `mynd::damage` compares each item with its old self moved by the distance. A row that moved costs
+  nothing. An item that stayed (the card, its hairline, a notice over the text) costs only the parts in which it is not
+  the same from row to row (`Prim::uneven`), at the old and at the new place. What an opaque surface covers at both places
+  costs nothing. So a wrong move can cost time, but it cannot show a wrong picture.
+- **A frame that waits** behind a busy raster and is replaced gives its move to the newer frame: two moves of one band are
+  one move of the sum. Frames of two scales, or bands that overlap, move nothing, and the bands are painted whole.
+- **The window's buffers:** `Composed::damage` has each moved band whole, because the screen has the old picture there. The
+  buffer that shows the last picture gets this damage; an older one gets the whole picture.
+
+`app/tests/moved.rs` compares each picture after a move with one that is painted whole.
+
 ### What a picture costs
 
 Each compose counts its work (`glitnir::prim::Work`): the pixels composed, the colours worked out for shapes, the
-primitives drawn, the masks asked of the atlases, and the bytes of the picture copied. `prim::compose` and
+primitives drawn, the masks asked of the atlases, the bytes of the picture copied, and the pixels that a scroll moved.
+`prim::compose` and
 `Backing::compose_layers` answer it, the raster puts it with its copy in `raster::Composed::work`, and `run::present` says
 the bytes that went into the window's buffer. The tests hold these counts (`crates/ui/glitnir/tests/shapes.rs`), so a
 slower way to draw fails on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
@@ -128,6 +150,13 @@ pixel, bit for bit:
 - **A primitive whose bounds do not touch the damaged rectangle** is skipped, and its glyphs are not looked up.
 - A shape longer than 16384 px, with a radius over 1024 px or further than 2^20 px from the origin is calculated for each
   pixel, because a float's step is not small there.
+
+Damages that overlap are cut first (`glitnir::geom::disjoint`), so each pixel is painted once: a translucent shape that is
+laid twice has a wrong colour.
+
+The raster gives the UI thread a copy of the picture (`Backing::picture`). The copy goes into the memory of the copy
+before it, which the UI thread has dropped by then. New memory for each picture (33 MB at 4K) can come from the system each
+time, 8,100 pages that the kernel fills one by one, which takes longer than the paint.
 
 ## Seeing the decisions
 

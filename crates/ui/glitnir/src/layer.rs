@@ -53,6 +53,37 @@ pub struct Move {
     pub dy: Px,
 }
 
+impl Move {
+    /// The part of the band whose content came from the band: empty when the move is as high as the band.
+    pub fn kept(&self) -> Rect {
+        self.band.intersect(&self.band.translate(Px(0), self.dy))
+    }
+
+    /// The rows of the band that the move exposed: nothing of the old picture belongs there.
+    pub fn exposed(&self) -> Rect {
+        let Rect { x, y, w, h } = self.band;
+        let dy = self.dy.0.clamp(-h.max(0), h.max(0));
+        if dy < 0 {
+            Rect::new(Px(x), Px(y + h + dy), Px(w), Px(-dy))
+        } else {
+            Rect::new(Px(x), Px(y), Px(w), Px(dy))
+        }
+    }
+
+    /// DAMAGE that was not painted before the move, as it is after it: what lay in the band went with the content, and
+    /// the exposed rows are damage too.
+    pub fn carry(&self, damage: &mut Vec<Rect>) {
+        let kept = self.kept();
+        for d in std::mem::take(damage) {
+            damage.extend(d.minus(&self.band));
+            let went = d.intersect(&self.band).translate(Px(0), self.dy);
+            damage.push(went.intersect(&kept));
+        }
+        damage.push(self.exposed());
+        damage.retain(|d| !d.is_empty());
+    }
+}
+
 /// One layer's part of a frame: its scene when it changed (`None`: keep the last one), the damage in its pixels, and
 /// its properties. The moves come before the damage: only the content layer has any, one for each view that scrolled.
 #[derive(Clone, Debug)]

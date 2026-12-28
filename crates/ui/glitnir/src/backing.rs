@@ -4,10 +4,12 @@
 //! a layer itself). Ported from the classic glue's backings (`backing.rs`), without its host's layer tags.
 
 use crate::committed::Committed;
-use crate::geom::Rect;
+use crate::geom::{Rect, disjoint};
+use crate::layer::Move;
 use crate::prim::{Prim, Target, Work};
 use kvardi::Px;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// What draws a damaged part of a list on the GPU: its prims into the target of that part; false when it did not.
 pub type GpuDraw<'a> = dyn FnMut(&[Prim], &mut Target) -> bool + 'a;
@@ -19,6 +21,8 @@ pub struct Backing {
     h: i32,
     px: Vec<u32>,
     damage: Vec<Rect>,
+    /// The last copy that [`Backing::picture`] gave out.
+    out: Arc<Vec<u32>>,
 }
 
 impl Backing {
@@ -30,6 +34,7 @@ impl Backing {
             h,
             px: vec![0; w as usize * h as usize],
             damage: vec![Rect::new(Px(0), Px(0), Px(w), Px(h))],
+            out: Arc::default(),
         }
     }
 
@@ -50,42 +55,34 @@ impl Backing {
     }
 
     /// The content of BAND moved by DY rows (negative: up): its pixels move now, and the rows the move exposed are
-    /// damaged. A move of the band's height or more damages all of it.
-    pub fn scroll(&mut self, dy: Px, band: Rect) {
+    /// damaged. Damage that waits goes with the content of the band. A move of the band's height or more damages all of
+    /// it. The answer is how many pixels moved.
+    pub fn scroll(&mut self, dy: Px, band: Rect) -> u64 {
         let band = band.intersect(&self.all());
-        let dy = dy.0;
-        if band.is_empty() || dy == 0 {
-            return;
+        if band.is_empty() || dy.0 == 0 {
+            return 0;
         }
-        if dy.abs() >= band.h {
-            self.damage(band);
-            return;
-        }
+        let m = Move { band, dy };
+        let (kept, dy) = (m.kept(), dy.0);
         let (x0, x1) = (band.x as usize, (band.x + band.w) as usize);
         let stride = self.w as usize;
-        let rows: Vec<i32> = if dy < 0 {
-            (band.y..band.y + band.h + dy).collect()
-        } else {
-            (band.y + dy..band.y + band.h).rev().collect()
-        };
-        for y in rows {
+        for i in 0..kept.h {
+            // a row is read before the move writes over it: from the side that the content goes to
+            let y = if dy < 0 {
+                kept.y + i
+            } else {
+                kept.y + kept.h - 1 - i
+            };
             let from = (y - dy) as usize * stride;
             let to = y as usize * stride;
             self.px.copy_within(from + x0..from + x1, to + x0);
         }
-        // damage already queued moves with the content
-        for d in &mut self.damage {
-            let inside = d.intersect(&band);
-            if inside == *d {
-                *d = d.translate(Px(0), Px(dy)).intersect(&band);
-            }
+        let mut waits = std::mem::take(&mut self.damage);
+        m.carry(&mut waits);
+        for d in waits {
+            self.damage(d);
         }
-        let exposed = if dy < 0 {
-            Rect::new(Px(band.x), Px(band.y + band.h + dy), Px(band.w), Px(-dy))
-        } else {
-            Rect::new(Px(band.x), Px(band.y), Px(band.w), Px(dy))
-        };
-        self.damage(exposed);
+        kept.area()
     }
 
     /// The damage since the last compose.
@@ -101,13 +98,14 @@ impl Backing {
     /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost. GPU, when given,
     /// draws each damaged part of a list first (its prims, and a target of that part, the composed pixels under it
     /// in place); where it answers false the CPU draws the part. The GPU's parts count in the pixels composed only.
+    /// A pixel that several damages hold is painted once: a translucent colour would show twice.
     pub fn compose_layers(
         &mut self,
         scenes: &[&Committed],
         bg: u32,
         mut gpu: Option<&mut GpuDraw<'_>>,
     ) -> Work {
-        let clips = std::mem::take(&mut self.damage);
+        let clips = disjoint(std::mem::take(&mut self.damage));
         let mut work = Work {
             composed_px: clips.iter().map(Rect::area).sum(),
             ..Work::default()
@@ -165,6 +163,17 @@ impl Backing {
     /// The pixels as `u32`s.
     pub fn pixels(&self) -> &[u32] {
         &self.px
+    }
+
+    /// A copy of the picture for another thread. It goes into the memory of the last copy when nobody holds that one any
+    /// more: a window's picture is larger than what the allocator keeps (33 MB at 4K), so a new one each time would come
+    /// from the system page by page, which costs more than to paint it.
+    pub fn picture(&mut self) -> Arc<Vec<u32>> {
+        match Arc::get_mut(&mut self.out) {
+            Some(out) if out.len() == self.px.len() => out.copy_from_slice(&self.px),
+            _ => self.out = Arc::new(self.px.clone()),
+        }
+        Arc::clone(&self.out)
     }
 }
 
