@@ -400,7 +400,11 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   which `serve` reads as sibling files) and `MemSomeOtherJobs` (the job slices). The system's own file is not read for
   the row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
 - **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
-  est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
+  est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. While no job holds or owes memory there, both needs count
+  only up to `largest_admitted` (`StateFrame::need_here`, which the hub's hold after a `NoRoom` refusal reads too): no job's end
+  gives more room, so a job whose estimate is over the empty machine starts alone and does not wait for ever (desktop,
+  2026-12-27). A declared minimum counts whole, and memory that other programs hold still makes it wait.
+  `free_for_jobs = avail − floor − reserve − owed`;
   `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode. `est` is
   the figure that counts; a job over its usual need owes up to its `mem_p95_mib`, one that was frozen before owes
   that and what it has in swap, and one that is frozen for memory owes nothing (`peak` is the job slice's `memory.peak`: a job that reached its estimate owes nothing more, also while its need

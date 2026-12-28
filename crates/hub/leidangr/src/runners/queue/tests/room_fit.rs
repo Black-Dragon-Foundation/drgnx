@@ -48,6 +48,39 @@ fn a_no_room_hold_ends_only_when_the_free_memory_covers_the_need() {
     .unwrap();
 }
 
+// [D] pure (the desktop, 2026-12-27): a job that needs more than the empty machine has free is held while another job
+// holds memory there, and is offered again when no job does: no rise of the free memory ever covers its whole need
+#[test]
+fn a_no_room_hold_over_the_empty_machine_ends_when_no_job_holds_memory_there() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let reason = forseti::WaitReason::NoRoom {
+                need_mib: 30_415,
+                free_mib: 8000,
+            };
+            held(&q, (500_000, 1000), &reason);
+            let say = |free: i64, used: u64, now: u64| {
+                say_state(&q, "r1", now, false, None, |s| {
+                    s.free_mib = free;
+                    s.need_mib = used;
+                    s.ceiling_mib = 29_169;
+                });
+                placed(&q, now)
+            };
+            assert_eq!(say(20_000, 8000, 106), None, "a job holds 8000 MiB");
+            assert_eq!(say(28_000, 200, 107), None, "a job holds 200 MiB");
+            assert_eq!(
+                say(28_250, 0, 108).as_deref(),
+                Some("r1"),
+                "offered again: no job holds memory there"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a refusal by the machine's ceiling for jobs ends only when the ceiling leaves the job's need: the free memory,
 // which covers the need all the time, ends nothing
 #[test]

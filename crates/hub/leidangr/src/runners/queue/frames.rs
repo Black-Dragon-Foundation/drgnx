@@ -599,7 +599,8 @@ impl Queue {
     /// disk need when the disk covers it with its reserve above the stop floor, the stop floor when the disk is back at it
     /// (the floor that the refusal names: a job over a result has half of the disk's). A rise that stays below a held job's
     /// need keeps it held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each
-    /// refused again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a
+    /// refused again about once a second). The need is the one that counts there now ([`StateFrame::need_here`]): a job
+    /// refused beside another may start once it is alone. Every other refusal ends with its own event (a finish there, a core more free, a
     /// new link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
     fn room_may_end(
         st: &mut Core,
@@ -609,13 +610,15 @@ impl Queue {
     ) {
         if let Some(r) = st.runners.get_mut(name) {
             let left = r.ready.as_ref().map(|x| x.state.ceiling_left_mib());
+            let state = r.ready.as_ref().map(|x| &x.state);
+            let need_here = |need: u64| state.map_or(need, |s| s.need_here(need));
             r.busy_held.retain(|_, why| match why {
                 WaitReason::NoRoom { need_mib, .. } => {
-                    free_mib < i64::try_from(*need_mib).unwrap_or(i64::MAX)
+                    free_mib < i64::try_from(need_here(*need_mib)).unwrap_or(i64::MAX)
                 }
                 // a runner that said no state covers nothing yet; one with no ceiling holds nothing for it
                 WaitReason::OverCeiling { need_mib, .. } => {
-                    left.is_none_or(|l| l.is_some_and(|l| l < *need_mib))
+                    left.is_none_or(|l| l.is_some_and(|l| l < need_here(*need_mib)))
                 }
                 WaitReason::DiskNeed {
                     need_mib,
