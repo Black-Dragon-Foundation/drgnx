@@ -240,6 +240,8 @@ pub struct App {
     pub(crate) unsaved: crate::unsaved::Unsaved,
     /// What the user was told of files that changed on disk (`app::strip`).
     pub(crate) changed: crate::strip::Told,
+    /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
+    pub(crate) said: BTreeMap<u64, &'static str>,
     /// The texts that the open list of kept texts shows (`app::kept`).
     pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
@@ -492,6 +494,7 @@ impl App {
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
+            said: Default::default(),
             changed: Default::default(),
             kept: Default::default(),
             private: Default::default(),
@@ -1061,6 +1064,7 @@ impl App {
         }
         self.windows.remove(&id);
         self.status_words.remove(&id);
+        self.said.remove(&id);
         self.close_window_docs(id);
         self.abandon_closed_reads();
         self.say_held();

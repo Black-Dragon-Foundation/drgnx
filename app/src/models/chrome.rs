@@ -65,6 +65,8 @@ tafl::model! {
         pub not_kept: String,
         /// `Waiting for the clipboard`, while a paste in the file that shows has no text yet.
         pub pasting: String,
+        /// What the last key or command could not do (`Nothing to undo`), until the next one.
+        pub said: String,
     }
 }
 
@@ -93,6 +95,8 @@ tafl::model! {
         pub branch: String,
         /// The second sentence.
         pub rest: String,
+        /// The warning before a choice that takes the whole file; it is never cut.
+        pub warns: String,
     }
 }
 

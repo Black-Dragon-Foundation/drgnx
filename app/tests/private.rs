@@ -159,19 +159,28 @@ run!(
     }
 );
 
-run!(
-    a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows,
-    |b, rt, dir, stub, app, file| {
-        // the editor ends before the hub says anything
+#[test]
+fn a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows() {
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
+        // the editor ends before the hub says anything, with all that runs in it
         stub.hold(ASKS);
         put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
         drop(app);
-        // the socket ends with the program: here the question that has no answer would keep it for a while
-        stub.drop_connection();
+        drop(stub);
+        drop(rt);
+        let root = runstav::paths::file_journals_in(&dir.join("streams"));
+        let free = skra::Journal::probe(b, &root, skra::doc_id_of(&file)).unwrap();
+        assert!(free.is_some(), "the editor that ended has the journal");
+        let rt = pool();
+        let stub = Wire::start(&rt);
         stub.answer(ASKS, says("ignored"));
-        app = app_at(b, &rt, dir, stub.socket());
+        let mut app = app_at(b, &rt, dir, stub.socket());
         common::configure(&mut app, 1, (1440, 900));
         app.open_now(b, file.parent().unwrap()).unwrap();
         app.pin_file_tab(1, &file).unwrap();
@@ -186,5 +195,7 @@ run!(
         app.keep_unsaved(b).unwrap();
         assert!(has(b, dir, &file, "new "));
         assert!(notices(&app).is_empty(), "{:?}", notices(&app));
-    }
-);
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}

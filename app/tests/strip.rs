@@ -70,7 +70,7 @@ run!(
         keys(&mut app, b, &["ctrl+s"]);
         assert_eq!(app.saves_pending(), 0);
         assert_eq!(on_disk(b, &file), "theirs\ntwo");
-        let refused = "Not saved: the file changed. Choose first.";
+        let refused = "Not saved: the file changed. Choose in the strip above.";
         assert!(app.window_text(1).contains(refused));
         keys(&mut app, b, &["escape"]);
         common::type_keys(&mut app, b, 1, "x");
@@ -90,6 +90,24 @@ run!(
         common::type_keys(&mut app, b, 1, "z");
         save(b, &rt, &mut app);
         assert_eq!(on_disk(b, &file), "my s\nx yzone\ntwo");
+    }
+);
+
+run!(
+    keys_that_come_before_a_frame_go_from_the_strip_to_the_text,
+    "one",
+    |b, rt, app, file| {
+        common::type_keys(&mut app, b, 1, "my ");
+        eitri::fs::write(b, &file, "theirs").unwrap();
+        says(b, &rt, &mut app, "See both");
+        keys(&mut app, b, &["ctrl+s"]);
+        // no frame between them: the letters, and a command that changes the text
+        for chord in ["a", "b", "backspace", "c"] {
+            app.queue_key(1, lykill::parse_chord(chord).unwrap()[0]);
+        }
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.window_rows(1), ["my acone"]);
+        assert_eq!(on_disk(b, &file), "theirs");
     }
 );
 
@@ -188,7 +206,7 @@ run!(
         });
         let said = app.palette_text(1);
         for words in [
-            "2 lines \u{b7} you kept the file",
+            "1 line \u{b7} you kept the file",
             "today ",
             "compare with the file",
         ] {
@@ -250,6 +268,9 @@ run!(
         eitri::fs::remove_file(b, &file).unwrap();
         says(b, &rt, &mut app, "is not on disk any more.");
         assert!(app.window_text(1).contains("Deleted on disk"));
+        // the Explorer keeps its row while the tab has the text, crossed out as the tab is
+        assert_eq!(app.gone_rows(), ["long.txt"]);
+        assert_eq!(app.unsaved_rows(), ["long.txt"]);
         keys(&mut app, b, &["ctrl+f6", "enter"]);
         quiet(b, &rt, &mut app);
         assert!(
@@ -258,6 +279,7 @@ run!(
         );
         save(b, &rt, &mut app);
         assert_eq!(on_disk(b, &file), "my one");
+        assert!(app.gone_rows().is_empty());
         // and once more, with the other choice
         common::type_keys(&mut app, b, 1, "new ");
         eitri::fs::remove_file(b, &file).unwrap();
@@ -281,7 +303,12 @@ run!(
     |b, rt, app, file| {
         common::type_keys(&mut app, b, 1, "my ");
         eitri::fs::write(b, &file, b"\x00\x01\xff").unwrap();
-        says(b, &rt, &mut app, "It is not text now.");
+        says(
+            b,
+            &rt,
+            &mut app,
+            "It is not text now. Your text would replace the whole file.",
+        );
         command(&mut app, b, "file.compare");
         says(b, &rt, &mut app, "the file before \u{2192} your text");
         command(&mut app, b, "file.keep-disk");
@@ -409,15 +436,14 @@ fn files_that_no_pane_shows_have_one_notice_and_a_list() {
         command(&mut app, b, "file.open-changed");
         let said = app.palette_text(1);
         assert!(said.contains("a.txt") && said.contains("b.txt"), "{said}");
+        // the list says all that the notice did: none stays behind it, or comes again for the same questions
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
         keys(&mut app, b, &["enter"]);
         says(b, &rt, &mut app, "See both");
-        // the notice is of the other one now
-        assert_eq!(titled(&app, "b.txt changed on disk").len(), 1);
+        // the other one is a command away
         command(&mut app, b, "file.open-changed");
         until_app_text(&mut app, b, "b.txt");
-        // and the first one is behind it again
-        assert_eq!(titled(&app, "a.txt changed on disk").len(), 1);
-        assert_eq!(notices(&app).len(), 1, "{:?}", notices(&app));
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
         drop((stub, app, rt));
     })
     .unwrap();

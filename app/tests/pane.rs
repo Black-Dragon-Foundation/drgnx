@@ -745,7 +745,7 @@ fn a_notice_with_a_long_path_shows_all_of_it(b) {
         text: text.clone(),
         ..tidindi::Notice::default()
     });
-    said(b, &rt, &mut app, "It is kept in");
+    common::draw(&mut app, b, 1);
     let boxes = app.notice_boxes(1);
     let words = boxes.iter().find(|x| x.kind == "text" && x.text == text).expect("the words").rect;
     assert!(words.h.0 >= 5.0 * 16.0, "{words:?}");

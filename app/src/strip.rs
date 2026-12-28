@@ -125,6 +125,7 @@ pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>, whole:
     let Some(ask) = ask_of(state) else {
         return Strip::default();
     };
+    let whole = whole && ask == Ask::Disk;
     let kept = "Your unsaved text is kept.".to_owned();
     let on = |says: &str| match new_branch(state) {
         Some(branch) => (says.to_owned(), format!("{branch}.")),
@@ -140,28 +141,30 @@ pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>, whole:
             },
         ),
         Ask::Absent => (on("is not on"), kept),
+        // the warning says it
+        Ask::Disk if whole => (plain("changed on disk."), String::new()),
         Ask::Disk => (plain("changed on disk."), kept),
         Ask::Gone => (plain("is not on disk any more."), kept),
         Ask::Text | Ask::Read => (plain("changed on disk."), unread_words(state)),
         Ask::Save => (plain("is not saved:"), save_words(state)),
     };
-    let ask = match ask {
-        Ask::Disk if whole => WHOLE,
-        ask => ask.word(),
-    };
-    let rest = if ask == WHOLE {
-        "No merge is possible: your text would replace all of it.".to_owned()
-    } else {
-        rest
+    let warns = match ask {
+        _ if whole => format!("The two texts cannot be joined. {REPLACES}"),
+        Ask::Text => REPLACES.to_owned(),
+        _ => String::new(),
     };
     Strip {
-        ask: ask.to_owned(),
+        ask: if whole { WHOLE } else { ask.word() }.to_owned(),
         name: name.to_owned(),
         says,
         branch,
         rest,
+        warns,
     }
 }
+
+/// The warning before a choice that writes the user's whole text over all that the file has.
+const REPLACES: &str = "Your text would replace the whole file.";
 
 /// Why the file of a document in state STATE cannot be compared.
 fn unread_words(state: &DocState) -> String {
@@ -214,7 +217,7 @@ fn unsaved_words(refused: Option<Ask>) -> String {
         Some(Ask::Gone) => "the file is gone",
         Some(Ask::Disk | Ask::Text | Ask::Read) => "the file changed",
     };
-    format!("Not saved: {why}. Choose first.")
+    format!("Not saved: {why}. Choose in the strip above.")
 }
 
 /// What the user chose.
@@ -580,20 +583,13 @@ impl App {
             return;
         }
         let key = DedupTag("changed".to_owned());
-        self.notices.post(Notice {
-            clear: true,
-            key: Some(key.clone()),
-            ..Notice::default()
-        });
+        self.end_changed_notice();
         let strips: Vec<Strip> = hidden
             .iter()
             .map(|(path, doc)| self.strip_for(path, *doc))
             .collect();
         let (text, open) = match strips.len() {
-            0 => {
-                self.changed.notice = None;
-                return;
-            }
+            0 => return,
             1 => ("Your unsaved text is kept.", "Open the file"),
             _ => ("Your unsaved text in each is kept.", "Show them"),
         };
@@ -615,6 +611,16 @@ impl App {
         }));
     }
 
+    /// The notice of the files that no pane shows goes.
+    fn end_changed_notice(&mut self) {
+        self.changed.notice = None;
+        self.notices.post(Notice {
+            clear: true,
+            key: Some(DedupTag("changed".to_owned())),
+            ..Notice::default()
+        });
+    }
+
     /// `file.open-changed` in window OS: the file that asks something and that no pane shows, or the list of them.
     pub(crate) fn open_changed(&mut self, os: u64) -> villa::Result<Changed> {
         match self.changed.hidden.as_slice() {
@@ -626,7 +632,11 @@ impl App {
                 self.open_for_user(os, &one, How::Pin)?;
                 Ok(self.all_dirty())
             }
-            _ => Ok(self.palette_open(os, crate::palette::Mode::Changed)),
+            _ => {
+                // the list says all that the notice did
+                self.end_changed_notice();
+                Ok(self.palette_open(os, crate::palette::Mode::Changed))
+            }
         }
     }
 
@@ -729,7 +739,7 @@ mod tests {
     /// The words of the strip in the order that it shows them.
     fn words(state: &DocState, mine: Option<&Head>) -> String {
         let s = strip_of(state, "gateway.rs", mine, false);
-        let all = [s.name, s.says, s.branch, s.rest];
+        let all = [s.name, s.says, s.branch, s.rest, s.warns];
         let all: Vec<String> = all.into_iter().filter(|w| !w.is_empty()).collect();
         all.join(" ")
     }
@@ -766,12 +776,12 @@ mod tests {
             ),
             (
                 unread(Unreadable::NotText),
-                "gateway.rs changed on disk. It is not text now.",
+                "gateway.rs changed on disk. It is not text now. Your text would replace the whole file.",
                 "Changed on disk",
             ),
             (
                 unread(Unreadable::TooLarge),
-                "gateway.rs changed on disk. It is too large to compare.",
+                "gateway.rs changed on disk. It is too large to compare. Your text would replace the whole file.",
                 "Changed on disk",
             ),
             (
@@ -841,9 +851,10 @@ mod tests {
         let strip = strip_of(&state, "a.rs", None, true);
         assert_eq!(strip.ask, "whole");
         assert_eq!(
-            strip.rest,
-            "No merge is possible: your text would replace all of it."
+            strip.warns,
+            "The two texts cannot be joined. Your text would replace the whole file."
         );
+        assert_eq!(strip.rest, "", "one sentence says it");
         // a question that has no merge anyway stays as it is
         let gone = strip_of(&conflicted(Conflict::Gone), "a.rs", None, true);
         assert_eq!(gone.ask, "gone");
@@ -852,9 +863,18 @@ mod tests {
     #[test]
     fn a_save_that_must_wait_for_a_choice_says_why() {
         for (ask, says) in [
-            (Ask::Disk, "Not saved: the file changed. Choose first."),
-            (Ask::Branch, "Not saved: the branch changed. Choose first."),
-            (Ask::Gone, "Not saved: the file is gone. Choose first."),
+            (
+                Ask::Disk,
+                "Not saved: the file changed. Choose in the strip above.",
+            ),
+            (
+                Ask::Branch,
+                "Not saved: the branch changed. Choose in the strip above.",
+            ),
+            (
+                Ask::Gone,
+                "Not saved: the file is gone. Choose in the strip above.",
+            ),
         ] {
             assert_eq!(unsaved_words(Some(ask)), says);
         }

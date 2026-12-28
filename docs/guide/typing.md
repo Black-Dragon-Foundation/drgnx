@@ -85,7 +85,8 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - One undo takes back one word that you typed, with the blanks after it. A step ends also when you move the cursor, start a
   new line, paste, save or run another command. Deletes in one direction go back word by word too.
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
-- After an undo, a redo brings the change back, until you type again.
+- After an undo, a redo brings the change back, until you type again. When there is no step to take back, the status bar says
+  "Nothing to undo" until your next key or click.
 - Undo works after a restart too, for the text that is not saved.
 - When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
 
@@ -111,8 +112,9 @@ You can close a tab, a window or the editor at any time: it asks nothing, and yo
 - When the disk is full, you can go on typing and saving, but text that is not saved is not protected against a crash. The
   status bar says so for as long as it lasts. After such a crash the editor can also call a file unsaved, or changed, that you
   had saved: the text in the file is right.
-- When the safety copy of a file cannot be read, a notice says why and names its folder. Nothing deletes it. The cause can
-  be that it is damaged, that a different version of drgnx made it, or that the system refuses the read.
+- When the safety copy of a file cannot be read, a notice says why and shows its folder. "Copy the path" copies it. Nothing
+  deletes it. The cause can be that it is damaged, that a different version of drgnx made it, or that the system refuses the
+  read.
 
 ## When you cannot type
 
@@ -153,10 +155,12 @@ With unsaved text, the editor compares the lines:
 - "Keep mine" keeps your lines where you and the file changed the same ones. The other lines that changed in the file come in
   beside your text, with their marks. One undo takes the choice back, and the strip asks again.
   You cannot take it back after a save. After a new start of the editor you can do it only when the choice brought lines
-  in: else an undo takes back what you typed before the choice, and the choice stays. When there is nothing to undo, a
-  notice says so.
-- When the editor cannot tell which lines changed, the strip says that no merge is possible. Then "Keep all of mine"
+  in: else an undo takes back what you typed before the choice, and the choice stays.
+- When the editor cannot tell which lines changed, the strip says that the two texts cannot be joined. Then "Keep all of mine"
   keeps your whole text, and a save writes it over all that the file has. "See both" shows in red the lines that go away.
+  For a file that is not text now, or too large to compare, "Keep mine" does the same.
+- A file that is not on the disk any more has its name crossed out in the tab and in the Explorer, until you close the tab or
+  put the file back.
 - "Keep my text" keeps your whole text over the file of the other branch.
 - After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.

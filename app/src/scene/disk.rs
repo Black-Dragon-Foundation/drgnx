@@ -63,6 +63,12 @@ reply, in bytes.\nconst LIMIT: usize = 16 * 1024 * 1024;\n\nimpl Gateway {\n    
 {\n        log(\"a reply\");\n        self.pending.push_back(reply);\n    }\n    pub fn len(&self) -> usize { \
 self.pending.len() }\n}\n";
 
+/// TEXT with so many lines after it that the pane has a scroll bar, which shows a mark for each block that came in.
+fn longer(text: &str) -> String {
+    let more = (0..60).map(|n| format!("// Slot {n} is free.\n"));
+    text.to_owned() + &more.collect::<String>()
+}
+
 const MAIN_BRANCH: &str = "main";
 const OTHER: &str = "fix/replies";
 const LONG: &str = "feature/companion-window-header-and-footer-layout";
@@ -123,7 +129,7 @@ fn mine(
 fn found(scene: &str) -> Option<Found> {
     let unread = |why| Found::Unreadable { why, hash: None };
     Some(match scene {
-        "came" | "seen" => Found::of(REPLIES_NOW.as_bytes()),
+        "came" | "seen" => Found::of(longer(REPLIES_NOW).as_bytes()),
         "absent" | "gone" => Found::Gone,
         "nottext" => unread(Unreadable::NotText),
         "yours" | "noread" => unread(Unreadable::NoPermission),
@@ -132,17 +138,27 @@ fn found(scene: &str) -> Option<Found> {
     })
 }
 
-/// The tabs, the texts and what the disk has in the scene SCENE.
-pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
+/// The tabs, the texts and what the disk has in the scene SCENE; LONG: its file has a long name.
+pub(super) fn state(
+    b: &saman::Blocking,
+    app: &mut App,
+    scene: &str,
+    long: bool,
+) -> villa::Result<()> {
     open_typed(b, app, "src/main.rs", MAIN, (0, 0, ""))?;
-    let name = if scene == "absent" {
+    let name = if long || scene == "absent" {
         COMPANION
     } else {
         GATEWAY
     };
     match scene {
-        "came" | "seen" => mine(b, app, name, REPLIES, (7, 20, " came in"))?,
-        "kept" | "beside" => open_typed(b, app, name, BASE, TYPED)?,
+        "came" | "seen" => mine(b, app, name, &longer(REPLIES), (7, 20, " came in"))?,
+        // the user kept the file's text, or saved: nothing is unsaved now
+        "kept" => open_typed(b, app, name, THEIRS, (0, 0, ""))?,
+        "beside" => {
+            let saved = BASE.replace("a reply", "a reply came in");
+            open_typed(b, app, name, &saved, (0, 0, ""))?;
+        }
         // the file was empty: no merge of two new texts is possible
         "whole" | "narrow" => mine(b, app, name, "", (0, 0, "// What waits for the gateway."))?,
         _ => mine(b, app, name, BASE, TYPED)?,

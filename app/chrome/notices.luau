@@ -34,6 +34,13 @@ ui.present("NoticeRow", function(ui, n)
         end)
         -- the second line is the look's `.tx .s`: 12 px, the kit's `small`
         ui.text(function() return n.text end, { style = "small", colour = "subtle", wrap = true })
+        -- a path has one row: it is cut in the middle, so that its last name shows
+        ui.when(function() return n.file ~= "" end, function(ui)
+          ui.row({ width = "fill" }, function(ui)
+            ui.text(function() return n.folder end, { style = "small", colour = "subtle", cut = true })
+            ui.text(function() return n.file end, { style = "small", colour = "subtle" })
+          end)
+        end)
         -- what the user can do about it, under the words; a button that only shows more is a quiet one
         ui.switch(function() return n.action .. "\n" .. n.action_label .. "\n" .. n.later end, function(ui, key)
           local action, words, later = table.unpack(string.split(key, "\n"))

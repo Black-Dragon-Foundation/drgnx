@@ -123,6 +123,15 @@ bod::command! {
 }
 
 bod::command! {
+    id: "notices.copy-path",
+    title: "Copy the path in a notice",
+    doc: "Put the path that a notice names on the clipboard: of the notice whose button was clicked, else of the newest one that names a path.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(json!({ "notices": "copy-path" })),
+}
+
+bod::command! {
     id: "chrome.reset",
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `strip`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
@@ -398,9 +407,9 @@ impl App {
         // a tab's place is registered before a window's view names it
         self.sync_panes();
         self.mark_file_tabs();
-        let unsaved = self.unsaved_paths();
+        let (unsaved, gone) = (self.unsaved_paths(), self.gone_paths());
         if let Some(x) = self.explorer.as_mut() {
-            x.set_unsaved(&mut self.engine, &unsaved);
+            x.set_marks(&mut self.engine, &unsaved, &gone);
         }
         self.say_trouble();
         self.say_held();
@@ -581,6 +590,7 @@ impl App {
                     .and_then(|t| self.doc_of_tab(t))
                     .filter(|doc| self.paste_waits(*doc))
                     .map_or_else(String::new, |_| "Waiting for the clipboard".to_owned()),
+                said: self.said.get(&os).copied().unwrap_or_default().to_owned(),
                 hold,
                 empty,
                 ..StatusBar::default()
@@ -660,7 +670,8 @@ impl App {
         // the click sets the focus and the selection, then gives its command
         let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
         if moved {
-            // the status bar says where the cursor is
+            // the status bar says where the cursor is, and nothing of the last key
+            self.said.remove(&os);
             self.sync_chrome();
         }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
@@ -678,8 +689,10 @@ impl App {
 
     /// The command ID of a click on object ARG in OS window OS.
     pub fn press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
+        let said = self.hush(os);
         let got = self.press_command(os, id, arg);
         match self.do_intents(os) {
+            Changed::Nothing if said && !got.redraws() => self.all_dirty(),
             Changed::Nothing => got,
             done => done,
         }
@@ -699,6 +712,11 @@ impl App {
                     .find(|r| id == "notices.act" && r.id == notice)
                     .map(|r| r.action)
                     .unwrap_or_default();
+                // the notice stays: the user may still want to read it
+                if action == "notices.copy-path" {
+                    let done = self.copy_notice_path(os, Some(notice));
+                    return done.unwrap_or_else(|e| self.command_failed(&action, &e));
+                }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
                     tracing::debug!("a notice was not dismissed: {e}");
                     return Changed::Nothing;
@@ -784,6 +802,18 @@ impl App {
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }
+    }
+
+    /// `notices.copy-path` in window OS: the path that the notice ID names goes on the clipboard; with none, that of the
+    /// newest notice that names one.
+    pub(crate) fn copy_notice_path(&mut self, os: u64, id: Option<u64>) -> villa::Result<Changed> {
+        let rows = self.rows.rows(&mut self.engine).into_iter();
+        let path = rows
+            .filter(|r| id.is_none_or(|id| r.id == id))
+            .map(|r| r.folder + &r.file)
+            .find(|path| !path.is_empty())
+            .ok_or_else(|| villa::Error::invalid("No notice names a path."))?;
+        Ok(self.shell_act(os, WindowAct::Copy(path)))
     }
 
     /// What the file commands asked in this step is done now: a dialog is asked for, a file opens in its tab. What the

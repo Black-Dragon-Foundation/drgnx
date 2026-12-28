@@ -112,10 +112,9 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
                 folder: home.join(at),
                 why: skjal::WhyUnread::Damaged,
             };
-            let said = crate::unsaved::unread(&unread, Some(home));
-            app.notices.post(said);
+            app.notices.post(crate::unsaved::unread(&unread));
         }
-        "undone" => app.say_undo(false, false),
+        "undone" => app.say_nothing(super::WINDOW, false),
         "refused" => app.say_not_typed(&main, &villa::Error::not_found("")),
         _ => {}
     }

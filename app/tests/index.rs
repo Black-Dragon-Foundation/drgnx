@@ -430,7 +430,8 @@ fn delete_with(
                 if r["method"] == "search/pause" {
                     break;
                 }
-                if !is_explorer(&r) {
+                // the reads that the link makes by itself are not what the delete sent
+                if r["method"] == "search/delete" {
                     seen.push(r);
                 }
             }

@@ -452,14 +452,12 @@ fn restored(
         path.display(),
         kept.display()
     );
-    let env = stig::Env::process();
-    let home = env.home().map(Path::new);
     let unread = Unread {
         path: Some(path.clone()),
         folder: kept,
         why,
     };
-    want.notices.post(crate::unsaved::unread(&unread, home));
+    want.notices.post(crate::unsaved::unread(&unread));
     skjal::Document::restore_text(b, root, path, at, ro)
 }
 
@@ -1045,6 +1043,15 @@ impl App {
     /// Whether the table has the file PATH: its text, or a read of it.
     pub(crate) fn holds_file(&self, path: &Path) -> bool {
         self.panes.files.contains_key(path)
+    }
+
+    /// The files that are gone from the disk and whose text a tab still has.
+    pub(crate) fn gone_paths(&self) -> std::collections::BTreeSet<PathBuf> {
+        let files = self.panes.files.iter();
+        files
+            .filter(|(_, f)| f.gone)
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     /// The tabs of files say what their file is: its icon, that it was deleted and that it is not saved. The one writer of

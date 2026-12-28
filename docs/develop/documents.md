@@ -218,7 +218,7 @@ the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads
   goes out, and the document asks again. A crash between the two leaves the question. A choice that brought no lines has no
   step: the undo at the text of the choice takes it back. **Limit:** after a restart only a choice with a step can be taken
   back. A save ends the choice.
-- **No merge is possible** when nobody knows the base, when it was empty, or when the comparison came to its bound (`hlidskjalf::Merge3::coarse`)
+- **The two texts cannot be joined** when nobody knows the base, when it was empty, or when the comparison came to its bound (`hlidskjalf::Merge3::coarse`)
   with a conflict (`Document::keeps_whole`). Then, and for a branch, a file that is gone and one that cannot be read,
   `keep_mine_in` keeps the whole text and makes the other text the one that the next save may replace, and no other one.
 - **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the

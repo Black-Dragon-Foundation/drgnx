@@ -76,7 +76,10 @@ fn renders_at_s1_and_s2(n: usize) {
                 .unwrap();
                 let _code = drgnx::scene::run(b, &a).unwrap();
                 let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
-                assert_eq!(png_size(&png), (1440 * m, 900 * m), "{name} at {m}");
+                // a narrow window has no room for the docks: the pictures say what its status bar shows
+                let narrow = name.contains("-unkept-narrow") || name.contains("-notsaved-narrow");
+                let wide = if narrow { 640 } else { 1440 };
+                assert_eq!(png_size(&png), (wide * m, 900 * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
                     &eitri::fs::read(b, out.join(format!("{name}-facts.json"))).unwrap(),
                 )
@@ -91,6 +94,9 @@ fn renders_at_s1_and_s2(n: usize) {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
+                if narrow {
+                    continue;
+                }
                 // with no project there is no Explorer card and no Agent card (the views spec)
                 // a split centre has one card more
                 let shown = if [
@@ -99,6 +105,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     "file-cursors",
                     "file-changed",
                     "file-names",
+                    "file-narrow",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p))
@@ -217,11 +224,23 @@ fn the_scenes_of_a_files_states_show_them() {
             ),
             (
                 "file-notsaved-light",
-                "Not saved: the file changed. Choose first.",
+                "Not saved: the file changed. Choose in the strip above.",
             ),
-            ("file-whole-dark", "your text would replace all of it"),
-            ("file-narrow-dark", "your text would replace all of it"),
+            (
+                "file-notsaved-narrow-light",
+                "Not saved: the file changed. Choose in the strip above.",
+            ),
+            (
+                "file-unkept-narrow-light",
+                "Your unsaved text is not protected",
+            ),
+            ("file-whole-dark", "The two texts cannot be joined."),
+            ("file-whole-long-dark", "would replace the whole file"),
+            ("file-narrow-dark", "would replace the whole file"),
+            ("file-nottext-dark", "would replace the whole file"),
             ("file-whole-dark", "removes the red lines from the file"),
+            ("file-undone-dark", "Nothing to undo"),
+            ("file-damaged-dark", "Copy the path"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             // a notice is a document of its own, over the window's

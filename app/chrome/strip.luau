@@ -12,7 +12,7 @@ local answers = {
     { "file.keep-mine", "Keep my text" }, { "file.close-changed", "Close the tab" } },
   disk = { cap = true,
     { "file.compare", "See both" }, { "file.keep-mine", "Keep mine" }, { "file.keep-disk", "Keep the file's" } },
-  -- no merge is possible: then the choice is between the two whole texts, and the words say so
+  -- the two texts cannot be joined: then the choice is between the two whole texts, and the words say so
   whole = { cap = true,
     { "file.compare", "See both" }, { "file.keep-mine", "Keep all of mine" }, { "file.keep-disk", "Keep the file's" } },
   gone = { cap = true,
@@ -40,11 +40,13 @@ ui.present("Strip", function(ui, s)
         -- why a save failed is what the strip is there for: it is cut, and does not go
         local rest = { style = "label", colour = "muted" }
         if ask == "save" then rest.cut = true else rest.drop = 1 end
-        if ask ~= "whole" then ui.text(function() return s.rest end, rest) end
+        ui.when(function() return s.rest ~= "" end, function(ui)
+          ui.text(function() return s.rest end, rest)
+        end)
       end)
-      -- the warning before a choice that takes the whole text: a row of its own in a narrow pane, and never cut
-      if ask == "whole" then
-        ui.text(function() return s.rest end, { style = "label", colour = "muted", wrap = true })
+      -- the warning before a choice that takes the whole file: a row of its own in a narrow pane, and never cut
+      if ask == "whole" or ask == "text" then
+        ui.text(function() return s.warns end, { style = "label", colour = "muted", wrap = true })
       end
       for i, b in ipairs(buttons) do
         ui.button(b[1], s, { small = true, quiet = i > 1, words = b[2], cap = i == 1 and buttons.cap and "↵" or nil })

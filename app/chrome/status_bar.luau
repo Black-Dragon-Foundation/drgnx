@@ -84,13 +84,20 @@ ui.present("StatusBar", function(ui, s)
     ui.when(function() return s.not_kept ~= "" end, function(ui)
       seg(ui, { drop = 13, role = "status" }, function(ui)
         ui.icon("triangle-alert", { width = 14, height = 14, colour = "warn" })
-        ui.text(function() return s.not_kept end, { style = "small", colour = "warn" })
+        -- the text's own colour, which every ground keeps readable: the icon says that it is a warning
+        ui.text(function() return s.not_kept end, { style = "small", colour = "fg" })
       end)
     end)
     -- a paste that has no text yet, and what may wait for it: it is the last word to go
     ui.when(function() return s.pasting ~= "" end, function(ui)
       seg(ui, { drop = 14, role = "status" }, function(ui)
         ui.text(function() return s.pasting end, { style = "small" })
+      end)
+    end)
+    -- the answer to a key that changed nothing, until the next one
+    ui.when(function() return s.said ~= "" end, function(ui)
+      seg(ui, { drop = 13, role = "status" }, function(ui)
+        ui.text(function() return s.said end, { style = "small", colour = "fg" })
       end)
     end)
     -- what happened to the file on the disk. The words are a button when they are of files that do not show

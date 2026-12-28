@@ -213,14 +213,29 @@ run!(
 );
 
 run!(
-    an_undo_with_nothing_to_take_back_says_so_once,
+    an_undo_with_nothing_to_take_back_says_so_until_the_next_key,
     "one",
     |b, rt, app, file| {
+        let says = |app: &mut App, words: &str| app.window_text(1).contains(words);
         keys(&mut app, b, &["ctrl+z", "ctrl+z"]);
-        assert_eq!(titled(&app, "There is nothing to undo").len(), 1);
+        assert!(says(&mut app, "Nothing to undo"));
         keys(&mut app, b, &["ctrl+y"]);
-        assert_eq!(titled(&app, "There is nothing to redo").len(), 1);
-        assert_eq!(app.window_rows(1), ["one"]);
+        assert!(says(&mut app, "Nothing to redo"));
+        assert!(!says(&mut app, "Nothing to undo"));
+        keys(&mut app, b, &["right"]);
+        assert!(!says(&mut app, "Nothing to"));
+        // a click and a typed letter take it away too
+        let start = crate::cursor::start_of(crate::thumb::views(&mut app)[0], 0);
+        keys(&mut app, b, &["ctrl+z"]);
+        common::click(&mut app, b, 1, start);
+        assert!(!says(&mut app, "Nothing to"));
+        keys(&mut app, b, &["ctrl+z"]);
+        assert!(says(&mut app, "Nothing to undo"));
+        common::type_keys(&mut app, b, 1, "a");
+        assert!(!says(&mut app, "Nothing to"));
+        assert_eq!(app.window_rows(1), ["aone"]);
+        let said = crate::pane::notices(&app);
+        assert!(said.is_empty(), "{said:?}");
     }
 );
 

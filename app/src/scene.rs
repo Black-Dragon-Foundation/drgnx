@@ -1,5 +1,6 @@
 //! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
-//! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
+//! 900 logical px (a `narrow` one at 640 by 900), written as `NAME.png` and `NAME-facts.json` (the geometry that the rows
+//! assert).
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
@@ -34,15 +35,16 @@ use std::process::ExitCode;
 /// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
 /// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
 /// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
-/// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone` and `file-refused` each show a notice of typing
-/// and saving, and `file-pasting` a paste that waits for its text. A file that changed on the disk (`scene/disk.rs`):
-/// `file-came` and `file-seen` have the lines that came in, `file-branch`, `file-absent`, `file-names`, `file-changed`,
-/// `file-gone`, `file-nottext`, `file-noread`, `file-nosave`, `file-stripkeys`, `file-notsaved` (after a save that wrote
-/// nothing), `file-whole` (no merge is possible) and `file-narrow` (that in two panes) a strip, `file-compare` and
-/// `file-yours` the compare view, `file-told` and `file-several` the notice of files that do not show, `file-asks` their
-/// list, `file-kept` the list of kept texts, and `file-beside` the notice of a text that a save set aside. A `kit` scene is
-/// every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 202] = [
+/// `file-one`, `file-unkept`, `file-closing`, `file-damaged` and `file-refused` each show a notice of typing and saving,
+/// `file-undone` the words after an undo with no step, and `file-pasting` a paste that waits for its text. A file that
+/// changed on the disk (`scene/disk.rs`): `file-came` and `file-seen` have the lines that came in, `file-branch`,
+/// `file-absent`, `file-names`, `file-changed`, `file-gone`, `file-nottext`, `file-noread`, `file-nosave`, `file-stripkeys`,
+/// `file-notsaved` (after a save that wrote nothing), `file-whole` (the two texts cannot be joined; `file-whole-long`: with
+/// a long name) and `file-narrow` (that in two panes) a strip, `file-compare` and `file-yours` the compare view, `file-told`
+/// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
+/// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
+/// states in a narrow window. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 211] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -163,6 +165,9 @@ pub const SCENES: [(&str, &str); 202] = [
     ("file-unkept-dark", "dark"),
     ("file-unkept-light", "light"),
     ("file-unkept-hc", "high-contrast"),
+    ("file-unkept-narrow-dark", "dark"),
+    ("file-unkept-narrow-light", "light"),
+    ("file-unkept-narrow-hc", "high-contrast"),
     ("file-closing-dark", "dark"),
     ("file-closing-light", "light"),
     ("file-closing-hc", "high-contrast"),
@@ -220,9 +225,15 @@ pub const SCENES: [(&str, &str); 202] = [
     ("file-notsaved-dark", "dark"),
     ("file-notsaved-light", "light"),
     ("file-notsaved-hc", "high-contrast"),
+    ("file-notsaved-narrow-dark", "dark"),
+    ("file-notsaved-narrow-light", "light"),
+    ("file-notsaved-narrow-hc", "high-contrast"),
     ("file-whole-dark", "dark"),
     ("file-whole-light", "light"),
     ("file-whole-hc", "high-contrast"),
+    ("file-whole-long-dark", "dark"),
+    ("file-whole-long-light", "light"),
+    ("file-whole-long-hc", "high-contrast"),
     ("file-narrow-dark", "dark"),
     ("file-narrow-light", "light"),
     ("file-narrow-hc", "high-contrast"),
@@ -268,6 +279,15 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
+
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar.
+fn size_of(name: &str) -> (i32, i32) {
+    if name.split('-').nth(2) == Some("narrow") {
+        (640, SIZE.1)
+    } else {
+        SIZE
+    }
+}
 
 /// The scene's one window.
 const WINDOW: u64 = 1;
@@ -414,7 +434,11 @@ pub fn render(
         output: scale as f32,
         ..Scale::default()
     };
-    let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
+    let window = size_of(name);
+    let size = (
+        Lp(window.0 as f32).to_px(&s).0,
+        Lp(window.1 as f32).to_px(&s).0,
+    );
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
@@ -437,7 +461,7 @@ pub fn render(
         first_dial(b, &mut app, FIRST_DIAL)?;
         app
     };
-    app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    app.add_window(WINDOW, window, kvardi::snap::scale_120ths(f64::from(scale)));
     if ["start", "explorer", "file", "goto-line"]
         .iter()
         .any(|p| name.starts_with(p))

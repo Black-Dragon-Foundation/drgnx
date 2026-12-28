@@ -156,7 +156,10 @@ fn a_saved_zoom_counts_from_the_first_frame() {
             configured(&mut app, id);
             let scale = app.displays.scale(id).unwrap();
             assert_eq!((scale.output, scale.app), (output, 1.5), "window {id}");
-            assert_eq!(next_frame(b, &mut app), Some((id, 0)), "its first scale");
+            // the window that was there says its number from now on, so it has a frame too
+            let mut frames = std::iter::from_fn(|| next_frame(b, &mut app));
+            let first = frames.find(|(window, _)| *window == id);
+            assert_eq!(first, Some((id, 0)), "its first scale");
             while next_frame(b, &mut app).is_some() {}
         }
         // the window goes to a display of 200 %
