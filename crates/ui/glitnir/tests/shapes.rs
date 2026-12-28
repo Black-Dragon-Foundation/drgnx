@@ -486,6 +486,7 @@ fn text(id: u64, clip: Rect, n: i32, kind: AtlasKind) -> Prim {
                     x: i * 7,
                     adv: 7,
                     kind,
+                    cluster: 0,
                 })
                 .collect(),
             color: INK,
