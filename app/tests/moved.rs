@@ -202,8 +202,10 @@ fn run(app: &mut App, b: &saman::Blocking, id: u64, command: &str) {
     common::turn_only(app, b);
 }
 
-fn middle(r: LpRect) -> (f32, f32) {
-    (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+/// A point in the upper left part of the pane R. At scale 2 it is in the pane whether the app reads the pointer's place as
+/// device px, which the shell gives, or as logical px.
+fn inside(r: LpRect) -> (f32, f32) {
+    (r.x.0 + 40.0, r.y.0 + 60.0)
 }
 
 /// Lines of many lengths, some of them empty.
@@ -310,9 +312,9 @@ fn a_moved_picture_equals_a_full_picture() {
             match what {
                 "the wheel" => {
                     let notches = [-2, -1, 1, 2, 3][dice.roll(5) as usize];
-                    wheel(&mut app, b, id, middle(pane), scale, notches);
+                    wheel(&mut app, b, id, inside(pane), scale, notches);
                 }
-                "a click" => click(&mut app, b, id, middle(pane), scale),
+                "a click" => click(&mut app, b, id, inside(pane), scale),
                 "down" | "shift+down" => keys(&mut app, b, id, what),
                 "a notice" => {
                     app.notices().post(Notice {
@@ -433,7 +435,7 @@ fn a_scroll_moves_one_pane_of_one_window() {
         for (id, scale, nth) in [(1, 1.0, 0), (2, 2.0, 0), (1, 1.0, 1)] {
             let pane = views_of(&mut app, id)[nth];
             let rows = app.window_rows(id);
-            wheel(&mut app, b, id, middle(pane), scale, 1);
+            wheel(&mut app, b, id, inside(pane), scale, 1);
             let got = p.settle(&mut app, b, &format!("window {id}, pane {nth}"));
             let now = app.window_rows(id);
             assert_eq!(
