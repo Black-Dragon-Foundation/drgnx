@@ -4,6 +4,8 @@
 //! test-pattern: real socket (the stub hub of `erindi::stub`); the files are real ones in a temp folder, the pointer
 //! comes in as records through `App::step`, and what is painted is read from the frames that the app draws.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use drgnx::frame::App;
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
@@ -300,32 +302,33 @@ impl Rig<'_> {
         }
     }
 
-    /// A tab takes the hover and the click on its first px, and the px before it takes neither.
-    fn tabs(&mut self) {
+    /// The painted tabs of the files TITLES, left to right: the drawn rows that hold their names.
+    fn painted_tabs(&mut self, titles: [&str; 2]) -> Vec<Rect> {
         let s = self.scale();
         let boxes = self.app.window_boxes(1);
-        // the group with the two tabs: whether the docks beside it are folded depends on the zoom
-        let tabs: Vec<Rect> = self
-            .app
-            .cards(1)
-            .into_iter()
-            .map(|card| {
-                let mut tabs: Vec<Rect> = boxes
-                    .iter()
-                    .filter(|x| {
-                        x.rect.h.0 == 30.0
-                            && x.rect.y.0 == card.y.0 + 4.0
-                            && x.rect.x.0 >= card.x.0
-                            && x.rect.x.0 < card.x.0 + card.w.0
-                    })
-                    .map(|x| x.rect.to_px(&s))
-                    .collect();
-                tabs.sort_by_key(|r| r.x);
-                tabs.dedup();
-                tabs
-            })
-            .find(|tabs| tabs.len() == 2)
-            .unwrap_or_else(|| panic!("{:?}: no group with two tabs", self.case));
+        let tab_of = |name: &mynd::BoxFact| {
+            std::iter::successors(name.parent, |p| boxes.iter().find(|y| y.id == *p)?.parent)
+                .filter_map(|p| boxes.iter().find(|y| y.id == p))
+                .find(|y| y.kind == "row" && y.rect.h.0 == 30.0)
+                .map(|y| y.rect.to_px(&s))
+        };
+        let mut tabs: Vec<Rect> = boxes
+            .iter()
+            .filter(|x| x.kind == "text" && titles.contains(&x.text.as_str()))
+            .filter_map(tab_of)
+            .collect();
+        tabs.sort_by_key(|r| r.x);
+        tabs
+    }
+
+    /// A tab takes the hover and the click on its first px, and the px before it takes neither.
+    fn tabs(&mut self) {
+        let tabs = self.painted_tabs(["long.txt", "other.txt"]);
+        assert!(
+            tabs.len() == 2 && tabs[0].y == tabs[1].y && tabs[0].x + tabs[0].w < tabs[1].x,
+            "{:?}: two tabs side by side: {tabs:?}",
+            self.case
+        );
         let y = tabs[0].y + tabs[0].h / 2;
         let (first, second) = ((tabs[0].x, y), (tabs[1].x, y));
         let gap = (tabs[1].x - 1, y);
@@ -360,36 +363,57 @@ impl Rig<'_> {
     }
 }
 
+/// The checks of one case, by name.
+const CHECKS: [(&str, fn(&mut Rig<'_>)); 5] = [
+    ("rows", |r| r.rows()),
+    ("wheel", |r| r.wheel_edges()),
+    ("thumb", |r| r.thumb()),
+    ("divider", |r| r.divider()),
+    ("tabs", |r| r.tabs()),
+];
+
 #[test]
 fn the_item_under_the_pointer_is_the_one_that_is_painted_there() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, file) = file_of(b, &rt, dir.path(), &numbered_lines(2000));
-        let other = file.with_file_name("other.txt");
-        let text: String = (0..2000).map(|i| format!("other {i}\n")).collect();
-        eitri::fs::write(b, &other, &text).unwrap();
-        app.pin_file_tab(1, &other).unwrap();
-        crate::pane::read_done(b, &rt, &mut app, &other);
-        app.pin_file_tab(1, &file).unwrap();
-        app.split_file_tab(1, &file).unwrap();
+        for name in ["other", "third"] {
+            let next = file.with_file_name(format!("{name}.txt"));
+            let text: String = (0..2000).map(|i| format!("{name} {i}\n")).collect();
+            eitri::fs::write(b, &next, &text).unwrap();
+            app.pin_file_tab(1, &next).unwrap();
+            crate::pane::read_done(b, &rt, &mut app, &next);
+        }
+        // the tab that shows moves to the right, and the left group keeps two tabs
+        app.split_file_tab(1, &file.with_file_name("third.txt"))
+            .unwrap();
         common::draw(&mut app, b, 1);
         crate::pointer_scale::on_a_display(&mut app, 1);
         let mut dice = Dice(7);
+        let mut failed = Vec::new();
         for (i, case) in cases(&mut dice).into_iter().enumerate() {
             apply(&mut app, b, case);
-            let mut rig = Rig {
-                app: &mut app,
-                b,
-                dice: Dice(100 + i as u32),
-                case,
-            };
-            rig.rows();
-            rig.wheel_edges();
-            rig.thumb();
-            rig.divider();
-            rig.tabs();
+            for (name, check) in CHECKS {
+                let mut rig = Rig {
+                    app: &mut app,
+                    b,
+                    dice: Dice(100 + i as u32),
+                    case,
+                };
+                // one run says every case that fails, so a failed check does not end the test
+                if let Err(why) = catch_unwind(AssertUnwindSafe(|| check(&mut rig))) {
+                    let why = why
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| why.downcast_ref::<&str>().copied())
+                        .unwrap_or("a panic with no words");
+                    failed.push(format!("{name}: {case:?}: {why}"));
+                    button(rig.app, 1, (0.0, 0.0), false);
+                }
+            }
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
         drop((stub, app, rt));
     })
     .unwrap();
