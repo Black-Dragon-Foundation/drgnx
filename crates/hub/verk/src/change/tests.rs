@@ -80,3 +80,48 @@ fn the_ops_are_the_change_rows_of_the_table() {
         .collect();
     assert_eq!(rows, OPS);
 }
+
+fn help_text(tool: &str, ops: &[&str], only: Option<&str>) -> String {
+    match help_of(tool, ops, only) {
+        ToolResult::Ok { text, .. } => text,
+        _ => panic!("help answers no text"),
+    }
+}
+
+/// `def` has a form of its own: help says each form with an example, for each op that takes it.
+#[test]
+fn help_says_the_forms_that_def_takes() {
+    for op in ["rename", "signature", "move"] {
+        let text = help_text("change", &OPS, Some(op));
+        assert!(
+            text.contains("H:src/a.rs#") && text.contains("src/a.rs:12@"),
+            "{op}: {text}"
+        );
+    }
+}
+
+/// A `search` handle with a `#name` is taken only when that name is the definition's: help says so.
+#[test]
+fn help_says_that_the_name_of_a_search_handle_must_be_the_definitions() {
+    for op in ["rename", "signature", "move"] {
+        let text = help_text("change", &OPS, Some(op));
+        assert!(text.contains("and its #name"), "{op}: {text}");
+    }
+}
+
+/// An agent that is told to run no checks must not take `tx check` for a build.
+#[test]
+fn help_of_tx_says_that_check_runs_no_build() {
+    let text = help_text("tx", &crate::tx::OPS, None);
+    assert!(text.contains("runs no build"), "{text}");
+}
+
+/// `tx check` also runs the user's two commands: help names both settings.
+#[test]
+fn help_of_tx_names_the_commands_that_check_runs() {
+    let text = help_text("tx", &crate::tx::OPS, None);
+    assert!(
+        text.contains("workbench.format-command") && text.contains("workbench.file-rules-command"),
+        "{text}"
+    );
+}

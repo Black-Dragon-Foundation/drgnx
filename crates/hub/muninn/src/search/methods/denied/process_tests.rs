@@ -517,6 +517,53 @@ fn a_pack_stays_only_under_the_list_that_it_was_written_under() {
     }
 }
 
+/// A user names a file of theirs as the target of an export that fails: the file stays as it was.
+#[test]
+fn an_export_that_fails_leaves_the_file_at_its_target_as_it_was() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let config = paths::config_dir(&env_of(dir.path()));
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let project = hub.project(&*host, &root).await.unwrap();
+        project.refresh_now().await.unwrap();
+        let cache = Counts::new().cache_in(project.caches()).await;
+        for (kind, key, _) in hrafn::missing(project.store(), &cache, 100).await.unwrap() {
+            let row = (key, vec![0.5; TEST_TINY.dims]);
+            let dims = TEST_TINY.dims as u32;
+            cache.put(kind, dims, &[row]).await.unwrap();
+        }
+        drop(project);
+        let folder = dir.path().join("mine");
+        eitri::fs::create_dir_all(b, &folder).unwrap();
+        let out = folder.join("out.vpack");
+        eitri::fs::write(b, &out, "mine").unwrap();
+        let (at, target, beside) = (config.join(DENY_FILE), out.clone(), folder.clone());
+        let deny = hub.dirs().unwrap().deny.clone();
+        // the list breaks at the first look that finds the export at work on the disk
+        deny.at_each_step(move |b, step| {
+            let untouched = eitri::fs::read_to_string(b, &target).is_ok_and(|t| t == "mine");
+            let alone = eitri::fs::read_dir(b, &beside).is_ok_and(|d| d.count() == 1);
+            if step != Step::Stamps || (untouched && alone) || eitri::fs::present(b, &at) {
+                return;
+            }
+            eitri::replace_file(b, &at, b"{").unwrap();
+        });
+        let row = runstav::registry::find("search/export").unwrap();
+        let p = (row.decode)(&json!({"root": root, "out": out})).unwrap().0;
+        let answer = super::super::answer(&hub, &*host, p).await;
+        let e = answer
+            .unwrap_or_else(|_| panic!("the search serves an export"))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        assert_eq!(eitri::fs::read_to_string(b, &out).unwrap(), "mine");
+        assert_eq!(eitri::fs::read_dir(b, &folder).unwrap().count(), 1);
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
 /// Records that the hub judged under one list do not go out in this process under another.
 #[test]
 fn records_judged_under_another_list_are_refused() {

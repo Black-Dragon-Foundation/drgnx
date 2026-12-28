@@ -6,7 +6,7 @@ use drgnx::chrome::Mode;
 use drgnx::frame::App;
 use mynd::Grants;
 use serde_json::json;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 
 const W: u64 = 7;
 
@@ -25,12 +25,7 @@ fn shown(b: &saman::Blocking) -> App {
     );
     assert!(app.step(configure).unwrap().redraws());
     app.commit(b).expect("the first frame");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        W,
-        0,
-    ))
-    .unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 

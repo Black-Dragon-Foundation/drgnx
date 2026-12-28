@@ -36,6 +36,9 @@ struct Waiting {
 pub struct Pacing {
     pub damage_only: bool,
     pub discard: bool,
+    /// `present` answers every waiting feedback `discarded`, never `presented` (`mode`'s `feedback`): a compositor
+    /// that answers the frame callback of a picture it never put on a screen.
+    pub unpresented: bool,
     pub hold: usize,
     /// The profile allows `occlude`.
     pub occlusion: bool,
@@ -330,6 +333,10 @@ impl State {
                     .partition(|w| w.damaged || !damage_only);
                 *list = kept;
                 for w in shown {
+                    if self.pacing.unpresented {
+                        w.cb.discarded();
+                        continue;
+                    }
                     w.cb.presented(
                         &self.output,
                         now,
@@ -364,8 +371,9 @@ pub fn present(state: &mut State, req: &Value) -> Value {
     json!({"ok": true})
 }
 
-/// `{"cmd":"mode","frames":"all"|"damage-only","discard":bool,"hold_buffers":N}`: change the pacing modes
-/// (each field optional).  Lowering `hold_buffers` releases at once.
+/// `{"cmd":"mode","frames":"all"|"damage-only","discard":bool,"feedback":"presented"|"discarded","hold_buffers":N,
+/// "forget_frames":bool}`: change the pacing modes (each field optional).  Lowering `hold_buffers` releases at once.
+/// `forget_frames` is no mode: every frame callback that waits now is never answered.
 pub fn mode(state: &mut State, req: &Value) -> Value {
     if let Some(f) = req.get("frames").and_then(Value::as_str) {
         match f {
@@ -376,10 +384,28 @@ pub fn mode(state: &mut State, req: &Value) -> Value {
     if let Some(d) = req.get("discard").and_then(Value::as_bool) {
         state.pacing.discard = d;
     }
+    if let Some(f) = req.get("feedback").and_then(Value::as_str) {
+        match f {
+            "presented" | "discarded" => state.pacing.unpresented = f == "discarded",
+            _ => return err("feedback is \"presented\" or \"discarded\""),
+        }
+    }
     if let Some(n) = req.get("hold_buffers").and_then(Value::as_u64) {
         state.pacing.hold = n as usize;
         let popped = state.pacing.trim();
         state.buffers_released(popped);
+    }
+    if req.get("forget_frames").and_then(Value::as_bool) == Some(true) {
+        state.surfaces.retain(|s| s.is_alive());
+        for surface in &state.surfaces {
+            with_states(surface, |st| {
+                st.cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .clear();
+            });
+        }
     }
     json!({"ok": true})
 }

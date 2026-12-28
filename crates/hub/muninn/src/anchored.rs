@@ -1,14 +1,16 @@
-//! Which file an anchor of a memory means, seen from the records' folder: the one rule, for the check that makes a memory
-//! stale ([`crate::search`]) and for the lines that a read of a file adds ([`of_read`]). Plain: paths in, an answer out,
+//! Which file an anchor of a memory means, seen from the records' folder: for the check that makes a memory stale
+//! ([`crate::search`]) and for the lines that a read of a file adds ([`of_read`]). Plain: paths in, an answer out,
 //! with no open project and no index.
 //!
-//! An anchor path is that of a file below the records' folder: the folder's own file, else that of the first repository
-//! directly below it that has the path. So an anchor means one file, never each file of the same name.
+//! An anchor path is that of a file below the records' folder ([`norn::records_folder`], which the deny list's
+//! judgement reads too): the folder's own file, else that of the first repository directly below it that has the path.
+//! So an anchor means one file, never each file of the same name.
 
 use std::future::Future;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use norn::records_folder::{meanings, repos};
 use norn::store::CoordDb;
 
 /// Where an anchor's file is.
@@ -30,14 +32,10 @@ pub(crate) fn locate(
     root: &Path,
     rel: &str,
 ) -> At {
-    if !Path::new(rel)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
+    let Some(files) = meanings(records, repos, Path::new(rel)) else {
         return At::Elsewhere;
-    }
-    for base in std::iter::once(records).chain(repos.iter().map(PathBuf::as_path)) {
-        let at = base.join(rel);
+    };
+    for (_, at) in files {
         match eitri::fs::symlink_metadata(b, &at) {
             Ok(_) => {
                 return at
@@ -51,18 +49,6 @@ pub(crate) fn locate(
         }
     }
     At::Gone
-}
-
-/// The repositories directly below RECORDS, in name order; none when the folder cannot be read.
-pub(crate) fn repos(b: &saman::Blocking, records: &Path) -> Option<Vec<PathBuf>> {
-    let mut out: Vec<PathBuf> = eitri::fs::read_dir(b, records)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| eitri::fs::present(b, p.join(".git")))
-        .collect();
-    out.sort();
-    Some(out)
 }
 
 /// The main checkout of the repository that the checkout at DIR belongs to: DIR itself, or for a linked worktree the

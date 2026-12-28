@@ -250,6 +250,47 @@ fn a_pull_is_answered_by_the_usual_need_where_a_job_can_be_paused() {
     .unwrap();
 }
 
+/// [D] pure (the desktop, 2026-12-27): a job whose one run used 27,650 MiB, on a machine that has 28,250 MiB free and a
+/// ceiling of 29,169. It goes to the machine when no job is there. When the runner admitted a job after its last state,
+/// that state still says that no job holds memory: the pull's lower figure does not let the large job start beside it.
+#[test]
+fn a_job_over_the_empty_machine_goes_there_only_when_no_job_is_there() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for busy in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                add(&q, "r1", 600);
+                hello(&q, "r1", true, 100);
+                let x = job("x1", Priority::P3, 64);
+                let spec = x.spec.clone();
+                q.hand(move |_, q, st| {
+                    let mut ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0});
+                    ran["mem_peak_mib"] = json!(27_650);
+                    q.record_run(st, &spec, "r1", &ran, 10);
+                });
+                say_state(&q, "r1", 100, false, None, |s| {
+                    s.free_mib = 28_250;
+                    s.ceiling_mib = 29_169;
+                });
+                if busy {
+                    q.submit_on_owner(job("a1", Priority::P2, 64), 100);
+                    q.tick(100);
+                    let on = q.row_on_owner("a1").unwrap().machine;
+                    assert_eq!(on.as_deref(), Some("r1"), "the first job is there");
+                    // its next pull, before its next look at the machine
+                    q.core(|st| st.runners.get_mut("r1").unwrap().pull = Some(27_250));
+                }
+                q.submit_on_owner(x, 101);
+                q.tick(101);
+                let on = q.row_on_owner("x1").unwrap().machine;
+                assert_eq!(on.is_some(), !busy, "a job is there: {busy}");
+            }
+        })
+    })
+    .unwrap();
+}
+
 /// [D] pure (job-sizing design §5.5): the sizing basis of a job carries the evictions the job had (what the store counted),
 /// where `evict-max` of them make the next attempt a probe: it was a constant 0, so no job ever reached it
 #[test]

@@ -367,8 +367,15 @@ fn a_refusal_names_the_exact_call() {
         ),
         ("cat drgnx/AGENTS.md | grep -n Tests".to_string(), "Read"),
         ("sed -n 1,40p drgnx/AGENTS.md".to_string(), "Read"),
-        ("sed -i s/a/b/ tooling/x.sh".to_string(), "Edit"),
-        ("cat > tooling/x.sh <<EOF\necho\nEOF".to_string(), "Write"),
+        // the edit hook refuses the agent's own tools for these files, so the words name `change`
+        (
+            "sed -i s/a/b/ tooling/x.sh".to_string(),
+            "mcp__drgnx__change op=edit",
+        ),
+        (
+            "cat > tooling/x.sh <<EOF\necho\nEOF".to_string(),
+            "mcp__drgnx__change op=edit",
+        ),
     ] {
         let m = message(&judge(&cmd, Path::new(ORG), &cx), &cx);
         assert!(m.starts_with("Refused: ") && m.contains(word), "{cmd}: {m}");

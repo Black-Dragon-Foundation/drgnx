@@ -33,17 +33,13 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert!(app.step(configure(1, size)).unwrap().redraws());
     assert!(app.commit(b).is_some(), "the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 
@@ -73,7 +69,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         eitri::fs::create_dir(b, &project).unwrap();
         app.open_now(b, &project).unwrap();
         app.commit(b);
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         let before = app.commits;
         assert!(app.step(configure(2, (1000, 700))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
@@ -128,7 +124,8 @@ fn a_theme_change_redraws_the_live_window_at_once() {
 fn an_unchanged_window_commits_no_frame() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
-        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+        let done = Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0);
+        assert_eq!(app.step(done).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
         // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
         // title row changes its name, and the status row below the cards keeps its words

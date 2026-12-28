@@ -52,15 +52,16 @@ impl Hub {
     }
 
     /// Whether the open index of ROOT's checkout has the file PATH (`search/why` with `held`), from its rows: no git
-    /// runs, and a project that is not open holds nothing.
+    /// runs. None when nothing is known: the project is not open, or its view of the worktree is not ready. That is not
+    /// "not held": `change` reaches the file, so a hook's refusal of an edit stands.
     pub(super) async fn holds(
         &self,
         host: &dyn Host,
         root: &Path,
         path: &str,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<bool>, Error> {
         let Some(project) = self.open_at(root).await else {
-            return Ok(false);
+            return Ok(None);
         };
         let found = project.holds(root, path, host.is_touched(root)).await;
         found.map_err(|e| internal(e.to_string()))

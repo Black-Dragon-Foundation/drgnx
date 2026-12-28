@@ -22,7 +22,7 @@ The first frame is drawn before anything else is waited on: no hub, no file and 
 `App::commit` gives a `glitnir::layer::Frame`: one atomic commit of a window's layers. Each `LayerCommit` carries the
 layer's committed scene (when it changed), its damage and its properties, and the frame carries the scale generation
 it was laid out at. A window gets a frame only when its state changed, it is configured and not suspended, and the
-compositor has shown its last frame (`FrameDone`). A frame callback with nothing changed commits nothing.
+compositor has answered its last frame's callback. A frame callback with nothing changed commits nothing.
 
 What the window draws is `draw::window_scene`: the gap, the three cards and the project's name in the title row, as
 `glitnir` primitives committed into a scene. `drgnx scene` calls the same function and composes it the same way
