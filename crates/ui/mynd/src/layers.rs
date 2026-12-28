@@ -115,7 +115,8 @@ impl Layers {
         stands
             .iter()
             .filter_map(|n| {
-                let o = old.iter().find(|o| o.name == n.name)?;
+                // the same view in the same place: only how far it is scrolled differs
+                let o = old.iter().find(|o| Stand { at: n.at, ..**o } == *n)?;
                 let dy = i32::try_from(o.at.saturating_sub(n.at)).ok()?;
                 (dy != 0 && dy.saturating_abs() < n.area.h).then_some(Move {
                     band: n.area,
