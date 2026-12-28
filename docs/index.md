@@ -82,6 +82,7 @@ comment on their first pull request. `CONTRIBUTING.md` covers building, the rule
 ## Sponsoring
 
 Sponsorship pays for the time to build drgnx and the machines its tests run on:
+[GitHub Sponsors](https://github.com/sponsors/Black-Dragon-Foundation) or
 [Buy Me a Coffee](https://buymeacoffee.com/upmanyu).
 Grant programmes can read `funding.json` (FLOSS/fund format).
 
