@@ -38,7 +38,9 @@ fn a_hub_that_answers_while_the_editor_starts_is_shown() {
         let (pool, kept) = (Arc::clone(&rt), std::rc::Rc::clone(&stub));
         BEFORE_THE_WATCH.set(Some(Box::new(move || {
             pool.block_on(async {
-                kept.replace(Some(Stub::start_at(&socket, false).await));
+                let hub = Stub::start_at(&socket, false).await;
+                hub.answer("status", serde_json::json!({ "pid": 1 }));
+                kept.replace(Some(hub));
                 state
                     .wait_for(erindi::State::is_ready)
                     .await
