@@ -42,6 +42,7 @@ straumr = { path = "../../hub/straumr", version = "0.1.0" }
 [dev-dependencies]
 stig.workspace = true
 raun.workspace = true
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: the test's pool worker waits for the test with no token
 proptest.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
 # a canvas without its label does not compile (tests/compile)

@@ -109,6 +109,14 @@ fn a_save_runs_saving_then_clean() {
         let DocState::Dirty { since } = store.doc_state(doc).expect("the state") else {
             panic!("an edit makes the document dirty");
         };
+        // the pool's one worker is held, so the save cannot end before the test has seen it run
+        let (started, on) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let _hold = e.pool().spawn("test:hold", async move {
+            saman::delivered(started.send(()), "the test");
+            saman::delivered(saman::recv_held(&gate), "the test lets the worker go");
+        });
+        saman::recv(b, &on).expect("the hold never started");
         mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
         assert!(
             matches!(
@@ -117,6 +125,7 @@ fn a_save_runs_saving_then_clean() {
             ),
             "the save is running"
         );
+        saman::delivered(release.send(()), "the worker is waiting");
         docs.settle_saves(&notices);
         assert_eq!(
             store.doc_state(doc).expect("the state"),
