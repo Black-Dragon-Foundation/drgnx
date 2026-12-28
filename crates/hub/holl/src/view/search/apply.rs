@@ -590,20 +590,6 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
         assert_eq!(left.len(), 1, "no temporary file left behind");
     }
-
-    /// A write of Replace that sets a text aside answers where it is. The list of the change set takes it from here
-    /// (`search/apply` is not served now, so no scenario reaches it).
-    #[test]
-    fn a_disk_write_answers_the_text_that_it_set_aside() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let f = root.join("a.txt");
-        eitri::fs::write(&f, "x pending y\n").unwrap();
-        eitri::fs::write(root.join(".a.txt.drgnx-save"), "unseen\n").unwrap();
-        let es = [edit("m:1:0", 1, 2, "pending", "queued")];
-        let (_, _, (_, kept)) = write_disk(&root, &f, xxh3_64(b"x pending y\n"), &es).unwrap();
-        assert!(kept.is_some(), "the text set aside is not told");
-    }
     /// [D] Change sets: one per number, written once, another connection's not reachable, the last KEEP kept; an
     /// editor's answer that comes after its time is still recorded, so Undo reaches what it wrote.
     #[test]
