@@ -1868,6 +1868,18 @@ mod tests {
     }
 
     #[test]
+    fn a_number_two_tasks_of_a_plan_have_is_refused_with_both_ids() {
+        let d = p("plan", &["status", "plan:aa-1", "1", "done"]).unwrap();
+        let view = json!({"version": 3, "tasks": [
+            {"id": "task:aa-2", "number": "1", "steps": []},
+            {"id": "task:aa-3", "number": "1", "steps": []}]});
+        let (r, seen) = run_fake(&d.sub, vec![Ok(view), Ok(json!({}))]);
+        let e = r.map(|x| x.0).unwrap_err().to_string();
+        assert!(e.contains("task:aa-2") && e.contains("task:aa-3"), "{e}");
+        assert_eq!(seen.len(), 1, "nothing is written: {seen:?}");
+    }
+
+    #[test]
     fn plan_status_carries_its_reason_to_plans_write() {
         let c = p(
             "plan",
