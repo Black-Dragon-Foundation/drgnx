@@ -202,6 +202,15 @@ pub fn str_of(e: &Ent, key: &str) -> Option<String> {
     e.data.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The number of the plan task with DATA and BODY.  A record of a file says it in its heading: data made when
+/// `Task 0.1` was read as `0` holds `0` until the piece is read again.
+pub(crate) fn number_of<'a>(data: &'a Value, body: Option<&'a str>) -> Option<&'a str> {
+    data.get("records")
+        .and(body)
+        .and_then(saga::md::piece_number)
+        .or_else(|| data.get("number").and_then(Value::as_str))
+}
+
 /// The version of a plan: the latest change to it or to one of its tasks.
 fn version(conn: &Tx, plan: i64) -> Result<u64, CoordError> {
     let v: i64 = conn.query_row(
@@ -234,7 +243,8 @@ pub fn load(conn: &Tx, id: &str) -> Result<Loaded, CoordError> {
     for n in dsts(conn, plan.n, "parent_of")? {
         ents.extend(live(conn, n)?.filter(|e| e.kind == "task"));
     }
-    let number = |e: &Ent| str_of(e, "number").unwrap_or_else(|| e.id.clone());
+    let number =
+        |e: &Ent| number_of(&e.data, e.body.as_deref()).map_or_else(|| e.id.clone(), str::to_owned);
     let (mut roles, mut profiles, mut bodies) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut tasks = Vec::new();
     for e in &ents {
@@ -484,15 +494,24 @@ pub async fn may_change(
     }
 }
 
+/// The task of PLAN with NUMBER; refused when two have it, so none is picked for the caller.
 fn task_by_number(conn: &Tx, plan: i64, number: &str) -> Result<Option<Ent>, CoordError> {
+    let mut found: Vec<Ent> = Vec::new();
     for n in dsts(conn, plan, "parent_of")? {
         if let Some(e) = live(conn, n)?.filter(|e| e.kind == "task")
-            && str_of(&e, "number").as_deref() == Some(number)
+            && number_of(&e.data, e.body.as_deref()) == Some(number)
         {
-            return Ok(Some(e));
+            found.push(e);
         }
     }
-    Ok(None)
+    if found.len() > 1 {
+        let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
+        return Err(CoordError::Refused(format!(
+            "{number} is the number of more than one task of this plan: {}; give one of their headings another number",
+            ids.join(" and ")
+        )));
+    }
+    Ok(found.pop())
 }
 
 pub fn write_plan(
@@ -659,6 +678,18 @@ pub fn write_plan(
                             .collect()
                     });
                     let old = e.body.clone().unwrap_or_default();
+                    // a reason that this one replaces is kept as a note of the task
+                    if let (Some(_), Some(reason)) = (&w.status, &w.reason)
+                        && saga::status::status_reason(&old).as_deref() != Some(reason.as_str())
+                        && let Some(was) = saga::status::full_reason(&old)
+                    {
+                        norn::tracker::ops::add_note(
+                            tx,
+                            &e,
+                            "progress",
+                            &format!("The reason on the status line before this one: {was}"),
+                        )?;
+                    }
                     let new = saga::plan::rewrite_task(
                         &old,
                         &saga::plan::TaskRewrite {

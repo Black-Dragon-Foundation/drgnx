@@ -375,7 +375,8 @@ fn label_line<'a>(body: &'a str, label: &str) -> Option<&'a str> {
 
 /// The task numbers a `**Depends:**` line names (`Task 3, 4b and Task 7`); none for `—` or `none`.
 fn task_numbers(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
+    s.split(|c: char| !c.is_alphanumeric() && c != '.')
+        .map(|w| w.trim_matches('.'))
         .filter(|w| {
             w.starts_with(|c: char| c.is_ascii_digit()) && crate::md::task_number(w) == Some(*w)
         })

@@ -711,6 +711,11 @@ impl Piece {
     fn seq(&self) -> Option<u64> {
         self.data["records"]["seq"].as_u64()
     }
+
+    /// A plan task's number ([`number_of`](crate::runner::effects::number_of)).
+    fn number(&self) -> Option<&str> {
+        crate::runner::effects::number_of(&self.data, Some(&self.body))
+    }
 }
 
 /// The live pieces of the file at PATH from the graph, in order.
@@ -1179,7 +1184,7 @@ async fn ledger_marks(
         .collect();
     let mut changes: Vec<(i64, Value)> = Vec::new();
     for t in &tasks {
-        let Some(number) = t.data["number"].as_str() else {
+        let Some(number) = t.number() else {
             continue;
         };
         let want = marks
@@ -1639,7 +1644,7 @@ async fn ledger_rulings(
         .map(|p| p.n);
     let by_number: Vec<(String, i64)> = tasks
         .iter()
-        .filter_map(|t| Some((t.data["number"].as_str()?.to_owned(), t.n)))
+        .filter_map(|t| Some((t.number()?.to_owned(), t.n)))
         .collect();
     // what each wanted line comes to: its id, its title, its data (the parent's entity number is in it)
     let comes: Vec<(String, String, Value)> = wanted
@@ -1769,7 +1774,7 @@ async fn ledger_branch(
     let dir = ledger.parent().unwrap_or(Path::new("/")).to_path_buf();
     let all_done = !tasks.is_empty()
         && tasks.iter().all(|t| {
-            let number = t.data["number"].as_str().unwrap_or("");
+            let number = t.number().unwrap_or("");
             t.status.as_deref() == Some("done")
                 || marks.iter().any(|m| m.tasks.iter().any(|n| n == number))
         });
@@ -1910,9 +1915,7 @@ async fn ledger_commits(
         .iter()
         .filter_map(|m| {
             let first = m.tasks.first()?;
-            let t = tasks
-                .iter()
-                .find(|t| t.data["number"].as_str() == Some(first.as_str()))?;
+            let t = tasks.iter().find(|t| t.number() == Some(first.as_str()))?;
             Some((t.n, m.commits.clone()))
         })
         .collect();

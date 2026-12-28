@@ -52,7 +52,9 @@ fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> 
         }
     }
     // the plan the task is a part of keeps the mutations table
-    let number = e.data["number"].as_str().unwrap_or("").to_owned();
+    let number = crate::runner::effects::number_of(&e.data, e.body.as_deref())
+        .unwrap_or("")
+        .to_owned();
     let mut st = c.prepare(
         "select p.data from link l join entity p on p.n = l.src \
          where l.dst = ?1 and l.kind = 'parent_of' and l.tx_to = ?2 and p.kind = 'plan' and p.retired_tx is null",

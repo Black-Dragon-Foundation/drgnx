@@ -738,6 +738,22 @@ pub(crate) fn writable_task_with(
         return Err(r.into());
     }
     if is_parsed(&e) {
+        let of_a_plan = e.data.pointer("/records/mirror") == Some(&Value::Bool(true));
+        if full
+            && e.kind == "task"
+            && of_a_plan
+            && e.data.get("number").is_some()
+            && ops.iter().any(|o| o.starts_with("status."))
+        {
+            return Err(refused(format!(
+                "this task is of the plan {}: set its status with `drgnx plan status PLAN TASK STATUS` (or `work` \
+                 op=plan_write)",
+                e.data
+                    .pointer("/records/file")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&e.id)
+            )));
+        }
         return Err(from_a_file(&e, full));
     }
     if !jobs && let Some(job) = job_of(&e) {

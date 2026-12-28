@@ -1435,7 +1435,7 @@ fn decide(
         && let Ok(p) = saga::record::parse_plan(text, &shown(path))
     {
         for t in live.iter().filter(|t| t.kind == "task") {
-            let Some(n) = t.data["number"].as_str() else {
+            let Some(n) = t.number() else {
                 continue;
             };
             if !p.tasks.iter().any(|x| x.number == n) {
