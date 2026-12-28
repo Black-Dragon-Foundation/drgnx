@@ -323,6 +323,20 @@ impl Place {
         let name = format!("{}{}", self.kept_prefix, hex(&text[..8]));
         self.kept_dir.join(name)
     }
+
+    /// A name for TEXT that no kept file has: a kept file is never written over, as a program may still write into it.
+    fn free_kept(&self, text: &Id) -> PathBuf {
+        let first = self.kept(text);
+        let mut at = first.clone();
+        let mut n = 1u32;
+        while std::fs::symlink_metadata(&at).is_ok() {
+            let mut name = first.clone().into_os_string();
+            name.push(format!("-{n}"));
+            at = name.into();
+            n += 1;
+        }
+        at
+    }
 }
 
 /// Whether PATH names a side file of a safe write that is beside its file: a write under way, never a file of the
@@ -710,7 +724,7 @@ impl<'a> Writing<'a> {
         let mut bytes = Vec::new();
         from.read_to_end(&mut bytes)?;
         std::fs::create_dir_all(&place.kept_dir)?;
-        let at = place.kept(&id(&bytes));
+        let at = place.free_kept(&id(&bytes));
         crate::write::replace_file_mode(&at, &bytes, 0o600)?;
         if !self.kept.contains(&at) {
             self.kept.push(at);
@@ -725,7 +739,7 @@ impl<'a> Writing<'a> {
             // a program may still write into it: the file itself is kept
             Some(text) if self.unknown => {
                 std::fs::create_dir_all(&place.kept_dir)?;
-                let at = place.kept(&text);
+                let at = place.free_kept(&text);
                 std::fs::rename(&place.side, &at)?;
                 self.kept.push(at);
             }

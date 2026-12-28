@@ -121,6 +121,40 @@ fn a_text_that_came_after_the_compare_is_put_back_and_no_text_is_lost() {
 }
 
 #[test]
+fn a_kept_file_is_never_written_over() {
+    saman::entry(|b| {
+        let r = repo();
+        for late in [true, false] {
+            fs::write(&r.file, OLD).unwrap();
+            let mut wrote = false;
+            let refused = write_at(b, &request(&r.file, Some(OLD), Some(NEW)), &mut |at| {
+                match at {
+                    At::Compare => fs::write(&r.file, "theirs\n").unwrap(),
+                    At::Back if !wrote => {
+                        wrote = true;
+                        fs::write(&r.file, "third\n").unwrap();
+                    }
+                    _ => {}
+                }
+                Flow::Go
+            })
+            .expect_err("another text came");
+            if late {
+                // a program that still has the kept file open writes into it
+                fs::write(&refused.kept[0], "theirs, then more\n").unwrap();
+            }
+        }
+        let mut kept = kept_texts(r.dir.path());
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![b"theirs\n".to_vec(), b"theirs, then more\n".to_vec()]
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn two_writes_to_one_path_never_mix() {
     saman::entry(|b| {
         let r = repo();
@@ -373,6 +407,8 @@ struct World {
     /// The inodes that a program removed or replaced by name.
     unlinked: Vec<u64>,
     held: Option<Held>,
+    /// The write under way passed its check.
+    landed: bool,
 }
 
 fn inode(path: &Path) -> Option<u64> {
@@ -495,6 +531,7 @@ fn order(b: &Blocking, form: Form, seed: u64) -> Vec<String> {
         excused: Vec::new(),
         unlinked: Vec::new(),
         held: None,
+        landed: false,
     };
     let mut saw = vec![OLD.to_vec()];
     for turn in 0..2 {
@@ -504,6 +541,10 @@ fn order(b: &Blocking, form: Form, seed: u64) -> Vec<String> {
             w.act();
         }
         let step = |at: At, w: &mut World| {
+            // the write found the expected text in the displaced file: it is done, whatever comes after
+            if at == At::Check {
+                w.landed = true;
+            }
             // a writer that the write waits for closes its file
             if at == At::Waiting {
                 w.finish();
@@ -537,8 +578,10 @@ fn order(b: &Blocking, form: Form, seed: u64) -> Vec<String> {
             _ => None,
         };
         // a done write wrote over the text that the caller saw, and no other; its own text must be at the path now, or
-        // written over by a program
-        if done || recovered == Some(Recovered::Done) {
+        // written over by a program. A write that died after its check is done, though its recovery finds another text
+        // at the path and cannot tell.
+        let landed = std::mem::take(&mut w.landed);
+        if done || landed || recovered == Some(Recovered::Done) {
             saw.extend(seen);
             w.wrote.push((new, u64::MAX));
         }

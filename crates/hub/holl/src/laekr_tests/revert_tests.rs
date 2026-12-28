@@ -925,5 +925,6 @@ fn the_hub_refuses_each_old_undo_method_with_a_reason() {
             AGENT,
             "no file is written"
         );
+        fx.f.end_now().await;
     })
 }
