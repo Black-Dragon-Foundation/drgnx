@@ -197,7 +197,7 @@ impl Line {
         let held = |p: &&Part| !spare.contains(*p) || read.contains(*p);
         let ids = |parts: BTreeSet<&Part>| parts.into_iter().map(|p| p.0.clone()).collect();
         let ready = |r: &&Record| matches!(r.state, State::Ready { .. });
-        let last = self.results.records().iter().filter(ready).next_back();
+        let last = self.results.records().iter().rfind(ready);
         let pins = PlanPins {
             active: ids(self.disk.keys().filter(held).collect()),
             dead: ids(self.results.taken_over()),
