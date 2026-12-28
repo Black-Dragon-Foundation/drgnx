@@ -98,9 +98,11 @@ impl Session {
     }
 
     fn step(&mut self, ev: Event) {
-        if let Event::Wake { item, .. } = &ev {
-            self.sent.extend(item.key.clone());
-        }
+        let wake = match &ev {
+            Event::Wake { item, .. } => item.key.clone(),
+            _ => None,
+        };
+        self.sent.extend(wake.clone());
         let turn_ev = match &ev {
             Event::Proc { ev, .. } | Event::Turn(ev) => Some(ev.clone()),
             _ => None,
@@ -130,6 +132,13 @@ impl Session {
                 // the list keeps it out: it goes, by design
                 Effect::Turn(TurnEffect::PutBack { .. }) if withheld => {
                     if let Some(key) = &before {
+                        self.sent.remove(key);
+                    }
+                }
+                // the process is being ended for good: the core takes nothing and the sender keeps the wake (its row
+                // stays)
+                Effect::Turn(TurnEffect::Exited) => {
+                    if let Some(key) = &wake {
                         self.sent.remove(key);
                     }
                 }

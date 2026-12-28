@@ -262,6 +262,8 @@ struct Model {
     /// Exits the shell feeds next (a kill it did).
     exits: Vec<AgentExit>,
     jobs: u32,
+    /// The job results that arrived: each is another job's, with an id of its own.
+    results: u32,
     process_gone: u32,
     processes: u32,
     session_end: u32,
@@ -295,6 +297,7 @@ impl Model {
             socket_open: true,
             exits: Vec::new(),
             jobs: 0,
+            results: 0,
             process_gone: 0,
             processes: 0,
             session_end: 0,
@@ -525,7 +528,8 @@ impl Model {
                     return Ok(());
                 }
                 self.jobs -= 1;
-                let job = format!("x{}", self.jobs);
+                let job = format!("x{}", self.results);
+                self.results += 1;
                 self.apply(Event::Wake {
                     item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
                     job,
