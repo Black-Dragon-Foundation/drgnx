@@ -4,8 +4,8 @@
 use super::*;
 use crate::net::proxy::{Upstream, UpstreamFailure};
 
-/// A user's proxy on loopback that answers every CONNECT with ANSWER, then sends AFTER and echoes. The heads it got
-/// are on the receiver.
+/// A user's proxy on loopback that answers every CONNECT with ANSWER, then sends AFTER and echoes. With an empty
+/// ANSWER it closes the connection. The heads it got are on the receiver.
 async fn users_proxy(
     answer: &'static str,
     after: Vec<u8>,
@@ -19,7 +19,8 @@ async fn users_proxy(
             saman::spawn("users-proxy-conn", async move {
                 let head = read_head(&mut c).await;
                 saman::delivered(tx.send(head), "the head the user's proxy got");
-                if c.write_all(answer.as_bytes()).await.is_err()
+                if answer.is_empty()
+                    || c.write_all(answer.as_bytes()).await.is_err()
                     || c.write_all(&after).await.is_err()
                 {
                     return;
