@@ -52,7 +52,7 @@ fn newer(now: &'static Schema, create: fn() -> String) -> &'static Schema {
 }
 
 /// The streams' store of a newer version.
-fn newer_streams() -> &'static Schema {
+pub(super) fn newer_streams() -> &'static Schema {
     newer(streams_schema(), newer_streams_tables)
 }
 
@@ -62,7 +62,7 @@ fn newer_decisions() -> &'static Schema {
 }
 
 /// A streams' store of today's schema in ENV, with a segment of one stream's log when SEGMENT says so.
-fn streams_file(b: &saman::Blocking, env: &Env, segment: bool) -> PathBuf {
+pub(super) fn streams_file(b: &saman::Blocking, env: &Env, segment: bool) -> PathBuf {
     let path = plan::files_of(b, env, streams_schema()).remove(0);
     let stream = path.parent().unwrap().join("00000000000000ab");
     eitri::fs::create_dir_all(b, &stream).unwrap();

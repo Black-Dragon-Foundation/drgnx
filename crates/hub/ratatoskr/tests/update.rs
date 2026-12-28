@@ -450,6 +450,17 @@ impl Host for Fake {
         self.note(format!("program {}", program.display()));
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
+        // a hub opens its stores at once: a lease that the update still holds refuses it
+        let stores = Stores::of(b, &self.env)?;
+        for kind in Kind::ALL {
+            let file = stores.file(kind);
+            if eitri::fs::present(b, &file) {
+                drop(
+                    urdr::take_lease(b, &file)
+                        .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?,
+                );
+            }
+        }
         self.running.set(true);
         if let Some(f) = self.on_start.borrow().as_ref() {
             f(b);
@@ -1713,6 +1724,8 @@ fn jobs_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
     let (conn, opened) = urdr::schema::open(b, &JOBS_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+    // a jobs store that a hub ran on has the counter of its starts
+    urdr::set_meta(&urdr::open_fixture(&file).unwrap(), "epoch", "1").unwrap();
     put_allow_row(&file, "p", "net", &["old.test:443"]);
     (fake, file)
 }
@@ -2750,5 +2763,7 @@ mod in_use;
 #[cfg(feature = "test-hooks")]
 mod log_kept;
 mod rename;
+#[cfg(feature = "test-hooks")]
+mod review;
 mod sets;
 mod store_plan;

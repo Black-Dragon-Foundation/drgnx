@@ -59,6 +59,8 @@ pub enum Cut {
     Checked,
     /// The file says checked.
     Recorded,
+    /// The state file is renamed into its place, and the flush of its folder fails (a fault, not a crash).
+    WriteUnflushed,
     /// A way back raised the older stores' counters and carried the allow-lists.
     Prepared,
     /// A way back wrote the state file; the links still name the newer version.
@@ -451,6 +453,10 @@ fn write_and_link(
     let data = paths::data_dir(env);
     state.linked = false;
     record::write(b, &data, &state).map_err(|e| (Step::Swap, Some(e)))?;
+    if host.cut(Cut::WriteUnflushed) {
+        let e = villa::Error::io("the state file's folder was not flushed");
+        return Err((Step::Swap, Some(e)));
+    }
     if host.cut(cuts[0]) {
         return Err((Step::Swap, None));
     }
