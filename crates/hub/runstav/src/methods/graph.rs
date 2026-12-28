@@ -484,9 +484,6 @@ pub struct ExciseParams {
     pub fields: Option<Bounded<Vec<ExciseField>, 5>>,
     /// Kept in `excise_log` (never the content).
     pub reason: Text,
-    /// Remove the backup copies and exports that still hold the excised text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotate_backups: Option<bool>,
     /// Redact the session transcripts that hold it, in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcripts: Option<bool>,
@@ -507,10 +504,13 @@ pub struct ExciseAnswer {
     /// `readers` or `writer`: what kept the WAL from being truncated (close drgnx editors, then `graph scrub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<String>,
+    /// The backups and set-aside copies that still hold the excised text. The excise removes none: `graph/privacy
+    /// {delete_copies}` removes those that the user names.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_holding: Vec<String>,
+    /// The exports that still hold it: the user's files, listed only.
     #[serde(default, deserialize_with = "null_as_empty")]
-    pub backups_removed: Vec<String>,
+    pub exports_holding: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_holding: Vec<String>,
     /// The files of older folders of the hub's stores that hold the text: never removed by a request.
@@ -821,8 +821,8 @@ pub struct Settings {
 pub struct PrivacyParams {
     /// Read `personal-notes-allow.json` and `personal-notes-deny.json` again now and apply the change.
     pub reload: bool,
-    /// Delete these copies, as an earlier answer's `backups_holding` named them, after the user confirmed: only the
-    /// backups count; exports are never deleted.
+    /// Delete these copies, as an earlier answer's `backups_holding` named them (of `graph/excise` or `graph/privacy`),
+    /// after the user confirmed: only the backups count; exports are never deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_copies: Option<Bounded<Vec<String>, 1000>>,
 }

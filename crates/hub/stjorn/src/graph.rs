@@ -957,8 +957,9 @@ fn older_goes(
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text (removed or
-/// redacted on request).
+/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text, listed and kept
+/// (`held_copy`): none is removed here (the user is asked for each by name, `graph/privacy {delete_copies}`). The
+/// transcripts are redacted on request.
 async fn excise_of(
     w: &Writer,
     dirs: Option<&StoreDirs>,
@@ -1007,39 +1008,25 @@ async fn excise_of(
     }
     let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
     let kept_needles = rep.needles.clone();
-    let rotate = p.rotate_backups == Some(true);
-    let (holding, only, note) = crate::clock::blocking(move |b| {
+    let (holding, exports, only, note) = crate::clock::blocking(move |b| {
         let found = excise::holding(
             b,
             &norn::privacy::kept_copies(b, &data, &live),
             &kept_needles,
         );
-        // a copy that can be the only one of newer days is named, never removed
+        // the exports are the user's own files; a copy that can be the only one of newer days is never removed on request
         let deletable = norn::privacy::deletable_copies_in(b, &data, &live);
         let export = data.join("export");
-        let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) = found
-            .into_iter()
-            .partition(|f| deletable.contains(f) || f.starts_with(&export));
-        // read before the removal: it is what the removal costs
+        let (exports, found): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| f.starts_with(&export));
+        let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| deletable.contains(f));
+        // what a deletion costs, said before the user is asked for it
         let note = norn::privacy::way_back_note(b, &data, &holding);
-        (holding, only, note)
+        (holding, exports, only, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
-    for f in holding {
-        if rotate {
-            let gone = f.clone();
-            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
-                Ok(Ok(())) => {
-                    a.backups_removed.push(show(&f));
-                    continue;
-                }
-                Ok(Err(e)) => tracing::warn!("cannot remove {}: {e}", f.display()),
-                Err(e) => tracing::warn!("cannot remove {}: {e}", f.display()),
-            }
-        }
-        a.backups_holding.push(show(&f));
-    }
     // the older folders of the hub's stores hold the text too (the streams' segments hold file texts)
     let mut older = only;
     if let Some(d) = dirs {
@@ -1054,10 +1041,13 @@ async fn excise_of(
                 .map_err(|e| internal(e.to_string()))?,
         );
     }
-    // kept, so that `graph/privacy` names them again until they are gone
-    norn::privacy::hold(&writer, &older)
+    // kept, so that `graph/privacy` names them again until they are gone: once the values are blanked, nothing could
+    // find them again
+    norn::privacy::hold(&writer, &[&holding[..], &older[..]].concat())
         .await
         .map_err(|e| internal(e.to_string()))?;
+    a.backups_holding = holding.iter().map(|f| show(f)).collect();
+    a.exports_holding = exports.iter().map(|f| show(f)).collect();
     a.older_holding = older.iter().map(|f| show(f)).collect();
     a.older_goes = older_goes(writer.data(), &older, &a.backups_holding, note);
     if let Some(d) = dirs {
@@ -2286,10 +2276,7 @@ async fn privacy(
         w.db.hub_folder().map(Path::to_path_buf),
     );
     let (older, holding, note) = crate::clock::blocking(move |b| {
-        let (older, holding): (Vec<PathBuf>, Vec<PathBuf>) = held.into_iter().partition(|f| {
-            hub.as_ref().is_some_and(|hub| f.starts_with(hub))
-                || norn::privacy::only_copy(b, &data, f)
-        });
+        let (older, holding) = norn::privacy::split_held(b, &data, hub.as_deref(), held);
         let note = norn::privacy::way_back_note(b, &data, &holding);
         (older, holding, note)
     })

@@ -115,7 +115,8 @@ fn a_half_removed_folder_is_never_taken_for_a_store() {
     .unwrap();
 }
 
-// 6: at the first place the database goes first; side files with no database are removed by the next clean-up
+// 6: at the first place the database goes first; side files with no database that are no more than what was left are
+// removed by the next clean-up
 #[test]
 fn side_files_of_a_removed_first_place_go_with_the_next_clean_up() {
     saman::entry(|b| {
@@ -125,9 +126,48 @@ fn side_files_of_a_removed_first_place_go_with_the_next_clean_up() {
         eitri::fs::remove_file(b, &first).unwrap();
         let wal = first.with_extension("db-wal");
         eitri::fs::write(b, &wal, "left by a removal that stopped").unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        eitri::fs::open(b, &wal)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
         *fake.schemas.borrow_mut() = vec![&AT_3];
         done(fake.update(b, &fake.from(&build(b, d.path(), "c3"))), &fake);
         assert!(!there(b, &wal), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+// the user moved the database away by hand, to save it: what is beside it holds newer rows than the folder that was
+// left, so it is not what a removal left, and stays
+#[test]
+fn a_database_that_the_user_moved_away_keeps_what_is_beside_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, _) = installed_twice(b, d.path());
+        let first = first_work(&fake.env);
+        eitri::fs::rename(b, &first, d.path().join("rescued.db")).unwrap();
+        let wal = first.with_extension("db-wal");
+        eitri::fs::write(b, &wal, "the newest rows").unwrap();
+        *fake.schemas.borrow_mut() = vec![&AT_3];
+        done(fake.update(b, &fake.from(&build(b, d.path(), "c3"))), &fake);
+        assert!(there(b, &wal), "{}", fake.said());
+        assert!(fake.said().contains("so they are kept"), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_streams_database_that_the_user_moved_away_keeps_the_logs_and_the_key() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, _) = streams_moved(b, d.path());
+        let home = older.parent().unwrap().parent().unwrap().to_path_buf();
+        eitri::fs::rename(b, home.join("streams.db"), d.path().join("rescued.db")).unwrap();
+        eitri::fs::write(b, &older, "the events and the newest ones").unwrap();
+        done(fake.update(b, &fake.from(&build(b, d.path(), "c3"))), &fake);
+        assert!(there(b, &older), "{}", fake.said());
+        assert!(there(b, &home.join("seal.key")), "{}", fake.said());
     })
     .unwrap();
 }
@@ -484,7 +524,7 @@ fn the_steps_of_the_lost_record_text_keep_all_the_newer_data() {
             .map(|(folder, first)| (folder.into(), first.into()))
             .collect();
         assert_eq!(pairs.len(), 2, "{said}");
-        for word in ["-wal", "-shm", "segments", "seal.key"] {
+        for word in ["-wal", "-shm", "journals", "worktrees"] {
             assert!(said.contains(word), "{word}: {said}");
         }
         for (folder, first) in &pairs {
@@ -508,6 +548,63 @@ fn the_steps_of_the_lost_record_text_keep_all_the_newer_data() {
         Stores::of(b, &fake.env).expect("the stores open after the steps");
         assert_eq!(rows_at(&data.join("work.db")), 3);
         assert_eq!(rows_at(&hub.join("jobs.db")), 4);
+    })
+    .unwrap();
+}
+
+// the same steps for the streams, on a real streams folder: each stream has its own folder there, beside the editor's
+// journals and the worktrees, which stay
+#[test]
+fn the_steps_of_the_lost_record_text_keep_the_chosen_streams_folder_whole() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = streams_moved(b, d.path());
+        let home = older.parent().unwrap().parent().unwrap().to_path_buf();
+        // at the first place: a stream that the chosen folder does not have, and what stays
+        let only_old = home.join("00000000000000cd/events.0000.seg");
+        let stays = [home.join("journals/j"), home.join("worktrees/w/f")];
+        for file in stays.iter().chain([&only_old]) {
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            eitri::fs::write(b, file, "old").unwrap();
+        }
+        eitri::fs::write(b, &newer, "the events and more").unwrap();
+        lose_the_record(b, &fake);
+
+        let said = Stores::of(b, &fake.env).unwrap_err().to_string();
+        for words in [
+            "everything in that folder but `journals` and `worktrees`",
+            "can be the store to keep",
+        ] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
+        let (chosen, first): (PathBuf, PathBuf) = said
+            .lines()
+            .find_map(|l| l.trim().split_once(" -> "))
+            .map(|(folder, first)| (folder.into(), first.into()))
+            .unwrap();
+        assert_eq!(first, home, "{said}");
+        let away = d.path().join("away");
+        eitri::fs::create_dir_all(b, &away).unwrap();
+        for entry in eitri::fs::read_dir(b, &first).unwrap().flatten() {
+            let name = entry.file_name();
+            if name != "journals" && name != "worktrees" {
+                eitri::fs::rename(b, entry.path(), away.join(name)).unwrap();
+            }
+        }
+        for entry in eitri::fs::read_dir(b, &chosen).unwrap().flatten() {
+            eitri::fs::rename(b, entry.path(), first.join(entry.file_name())).unwrap();
+        }
+        eitri::fs::rename(b, chosen.parent().unwrap(), away.join("stores")).unwrap();
+
+        assert_eq!(streams_now(b, &fake), home);
+        assert_eq!(
+            eitri::fs::read_to_string(b, &older).unwrap(),
+            "the events and more"
+        );
+        assert!(!there(b, &only_old));
+        for file in &stays {
+            assert!(there(b, file), "{}", file.display());
+        }
     })
     .unwrap();
 }

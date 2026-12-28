@@ -304,9 +304,12 @@ folder, drgnx cannot know which folder is current. Then no store is opened, noth
 each numbered folder with the first place of its store. Put `install.json` back from a backup of your data folder. With
 no backup, do these steps:
 
-1. For each store in the list, choose one folder.
-2. Move away what is at the first place of that store: `NAME.db` with `NAME.db-wal` and `NAME.db-shm`; for the streams
-   also the folder `segments` and the file `seal.key`. An old `-wal` beside a new file damages it.
+1. For each store in the list, choose what to keep: one of its folders, or what is at its first place. After
+   `drgnx update --back`, what is at the first place can be the store to keep; for such a store, leave out steps 2
+   and 3. `ls -l` shows when each file was last changed.
+2. Move away what is at the first place of that store, and keep it: `NAME.db` with `NAME.db-wal` and `NAME.db-shm`;
+   for the streams, everything in that folder but `journals` and `worktrees`. An old `-wal` beside a new file damages
+   it, and a streams database beside another log deletes parts of the log.
 3. Move the files of the chosen folder to the first place.
 4. Move each `stores` folder to another place, and start again.
 
@@ -319,7 +322,9 @@ When `install.json` was put back from an older backup, a numbered folder that it
 
 After the next checked update, drgnx removes only the folders that the record lists as left and that no version of it
 needs, with the old store files at their first places and the backup sets of older programs. It keeps a folder that was
-written to since it was left, or that a program has open, and says so. A numbered folder that the record does not list is
+written to since it was left, or that a program has open, and says so. When the database at a first place is gone, the
+files beside it are removed only if they are no more and no newer than what was left there; so a database that you
+moved away by hand keeps its `-wal`, and the streams their logs and `seal.key`. A numbered folder that the record does not list is
 named and stays. A store that drgnx makes again is kept in `<data>/backup/replaced/`, which no clean-up touches. A
 version folder is removed when the record names it no more and neither `current` nor `previous` does. The first run also
 removes the debris the old updater left (`pre-*` and `aside-*` folders, and old search and work databases). It lists each

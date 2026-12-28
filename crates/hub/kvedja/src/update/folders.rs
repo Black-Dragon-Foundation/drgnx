@@ -139,8 +139,18 @@ pub fn copy_into(b: &saman::Blocking, from: &Stores, dst: &Path, kind: Kind) -> 
     }
     let parts = parts(b, from, kind)?;
     made(b, dst)?;
+    let copied = copy_parts(b, &src, dst, &parts);
+    if copied.is_err() {
+        // a copy that stopped is no copy, and it can fill a disk that was full already; the error is the copy's
+        let _gone = eitri::fs::remove_dir_all(b, dst);
+    }
+    copied
+}
+
+/// PARTS of the folder SRC copied into DST and flushed.
+fn copy_parts(b: &saman::Blocking, src: &Path, dst: &Path, parts: &[PathBuf]) -> villa::Result<()> {
     for part in parts {
-        let (source, target) = (src.join(&part), dst.join(&part));
+        let (source, target) = (src.join(part), dst.join(part));
         let m = eitri::fs::symlink_metadata(b, &source).map_err(|e| io(&source, e))?;
         if m.is_dir() {
             eitri::fs::create_dir(b, &target).map_err(|e| io(&target, e))?;
@@ -294,4 +304,34 @@ pub fn remove_first(
         removed.push(at);
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runstav::stores::Numbers;
+
+    // a copy that stopped is no copy: nothing of it stays to be taken for one, or to fill a full disk
+    #[test]
+    fn a_copy_that_fails_leaves_nothing_behind() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let stores = Stores::at(
+                d.path().join("data"),
+                d.path().join("hub"),
+                Numbers::WITHOUT_STATE_FILE,
+            );
+            let shut = stores.folder(Kind::Streams).join("00000000000000ab");
+            eitri::fs::create_dir_all(b, &shut).unwrap();
+            let segment = shut.join("events.0000.seg");
+            eitri::fs::write(b, &segment, "the events").unwrap();
+            let mode = |m: u32| std::os::unix::fs::PermissionsExt::from_mode(m);
+            eitri::fs::set_permissions(b, &segment, mode(0o000)).unwrap();
+            let kept = d.path().join("data/backup/replaced/streams.0");
+            let copied = copy_into(b, &stores, &kept, Kind::Streams);
+            assert!(copied.is_err(), "{copied:?}");
+            assert!(!eitri::fs::present(b, &kept));
+        })
+        .unwrap();
+    }
 }

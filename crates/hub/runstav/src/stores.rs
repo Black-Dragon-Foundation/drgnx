@@ -355,9 +355,11 @@ fn lost_record(b: &saman::Blocking, env: &Env) -> villa::Result<()> {
         "{} is not there, but a store is in a numbered folder, and only that file says which folder is current. No store \
          is opened and nothing is deleted. The numbered folders, each with the first place of its store:\n{}\nPut {} \
          back from a backup of the data folder. With no backup, do these steps.\n1. For each store in the list, choose \
-         one folder.\n2. Move away what is at the first place of that store: NAME.db with NAME.db-wal and NAME.db-shm; \
-         for the streams also the folder `segments` and the file `seal.key`.\n3. Move the files of the chosen folder to \
-         the first place.\n4. Move each `stores` folder to another place, and start again.",
+         what to keep: one of its folders, or what is at its first place. After `drgnx update --back`, what is at the \
+         first place can be the store to keep; for such a store, leave out steps 2 and 3.\n2. Move away what is at the \
+         first place of that store, and keep it: NAME.db with NAME.db-wal and NAME.db-shm; for the streams, everything \
+         in that folder but `journals` and `worktrees`.\n3. Move the files of the chosen folder to the first place.\n4. \
+         Move each `stores` folder to another place, and start again.",
         crate::install::path(&data).display(),
         list.join("\n"),
         crate::install::FILE,
@@ -366,6 +368,31 @@ fn lost_record(b: &saman::Blocking, env: &Env) -> villa::Result<()> {
 
 /// The folder of a side that holds the numbered folders of its stores.
 pub const NUMBERED: &str = "stores";
+
+/// The end of the name of a numbered folder that is being removed.
+pub const REMOVING: &str = ".removing";
+
+/// PATH, a path in a numbered folder, as it is while that folder is being removed; none for a path in no such folder.
+pub fn while_removed(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = path.components().collect();
+    let numbered = parts.iter().rposition(|p| p.as_os_str() == NUMBERED)? + 1;
+    if numbered >= parts.len() {
+        return None;
+    }
+    Some(
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let mut name = part.as_os_str().to_owned();
+                if i == numbered {
+                    name.push(REMOVING);
+                }
+                name
+            })
+            .collect(),
+    )
+}
 
 /// `<state>/hub`: where the hub's stores are, but for `work.db`.
 pub fn hub_dir(env: &Env) -> PathBuf {
@@ -411,7 +438,6 @@ pub fn other_work_files(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<Pa
     out
 }
 
-/// What a `work.db` file in the folder of another version is to the install.
 /// The numbered folders under DATA and HUB that STATE, the record of the install, names nowhere: of no version, not held
 /// and not listed as left. Nothing removes them, and nothing reads them.
 pub fn unlisted_folders(
@@ -541,7 +567,7 @@ pub fn other_hub_files(
                 let older = name.split_once('.').and_then(|(store, number)| {
                     let kind = kinds().find(|k| k.name() == store)?;
                     // what a stopped removal left holds its text still
-                    let older = match number.strip_suffix(".removing") {
+                    let older = match number.strip_suffix(REMOVING) {
                         Some(_) => true,
                         None => number.parse::<u32>().ok()? != numbers.number(kind),
                     };
@@ -571,6 +597,8 @@ pub fn other_hub_files(
         let mut to_read = vec![folder.clone()];
         while let Some(dir) = to_read.pop() {
             let Ok(entries) = eitri::fs::read_dir(b, &dir) else {
+                // a folder that cannot be listed is named itself: it is not shown to be free of the text
+                out.push(dir);
                 continue;
             };
             for entry in entries.flatten() {
@@ -809,6 +837,22 @@ mod tests {
             let mut want = vec![jobs, wal, segment];
             want.sort();
             assert_eq!(found, want);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_in_an_older_streams_folder_is_named() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (data, hub) = (d.path().join("data"), d.path().join("hub"));
+            let shut = hub.join("stores/streams.1/00000000000000ab");
+            eitri::fs::create_dir_all(b, &shut).unwrap();
+            let mode = |m: u32| std::os::unix::fs::PermissionsExt::from_mode(m);
+            eitri::fs::set_permissions(b, &shut, mode(0o000)).unwrap();
+            let found = other_hub_files(b, &data, &hub);
+            eitri::fs::set_permissions(b, &shut, mode(0o700)).unwrap();
+            assert_eq!(found.unwrap(), vec![shut]);
         })
         .unwrap();
     }

@@ -13,7 +13,6 @@ fn put_file(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>)
     eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
-/// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
 /// The record of an install at DATA: the version before has `work.db` in folder BEFORE.
 fn record(b: &saman::Blocking, data: &Path, before: u32) {
     use runstav::install::{Folder, State, Version};
@@ -625,6 +624,30 @@ fn the_stores_of_other_versions_are_copies_and_the_one_in_use_is_not() {
     .unwrap();
 }
 
+// after `update --back` a held row can name a hub store that is in use now: it is no older copy, so no answer says to
+// remove it
+#[test]
+fn a_held_store_file_that_is_in_use_again_is_not_named() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (data, hub) = (d.path().join("data"), d.path().join("hub"));
+        let [in_use, older, backup] = [
+            hub.join("jobs.db"),
+            hub.join("stores/jobs.1/jobs.db"),
+            data.join("backup/old.db"),
+        ];
+        for file in [&in_use, &older, &backup] {
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            put_file(b, file, "a store");
+        }
+        let held = vec![in_use, older.clone(), backup.clone()];
+        assert_eq!(
+            split_held(b, &data, Some(&hub), held),
+            (vec![older], vec![backup])
+        );
+    })
+    .unwrap();
+}
 #[test]
 fn a_tick_driven_change_deletes_nothing() {
     saman::entry(|b| {

@@ -532,6 +532,34 @@ pub fn older_holding(
     }
 }
 
+/// The copies HELD, as an answer names them: first those that no request removes (the files of the older folders of the
+/// hub at HUB, and a `work.db` that can be the only copy of newer days), then the backups. A file of a hub store that is
+/// in use now, as `update --back` can make one, is in neither: nothing there is to be removed.
+pub fn split_held(
+    b: &saman::Blocking,
+    data: &Path,
+    hub: Option<&Path>,
+    held: Vec<PathBuf>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    // a list that cannot be read says nothing about a file, so each row is named as an older one
+    let others = hub.and_then(|hub| runstav::stores::other_hub_files(b, data, hub).ok());
+    let (mut older, mut copies) = (Vec::new(), Vec::new());
+    for f in held {
+        if hub.is_some_and(|hub| f.starts_with(hub)) {
+            // a folder is a search that failed
+            let folder = eitri::fs::symlink_metadata(b, &f).is_ok_and(|m| m.is_dir());
+            if folder || others.as_ref().is_none_or(|o| o.contains(&f)) {
+                older.push(f);
+            }
+        } else if only_copy(b, data, &f) {
+            older.push(f);
+        } else {
+            copies.push(f);
+        }
+    }
+    (older, copies)
+}
+
 /// When a file of an older store folder goes, said with every answer that names one.
 pub const OLDER_GOES: &str = "An older store folder still holds removed text. The next checked `drgnx update` removes \
      it when no version needs it, and no command removes it before: it can be the only copy of newer days. It stays when \

@@ -631,6 +631,29 @@ fn held_copies_survive_a_restart() {
     .unwrap();
 }
 
+#[test]
+fn a_copy_held_in_a_folder_or_a_half_removed_one_is_still_offered() {
+    saman::block_on_current(async move {
+        let (dir, w, _, _) = fixture().await;
+        let hub = dir.path().join("hub");
+        let going = hub.join("stores/jobs.1.removing/jobs.db");
+        eitri::fs::create_dir_all_async(going.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&going, "row").await.unwrap();
+        // as the excise held them: a folder that could not be searched, and a file that a stopped removal renamed since
+        let was = hub.join("stores/jobs.1/jobs.db");
+        norn::privacy::hold(w.db.graph_writer().unwrap(), &[hub.clone(), was])
+            .await
+            .unwrap();
+        assert_eq!(
+            copies::held(&w.db).await.unwrap(),
+            vec![hub.clone(), going.clone()]
+        );
+        copies::forget(&w.db, &[]).await.unwrap();
+        assert_eq!(copies::held(&w.db).await.unwrap(), vec![hub, going]);
+    })
+}
 /// The revoke race (call 8), the scan's half: a `graph/put-parsed` that resolved its projects before the opt-in
 /// was revoked writes after the revoke's excise. It reads the deny-list inside the writer, so it stores nothing
 /// of the file. Held by the test seam between resolve and write, never by a wait.
@@ -1269,6 +1292,13 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
         .await
         .unwrap();
     let mut p = json!({"target": id, "reason": "r"});
+    let export = dir.path().join("export/demo/task.md");
+    eitri::fs::create_dir_all_async(export.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::write_async(&export, format!("# {TEXT}\n"))
+        .await
+        .unwrap();
     p.as_object_mut()
         .unwrap()
         .extend(flags.as_object().unwrap().clone());
@@ -1283,19 +1313,27 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     (a, backup, transcript, dir)
 }
 
-/// With the flags the kept backup is removed and the transcript redacted, and the answer lists them.
+/// The excise deletes no copy, whatever the request says: it lists each one and keeps it, so that the user can be asked
+/// for each file by name. The transcripts are redacted when asked.
 #[test]
-fn the_excise_removes_and_redacts_the_copies_when_asked() {
+fn the_excise_lists_the_backups_and_never_removes_one() {
     saman::block_on_current(async move {
-        let (a, backup, transcript, _dir) =
+        let (a, backup, transcript, dir) =
             excise_with_copies(json!({"rotate_backups": true, "transcripts": true})).await;
+        assert!(eitri::fs::present_async(&backup).await, "{a}");
         assert_eq!(
-            a["backups_removed"],
+            a["backups_holding"],
             json!([backup.to_string_lossy()]),
             "{a}"
         );
-        let older = _dir.path().join("hub/stores/jobs.1/jobs.db");
-        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        let export = dir.path().join("export/demo/task.md");
+        assert!(eitri::fs::present_async(&export).await, "{a}");
+        assert_eq!(
+            a["exports_holding"],
+            json!([export.to_string_lossy()]),
+            "{a}"
+        );
+        let older = dir.path().join("hub/stores/jobs.1/jobs.db");
         assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
         assert!(eitri::fs::present_async(&older).await);
         assert_eq!(
@@ -1304,7 +1342,6 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
             "{a}"
         );
         assert_eq!(a["transcripts_holding"], json!([]), "{a}");
-        assert!(!eitri::fs::present_async(&backup).await);
         let t = eitri::fs::read_to_string_async(&transcript).await.unwrap();
         assert!(!t.contains("secret title"), "{t}");
     })
@@ -1330,7 +1367,6 @@ fn the_excise_never_removes_a_work_db_that_can_be_the_only_copy() {
             .await
             .unwrap();
         assert!(eitri::fs::present_async(&older).await, "{a}");
-        assert_eq!(a["backups_removed"], json!([]), "{a}");
         assert_eq!(a["backups_holding"], json!([]), "{a}");
         assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
         assert!(a["older_goes"].is_string(), "{a}");
@@ -1350,7 +1386,6 @@ fn the_excise_leaves_the_copies_alone_unless_asked() {
         );
         assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
         assert!(a["older_goes"].is_string(), "{a}");
-        assert_eq!(a["backups_removed"], json!([]), "{a}");
         assert_eq!(
             a["transcripts_holding"],
             json!([transcript.to_string_lossy()]),

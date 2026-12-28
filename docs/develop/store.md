@@ -1061,11 +1061,13 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   new one. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
-- **`graph/excise {target: tx | id, fields?, reason, rotate_backups?, transcripts?}`** → the excise report, the
+- **`graph/excise {target: tx | id, fields?, reason, transcripts?}`** → the excise report, the
   scrub's (`wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
-  `backups_holding` (or `backups_removed` with `rotate_backups`) and `transcripts_holding` (or `transcripts_redacted`:
-  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). Exports are listed with the backups, not
-  made again.
+  `backups_holding`, `exports_holding`, `older_holding` and `transcripts_holding` (or `transcripts_redacted`:
+  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). The excise deletes no copy: it keeps
+  `backups_holding` and `older_holding` in `held_copy`, and `graph/privacy {delete_copies}` deletes the backups that
+  the user names. `drgnx graph excise --rotate-backups` prints each one, asks, then sends the names. Exports are
+  listed, not made again and not deleted.
 - **`graph/grants {list: {who?, active?, effective_for?}} | {grant: {who, what, access, expires?, names?, ops?}} |
   {edit: {id, ops?, expires?, clear_expires?}} | {revoke: id}`**: `who` is
   `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` `agent:ID`, `kind:KIND`, `any-outside`;

@@ -9,14 +9,11 @@ use forseti::disk::plan::{Version, versions_to_drop};
 use forseti::disk::policy::hub_defaults;
 use hattr::disk::builtin_backup_policy;
 use runstav::install::{Retired, State};
-use runstav::stores::{Kind, Stores};
+use runstav::stores::{Kind, REMOVING, Stores};
 
 use super::folders;
 use super::swap::Layout;
 use super::way_back;
-
-/// The end of the name of a folder that is being removed.
-const REMOVING: &str = ".removing";
 
 /// The file that says the old debris was removed.
 pub const DEBRIS_DONE: &str = ".debris-cleaned";
@@ -290,7 +287,16 @@ fn remove_left(
     let file = at.file(kind);
     let folder = at.folder(kind);
     if number == 0 && !eitri::fs::present(b, &file) {
-        // the database goes first: with none, the rest is what a stopped removal left
+        // the database goes first, so a removal that stopped leaves less than what was left, and none of it newer. More
+        // or newer is not that: a user can have moved the database away
+        let (bytes, changed) = folders::fingerprint(b, &at, kind)?;
+        if bytes > retired.bytes || changed > retired.changed {
+            say(&format!(
+                "{} is not there, and the files beside it are more or newer than what this install left, so they are kept",
+                file.display()
+            ));
+            return Ok(());
+        }
         for gone in folders::remove_first(b, stores, kind)? {
             say(&format!("removed the old store file {}", gone.display()));
             out.stores.push(gone);

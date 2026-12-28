@@ -63,9 +63,10 @@ The folder of a kept store has a number, so that an update can give one store a 
 - A store folder is deleted only when the record lists it as `retired`: a folder that this install made and that an update
   or a way back left. It goes only when no version names it, no program holds its lease, and its fingerprint (size and
   newest write) is the one of when it was left. A folder that the record does not list is said and stays. The clean-up
-  renames a folder to `*.removing` before it removes it; at number 0 it removes the database first. The one other
-  deletion is the user's `work.db` removal (excise, revoke), and only of a copy that `runstav::stores::work_copy` does
-  not call the only one.
+  renames a folder to `*.removing` before it removes it; at number 0 it removes the database first. With no database at
+  number 0, the rest goes only when its fingerprint is not above that of when it was left: presence alone removes
+  nothing. The one other deletion is the user's removal of a `work.db` (excise, revoke), and only of a copy that
+  `runstav::stores::work_copy` does not call the only one; no request deletes a copy that the user did not see by name.
 - A file that is put aside because a store is replaced is kept by `urdr::schema::keep` under `<data>/backup/replaced/`
   (`store reset`, `store restore`, and a rebuild that has no copy of its own). No clean-up removes it.
 - Each start of a hub takes the leases that the update holds by value, so that they are dropped before it.

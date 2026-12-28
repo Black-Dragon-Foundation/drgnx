@@ -290,11 +290,16 @@ pub fn plan_with(
             // a rebuild of a store that the update does not copy (`store apply`, an update by an older program) keeps the
             // file that it replaces under `<data>/backup/replaced/`
             if act == Act::RebuildLosesData {
-                copied = copied.saturating_add(r.bytes);
+                // what is kept is the whole store: of the streams their logs too
+                let bytes = match kept(s)? {
+                    Some(kind) => folders::bytes(b, &stores, kind)?,
+                    None => r.bytes,
+                };
+                copied = copied.saturating_add(bytes);
                 let on = need
                     .entry(folders::device(b, &data))
                     .or_insert((0, data.clone()));
-                on.0 = on.0.saturating_add(r.bytes);
+                on.0 = on.0.saturating_add(bytes);
             }
             rows.push(Row {
                 file: r.file,

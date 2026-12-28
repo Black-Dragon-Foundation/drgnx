@@ -35,11 +35,16 @@ install does not list, stays until you delete it yourself. drgnx names each such
 with no path).
 
 Of the older folders, only `work.db` can be removed sooner, and only one that no newer work can be in:
-`drgnx graph excise --rotate-backups` removes the `work.db` of the version before, when it holds the excised text (the
-command says it first: `drgnx update --back` is then not possible), and of a folder that the record lists as left and
-that no version needs. It never removes the version that `--back` left, a folder that the record does not list, or one
-that was written to after it was left: the answer names it. No command removes a file of the older folders of the other
-stores or of the edit histories sooner.
+`drgnx graph excise --rotate-backups` offers to delete the `work.db` of the version before, when it holds the excised
+text (the command says it first: `drgnx update --back` is then not possible), and of a folder that the record lists as
+left and that no version needs. It never removes the version that `--back` left, a folder that the record does not
+list, or one that was written to after it was left: the answer names it. No command removes a file of the older folders
+of the other stores or of the edit histories sooner.
+
+The excise itself deletes no backup. With `--rotate-backups`, the command then prints each backup that holds the text
+and asks before it deletes them. A file under `<data>/backup/replaced/` is marked, because it can be the only whole
+copy of a file that drgnx replaced. An export is your own file: it is named and never deleted. With no terminal,
+`--rotate-backups` is refused unless you also give `--delete-copies`; `--yes` is not enough.
 
 ## A file the hub refuses
 
