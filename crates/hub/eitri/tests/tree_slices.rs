@@ -89,6 +89,40 @@ fn a_name_of_a_file_that_has_another_name_frees_nothing() {
     .unwrap();
 }
 
+/// (the second review of the flat folder, 2026-12-28) A tree whose files all have another name frees nothing until its folder
+/// goes. Its slices end by the number of entries, one for each 4 KiB of the budget, so the caller has its pauses there too.
+#[test]
+fn a_tree_of_linked_files_goes_in_slices_too() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (tree, other) = (dir.path().join("tree"), dir.path().join("other"));
+        for d in [&tree, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        for n in 0..2000 {
+            let name = format!("f{n}");
+            std::fs::write(tree.join(&name), b"x").unwrap();
+            std::fs::hard_link(tree.join(&name), other.join(&name)).unwrap();
+        }
+        let (mut slices, mut freed) = (0, 0);
+        loop {
+            let left = std::fs::read_dir(&tree).unwrap().count();
+            let s = remove_tree_slice(b, dir.path(), Path::new("tree"), 256 << 10).unwrap();
+            (slices, freed) = (slices + 1, freed + s.bytes);
+            if s.done {
+                break;
+            }
+            let gone = left - std::fs::read_dir(&tree).unwrap().count();
+            assert_eq!(gone, 64, "slice {slices}: {s:?}");
+            assert_eq!(s.bytes, 0, "no file was freed");
+        }
+        assert_eq!(slices, 2000 / 64 + 1);
+        assert!(!tree.exists() && freed > 0, "the folder itself: {freed}");
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 2000);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_tree_smaller_than_a_slice_goes_in_one_and_a_missing_one_is_not_found() {
     saman::entry(|b| {

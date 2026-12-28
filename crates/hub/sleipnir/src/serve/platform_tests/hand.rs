@@ -390,3 +390,62 @@ fn a_closed_attempt_is_not_the_runners_last_write() {
     })
     .unwrap();
 }
+
+// [D] pure (the second review of the flat folder, 2026-12-28: the hub waited for an answer that never came) The guard's class is
+// full, so it refuses the pass of the hub's order. The order waits, not lost and not asked again at once: the end of the next
+// call of the class runs it, and the hub has its answer.
+#[test]
+fn an_order_that_the_full_class_refuses_runs_after_the_next_call() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, _calls) = hand(b, d.path());
+        assert!(h.frame(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        ));
+        run_all(b, &mut h);
+        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 0);
+        let waits = |h: &Hand<Out>, label: &str| {
+            let mut all = h.pending_calls().into_iter();
+            all.find(|c| c.label == label).map(|c| c.id)
+        };
+        assert!(h.frame(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                head: None,
+                disk_mib: Some(1),
+            },
+        ));
+        let event = waits(&h, "disk-event").expect("the event's reads wait");
+        assert!(h.frame(
+            b,
+            Frame::Evict {
+                order: 7,
+                ids: vec!["artifacts/a".into()],
+                why: "reclaim".into(),
+            },
+        ));
+        let pass = waits(&h, "guard").expect("the order's pass waits");
+        assert!(h.refuse_call(b, pass));
+        assert_eq!(waits(&h, "guard"), None, "not at once");
+        assert!(!h.at_rest());
+        assert!(h.run_call(b, event));
+        run_all(b, &mut h);
+        let frames = out.take();
+        let answer = frames.iter().find_map(|f| match f {
+            Frame::Evicted {
+                order: Some(7),
+                done,
+            } => Some(done.len()),
+            _ => None,
+        });
+        assert_eq!(answer, Some(1), "{frames:?}");
+        assert!(!eitri::fs::present(b, d.path().join("root/artifacts/a")));
+        h.end(b);
+    })
+    .unwrap();
+}

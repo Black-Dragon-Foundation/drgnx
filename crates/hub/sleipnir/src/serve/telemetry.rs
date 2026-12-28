@@ -1531,6 +1531,8 @@ mod tests {
                     to: 2000,
                     step_ms: 0,
                     room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
@@ -1651,6 +1653,8 @@ mod tests {
                     to: 1000,
                     step_ms: 0,
                     room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             assert_eq!(r.markers.len(), 1);
@@ -1820,6 +1824,8 @@ mod tests {
                     to: now + 60_000,
                     step_ms: 0,
                     room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             })
             .unwrap();
@@ -1832,6 +1838,64 @@ mod tests {
             };
             assert_eq!(ranged.0, 8);
             assert!(ranged.1.series.iter().any(|s| s.id == "a3f"));
+            cmds.send(Cmd::Stop).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] (review of 2026-12-28: the read of a busy day stopped the sampler) A range is answered beside the samples: while an
+    /// answer is held, the viewer hears on. (The real clock: the wait only bounds a failure.)
+    #[test]
+    fn a_range_that_takes_long_does_not_stop_the_samples() {
+        saman::entry(|b| {
+            use hofr::Frame;
+            use std::sync::mpsc::channel;
+            let t = Tree::new(b);
+            let ((tx, rx), (begin, began)) = (channel::<Frame>(), channel::<()>());
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let at_gate = gate.clone();
+            let emit = move |f: Frame| {
+                if matches!(f, Frame::TelemetryRanged { .. }) {
+                    drop(begin.send(()));
+                    at_gate.wait();
+                }
+                drop(tx.send(f));
+            };
+            let cmds = spawn(t.engine(Rates::default()), emit, || {}).unwrap();
+            cmds.send(Cmd::Watch {
+                id: 7,
+                level: Level::Job,
+                ids: vec![],
+                every_ms: 20,
+            })
+            .unwrap();
+            let now = now_ms();
+            cmds.send(Cmd::Range {
+                id: 8,
+                range: Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: now - 60_000,
+                    to: now + 60_000,
+                    step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
+                },
+            })
+            .unwrap();
+            let wait = std::time::Duration::from_secs(20);
+            saman::recv_timeout(b, &began, wait).expect("the answer is on its way");
+            while rx.try_recv().is_ok() {}
+            for _ in 0..3 {
+                let f = saman::recv_timeout(b, &rx, wait).expect("the samples go on");
+                assert!(matches!(f, Frame::Telemetry { .. }), "{f:?}");
+            }
+            gate.wait();
+            while !matches!(
+                saman::recv_timeout(b, &rx, wait).expect("the answer"),
+                Frame::TelemetryRanged { id: 8, .. }
+            ) {}
             cmds.send(Cmd::Stop).unwrap();
         })
         .unwrap();

@@ -1188,6 +1188,8 @@ mod telemetry_rows {
                             to: at + 1000,
                             step_ms: 0,
                             room_bytes: 0,
+                            points: 0,
+                            place: None,
                         },
                     )
                     .expect("ask the history");

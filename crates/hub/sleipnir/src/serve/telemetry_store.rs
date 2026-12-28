@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hofr::telemetry::{Level, Marker, Point, Range, Ranged, Series, metric_code, metric_name};
+use hofr::telemetry::{
+    Level, Marker, Place, Point, Range, Ranged, Series, metric_code, metric_name,
+};
 
 /// The width of a record.
 pub const RECORD: usize = 96;
@@ -537,6 +539,7 @@ impl Answer<'_> {
             series: series.filter(|s| !s.points.is_empty()).collect(),
             markers,
             next: self.cut,
+            place: None,
             missing: vec![],
         }
     }
@@ -698,13 +701,22 @@ mod tests {
         .unwrap();
     }
 
-    /// The answers to R from S and MORE, each from where the one before it stopped, until one says that it is whole.
+    /// The answers to R from S and MORE, each from where the one before it stopped, until one says that it is whole. MORE goes to
+    /// its files after the first answer.
     fn answers(b: &saman::Blocking, s: &Store, r: &Range, more: &[Record]) -> Vec<Ranged> {
         let mut out = vec![];
-        let mut from = r.from;
+        let mut more = more.to_vec();
+        let (mut from, mut place) = (r.from, r.place);
         loop {
-            let got = s.range_with(b, &Range { from, ..r.clone() }, more.to_vec());
+            let asked = Range {
+                from,
+                place,
+                ..r.clone()
+            };
+            let got = s.range_with(b, &asked, more.clone());
+            s.append(b, &std::mem::take(&mut more)).unwrap();
             let next = got.next;
+            place = got.place;
             out.push(got);
             let Some(at) = next else {
                 return out;
@@ -761,6 +773,8 @@ mod tests {
                 to: DAY_MS,
                 step_ms: 0,
                 room_bytes: 0,
+                points: 0,
+                place: None,
             };
             let all = answers(b, &s, &r, &[]);
             for one in &all {
@@ -779,22 +793,23 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        /// [P] (the same review) Records of two days in any order, some of them in no file yet, points as stored and in
-        /// windows: an answer is no longer than its room, except when it is one window, and the answers together are the
-        /// same as the one answer that has room for all.
+        /// [P] (the same review) Records of two days in any order, some of them in no file until the first answer is there, points
+        /// as stored and in windows: an answer is no longer than its room, except when it is one window, no series of it has more
+        /// points than were asked for, and the answers together, each read from the place of the one before it, are the
         #[test]
         fn the_answers_of_a_range_are_the_whole_range(
             recs in prop::collection::vec((0u8..4, 0u64..40, 0u8..3, 0u32..100), 0..300),
             stored in 0usize..300,
             step_ms in prop::sample::select(vec![0u64, 7]),
-            room_bytes in 16_500u64..24_000,
+            (room_bytes, points) in (16_500u64..24_000, prop::sample::select(vec![0u64, 5])),
             (from, ids) in (0u64..10, prop::sample::select(vec![vec![], vec!["1".to_string()]])),
         ) {
             saman::entry(|b| {
                 let start = DAY_MS - 20;
                 let recs: Vec<Record> = recs
                     .into_iter()
-                    .map(|(what, t, id, v)| match (what, bucket(start + t, f64::from(v) / 7.0, 100.0)) {
+                    // eighths: their sum is the same in each order
+                    .map(|(what, t, id, v)| match (what, bucket(start + t, f64::from(v) / 8.0, 100.0)) {
                         (0, _) => Record::Marker(Marker {
                             at_ms: start + t,
                             id: id.to_string(),
@@ -821,8 +836,11 @@ mod tests {
                     to: start + 35,
                     step_ms,
                     room_bytes,
+                    points,
+                    place: None,
                 };
-                let whole = s.range_with(b, &Range { room_bytes: 0, ..r.clone() }, more.to_vec());
+                let all_of_it = Range { room_bytes: 0, points: 0, ..r.clone() };
+                let whole = s.range_with(b, &all_of_it, more.to_vec());
                 assert_eq!(whole.next, None);
                 let marks = recs.iter().filter(|rec| match rec {
                     Record::Marker(m) => {
@@ -834,16 +852,67 @@ mod tests {
                 let all = answers(b, &s, &r, more);
                 for one in &all {
                     let window = |t: u64| if step_ms == 0 { t } else { t - t % step_ms };
-                    let points = one.series.iter().flat_map(|s| s.points.iter().map(|p| p.t));
+                    let at = one.series.iter().flat_map(|s| s.points.iter().map(|p| p.t));
                     let marks = one.markers.iter().map(|m| window(m.at_ms));
-                    let windows: std::collections::BTreeSet<u64> = points.chain(marks).collect();
+                    let windows: std::collections::BTreeSet<u64> = at.chain(marks).collect();
                     let len = line(one).len() as u64;
                     assert!(len <= room_bytes || windows.len() == 1, "{len} of {room_bytes}");
+                    let longest = one.series.iter().map(|s| s.points.len() as u64).max();
+                    assert!(points == 0 || longest <= Some(points), "{longest:?} of {points}");
                 }
-                assert_eq!(joined(all), whole);
+                assert_eq!(joined(all), Ranged { place: None, ..whole });
             })
             .unwrap();
         }
+    }
+
+    /// [D] (review of 2026-12-28: each page of a busy day read its whole file) A page has as many points as the reader wants, and
+    /// the next one reads the file from the place where this one stopped: what is before that place is not looked at again. So
+    /// does the question after one that ended at its own `to`.
+    #[test]
+    fn a_page_reads_on_from_the_place_of_the_last_one() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let day: Vec<Record> = (0..100).map(|i| bucket(i * 400, 1.0, 1.0)).collect();
+            s.append(b, &day).unwrap();
+            let r = Range {
+                level: Level::Job,
+                ids: vec![],
+                from: 0,
+                to: DAY_MS,
+                step_ms: 0,
+                room_bytes: 0,
+                points: 10,
+                place: None,
+            };
+            let place = Some(Place {
+                day: 0,
+                offset: 10 * RECORD as u64,
+            });
+            let first = s.range_with(b, &r, vec![]);
+            assert_eq!((first.next, first.place), (Some(4000), place));
+            let ends = s.range_with(
+                b,
+                &Range {
+                    to: 4000,
+                    ..r.clone()
+                },
+                vec![],
+            );
+            assert_eq!((ends.next, ends.place), (None, place));
+            // a record before that place that a new read of the whole file would find
+            let file = t.path().join("1970-01-01.bin");
+            let mut bytes = eitri::fs::read(b, &file).unwrap();
+            bytes[..RECORD].copy_from_slice(&bucket(4001, 9.0, 9.0).encode().unwrap());
+            eitri::replace_file(b, &file, &bytes).unwrap();
+            let from = 4000;
+            let next = s.range_with(b, &Range { from, place, ..r }, vec![]);
+            let at: Vec<u64> = next.series[0].points.iter().map(|p| p.t).collect();
+            assert_eq!(at, (10..20).map(|i| i * 400).collect::<Vec<_>>());
+            assert_eq!(next.next, Some(8000));
+        })
+        .unwrap();
     }
 
     /// [D] (task bl-60i7l: only the runner's log named a day that it could not read) The answer names the file, and it has the
@@ -862,6 +931,8 @@ mod tests {
                 to: 2 * DAY_MS,
                 step_ms: 0,
                 room_bytes: 0,
+                points: 0,
+                place: None,
             };
             let got = s.range_with(b, &r, vec![]);
             assert_eq!(got.missing, ["1970-01-01.bin"]);
@@ -927,6 +998,8 @@ mod tests {
                     to: 10_000,
                     step_ms: 0,
                     room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             assert_eq!(r.series.len(), 1);
@@ -1007,6 +1080,8 @@ mod tests {
                     to: 30_000,
                     step_ms: 5000,
                     room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             assert_eq!(r.series.len(), 1, "one id, one metric");

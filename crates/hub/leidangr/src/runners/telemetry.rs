@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use hofr::Frame;
-use hofr::telemetry::{Marker, Ranged, Sample};
+use hofr::telemetry::{Marker, Place, Ranged, Sample};
 use runstav::methods::runners::{
     TelemetryBatch, TelemetryHistory, TelemetryMarker, TelemetryPoint, TelemetrySample,
     TelemetrySeries, TelemetryValue,
@@ -168,25 +168,32 @@ fn marker_of(m: Marker) -> TelemetryMarker {
     }
 }
 
+/// Where the next page of a history starts: the time, and the place in the runner's files when it is known.
+pub type Onward = (u64, Option<Place>);
+
 /// What a runner answered to a range: its history, and where it stopped, when one line of the wire did not hold the rest.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answered {
     pub history: TelemetryHistory,
     pub next: Option<u64>,
+    /// [`Ranged::place`].
+    pub place: Option<Place>,
 }
 
 impl Answered {
     /// The history as one page of at most LIMIT points in a series and BUDGET bytes, and where the next page starts: what this
     /// one left out, else where the runner stopped, else END, the end of the window that was asked for (none: it is the last
-    /// one).
+    /// one). The place in the runner's files is for its own stop only: the hub does not know the one of a cut that it made.
     pub fn page(
         self,
         limit: usize,
         budget: usize,
         end: Option<u64>,
-    ) -> (TelemetryHistory, Option<u64>) {
+    ) -> (TelemetryHistory, Option<Onward>) {
         let (page, cut) = self.history.cut_window(limit, budget);
-        (page, cut.or(self.next).or(end))
+        let place = self.place;
+        let runners = || self.next.or(end).map(|t| (t, place));
+        (page, cut.map(|t| (t, None)).or_else(runners))
     }
 }
 
@@ -220,6 +227,7 @@ pub fn history_of(r: Ranged) -> Answered {
     Answered {
         history,
         next: r.next,
+        place: None,
     }
 }
 
@@ -376,10 +384,12 @@ mod tests {
         );
     }
 
-    /// [D] pure (review of 2026-12-28: a long history was over one line of the wire) A runner that stopped says where: the next
-    /// page starts there. A page that the hub cuts itself starts the next one at its own cut, which is before.
+    /// [D] pure (review of 2026-12-28: a long history was over one line of the wire) A runner that stopped says where, in time
+    /// and in its files: the next page starts there. A page that the hub cuts itself starts the next one at its own cut, which
+    /// is before, so the place of the runner is not for it.
     #[test]
     fn a_page_goes_on_where_the_runner_stopped() {
+        let place = Some(Place { day: 3, offset: 96 });
         let points = |n: u64| Ranged {
             series: vec![Series {
                 level: Level::Runner,
@@ -396,16 +406,21 @@ mod tests {
                     .collect(),
             }],
             next: Some(9),
+            place,
             missing: vec!["2026-12-27.bin".into()],
             ..Default::default()
         };
         let page = |n: u64, limit: usize| history_of(points(n)).page(limit, 1 << 19, Some(50));
         let (h, next) = page(4, 4);
-        assert_eq!((h.series[0].points.len(), next), (4, Some(9)));
+        assert_eq!((h.series[0].points.len(), next), (4, Some((9, place))));
         assert_eq!(h.missing, ["2026-12-27.bin"]);
-        assert_eq!(page(4, 2).1, Some(3), "the hub's own cut");
-        let whole = history_of(Ranged::default());
-        assert_eq!(whole.page(4, 1 << 19, Some(50)).1, Some(50), "the end");
+        assert_eq!(page(4, 2).1, Some((3, None)), "the hub's own cut");
+        let whole = history_of(Ranged {
+            place,
+            ..Default::default()
+        });
+        let end = whole.page(4, 1 << 19, Some(50)).1;
+        assert_eq!(end, Some((50, place)), "the end");
     }
 
     /// [D] pure: a lost link ends its runner's watches and drops its waiters, and no other runner's.
