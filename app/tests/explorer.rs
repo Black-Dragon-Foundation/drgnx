@@ -972,6 +972,8 @@ fn an_opens_answer_leaves_the_keys_where_the_user_went(b) {
     eitri::fs::write(b, &file, "a\n").unwrap();
     app.pin_file_tab(1, &file).unwrap();
     common::draw(&mut app, b, 1);
+    // the user is on the file's tab: a tab that a command opened takes no keys by itself
+    crate::pane::click_tab(&mut app, b, 1, "a.rs");
     assert_eq!(app.keys_in(1).map(|(p, _)| p), Some(file.clone()));
     let other = dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();

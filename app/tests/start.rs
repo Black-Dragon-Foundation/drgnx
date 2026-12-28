@@ -327,7 +327,8 @@ fn a_failed_open_of_a_chosen_folder_leaves_the_keys_on_open_folder(b) {
     crate::common::draw(&mut app, b, W);
     let at = crate::common::middle(&mut app, W, "Open folder\u{2026}");
     crate::common::click(&mut app, b, W, at);
-    app.take_chooser()
+    // the turn of the click gave the request to the desktop
+    crate::common::chooser()
         .expect("a dialog")
         .answer(skel::dialog::Answer::Cancelled);
     app.poll_hub(b).unwrap();
@@ -340,7 +341,7 @@ fn a_failed_open_of_a_chosen_folder_leaves_the_keys_on_open_folder(b) {
     assert!(!says_opening(&mut app, b, W, "gone"), "after the failure");
     let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
     crate::common::key(&mut app, b, W, enter);
-    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
+    assert_eq!(crate::common::chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 

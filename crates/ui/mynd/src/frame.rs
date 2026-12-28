@@ -216,8 +216,12 @@ impl Documents {
                 }
             }
         }
-        // the places and the items, from each root
-        let insts: HashSet<InstanceId> = roots.iter().copied().collect();
+        // the places and the items, from each root. Only this window's instances are placed anew: the places of another
+        // window's blocks stand, also when ROOTS names its instances
+        let insts: HashSet<InstanceId> = mine
+            .iter()
+            .filter_map(|r| self.tree.get(r.block).map(|n| n.key.instance))
+            .collect();
         let tree = &self.tree;
         self.lay.placed.retain(|b, _| {
             tree.get(*b)

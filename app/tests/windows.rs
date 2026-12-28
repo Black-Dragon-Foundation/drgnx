@@ -366,17 +366,21 @@ fn the_notice_of_a_wait_is_there_while_the_window_waits() {
         open(&mut app, A, &q);
         app.press(A, "open.cancel", None);
         assert_eq!((app.looks_now().2, waiting(&app)), (1, 1));
-        // two held tabs, and one starts
+        // two held tabs, and both start when the number of abandoned looks goes below the limit
         app.pin_file_tab(B, &two).unwrap();
         assert_eq!((app.looks_now().2, waiting(&app)), (2, 2));
         drop(release_soon);
         let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
-        while app.looks_now().2 != 1 {
+        while app.looks_now().2 != 0 {
             assert!(stund::Instant::now() < bound, "no held read started");
             app.poll_hub(b).unwrap();
             std::thread::yield_now();
         }
-        assert_eq!(waiting(&app), 1);
+        assert_eq!(
+            waiting(&app),
+            0,
+            "a read that started still says that it waits"
+        );
         drop(release);
         settle(&mut app, b);
     })

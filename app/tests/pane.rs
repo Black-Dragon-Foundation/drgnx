@@ -168,7 +168,7 @@ fn mid(r: LpRect) -> (f32, f32) {
 }
 
 /// A click on the tab NAME in its strip.
-fn click_tab(app: &mut App, b: &saman::Blocking, window: u64, name: &str) {
+pub(crate) fn click_tab(app: &mut App, b: &saman::Blocking, window: u64, name: &str) {
     let (tab, _) = tab_in_strip(app, b, window, name);
     common::click(app, b, window, mid(tab));
 }

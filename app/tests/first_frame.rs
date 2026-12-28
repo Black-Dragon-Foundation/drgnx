@@ -127,12 +127,17 @@ fn an_unchanged_window_commits_no_frame() {
         let done = Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0);
         assert_eq!(app.step(done).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
-        // title row changes its name, and the status row below the cards keeps its words
+        // a window on its start page draws no counts in the status row (`opening.html`), so the first project brings
+        // them with its two dock cards. The change under test is the next one: a second project changes the title row's
+        // name, and the status row below the cards keeps its words
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("orchard");
-        eitri::fs::create_dir(b, &project).unwrap();
-        assert!(app.open_now(b, &project).unwrap().redraws());
+        let (first, second) = (dir.path().join("orchard"), dir.path().join("vineyard"));
+        eitri::fs::create_dir(b, &first).unwrap();
+        eitri::fs::create_dir(b, &second).unwrap();
+        assert!(app.open_now(b, &first).unwrap().redraws());
+        app.commit(b).expect("a frame for the first project");
+        crate::common::shown(&mut app, W);
+        assert!(app.open_now(b, &second).unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
