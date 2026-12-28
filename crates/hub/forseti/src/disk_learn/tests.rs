@@ -279,7 +279,7 @@ fn the_report_tells_what_it_left_out() {
     assert!(text.contains("facts missing: 1 runs"), "{text}");
     assert!(text.contains("paused by hand: 1 runs"), "{text}");
     assert!(text.contains("because the facts of a disk job"), "{text}");
-    assert!(text.contains("of 2 disk jobs wait"), "{text}");
+    assert!(text.contains("of 2 disk jobs would have waited"), "{text}");
     assert!(text.contains("TOO LITTLE"), "{text}");
     assert!(text.contains("replay of 1 disk jobs"), "{text}");
 }

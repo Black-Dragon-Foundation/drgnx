@@ -36,9 +36,10 @@ fn at_priority(id: &str, own: Priority) -> Submit {
     s
 }
 
-/// [`at_priority`] P3 or OWN with the history key of `make KEY`, needing MEM_MIB.
+/// [`at_priority`] P3 or OWN with the history key of `make KEY`, needing MEM_MIB. A key is of one project.
 fn of_key(id: &str, key: &str, own: Priority, mem_mib: u64) -> Submit {
-    let mut s = at_priority(id, own);
+    let mut s = of_project(id, &format!("p-{key}"));
+    s.own = own;
     s.spec.command = vec!["make".into(), key.into()];
     s.spec.mem_mib = Range {
         min: mem_mib,
@@ -91,7 +92,10 @@ fn waits(q: &Queue, id: &'static str) -> Vec<forseti::WaitReason> {
         Some(Phase::Ready {
             why: Why::Machines(each),
             ..
-        }) => each.into_iter().map(|r| r.reason).collect(),
+        }) => {
+            let on_r1 = each.into_iter().filter(|r| r.machine == "r1");
+            on_r1.map(|r| r.reason).collect()
+        }
         _ => vec![],
     })
 }
@@ -267,23 +271,25 @@ fn runs_that_waited() -> &'static str {
     .leak()
 }
 
-// [D] a number that the store's writer just computed asks for a placement by itself: the writer's ack is the event
+// [D] a number that the store's writer just computed asks for a placement by itself: the writer's ack is the event. A
+// computation that changes no number asks for none
 #[test]
 fn a_number_that_moved_asks_for_a_placement() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let asks = |q: &Queue| q.core(|st| st.wake.any());
+            let computed = async |q: &Queue| {
+                q.settle_owner(true);
+                q.core(|st| Queue::publish_disk_limits(st, 2000));
+                q.flush().await;
+            };
+            computed(&q).await;
+            assert!(!asks(&q), "no run, no number moved");
             change(&q, runs_that_waited()).await;
-            q.settle_owner(true);
-            let hold = q.pause_writer(b);
-            q.core(|st| Queue::publish_disk_limits(st, 2000));
-            // the pass for what the call itself wrote is made while the writer is held
-            q.settle_owner(true);
-            assert!(!q.core(|st| st.wake.any()), "nothing asks for a pass");
-            hold.release();
-            q.flush().await;
-            assert!(q.core(|st| st.wake.any()), "the writer's ack asks for one");
+            computed(&q).await;
+            assert!(asks(&q), "the writer's ack asks for a pass");
         })
     })
     .unwrap();

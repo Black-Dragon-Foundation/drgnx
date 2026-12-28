@@ -276,11 +276,15 @@ impl Queue {
                     (machine, n)
                 })
                 .collect();
+            // a machine with no figure has the start value: only a number that differs asks for a pass
+            let start = rule.start.max(rule.floor);
             let mut held = saman::lock(&learned);
-            if *held != numbers {
-                *held = numbers;
+            let of = |all: &BTreeMap<String, u32>, m: &String| all.get(m).map_or(start, |n| *n);
+            let mut machines = held.keys().chain(numbers.keys());
+            if machines.any(|m| of(&held, m) != of(&numbers, m)) {
                 moved.store(true, SeqCst);
             }
+            *held = numbers;
             Ok(())
         });
     }
