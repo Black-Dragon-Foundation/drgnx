@@ -46,7 +46,7 @@ impl Default for LayerProps {
 
 /// A part of the window's picture that moved by whole rows: the pixels in BAND go DY rows down (negative: up), before
 /// the damage is composed. It moves the picture of all layers together, so the damage of each layer says what must be
-/// painted again after it. The rows that it exposes are damage too ([`crate::backing::Backing::scroll`]).
+/// painted again after it. The rows that it exposes are painted too ([`Move::exposed`], `crate::paint`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Move {
     pub band: Rect,
@@ -130,5 +130,22 @@ mod tests {
         };
         assert!(f.is_stale(4));
         assert!(!f.is_stale(3));
+    }
+
+    #[test]
+    fn damage_goes_with_the_band_and_the_exposed_rows_join_it() {
+        let r = |y, h| Rect::new(Px(0), Px(y), Px(64), Px(h));
+        let down = Move {
+            band: r(10, 30),
+            dy: Px(8),
+        };
+        // half of the damage is above the band, and stays there
+        let mut damage = vec![r(4, 12)];
+        down.carry(&mut damage);
+        let rows: Vec<i32> = (0..48)
+            .filter(|y| damage.iter().any(|d| d.intersect(&r(*y, 1)) == r(*y, 1)))
+            .collect();
+        assert_eq!(rows, (4..24).collect::<Vec<_>>(), "{damage:?}");
+        assert_eq!(damage.len(), 3, "{damage:?}");
     }
 }
