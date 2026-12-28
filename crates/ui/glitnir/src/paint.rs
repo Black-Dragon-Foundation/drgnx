@@ -39,8 +39,14 @@ const WORTH_A_CUT: u64 = 64 * 64;
 const MOST: usize = 4;
 
 /// The work that is worth a thread, in pixels that are filled or copied: about 0.4 to 0.7 ms of a processor core. Drawing takes
-/// no core from another program for less: what is under two of these stays on the raster thread, as a whole page at 1080p
-/// does. A page at 1440p has two threads, and one at 4K has four.
+/// no core from another program for less: what is under two of these stays on the raster thread.
+///
+/// The work of a page of source text, as [`bands::cut`] counts it in the editor, and its threads:
+/// - 1080p: 4.2 to 4.7 million, one;
+/// - 1440p: 7.4 to 7.9 million, two;
+/// - 4K: 16.6 to 17.5 million, four.
+///
+/// When the count of the work changes, measure these again (the editor's test `a_small_page_has_one_painter`).
 const SHARE: u64 = 3 * 1024 * 1024;
 
 /// Told of each band that a thread takes, on that thread, before it paints: its rows.
