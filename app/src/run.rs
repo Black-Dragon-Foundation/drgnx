@@ -10,21 +10,20 @@
 use crate::args::Args;
 use crate::chooser::Request;
 use crate::chrome::Mode;
-use crate::frame::{App, Changed, ROOT, WindowAct};
+use crate::frame::{App, Changed, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
-use crate::trace::{Trace, trace};
+use crate::trace::{Trace, start_step, trace};
 use crate::turn::Desktop;
-use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
-use kvardi::Px;
+use glitnir::pool::Leases;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, NhShellBuffer, ShellBackend,
-    ShellResult, WindowDesc,
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellResult,
+    WindowDesc,
 };
 use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
@@ -54,25 +53,30 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         .first()
         .map(|t| t.colour(mot::Token::Gap))
         .ok_or_else(|| villa::Error::internal("The editor has no built-in theme."))?;
-    let shell = skel::wayland::WaylandShell::open(b, None)
-        .map_err(|e| skel::shell::error(e, "connect to the display"))?;
+    let shell = start_step("the display", || {
+        skel::wayland::WaylandShell::open(b, None)
+            .map_err(|e| skel::shell::error(e, "connect to the display"))
+    })?;
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
     // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
     let env = stig::Env::process().with_profile(stig::profile());
-    let hub = erindi::Hub::open(b, &env, hub_opts(b, args.no_ensure), &pool.handle());
+    let hub = start_step("the hub link", || {
+        let opts = hub_opts(b, args.no_ensure);
+        Ok(erindi::Hub::open(b, &env, opts, &pool.handle()))
+    })?;
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
-    let mut app = App::open(b, &files, hub, pool.handle())?;
+    let mut app = start_step("the settings and the models", || {
+        App::open(b, &files, hub, pool.handle())
+    })?;
     // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
-    app.start_chrome(
-        b,
-        if args.default_chrome {
-            Mode::Shipped
-        } else {
-            Mode::Overrides(stig::config().join("chrome"))
-        },
-    )?;
+    let chrome = if args.default_chrome {
+        Mode::Shipped
+    } else {
+        Mode::Overrides(stig::config().join("chrome"))
+    };
+    start_step("the chrome", || app.start_chrome(b, chrome))?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
     app.say_last_update(runstav::paths::data_dir(&env));
     let own = std::env::current_exe()
@@ -81,22 +85,25 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.watch_hub_version(own.as_deref());
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
-    app.load_grammars(&env)?;
+    start_step("the grammars", || app.load_grammars(&env))?;
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub. There is no window yet, so it may wait for the disk
-        app.open_now(b, path)?;
+        start_step("the path", || app.open_now(b, path))?;
     }
-    let id = shell.window(&WindowDesc {
-        w: DEFAULT_SIZE.0,
-        h: DEFAULT_SIZE.1,
-        title: app.title(),
-        app_id: "drgnx".into(),
-        flags: 0,
+    let title = app.title();
+    let id = start_step("the window", || {
+        shell.window(&WindowDesc {
+            w: DEFAULT_SIZE.0,
+            h: DEFAULT_SIZE.1,
+            title,
+            app_id: "drgnx".into(),
+            flags: 0,
+        })
     })?;
     // a window's scale is 1 until the compositor says otherwise
     let scale = shell.backend().window_scale(id).unwrap_or(120);
     app.add_window(id, DEFAULT_SIZE, scale);
-    app.open_named_file(id)?;
+    start_step("the named file", || app.open_named_file(id))?;
     shell
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
@@ -109,11 +116,12 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     drop(app.start_render_model(stig::state().to_path_buf(), pool.clone())?);
     let mut mode = crate::raster::gpu_mode(app.settings());
     plan.set_mode(mode);
-    let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
-    let raster = Raster::start(Scenes::with_units(
-        fill.to_argb(),
-        crate::raster::Units::new(plan, gpu),
-    ))?;
+    let raster = start_step("the raster", || {
+        let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
+        let units = crate::raster::Units::new(plan, gpu);
+        Raster::start(Scenes::with_units(fill.to_argb(), units))
+    })?;
+    tracing::info!("the start: the compositor's first configure is next");
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
@@ -168,19 +176,20 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 raster.set_gpu_mode(now);
                 mode = now;
             }
-            submit(b, &mut app, &raster);
-            // a window whose commit asked for no callback is free now: nothing else wakes the loop for what changed
-            // while its picture was composed
+            submit(b, &mut app, &raster, &mut shell)?;
+            // a window whose commit asked for no callback is free now, and so is one whose picture was not shown: nothing
+            // else wakes the loop for what changed while the picture was painted
             let mut free = false;
             for pic in raster.composed() {
-                if let Some(shown) = present(&mut shell, &mut app, &pic)? {
-                    free |= !shown.asked;
+                let shown = present(&mut shell, &mut app, pic)?;
+                free |= shown.is_none_or(|s| !s.asked);
+                if shown.is_some() {
                     say_open(&mut announce, args.detach_output);
                 }
                 idle_said = false;
             }
             if free {
-                submit(b, &mut app, &raster);
+                submit(b, &mut app, &raster, &mut shell)?;
             }
             if app.presented && !idle_said {
                 trace(Trace::Idle);
@@ -217,13 +226,74 @@ fn say_open(announce: &mut bool, detach: bool) {
     }
 }
 
-/// Hand the raster every frame the app commits now.
-fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster) {
-    while let Some(frame) = app.commit(b) {
-        if let Some(size) = app.size_px(frame.window) {
-            raster.submit(frame, size);
+/// Who has the buffers of the windows: the shell, or a test.
+pub trait Targets {
+    /// The leases for the next picture of WINDOW, SIZE device pixels, or `None` while no buffer is free
+    /// ([`skel::shell::Window::target`]).
+    fn target(&mut self, window: u64, size: (i32, i32)) -> villa::Result<Option<Leases>>;
+    /// There is no picture for LEASES of WINDOW.
+    fn give_back(&mut self, window: u64, leases: Leases);
+}
+
+impl Targets for Native {
+    fn target(&mut self, window: u64, (w, h): (i32, i32)) -> villa::Result<Option<Leases>> {
+        self.window_mut(window)
+            .ok_or_else(|| villa::Error::not_found("There is no such window."))?
+            .target(w, h)
+    }
+
+    fn give_back(&mut self, window: u64, leases: Leases) {
+        if let Some(win) = self.window_mut(window) {
+            win.give_back(leases);
         }
     }
+}
+
+/// Tell the raster which windows there are, and hand it a frame of each window that has one to draw now. The buffer is asked
+/// for first: a window with no free buffer builds no picture. It stays as it is, and the compositor's next release brings
+/// the draw back.
+///
+/// A window that gets no buffer for another reason, or no frame, is an error in the log, and the editor goes on: it draws
+/// that window at a later chance. But an editor that has shown no picture yet has no window that the user can see, so the
+/// error is the answer, and the editor ends with it.
+pub fn submit(
+    b: &saman::Blocking,
+    app: &mut App,
+    raster: &Raster,
+    targets: &mut impl Targets,
+) -> villa::Result<()> {
+    raster.windows(app.window_ids());
+    let mut refused = BTreeSet::new();
+    while let Some(id) = app.due().into_iter().find(|id| !refused.contains(id)) {
+        let size = app.size_px(id).unwrap_or_default();
+        let failed = match targets.target(id, size) {
+            Ok(Some(leases)) => match app.draw(b, id) {
+                Ok(Some(frame)) => {
+                    raster.submit(frame, leases);
+                    continue;
+                }
+                Ok(None) => {
+                    targets.give_back(id, leases);
+                    continue;
+                }
+                Err(e) => {
+                    targets.give_back(id, leases);
+                    e
+                }
+            },
+            Ok(None) => {
+                refused.insert(id);
+                continue;
+            }
+            Err(e) => e,
+        };
+        if !app.has_shown() {
+            return Err(failed);
+        }
+        tracing::error!(window = id, error = ?failed, "a window has no new picture: {failed}");
+        refused.insert(id);
+    }
+    Ok(())
 }
 
 /// What a request of the file chooser is asked over.
@@ -366,19 +436,33 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
 pub struct Presented {
     /// The commit asked for a frame callback: the window waits for it.
     pub asked: bool,
-    /// The bytes of the picture that went into the window's buffer.
-    pub copied_bytes: u64,
 }
 
-/// Put the raster's picture PIC into its window's root buffer and show it. `None`: nothing was committed.
+/// Show the raster's picture PIC, or give its buffer back. `None`: nothing was committed. A picture that is not shown (it
+/// was dropped, it has an old scale, or its connection went) is drawn again whole: the window has a frame to draw then.
 pub fn present(
     shell: &mut Native,
     app: &mut App,
-    pic: &Composed,
+    pic: Composed,
 ) -> villa::Result<Option<Presented>> {
     let id = pic.window;
-    let (w, h) = pic.size;
+    // a closed window's buffers went with it, and the memory of this picture goes with its leases
     if app.window(id).is_none() {
+        return Ok(None);
+    }
+    let Some(win) = shell.window_mut(id) else {
+        return Ok(None);
+    };
+    let new = pic.scale_gen >= app.displays().generation(id);
+    let shown = match pic.painted.filter(|_| new) {
+        Some(painted) => win.show(pic.leases, &painted.damage)?,
+        None => {
+            win.give_back(pic.leases);
+            false
+        }
+    };
+    if !shown {
+        app.uncommitted(id);
         return Ok(None);
     }
     if let Some(serial) = app.take_ack(id) {
@@ -390,55 +474,7 @@ pub fn present(
     let Some(win) = shell.window_mut(id) else {
         return Ok(None);
     };
-    let (b, buf) = match win.buffer(ROOT, w, h) {
-        Ok(b) => b,
-        Err(e) => {
-            // every buffer is still the compositor's: the frame is drawn again when one comes back
-            tracing::debug!(error = %e, "no buffer free");
-            app.uncommitted(id);
-            return Ok(None);
-        }
-    };
-    // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
-    let whole = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
-    let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
-    let copied_bytes = copy(&buf, pic, fill);
-    win.set_buffer(ROOT, b, &pic.damage)?;
     let asked = win.commit()?;
     app.committed(id, asked);
-    Ok(Some(Presented {
-        asked,
-        copied_bytes,
-    }))
-}
-
-/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF; the bytes copied.
-fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) -> u64 {
-    let (Ok(stride), Ok(h)) = (usize::try_from(buf.stride), usize::try_from(buf.h)) else {
-        return 0;
-    };
-    let (pw, ph) = pic.size;
-    let src_stride = pw.max(0) as usize;
-    let mut copied = 0;
-    // SAFETY: the shell hands out `stride * h` writable bytes, which nothing else touches until the commit.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(buf.pixels, stride * h) };
-    for r in rects {
-        let x0 = r.x.clamp(0, buf.w.min(pw)) as usize;
-        let x1 = r.x.saturating_add(r.w).clamp(0, buf.w.min(pw)) as usize;
-        let y0 = r.y.clamp(0, buf.h.min(ph)) as usize;
-        let y1 = r.y.saturating_add(r.h).clamp(0, buf.h.min(ph)) as usize;
-        for (y, row) in bytes.chunks_exact_mut(stride).enumerate().take(y1).skip(y0) {
-            let src = &pic.pixels[y * src_stride + x0..y * src_stride + x1];
-            copied += std::mem::size_of_val(src) as u64;
-            for (p, s) in row[x0 * 4..x1 * 4]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src)
-            {
-                *p = s.to_le_bytes();
-            }
-        }
-    }
-    copied
+    Ok(Some(Presented { asked }))
 }

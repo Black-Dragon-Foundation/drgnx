@@ -4,7 +4,6 @@
 //! `{"above":`.
 
 use glitnir::geom::Rect;
-use kvardi::Px;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;
@@ -204,13 +203,7 @@ fn popup(shell: &mut WaylandShell, parent: u64, anchor: Anchor) -> u64 {
 }
 
 fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32) {
-    let b = shell.present_begin(id, w, h).unwrap();
-    // SAFETY: the buffer is `stride * h` writable bytes.
-    unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-    shell
-        .present_commit(id, &[Rect::new(Px(0), Px(0), Px(w), Px(h))])
-        .unwrap();
-    shell.flush().unwrap();
+    crate::common::draw(shell, id, w, h);
 }
 
 /// The recorder has handled every request the shell sent so far, and the shell every event the recorder sent before

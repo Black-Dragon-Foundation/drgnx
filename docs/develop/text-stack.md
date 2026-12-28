@@ -19,7 +19,8 @@ no settings store, no hub wire and no view crate: the layer rows in `standards.t
    pixel (the subpixel bin, 0 to 3) in the bits above the glyph id (`glyph = id | bin << 16`), and `size_px` is the size in
    1/64 device px, so a fractional size such as 13.5 px keeps its fraction. `adv` is the advance rounded; the exact width is
    `advance()`.
-5. **Rasterising** (`raster`, `colr`). `rasterise(f, key, atlases)` puts the mask in once. Outlines go through FreeType
+5. **Rasterising** (`raster`, `colr`). `rasterise(f, key, atlases)` puts the mask in once and says where it is;
+   `place_masks` does it for a run, which keeps the places for its paint. Outlines go through FreeType
    with the light auto-hinter (Fedora's `hintslight`: vertical only) at the key's subpixel offset. A colour bitmap strike
    (Noto Color Emoji's CBDT) is scaled once to the run's size by `glitnir::atlas::scale_strike`. A COLRv1 glyph is painted
    by `colr`: skrifa walks the paint graph and a small scanline rasteriser paints transforms, clips, solid, linear, radial

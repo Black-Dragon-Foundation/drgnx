@@ -7,8 +7,6 @@ use skel::event::{Kind, Record, ShellEvent};
 
 mod scale_cases {
     use super::*;
-    use kvardi::Px;
-
     fn is_scale(id: u64, v: u32) -> impl Fn(&Record) -> bool {
         move |e| matches!(e.event, ShellEvent::Scale(s) if e.window == id && s.scale120 == v)
     }
@@ -67,16 +65,7 @@ mod scale_cases {
                 .ack_configure(id, configure_of(&ev).serial, NHSHELL_ACK_CONTENT)
                 .unwrap();
             // the window maps with its first buffer
-            let b = shell.present_begin(id, 250, 125).unwrap();
-            // SAFETY: the buffer is `stride * h` writable bytes.
-            unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-            shell
-                .present_commit(
-                    id,
-                    &[glitnir::geom::Rect::new(Px(0), Px(0), Px(250), Px(125))],
-                )
-                .unwrap();
-            shell.flush().unwrap();
+            draw(&mut shell, id, 250, 125);
             pump(&mut shell, &mut seen, &|seen, _| {
                 seen.get(&id).is_some_and(|v| v.contains(&150))
             });

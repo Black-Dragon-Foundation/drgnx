@@ -16,6 +16,10 @@ A length that is not a pixel count (a blur's sigma) is `Lp::to_px_f32(&Scale)`, 
 rules (Glitnir's edge snapping, which floors and snaps outward) multiplies through `kvardi::device_f64(logical, scale)`;
 that rounding is the open question of moving it into `kvardi`.
 
+**The pointer goes the other way**, also only through `kvardi`: the shell's `DevicePos` becomes a `WindowPos`
+(`Scale::window_pos`), and `Scale::lp_at` gives the logical place of the device pixel that the pointer is in, so that
+`to_px` and the hit test agree on every edge (see [the window and the pointer](../ui.md#the-window-its-frames-and-the-pointer)).
+
 **Four levels of zoom, and the display's own scale.** `Scale { output, app, window, pane, panel }` and
 `Scale::effective()` is their product. Each zoom is kept between `MIN_ZOOM` and `MAX_ZOOM`.
 
@@ -27,8 +31,10 @@ a zoom itself has a second clamp: use these. The app's zoom is the setting `ui.z
 `tafl` (`app::displays`, its one writer); a scale change is one layout, and a frame made for an older scale is dropped.
 
 **Several displays.** Each display has its own output scale (mixed DPI is the normal case).
-- A window takes the scale of the display that holds most of it (the lowest id on a tie), and lays out once when it
-  crosses to another (`Window::layouts`). Moving about on one display lays out nothing.
+- A window's output scale is the one that the compositor prefers for it, in 120ths (`SCALE`), not a display record's:
+  Wayland gives a display's scale as an integer (1.25 is 2 there). Moving about on one display lays out nothing.
+- The display that holds most of the window (the lowest id on a tie) says where the window's zoom is kept, and the
+  window lays out once when it crosses to another (`Window::layouts`).
 - A pane's or panel's own zoom is the window's, and it is kept across the move.
 - The window's zoom is remembered per display and per window preset, so a window that returns to a display has that
   display's zoom again.

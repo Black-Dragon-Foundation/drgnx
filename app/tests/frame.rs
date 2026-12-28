@@ -174,14 +174,12 @@ fn a_suspended_window_commits_nothing() {
 }
 
 mod window {
+    use crate::common::live::{HANG, Watched, ask};
     use std::ffi::OsStr;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::BufRead as _;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
     use stund::Instant;
-
-    /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
-    const HANG: Duration = Duration::from_secs(60);
 
     /// A recorder (nh-recorder) on a manual clock (frames only on `present`), or on its own clock, which answers each
     /// frame at its next tick as a real compositor does.
@@ -189,6 +187,7 @@ mod window {
         /// Killed when the recorder is dropped.
         _child: raun::proc::TestChild,
         dir: tempfile::TempDir,
+        control: PathBuf,
     }
 
     impl Recorder {
@@ -230,20 +229,24 @@ mod window {
             )
             .expect("spawn nh-recorder");
             assert_eq!(child.read_line().unwrap(), "READY\n");
-            Recorder { _child: child, dir }
+            Recorder {
+                _child: child,
+                dir,
+                control,
+            }
         }
 
-        /// The reply to REQ, whatever it says.
-        fn ask(&self, b: &saman::Blocking, req: &str) -> std::io::Result<String> {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control"))?;
-            writeln!(s, "{req}")?;
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line)?;
-            Ok(line)
+        /// The editor ED on this recorder, with its HOME, for the waits.
+        fn on<'a>(&'a self, ed: &'a raun::proc::TestChild, home: &'a Path) -> Watched<'a> {
+            Watched {
+                control: &self.control,
+                ed,
+                home,
+            }
         }
 
         fn control(&self, b: &saman::Blocking, req: &str) -> String {
-            let line = self.ask(b, req).unwrap();
+            let line = ask(b, &self.control, req).unwrap();
             assert!(line.contains("\"ok\":true"), "{req}: {line}");
             line
         }
@@ -258,29 +261,6 @@ mod window {
             all.into_iter()
                 .filter(|c| c["role"] == "toplevel")
                 .collect()
-        }
-
-        /// The recorder's reply once `n` toplevel commits with a buffer are in the log: it answers when the n-th is there
-        /// (its `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only
-        /// ends a run whose editor never starts.
-        fn buffer_commits(&self, b: &saman::Blocking, n: usize) -> String {
-            self.ask(
-                b,
-                &format!(
-                    r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":{}}}"#,
-                    HANG.as_millis()
-                ),
-            )
-            .unwrap()
-        }
-
-        /// Wait until `n` toplevel commits with a buffer are in the log ([`Recorder::buffer_commits`]).
-        fn wait_buffer_commits(&self, b: &saman::Blocking, n: usize) {
-            let line = self.buffer_commits(b, n);
-            assert!(
-                line.contains("\"ok\":true"),
-                "the editor never committed a frame: {line}"
-            );
         }
     }
 
@@ -310,55 +290,6 @@ mod window {
             .expect("spawn drgnx")
     }
 
-    /// What a row that waited in vain prints: the editor's threads and their states (a zombie: the editor is dead), its
-    /// stderr, the end of its log, and what the recorder has: the frame callbacks that wait, and the last commits.
-    fn evidence(
-        b: &saman::Blocking,
-        rec: &Recorder,
-        ed: &raun::proc::TestChild,
-        home: &Path,
-    ) -> String {
-        let last = |lines: Vec<String>| lines[lines.len().saturating_sub(20)..].join("\n");
-        let threads: Vec<String> = eitri::fs::read_dir(b, format!("/proc/{}/task", ed.pid()))
-            .map(|tasks| {
-                tasks
-                    .flatten()
-                    .filter_map(|t| eitri::fs::read(b, t.path().join("status")).ok())
-                    .map(|status| {
-                        String::from_utf8_lossy(&status)
-                            .lines()
-                            .filter(|l| l.starts_with("Name:") || l.starts_with("State:"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let log = eitri::read_string(b, &home.join(".local/state/drgnx/log/drgnx.log"), 1 << 24)
-            .map_or_else(
-                |e| format!("{e:?}"),
-                |text| last(text.lines().map(str::to_string).collect()),
-            );
-        let waits = rec
-            .ask(b, r#"{"cmd":"outstanding"}"#)
-            .unwrap_or_else(|e| e.to_string());
-        let commits = rec.ask(b, r#"{"cmd":"log"}"#).map_or_else(
-            |e| e.to_string(),
-            |reply| {
-                let log: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
-                let commits = log["commits"].as_array().into_iter().flatten();
-                last(commits.map(|c| c.to_string()).collect())
-            },
-        );
-        format!(
-            "\n== the editor's threads ({} of them)\n{}\n== its stderr\n{}\n== its log\n{log}\n== the recorder waits \
-             for\n{waits}\n== its last commits\n{commits}\n",
-            threads.len(),
-            threads.join("\n"),
-            ed.stderr_tail(),
-        )
-    }
-
     /// Close the editor's window and wait for it to end (its log is flushed then).
     fn close(b: &saman::Blocking, rec: &Recorder, mut ed: raun::proc::TestChild) {
         rec.control(b, r#"{"cmd":"close","surface":"focused"}"#);
@@ -366,37 +297,43 @@ mod window {
         assert!(st.success(), "drgnx ended with {st}");
     }
 
-    /// The `point` of every trace event in the log under `state`.
-    fn trace_points(b: &saman::Blocking, state: &Path) -> Vec<String> {
+    /// The FIELD of every event that has it in the log under `state`.
+    fn logged(b: &saman::Blocking, state: &Path, field: &str) -> Vec<String> {
         let text = eitri::read_string(b, &state.join("log/drgnx.log"), 1 << 24).unwrap();
         text.lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .filter_map(|v| v["fields"]["point"].as_str().map(str::to_string))
+            .filter_map(|v| v["fields"][field].as_str().map(str::to_string))
             .collect()
     }
 
-    /// Wait until the editor has traced `point` (a change of its log is the event; HANG only ends an editor that never
-    /// does). The shell posts the compositor's frame callback from its reader thread and a close from the host's, so the
-    /// order of the compositor's two answers is not the order the editor takes them in: a close sent right after `present`
-    /// can end the editor before it took the frame, and the log has no `first-presented`. A row that asserts a point after
-    /// `present` waits for it here, and closes then.
-    fn wait_trace_point(b: &saman::Blocking, home: &Path, point: &str) {
-        let (_watch, changes) = eitri::watch::watch(eitri::watch::Spec {
-            path: home.to_path_buf(),
-            kinds: eitri::watch::Kinds::CHANGES,
-            recursive: true,
-        })
-        .expect("a watch of the editor's HOME");
-        loop {
-            let log = home.join(".local/state/drgnx/log/drgnx.log");
-            if eitri::read_string(b, &log, 1 << 24)
-                .is_ok_and(|text| text.lines().any(|l| l.contains(point)))
-            {
-                return;
+    /// A wait for a frame of an editor that ended says so, with the steps of its start: it does not wait for its bound. The
+    /// bound is not measured: the words are other ones when it is over.
+    #[test]
+    fn a_wait_for_a_frame_of_an_editor_that_ended_says_why() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let mut ed = editor(&rec, home.path(), &[], &[]);
+            rec.on(&ed, home.path()).traced(b, "first-commit");
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
+            ed.kill();
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rec.on(&ed, home.path())
+                    .frame(b, 99, "that no editor draws");
+            }));
+            let said = *failed.unwrap_err().downcast::<String>().unwrap();
+            assert!(
+                said.starts_with("it never came: frame 99, that no editor draws; the editor ended"),
+                "{said}"
+            );
+            for step in ["the display", "the registry's round trip", "the raster"] {
+                assert!(
+                    said.contains(&format!(r#""step":"{step}""#)),
+                    "{step}: {said}"
+                );
             }
-            saman::recv_timeout(b, &changes, HANG)
-                .unwrap_or_else(|_| panic!("the editor never traced {point}"));
-        }
+        })
+        .unwrap();
     }
 
     /// Every file under `dir`, relative to it.
@@ -422,11 +359,19 @@ mod window {
             let rec = Recorder::start("mutter");
             let home = tempfile::tempdir().unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
-            rec.wait_buffer_commits(b, 1);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
-            wait_trace_point(b, home.path(), "first-presented");
+            // the shell posts the compositor's frame callback from its reader thread and a close from the host's, so a close
+            // sent right after `present` can end the editor before it took the frame
+            rec.on(&ed, home.path()).traced(b, "first-presented");
             close(b, &rec, ed);
-            let points = trace_points(b, &home.path().join(".local/state/drgnx"));
+            let state = home.path().join(".local/state/drgnx");
+            // a step of the start stands in the log before it begins and after it ended
+            let steps = logged(b, &state, "step");
+            for step in ["the display", "the chrome", "the window", "the raster"] {
+                assert_eq!(steps.iter().filter(|s| *s == step).count(), 2, "{steps:?}");
+            }
+            let points = logged(b, &state, "point");
             let at = |p: &str| points.iter().position(|x| x == p);
             let (start, commit, shown) = (
                 at("process-start").expect("process-start"),
@@ -452,7 +397,7 @@ mod window {
             let pool = saman::Executor::new(1).unwrap();
             let stub = pool.block_on(erindi::stub::Stub::start_at(&socket, false));
             let ed = editor(&rec, home.path(), &[], &[]);
-            rec.wait_buffer_commits(b, 1);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
             let pid = u32::try_from(ed.pid()).unwrap();
             // the link is ready when the stub has answered the editor's `hello`: the event, then the count
@@ -508,7 +453,7 @@ mod window {
             let rec = Recorder::start("mutter");
             let home = tempfile::tempdir().unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
-            rec.wait_buffer_commits(b, 1);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
             rec.control(b, r#"{"cmd":"occlude"}"#);
             let hidden = serial(&rec.control(b,
@@ -520,7 +465,8 @@ mod window {
                 r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":[]}"#,
             ));
             rec.control(b, r#"{"cmd":"unocclude"}"#);
-            rec.wait_buffer_commits(b, 2);
+            rec.on(&ed, home.path())
+                .frame(b, 2, "the one that shows the window again");
             close(b, &rec, ed);
             let acks: Vec<u64> = rec
                 .toplevel_commits(b)
@@ -545,7 +491,7 @@ mod window {
             use std::os::unix::ffi::OsStrExt;
 
             let rec = Recorder::start("mutter");
-            // the compositor keeps the buffer it replaced last, so the third frame always finds both buffers busy
+            // the compositor keeps the buffer it replaced last, so the third picture takes a third buffer
             rec.control(b2, r#"{"cmd":"mode","hold_buffers":1}"#);
             let display =
                 std::ffi::CString::new(rec.dir.path().join("wl").as_os_str().as_bytes()).unwrap();
@@ -560,10 +506,7 @@ mod window {
                     flags: 0,
                 })
                 .unwrap();
-            // each wait has its own bound, from its own start: one bound over the whole test was used up by the waits before
-            // the last on a loaded machine, though every buffer came back
-            const BOUND: Duration = Duration::from_secs(5);
-            let deadline = Instant::now() + BOUND;
+            let deadline = Instant::now() + Duration::from_secs(5);
             let serial = loop {
                 match shell.next_event().map(|r| r.event) {
                     Some(ShellEvent::Configure(c)) => break c.serial,
@@ -578,7 +521,7 @@ mod window {
                 .backend()
                 .ack_configure(id, serial, NHSHELL_ACK_CONTENT)
                 .unwrap();
-            let root = shell
+            shell
                 .window_mut(id)
                 .unwrap()
                 .layer(LayerKind::Root, None)
@@ -586,36 +529,13 @@ mod window {
             // The xdg role's first commit (before the first configure) carries no buffer.
             let before = rec.toplevel_commits(b2).len();
             for n in 1..=3 {
-                let deadline = Instant::now() + BOUND;
-                // With every buffer held the window is starved, and it also waits for the frame callback of its last
-                // commit: a release alone posts no FRAME_READY then, the callback does (the idle window may take one
-                // buffer more). The recorder's clock is the test's, so the test presents the frame.
-                let b = loop {
-                    match shell.window_mut(id).unwrap().buffer(root, 200, 100) {
-                        Ok((b, _)) => break b,
-                        Err(_) => {
-                            rec.control(b2, r#"{"cmd":"present","advance_ns":16666667}"#);
-                            loop {
-                                match shell.next_event().map(|r| r.event) {
-                                    Some(ShellEvent::FrameReady) => break,
-                                    Some(_) => {}
-                                    None => {
-                                        assert!(
-                                            Instant::now() < deadline,
-                                            "a starved window was never ready"
-                                        );
-                                        stund::sleep_blocking(Duration::from_millis(5));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                };
                 let win = shell.window_mut(id).unwrap();
-                win.set_buffer(root, b, &[Rect::new(Px(0), Px(0), Px(200), Px(100))])
-                    .unwrap();
+                let leases = win.target(200, 100).unwrap().expect("a buffer is free");
+                let all = Rect::new(Px(0), Px(0), Px(200), Px(100));
+                assert!(win.show(leases, &[all]).unwrap());
                 win.commit().unwrap();
-                rec.wait_buffer_commits(b2, n);
+                // the shell is this test's own: the recorder's own bound is enough
+                rec.control(b2, &format!(r#"{{"cmd":"wait","for":"commits","n":{n}}}"#));
                 assert_eq!(
                     rec.toplevel_commits(b2).len(),
                     before + n,
@@ -637,14 +557,7 @@ mod window {
             eitri::fs::create_dir_all(b, &config).unwrap();
             eitri::fs::write(b, config.join("settings.toml"), "render.gpu = \"always\"\n").unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
-            let drawn = |n: usize| {
-                let reply = rec.buffer_commits(b, n);
-                assert!(
-                    reply.contains("\"ok\":true"),
-                    "the editor never committed frame {n}: {reply}{}",
-                    evidence(b, &rec, &ed, home.path())
-                );
-            };
+            let drawn = |n: usize| rec.on(&ed, home.path()).frame(b, n, "of the GPU run");
             drawn(1);
             // two more frames: the device the first one asked for draws them once it is awake
             for (n, size) in [(2, "[800,600]"), (3, "[640,480]")] {
@@ -684,7 +597,7 @@ mod window {
                 &[],
                 &["--profile".as_ref(), "dev".as_ref()],
             );
-            rec.wait_buffer_commits(b, 1);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             close(b, &rec, ed);
             let written = files(b, home.path());
             assert!(!written.is_empty());
@@ -723,7 +636,8 @@ mod window {
         stub: erindi::stub::Stub,
         rt: saman::Executor,
         root: PathBuf,
-        _dirs: (tempfile::TempDir, tempfile::TempDir),
+        /// The project's folder, and the editor's HOME.
+        dirs: (tempfile::TempDir, tempfile::TempDir),
     }
 
     impl Started {
@@ -750,14 +664,14 @@ mod window {
                 rec.control(b, tell);
             }
             let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
-            rec.wait_buffer_commits(b, 1);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             Started {
                 rec,
                 ed,
                 stub,
                 rt,
                 root,
-                _dirs: (dir, home),
+                dirs: (dir, home),
             }
         }
 
@@ -796,7 +710,23 @@ mod window {
             let answer = crate::explorer::tree(&["src"], &[]);
             self.stub
                 .push(&serde_json::json!({"id": request["id"], "result": answer}));
-            self.rec.next_frame(b, n + 1, "with the rows of the root");
+            self.watched().frame(b, n + 1, "with the rows of the root");
+        }
+
+        fn watched(&self) -> Watched<'_> {
+            self.rec.on(&self.ed, self.dirs.1.path())
+        }
+
+        /// The focus, as GNOME gives it after the first frame: keyboard focus, then a configure of the same size; the
+        /// editor's commit that acks it.
+        fn focus_configure(&self, b: &saman::Blocking) {
+            self.rec
+                .control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            let sent = self.rec.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","states":["activated"]}"#,
+            );
+            self.watched().ack(b, serial(&sent));
         }
 
         fn close(self, b: &saman::Blocking) {
@@ -815,21 +745,6 @@ mod window {
                 .count()
         }
 
-        /// The focus, as GNOME gives it after the first frame: keyboard focus, then a configure of the same size; the
-        /// editor's commit that acks it.
-        fn focus_configure(&self, b: &saman::Blocking) {
-            self.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
-            let sent = self.control(
-                b,
-                r#"{"cmd":"configure","surface":"focused","states":["activated"]}"#,
-            );
-            let serial = serial(&sent);
-            self.control(
-                b,
-                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
-            );
-        }
-
         fn click(&self, b: &saman::Blocking, at: (f32, f32)) {
             self.control(
                 b,
@@ -841,19 +756,6 @@ mod window {
                     &format!(r#"{{"cmd":"button","button":272,"state":"{state}"}}"#),
                 );
             }
-        }
-
-        /// Wait for the N-th toplevel commit with a buffer; 10 s only ends a window that draws nothing.
-        fn next_frame(&self, b: &saman::Blocking, n: usize, what: &str) {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
-            writeln!(
-                s,
-                r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":10000}}"#
-            )
-            .unwrap();
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
-            assert!(line.contains("\"ok\":true"), "no frame {what}: {line}");
         }
     }
 
@@ -884,6 +786,8 @@ mod window {
             let home = tempfile::tempdir().unwrap();
             let args: [&OsStr; 2] = ["--announce-window".as_ref(), "--detach-output".as_ref()];
             let mut ed = editor(&rec, home.path(), &[], &args);
+            // the window's line comes with the first picture: a wait for that one says why there is none
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
             // the end of stdout is the redirect's own mark: stderr goes first
             assert_eq!(ed.read_line().unwrap(), "");
@@ -907,17 +811,11 @@ mod window {
             let home = tempfile::tempdir().unwrap();
             let args: [&OsStr; 1] = ["--announce-window".as_ref()];
             let mut ed = editor(&rec, home.path(), &[], &args);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
             assert_eq!(ed.read_line().unwrap(), "drgnx: window open\n");
             // a later frame: the loop is past the place where it would redirect
-            let sent = rec.control(
-                b,
-                r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":[]}"#,
-            );
-            let serial = serial(&sent);
-            rec.control(
-                b,
-                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
-            );
+            let sent = resize(b, &rec, (800, 600));
+            rec.on(&ed, home.path()).ack(b, sent);
             assert_ne!(open_as(b, &ed, 2), Path::new("/dev/null"));
             close(b, &rec, ed);
         })
@@ -929,7 +827,7 @@ mod window {
         let rec = Recorder::start("mutter");
         let home = tempfile::tempdir().unwrap();
         let ed = editor(&rec, home.path(), &[], &[]);
-        rec.wait_buffer_commits(b, 1);
+        rec.on(&ed, home.path()).frame(b, 1, "the first one");
         rec.control(b, r#"{"cmd":"mode","forget_frames":true}"#);
         (rec, home, ed)
     }
@@ -944,29 +842,25 @@ mod window {
     }
 
     /// Wait until N frame callbacks wait: the editor asked again for one that did not come.
-    fn asked_again(b: &saman::Blocking, rec: &Recorder, n: u64) {
-        rec.control(
-            b,
-            &format!(r#"{{"cmd":"wait","for":"frames","n":{n},"timeout_ms":10000}}"#),
-        );
+    fn asked_again(b: &saman::Blocking, editor: &Watched<'_>, n: u64) {
+        let wait = format!(r#""for":"frames","n":{n}"#);
+        editor.until(b, &wait, &format!("{n} frame callbacks that wait"), || ());
     }
 
     /// The compositor shows a frame, and the editor draws what configure `serial` asks for.
-    fn shows_and_draws(b: &saman::Blocking, rec: &Recorder, serial: u64) {
+    fn shows_and_draws(b: &saman::Blocking, rec: &Recorder, editor: &Watched<'_>, serial: u64) {
         rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
-        rec.control(
-            b,
-            &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
-        );
+        editor.ack(b, serial);
     }
 
     #[test]
     fn a_window_draws_again_when_a_frame_callback_is_never_answered() {
         saman::entry(|b| {
-            let (rec, _home, ed) = stuck_editor(b);
+            let (rec, home, ed) = stuck_editor(b);
+            let editor = rec.on(&ed, home.path());
             let serial = resize(b, &rec, (800, 600));
-            asked_again(b, &rec, 1);
-            shows_and_draws(b, &rec, serial);
+            asked_again(b, &editor, 1);
+            shows_and_draws(b, &rec, &editor, serial);
             close(b, &rec, ed);
         })
         .unwrap();
@@ -977,12 +871,13 @@ mod window {
     #[test]
     fn a_window_that_owes_only_a_commit_is_not_freed() {
         saman::entry(|b| {
-            let (rec, _home, ed) = stuck_editor(b);
+            let (rec, home, ed) = stuck_editor(b);
+            let editor = rec.on(&ed, home.path());
             resize(b, &rec, (800, 600));
-            asked_again(b, &rec, 1);
+            asked_again(b, &editor, 1);
             let serial = resize(b, &rec, (1000, 700));
-            asked_again(b, &rec, 2);
-            shows_and_draws(b, &rec, serial);
+            asked_again(b, &editor, 2);
+            shows_and_draws(b, &rec, &editor, serial);
             assert_eq!(rec.buffers(b), 2, "the first frame and the last size's");
             close(b, &rec, ed);
         })
@@ -998,17 +893,15 @@ mod window {
             let rec = Recorder::start("mutter");
             let home = tempfile::tempdir().unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
-            rec.wait_buffer_commits(b, 1);
+            let editor = rec.on(&ed, home.path());
+            editor.frame(b, 1, "the first one");
             let serial = resize(b, &rec, (800, 600));
-            asked_again(b, &rec, 2);
+            asked_again(b, &editor, 2);
             rec.control(
                 b,
                 r#"{"cmd":"present","advance_ns":16666667,"callbacks":1}"#,
             );
-            rec.control(
-                b,
-                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
-            );
+            editor.ack(b, serial);
             close(b, &rec, ed);
         })
         .unwrap();
@@ -1028,7 +921,7 @@ mod window {
     fn a_key_after_the_focus_configure_is_drawn() {
         saman::entry(|b| {
             let t = Started::new(b, "mutter");
-            t.rec.focus_configure(b);
+            t.focus_configure(b);
             let n = t.rec.buffers(b);
             // Ctrl+P: quick open
             for (code, state) in [
@@ -1042,7 +935,7 @@ mod window {
                     &format!(r#"{{"cmd":"key","keycode":{code},"state":"{state}"}}"#),
                 );
             }
-            t.rec.next_frame(b, n + 1, "after Ctrl+P");
+            t.watched().frame(b, n + 1, "after Ctrl+P");
             t.close(b);
         })
         .unwrap();
@@ -1052,10 +945,10 @@ mod window {
     fn a_listing_that_arrives_after_the_focus_configure_is_drawn() {
         saman::entry(|b| {
             let mut t = Started::new(b, "mutter");
-            t.rec.focus_configure(b);
+            t.focus_configure(b);
             let n = t.rec.buffers(b);
             t.list_root();
-            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.watched().frame(b, n + 1, "with the rows of the root");
             t.close(b);
         })
         .unwrap();
@@ -1090,7 +983,7 @@ mod window {
             let answer = crate::explorer::tree(&["src"], &[]);
             t.stub
                 .push(&serde_json::json!({"id": request["id"], "result": answer}));
-            t.rec.next_frame(b, n + 1, "with the rows of the root");
+            t.watched().frame(b, n + 1, "with the rows of the root");
             t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
             t.rec.click(b, at);
             let src = t.root.join("src");

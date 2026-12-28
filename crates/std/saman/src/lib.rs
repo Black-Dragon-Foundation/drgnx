@@ -25,6 +25,8 @@
 //!   the work it starts, and a reused thread gets its own back after. With `log-scope` (dev-dependencies only),
 //!   `log_scope` sets a test's own log on a thread, and the same starters carry it as they carry the clock.
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
+//! - [`crew`]: a few threads that help the caller with one short work that is cut into parts and may borrow from it (the
+//!   bands of a picture).
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
 //! - [`ordered`]: an owner task that awaits submitted jobs one at a time (where an async lock held across an await was).
@@ -40,6 +42,7 @@
 pub mod beat;
 mod block;
 pub mod blocking;
+pub mod crew;
 pub mod ordered;
 pub mod owner;
 pub mod plane;

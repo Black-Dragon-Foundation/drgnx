@@ -43,7 +43,7 @@ saman.workspace = true
 villa.workspace = true
 stig.workspace = true
 annall.workspace = true
-tracing.workspace = true  # the file chooser's failures
+tracing.workspace = true  # the file chooser's failures, the steps of the display's opening
 kvardi.workspace = true
 eitri.workspace = true  # the compositor socket's connect
 glitnir = { path = "../glitnir", version = "0.1.0" }

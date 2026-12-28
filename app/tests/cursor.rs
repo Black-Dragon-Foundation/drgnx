@@ -16,12 +16,12 @@ const LINE: f32 = 21.0;
 const TEXT: &str = "alpha beta\nsecond line here\nthird\n\nlast";
 
 /// A point near the start of row ROW of VIEW: in the gutter, so it is column 1.
-fn start_of(view: mynd::LpRect, row: usize) -> (f32, f32) {
+pub(crate) fn start_of(view: mynd::LpRect, row: usize) -> (f32, f32) {
     (view.x.0 + 2.0, view.y.0 + LINE * row as f32 + 10.0)
 }
 
 /// A point past the end of a short row ROW of VIEW.
-fn end_of(view: mynd::LpRect, row: usize) -> (f32, f32) {
+pub(crate) fn end_of(view: mynd::LpRect, row: usize) -> (f32, f32) {
     (
         view.x.0 + view.w.0 - 30.0,
         view.y.0 + LINE * row as f32 + 10.0,
@@ -83,7 +83,7 @@ fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
         .collect()
 }
 
-fn copy(app: &mut App, b: &saman::Blocking) -> Vec<String> {
+pub(crate) fn copy(app: &mut App, b: &saman::Blocking) -> Vec<String> {
     copied(app, b, "ctrl+c")
 }
 

@@ -40,6 +40,15 @@ pub fn trace(t: Trace) {
     tracing::info!(target: TARGET, point = t.name(), t_ns = ns);
 }
 
+/// Do F, the step STEP of the editor's start, between two lines of the log. No step has a deadline: when a start stops, the
+/// last line names the step that it stopped in.
+pub fn start_step<T>(step: &'static str, f: impl FnOnce() -> villa::Result<T>) -> villa::Result<T> {
+    tracing::info!(target: TARGET, step, "the start: begins");
+    let done = f();
+    tracing::info!(target: TARGET, step, ok = done.is_ok(), "the start: ended");
+    done
+}
+
 /// A handler or a frame that takes this long or longer is a stall (ms): the control-plane bound.
 pub const STALL_MS: u32 = 100;
 

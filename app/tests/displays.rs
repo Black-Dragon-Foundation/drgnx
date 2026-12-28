@@ -4,9 +4,12 @@
 use drgnx::displays::{Displays, ScaleChange};
 use drgnx::frame::{App, Changed};
 use drgnx::zoom::{SETTING, Step, ZoomAction};
+use glitnir::prim::Prim;
 use kvardi::{Level, Lp};
 use serde_json::json;
 use skel::event::{ConfigureEv, OutputEv, Record, ScaleEv, ShellEvent};
+
+use crate::common;
 
 const W: u64 = 7;
 const A: u64 = 1;
@@ -114,6 +117,29 @@ fn a_window_moved_to_the_1_5_display_draws_hairlines_at_2px() {
     assert_eq!(Lp(1.0).to_px(&s).0, 2, "a hairline on the 1.5 display");
 }
 
+/// Wayland gives a display's scale as an integer (1.25 is 2 there): the window's scale is the one that the compositor
+/// prefers for it.
+#[test]
+fn the_windows_scale_is_the_compositors_not_the_displays_rounded_one() {
+    let mut d = Displays::new().unwrap();
+    feed(&mut d, &[rec(0, ShellEvent::OutputAdd(output(A, 0, 240)))]);
+    d.add_window(W, 120);
+    feed(
+        &mut d,
+        &[
+            rec(
+                W,
+                ShellEvent::EnterOutput(OutputEv {
+                    id: A,
+                    ..OutputEv::default()
+                }),
+            ),
+            rec(W, ShellEvent::Scale(ScaleEv { scale120: 150 })),
+        ],
+    );
+    assert_eq!(d.scale(W).unwrap().output, 1.25);
+}
+
 #[test]
 fn one_relayout_per_crossing() {
     let mut d = on_a();
@@ -153,6 +179,12 @@ fn a_removed_display_moves_the_window_to_the_remaining_scale() {
     feed(&mut d, &cross_to_b()[..2]);
     assert_eq!(d.scale(W).unwrap().output, 1.5);
     feed(&mut d, &[rec(0, ShellEvent::OutputRemove(output(B, 0, 0)))]);
+    // the scale stays until the compositor says the one of the remaining display
+    assert_eq!(d.scale(W).unwrap().output, 1.5);
+    feed(
+        &mut d,
+        &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 120 }))],
+    );
     assert_eq!(d.scale(W).unwrap().output, 1.0);
 }
 
@@ -171,12 +203,14 @@ fn a_window_spanning_two_displays_uses_the_one_holding_most_of_it() {
         &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 120 }))],
     );
     assert_eq!(d.scale(W).unwrap().output, 1.0);
-    // a preferred scale no display has: the lowest id
+    // a preferred scale no display has: the window's zoom is the one of the lowest id, and the scale is the compositor's
+    d.zoom(W, zoom(Level::Window, Step::In));
     feed(
         &mut d,
         &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 150 }))],
     );
-    assert_eq!(d.scale(W).unwrap().output, 1.0);
+    let s = d.scale(W).unwrap();
+    assert_eq!((s.output, s.window), (1.25, 1.1));
 }
 
 #[test]
@@ -272,6 +306,63 @@ fn configure(serial: u32) -> Record {
             serial,
         }),
     )
+}
+
+/// Whether the frame that window W draws now paints a ground of exactly SIZE device px.
+fn paints_a_ground_of(app: &mut App, b: &saman::Blocking, size: (i32, i32)) -> bool {
+    app.uncommitted(W);
+    let mut painted = false;
+    while let Some(frame) = app.commit(b) {
+        painted |= frame
+            .layers
+            .iter()
+            .filter_map(|c| c.scene.as_ref())
+            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+            .any(|p| {
+                matches!(p, Prim::Quad { rect, .. }
+                    if (rect.x, rect.y, rect.w, rect.h) == (0, 0, size.0, size.1))
+            });
+        common::shown(app, frame.window);
+    }
+    painted
+}
+
+/// Both displays have the integer scale 2 in Wayland's words; the compositor prefers 1.25 on one and 1.75 on the other.
+#[test]
+fn a_window_that_moves_between_two_screens_is_drawn_at_the_size_of_the_preferred_scale() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        for (id, x) in [(A, 0), (B, 1920)] {
+            app.step(rec(0, ShellEvent::OutputAdd(output(id, x, 240))))
+                .unwrap();
+        }
+        app.step(configure(1)).unwrap();
+        let mut from = None;
+        for (screen, scale120, size) in [
+            (A, 150, (800, 600)),
+            (B, 210, (1120, 840)),
+            (A, 150, (800, 600)),
+        ] {
+            let at = |id| OutputEv {
+                id,
+                ..OutputEv::default()
+            };
+            app.step(rec(W, ShellEvent::EnterOutput(at(screen))))
+                .unwrap();
+            app.step(rec(W, ShellEvent::Scale(ScaleEv { scale120 })))
+                .unwrap();
+            if let Some(left) = from.replace(screen) {
+                app.step(rec(W, ShellEvent::LeaveOutput(at(left)))).unwrap();
+            }
+            assert_eq!(app.size_px(W), Some(size), "on the screen {screen}");
+            assert!(
+                paints_a_ground_of(&mut app, b, size),
+                "on the screen {screen}: no ground of {size:?}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]

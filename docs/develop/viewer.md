@@ -8,8 +8,8 @@
 its root layer, and loops:
 
 1. drain the shell's events into the `App` (`frame::App::step`: no I/O, no waits);
-2. hand each frame the app commits (`App::commit`) to the raster thread (`raster::Raster::submit`, which never waits);
-3. present each picture the raster composed (`Raster::composed`): its damage is copied into the window's buffer;
+2. hand a frame of each window that has one to draw to the raster thread (`run::submit`; `raster::Raster::submit` never waits);
+3. present each picture the raster composed (`Raster::composed`): the buffer that it was painted into goes to the compositor;
 4. sleep on the shell's and the raster's wake descriptors (`saman::ui::wait_readable`).
 
 There is no timer. With nothing changing the thread never wakes (`idle_window_wakes_zero_times`; the
@@ -30,28 +30,24 @@ What the window draws is `draw::window_scene`: the gap, the three cards and the 
 against `ritari`). The root layer's damage is what differs from the window's last frame (`draw::damage`: the old and new
 bounds of each primitive that changed, by id; all of the window for its first frame). A change that draws the same scene
 is no frame, unless a configure waits for its ack. A theme change (`ui.theme`, through `skipan::ThemeSwitch`)
-draws every window again at once. When the shell hands out a buffer that does not show the last frame (its `age` is not
-1), the whole picture is copied into it; the damage sent to the compositor stays the frame's own. A frame that could not
-be shown is drawn again whole.
+draws every window again at once. The buffer that the next frame is painted into gets from the one on the screen what it
+lacks; the damage sent to the compositor stays the frame's own (render-plan.md, "In the editor"). A frame that could not
+be shown is drawn again whole, and one that could not be built is drawn whole with the window's next change.
 
-Every window has one `Root` layer for now. `skel::shell::Window` gives the layer a buffer (`buffer`), shows it at the
-next commit (`set_buffer`) and commits every layer at once (`commit`: one `wl_surface.commit` of the root). The other
-layer kinds, positions, crops and opacity come on the same traits.
+Every window has one `Root` layer for now. `skel::shell::Window` gives the leases for its next picture (`target`), takes
+them back painted (`show`) or not (`give_back`), and commits every layer at once (`commit`: one `wl_surface.commit` of the
+root). The other layer kinds have buffers of their own (`buffer`, `set_buffer`), positions, crops and opacity.
 
 A suspended window (minimised, or hidden by the compositor) draws nothing; the configure that shows it again gets the
 next frame, which acks it.
 
 ## The raster thread
 
-`raster::Raster` is one `saman` thread named `raster`. It composes each frame into its window's backing
-(`glitnir::backing::Backing`: the window's last picture and the damage since) and hands the picture back through a
-wake descriptor the UI thread waits on. A frame waiting behind a busy raster is replaced by its window's newer one,
-which takes over the damage the replaced one owed (latest wins; `a_newer_snapshot_replaces_a_queued_one`). A frame laid
-out at an older scale generation than one already composed for its window is dropped.
-
-A scroll moves the backing's pixels (`Backing::scroll`) and leaves only the exposed band to compose: the result is
-byte-equal to a full redraw (`the_composed_pixels_equal_a_full_redraw`, at scale 1 and 2). This shift-and-band path
-stays the fallback where the compositor cannot move a layer itself.
+`raster::Raster` is one `saman` thread named `raster`. It paints each frame straight into the buffer that the compositor
+reads (`glitnir::paint`), through leases that come with the frame, and gives the leases back through a wake descriptor the
+UI thread waits on. Each frame has one answer. One that still waits when a newer one of its window comes is answered at once,
+unpainted (`a_frame_that_a_newer_one_replaces_gives_its_buffers_back`). A frame laid out at an older scale generation than one
+already composed for its window is not painted, and its leases come back all the same.
 
 The UI thread never waits on the raster: 600 steps, commits and submits return while the raster holds a frame it never
 finishes (`the_ui_thread_never_waits_on_the_raster`). The test reads a state, not a clock: a UI step that waited would
@@ -107,6 +103,10 @@ bar says. The state of these six is made up in the editor's own stores (`scene/m
 `trace::trace` logs `process-start`, `first-commit`, `first-presented` and `idle` (target `drgnx::trace`, field
 `point`, the `stund` time in `t_ns`) to `<state>/log/drgnx.log`. The tests read them from there.
 
+The log also has each step of the start, before it begins and after it ended (`trace::start_step`, field `step`), and each step
+of the display's opening before it begins (`WaylandShell::open`). No step has a deadline: a start that stops shows its step as
+the last line.
+
 ## Profiles
 
 `--profile dev` (or `DRGNX_PROFILE=dev`) puts every file the editor writes under the profile's folders
@@ -122,5 +122,8 @@ zoom rows, driven with records on two outputs at 1.0 and 1.5. `app/tests/scene.r
 1440×900 at scale 1 and 2, the output's pixels (`snapshot`): three cards on the gap, the title text, and byte-equal to the
 scene. The rows wait on the recorder's `wait` (`for: commits` for the editor's first frame, `for: ack` with the serial of
 their `configure` for the frame drawn for it), so a loaded machine slows a row and never fails it; a size match alone is
-no proof that the frame holds the whole scene. `app/tests/kwin.rs`: the real window under KWin presents and idles (KWin has no screen grab in the GUI image).
+no proof that the frame holds the whole scene. All of them wait with one helper (`app/tests/common/live.rs`). It sees that the
+editor ended, it has a bound of 60 s that only ends a hung run, and a wait that fails prints the evidence: the editor's threads,
+its stderr, the end of its log with the steps of its start, the frame callbacks that wait and the last commits.
+`app/tests/kwin.rs`: the real window under KWin presents and idles (KWin has no screen grab in the GUI image).
 `crates/ui/glitnir/tests/frames.rs` and `crates/ui/skel/tests/csd.rs`: the cards' pixels and the resize bands.

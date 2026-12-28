@@ -83,6 +83,46 @@ fn path_fill_matches_the_reference() {
     assert!(worst <= 1, "the fill is {worst} levels off the reference");
 }
 
+/// A pixel's coverage does not depend on the part of the path that is asked for: any cut, across or along, gives the bytes
+/// of the whole.
+#[test]
+fn a_path_that_is_cut_has_the_same_pixels() {
+    let mut seed = 11u32;
+    let mut roll = |sides: i32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as i32 % sides
+    };
+    for round in 0..200 {
+        let pts: Vec<(f32, f32)> = (0..3 + roll(6))
+            .map(|_| {
+                (
+                    roll(9000) as f32 / 100.0 - 20.0,
+                    roll(7000) as f32 / 100.0 - 10.0,
+                )
+            })
+            .collect();
+        let path = Path::polygon(&pts);
+        let (w, h) = (60, 50);
+        let whole = fill_coverage(&path, Rect::new(Px(0), Px(0), Px(w), Px(h)));
+        for _ in 0..8 {
+            let (x, y) = (roll(w), roll(h));
+            let part = Rect::new(Px(x), Px(y), Px(1 + roll(w - x)), Px(1 + roll(h - y)));
+            let got = fill_coverage(&path, part);
+            for row in 0..part.h {
+                let of = |stride: i32, x: i32, y: i32| {
+                    let at = (y * stride + x) as usize;
+                    at..at + part.w as usize
+                };
+                assert_eq!(
+                    got[of(part.w, 0, row)],
+                    whole[of(w, x, y + row)],
+                    "round {round}, row {row} of {part:?}, {pts:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_clip_bounds_the_prims_until_its_end() {
     let mut px = vec![0u32; 40 * 20];
