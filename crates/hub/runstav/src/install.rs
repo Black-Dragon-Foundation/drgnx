@@ -75,6 +75,26 @@ impl Version {
     }
 }
 
+/// The folder of one store, by its name ([`Kind::name`]) and its number.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Place {
+    pub store: String,
+    pub number: u32,
+}
+
+/// A folder that this install made and that no version uses now, with what it held when it was left. The clean-up
+/// deletes only folders of this list, and only when they still hold what they held: a folder that nobody lists, or that
+/// a program wrote to since, stays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retired {
+    pub store: String,
+    pub number: u32,
+    /// The bytes of its files.
+    pub bytes: u64,
+    /// The latest change of a file that is not empty, in nanoseconds since 1970.
+    pub changed: u64,
+}
+
 /// What the file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -92,6 +112,12 @@ pub struct State {
     /// What a way back left, so that its writes can still be read, until the next checked update.
     #[serde(default)]
     pub left: Option<Version>,
+    /// More folders that stay until the next checked update: what an earlier way back or roll back left.
+    #[serde(default)]
+    pub held: Vec<Place>,
+    /// The folders that may be deleted. The writer of the file adds them.
+    #[serde(default)]
+    pub retired: Vec<Retired>,
     /// The links `current` and `previous` were made from this state. Until then the version of this file is the one
     /// that serves, also when it is a version from before the file.
     #[serde(default = "linked")]
@@ -132,7 +158,8 @@ impl State {
     }
 }
 
-/// is one that needs a newer form than [`FORM`]: nothing guesses where the stores are.
+/// The state file of the data folder DATA; none when there is none. A file that does not read is an error, and so is one
+/// that needs a newer form than [`FORM`]: nothing guesses where the stores are.
 pub fn read(b: &saman::Blocking, data: &Path) -> villa::Result<Option<State>> {
     let at = path(data);
     let wrong = |why: String| villa::Error::invalid(format!("{}: {why}", at.display()));
@@ -143,8 +170,14 @@ pub fn read(b: &saman::Blocking, data: &Path) -> villa::Result<Option<State>> {
             Err(wrong(e.to_string()))
         };
     }
+    // the way out of a file that does not read
+    let broken = |e: String| {
+        wrong(format!(
+            "{e}. No store is opened and nothing is deleted. Put {FILE} back from a backup of the data folder"
+        ))
+    };
     let absolute = std::path::absolute(&at).map_err(|e| wrong(e.to_string()))?;
-    let text = eitri::read_string(b, &absolute, CAP).map_err(|e| wrong(e.to_string()))?;
+    let text = eitri::read_string(b, &absolute, CAP).map_err(|e| broken(e.to_string()))?;
     #[derive(Deserialize)]
     struct Forms {
         needs: u32,
@@ -155,7 +188,7 @@ pub fn read(b: &saman::Blocking, data: &Path) -> villa::Result<Option<State>> {
         id: String,
     }
     // read first what says whether the rest can be read at all
-    let forms: Forms = serde_json::from_str(&text).map_err(|e| wrong(e.to_string()))?;
+    let forms: Forms = serde_json::from_str(&text).map_err(|e| broken(e.to_string()))?;
     if forms.needs > FORM {
         return Err(wrong(format!(
             "this program does not know the form of the state of the install (it needs form {}, this program knows {FORM}): use the version {}",
@@ -164,7 +197,7 @@ pub fn read(b: &saman::Blocking, data: &Path) -> villa::Result<Option<State>> {
     }
     serde_json::from_str(&text)
         .map(Some)
-        .map_err(|e| wrong(e.to_string()))
+        .map_err(|e| broken(e.to_string()))
 }
 
 #[cfg(test)]
@@ -216,6 +249,8 @@ mod tests {
                 checked: true,
                 before: None,
                 left: None,
+                held: Vec::new(),
+                retired: Vec::new(),
                 linked: true,
             };
             let mut value = serde_json::to_value(&state).unwrap();

@@ -78,11 +78,19 @@ fn the_same_update_again_ends_it_from_each_stop() {
             );
             assert_eq!(look(b, &work_now(b, &fake.env)), (Some(2), 1), "{cut:?}");
             assert_eq!(look(b, &first_work(&fake.env)), (Some(1), 1), "{cut:?}");
+            // a copy that a stop left before the write is in no record: it is said and stays
+            let abandoned = matches!(cut, Cut::Copied(_) | Cut::Applied);
             assert_eq!(
                 folders(b, &fake).len(),
-                1,
+                if abandoned { 2 } else { 1 },
                 "{cut:?}: {:?}",
                 folders(b, &fake)
+            );
+            assert_eq!(
+                fake.said().contains("is not in the record"),
+                abandoned,
+                "{cut:?}: {}",
+                fake.said()
             );
         }
     })
@@ -286,6 +294,8 @@ fn name_current(b: &saman::Blocking, data: &Path, id: &str, linked: bool) {
         checked: true,
         before: None,
         left: None,
+        held: Vec::new(),
+        retired: Vec::new(),
         linked,
     };
     eitri::fs::create_dir_all(b, data).unwrap();

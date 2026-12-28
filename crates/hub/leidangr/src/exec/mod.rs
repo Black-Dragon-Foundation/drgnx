@@ -971,7 +971,7 @@ fn unread(e: villa::Error) -> Error {
     )
 }
 
-const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup, then `drgnx ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
+const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup (or the older copy that an update keeps: `jobs.db` or `stores/jobs.N/jobs.db` in the hub's state folder), then `drgnx ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
 pub struct Runner {

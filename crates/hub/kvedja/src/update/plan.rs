@@ -76,15 +76,18 @@ pub struct Row {
     pub class: String,
 }
 
-/// Every store file, and whether the backups fit.
+/// Every store file, and whether the copies fit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StorePlan {
     pub rows: Vec<Row>,
-    /// What the backups take, bytes.
+    /// What the copies take, bytes.
     pub backup_bytes: u64,
     /// Free bytes by folder (the data and the state folder).
     pub free: BTreeMap<PathBuf, u64>,
     pub enough_space: bool,
+    /// The backup sets of older programs (`backup/pre-*`), which go after the next checked update.
+    #[serde(default)]
+    pub old_backup_sets: usize,
 }
 
 impl StorePlan {
@@ -93,13 +96,13 @@ impl StorePlan {
         self.rows.iter().filter(|r| r.act.warns())
     }
 
-    /// The rows that are backed up before they change.
+    /// The rows that change in a copy or after a backup.
     pub fn backups(&self) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(|r| r.backup)
     }
 }
 
-/// The exit code of `store plan`: 5 when the backups do not fit.
+/// The exit code of `store plan`: 5 when the copies do not fit.
 pub fn exit_code(plan: &StorePlan) -> i32 {
     if plan.enough_space { 0 } else { 5 }
 }
@@ -306,11 +309,13 @@ pub fn plan_with(
     free_map.insert(data.clone(), free(&data));
     free_map.insert(state.clone(), free(&state));
     let enough_space = need.values().all(|(bytes, side)| free(side) >= *bytes);
+    let old_backup_sets = super::clean::matching(b, &data.join("backup"), "pre-", "").len();
     Ok(StorePlan {
         rows,
         backup_bytes: copied,
         free: free_map,
         enough_space,
+        old_backup_sets,
     })
 }
 
@@ -354,6 +359,12 @@ pub fn text(plan: &StorePlan) -> String {
             "   NOT ENOUGH SPACE"
         }
     ));
+    if plan.old_backup_sets > 0 {
+        out.push_str(&format!(
+            "  {} backup sets of older programs are removed after the next checked update\n",
+            plan.old_backup_sets
+        ));
+    }
     out
 }
 
@@ -379,7 +390,7 @@ pub fn warning_of(r: &Row) -> String {
     }
 }
 
-/// `store plan`: print the plan; exit 0, or 5 when the backups do not fit.
+/// `store plan`: print the plan; exit 0, or 5 when the copies do not fit.
 pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
     match plan_all(b, env, 0) {
         Ok(plan) => {

@@ -324,7 +324,12 @@ impl Host for RealHost<'_> {
     }
 
     fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
-        *saman::lock(&self.held) = Some(crate::lock::hold(b, self.env)?);
+        // the one that holds it takes it again: a roll back after the links failed
+        if saman::lock(&self.held).is_some() {
+            return Ok(());
+        }
+        let lock = crate::lock::hold(b, self.env)?;
+        *saman::lock(&self.held) = Some(lock);
         Ok(())
     }
 
@@ -357,8 +362,14 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()> {
-        // the files are final: the lock goes, so the hub that starts can take it
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()> {
+        // the files are final: the leases and the lock go, so the hub that starts can take them
+        drop(leases);
         saman::lock(&self.held).take();
         // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
         // every other `ensure` waits for the update to end (`supervise::wait_update`)

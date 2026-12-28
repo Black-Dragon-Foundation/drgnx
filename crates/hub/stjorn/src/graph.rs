@@ -1016,6 +1016,32 @@ async fn excise_of(
         }
         a.backups_holding.push(show(&f));
     }
+    // the older folders of the hub's stores hold the text too (the streams' segments hold file texts). Nothing in them is
+    // ever removed: a way back reads them.
+    if let Some(d) = dirs {
+        let (data, hub, needles) = (
+            writer.data().to_path_buf(),
+            d.hub.clone(),
+            rep.needles.clone(),
+        );
+        let older = crate::clock::blocking(move |b| {
+            runstav::stores::other_hub_files(b, &data, &hub)
+                .map(|files| excise::holding(b, &files, &needles))
+        })
+        .await;
+        match older {
+            Ok(Ok(files)) => a.backups_holding.extend(files.iter().map(|f| show(f))),
+            Ok(Err(e)) => {
+                // not searched, so not shown to be free of the text
+                tracing::warn!("the older store folders were not searched: {e}");
+                a.backups_holding.push(show(&d.hub));
+            }
+            Err(e) => {
+                tracing::warn!("the older store folders were not searched: {e}");
+                a.backups_holding.push(show(&d.hub));
+            }
+        }
+    }
     if let Some(d) = dirs {
         // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);

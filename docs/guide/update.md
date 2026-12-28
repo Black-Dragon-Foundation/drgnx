@@ -161,7 +161,8 @@ The steps, in order:
    hub of an older build, whose `status` this build cannot read, is stopped too.
 7. Copy each source and live store that changes into a new folder, `stores/NAME.N/`, and let the new build move the copy
    forward there. The folder that the running version uses does not change. A copy that fails, or a store that the new
-   build refuses, removes the new folders and starts the old hub again.
+   build refuses, removes the new folders and starts the old hub again. A store that the new build must make again, with
+   a loss of data, is also copied first to `<data>/backup/replaced/`, and the update says where.
 8. Write the state file: the new version is current and not yet checked, the old one is the version before. Then make
    `current` and `previous` from it. An install made before `versions/` has a plain file in `bin/` with the command's
    old name, `ratatoskr`, and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
@@ -174,7 +175,9 @@ The steps, in order:
    file does not name as current does not serve the stores.
 10. If the check fails, the update rolls back (exit 6): the old build is current again with its own folders, and the hub
     starts from it. Writes made to the changed stores after the copy are lost in the old version, and the update says
-    which. The allow-lists of now are carried over, as at `--back`. The new folders stay until the next checked update.
+    which. The allow-lists that the update read when it started, or those of now, are carried over, as at `--back`. When
+    the jobs store cannot be read at all, the roll back still goes on, and each allow-list is empty (`drgnx jobs allow`
+    sets one again). The new folders stay until the next checked update.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
@@ -264,18 +267,20 @@ from the folder you run the command in, as `update --from DIR` does.
 
 `--back` serves the version before again, with its own store folders. It copies and restores nothing: the older folders
 were not touched by the update. Before it asks, it says for each store that the update changed when its copy was made and
-that all writes to it since then are lost in the older version. It also says that permissions (plugins, decisions) and
-texts that you removed since then are there again, and where the newer folders are. It needs `--accept-loss` when no
+that all writes to it since then are lost in the older version. It also names each kind of older permission or setting
+that comes back: the grants of the work graph, plugin approvals, consents and budgets, and search consents. It says that
+texts which you removed since then are there again, and where the newer folders are. It needs `--accept-loss` when no
 terminal is there and a store changed.
 
 The allow-lists are the exception: the lists of now replace the older ones, so your consent to a pull, a tool, a host or
 a network entry stays, and a list that you removed stays removed. A list that cannot be read allows nothing, and the
-last lines of `--back` name it. The jobs store gets a new epoch and each store that comes back a new instance, so that
-no runner and no open view takes the older content for the newer one.
+last lines of `--back` name it. When the jobs store of now is missing or cannot be read, `--back` refuses and changes
+nothing: it would bring back the older permissions of the runners. The jobs store gets a new epoch and each store that
+comes back a new instance, so that no runner and no open view takes the older content for the newer one.
 
-When the edit history grew since the update, the older version keeps the newer `streams` folder, so no work is lost. A
-version from before the store folders reads each store only at its first place; `--back` to it says which history it
-reads and where the newer one stays.
+When the edit history grew since the update, the older version keeps the newer `streams` folder, so no work is lost. It
+does so only when the newer folder holds each older part of the history in full. A version from before the store folders
+reads each store only at its first place; `--back` to it says which history it reads and where the newer one stays.
 
 `--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
 with exit code 1. No file and no version has changed, but the hub is stopped: `drgnx ensure` starts it again when the
@@ -289,13 +294,23 @@ When an older program made the last update, there is no record of the store fold
 no store layout differs, and else names the command of that older program that puts its copies back.
 
 A stop (a crash, a loss of power) between two steps of an update or of a way back leaves a state that the next command
-finishes: run the same command again.
+finishes: run the same command again. A folder that the stopped command made and did not record stays, and each later
+update names it. Remove it yourself when you do not need it.
+
+## The record of the store folders
+
+`<data>/install.json` says which folder each version uses. When that file is not there and a store is in a numbered
+folder, drgnx cannot know which folder is current. Then no store is opened, nothing is deleted, and the message names
+both and says what to do: put `install.json` back from a backup of your data folder. With no backup, move the files of
+the folder that you want to the first place of its store, move each `stores` folder to another place, and start again.
 
 ## What is kept
 
-A store folder that no version of the record names is removed after the next checked update, with the old store files at
-their first places and the backup sets of older programs. A version folder is removed when the record names it no more
-and neither `current` nor `previous` does. The first run also removes the debris the old updater left (`pre-*` and
+After the next checked update, drgnx removes only the folders that the record lists as left and that no version of it
+needs, with the old store files at their first places and the backup sets of older programs. It keeps a folder that was
+written to since it was left, or that a program has open, and says so. A numbered folder that the record does not list is
+named and stays. A version folder is removed when the record names it no more and neither `current` nor `previous`
+does. The first run also removes the debris the old updater left (`pre-*` and
 `aside-*` folders, and old search and work databases). It lists each path first, and does it once. The clean step removes
 only what an update made or left: your own `*.bak-*` copies of the binary and the bundle stay.
 

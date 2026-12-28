@@ -303,8 +303,14 @@ pub trait Host {
     ) -> Result<(), NotIdle>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
-    /// `ensure` through PROGRAM, the stable path of the version that `current` names.
-    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()>;
+    /// `ensure` through PROGRAM, the stable path of the version that `current` names. LEASES, the leases that the update
+    /// holds, are let go first: the hub opens its stores at once.
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
     fn check(
         &self,
@@ -354,6 +360,8 @@ pub trait Host {
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 /// How often the lock is looked at.
 const LOCK_LOOK: Duration = Duration::from_millis(50);
+/// Where, under the data folder, the stores that a new build made again are kept as they were.
+const REPLACED: &str = "backup/replaced";
 
 fn refused(at: Step, code: i32, why: impl Into<String>) -> UpdateEnd {
     UpdateEnd::Refused {
@@ -435,7 +443,7 @@ fn linked_state(b: &saman::Blocking, env: &Env, layout: &Layout) -> villa::Resul
         record::links(b, layout, &state)?;
         if !state.linked {
             state.linked = true;
-            record::write(b, &data, &state)?;
+            record::write(b, env, &state)?;
         }
     }
     Ok(Some(state))
@@ -450,9 +458,8 @@ fn write_and_link(
     mut state: State,
     cuts: [Cut; 2],
 ) -> Result<State, (Step, Option<villa::Error>)> {
-    let data = paths::data_dir(env);
     state.linked = false;
-    record::write(b, &data, &state).map_err(|e| (Step::Swap, Some(e)))?;
+    record::write(b, env, &state).map_err(|e| (Step::Swap, Some(e)))?;
     if host.cut(Cut::WriteUnflushed) {
         let e = villa::Error::io("the state file's folder was not flushed");
         return Err((Step::Swap, Some(e)));
@@ -462,7 +469,7 @@ fn write_and_link(
     }
     record::links(b, layout, &state).map_err(|e| (Step::Start, Some(e)))?;
     state.linked = true;
-    record::write(b, &data, &state).map_err(|e| (Step::Start, Some(e)))?;
+    record::write(b, env, &state).map_err(|e| (Step::Start, Some(e)))?;
     if host.cut(cuts[1]) {
         return Err((Step::Start, None));
     }
@@ -733,6 +740,18 @@ fn forward(
     if old_id.as_deref() == Some(staged.id.as_str()) {
         if let Some(known) = known {
             return if known.checked {
+                let mut marked = known.clone();
+                let written = made_now(b, env, &mut marked).and_then(|changed| {
+                    if changed {
+                        record::write(b, env, &marked)
+                    } else {
+                        Ok(())
+                    }
+                });
+                if let Err(e) = written {
+                    warnings += 1;
+                    host.say(&format!("WARNING: the record was not written: {e}"));
+                }
                 host.say(&format!("update: already at {commit}"));
                 if host.hub(b).is_none() {
                     warnings += 1;
@@ -876,6 +895,7 @@ fn forward(
     if let Err(e) = take_lock(b, host, env) {
         return after.start_again(
             b,
+            Vec::new(),
             Step::Stop,
             1,
             &format!("{e}. Nothing changed: run this command again after that"),
@@ -886,7 +906,13 @@ fn forward(
         match leases(b, env, host, &[&stores]) {
             Ok(held) => held,
             Err(e) => {
-                return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed"));
+                return after.start_again(
+                    b,
+                    Vec::new(),
+                    Step::Backup,
+                    5,
+                    &format!("{e}; nothing changed"),
+                );
             }
         }
     } else {
@@ -895,22 +921,71 @@ fn forward(
     if host.cut(Cut::Leased) {
         return cut_at(Step::Backup);
     }
-    // step 9: copy each store that changes into a new folder, then let the new build open it there
-    let named = way_back::named(state.as_ref());
-    // folders that no version names are what an update left that stopped before its write
-    if state.is_some()
-        && let Err(e) = folders::remove_unnamed(b, &stores, &named)
-    {
-        return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed"));
+    // what a roll back takes when the jobs store of the new version does not read
+    let jobs_start = way_back::jobs_now(b, &stores.file(Kind::Jobs)).ok();
+    // an install made before `versions/` first keeps its binary and bundle as a version, so that there is a way back
+    // to it
+    let old_id = match stage::adopt_flat(b, layout, &|bin| host.version_of(b, bin)) {
+        Ok(Some(id)) => {
+            host.say(&format!("  the install before this update is kept as {id}"));
+            Some(id)
+        }
+        Ok(None) => old_id,
+        Err(e) => {
+            return after.start_again(b, held, Step::Backup, 1, &format!("{e}; nothing changed"));
+        }
+    };
+    // with copies in numbered folders, only a record says which folder is current: so one is there before them
+    if state.is_none() && !moving.is_empty() {
+        let old = old_of(b, layout, &stores, None, old_id.as_deref(), &data);
+        let (current, checked) = old.map_or_else(
+            || {
+                let none = BTreeMap::new();
+                (
+                    version_of_stores(b, &staged.id, 0, &stores, &none, None),
+                    false,
+                )
+            },
+            |old| (old.version, old.checked),
+        );
+        let base = State {
+            form: install::FORM,
+            needs: install::FORM,
+            current,
+            checked,
+            before: None,
+            left: None,
+            held: Vec::new(),
+            retired: Vec::new(),
+            linked: true,
+        };
+        if let Err(e) = record::write(b, env, &base) {
+            return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
     }
-    let numbers = moving
-        .iter()
-        .try_fold(stores.numbers().clone(), |numbers, kind| {
-            folders::next_number(b, &stores, *kind, &named).map(|n| numbers.in_folder(*kind, n))
-        });
+    // step 9: copy each store that changes into a new folder, then let the new build open it there. A number is never
+    // used again: not one that a folder has, and not one that the record names or lists
+    let numbered = way_back::named(state.as_ref()).map(|mut taken| {
+        taken.extend(
+            state
+                .iter()
+                .flat_map(|s| &s.retired)
+                .filter_map(|r| way_back::kind_of(&r.store).map(|kind| (kind, r.number))),
+        );
+        taken
+    });
+    let numbers = numbered.and_then(|taken| {
+        moving
+            .iter()
+            .try_fold(stores.numbers().clone(), |numbers, kind| {
+                folders::next_number(b, &stores, *kind, &taken).map(|n| numbers.in_folder(*kind, n))
+            })
+    });
     let next_stores = match numbers {
         Ok(numbers) => stores.renumbered(numbers),
-        Err(e) => return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed")),
+        Err(e) => {
+            return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
     };
     let drop_copies = |why: &str| {
         for kind in &moving {
@@ -941,7 +1016,7 @@ fn forward(
         Ok(true) => return cut_at(Step::Backup),
         Err(e) => {
             let why = drop_copies(&e.to_string());
-            return after.start_again(b, Step::Backup, 5, &why);
+            return after.start_again(b, held, Step::Backup, 5, &why);
         }
     }
     let copies: Vec<(Kind, u32)> = moving
@@ -969,7 +1044,7 @@ fn forward(
     };
     if let Some(why) = failed {
         let why = drop_copies(&why);
-        return after.start_again(b, Step::Backup, 5, &why);
+        return after.start_again(b, held, Step::Backup, 5, &why);
     }
     // the migration wrote these folders again
     if let Err(e) = moving
@@ -977,24 +1052,38 @@ fn forward(
         .try_for_each(|k| folders::flush(b, &next_stores.folder(*k)))
     {
         let why = drop_copies(&e.to_string());
-        return after.start_again(b, Step::Backup, 5, &why);
+        return after.start_again(b, held, Step::Backup, 5, &why);
+    }
+    // a store that the new build made again is kept: its older folder goes with a later clean-up
+    for kind in &moving {
+        let file = stores.file(*kind);
+        if !plan
+            .rows
+            .iter()
+            .any(|r| r.act == Act::RebuildLosesData && r.path == file)
+        {
+            continue;
+        }
+        let kept = data.join(REPLACED).join(format!(
+            "{}.{}-{commit}-{}",
+            kind.name(),
+            stores.numbers().number(*kind),
+            host.now()
+        ));
+        if let Err(e) = folders::copy_into(b, &stores, &kept, *kind) {
+            let why = drop_copies(&e.to_string());
+            return after.start_again(b, held, Step::Backup, 5, &why);
+        }
+        host.say(&format!(
+            "  the {} store as it was is kept in {}",
+            kind.name(),
+            kept.display()
+        ));
     }
     if host.cut(Cut::Applied) {
         return cut_at(Step::Backup);
     }
-    // step 10: the one write. An install made before `versions/` first keeps its binary and bundle as a version, so
-    // that there is a way back to it
-    let old_id = match stage::adopt_flat(b, layout, &|bin| host.version_of(b, bin)) {
-        Ok(Some(id)) => {
-            host.say(&format!("  the install before this update is kept as {id}"));
-            Some(id)
-        }
-        Ok(None) => old_id,
-        Err(e) => {
-            let why = drop_copies(&e.to_string());
-            return after.start_again(b, Step::Swap, 1, &why);
-        }
-    };
+    // step 10: the one write
     let old = old_of(b, layout, &stores, known.as_ref(), old_id.as_deref(), &data);
     let before = old.as_ref().and_then(|o| {
         if o.checked {
@@ -1020,28 +1109,56 @@ fn forward(
         checked: false,
         before,
         left: known.as_ref().and_then(|s| s.left.clone()),
+        held: known.as_ref().map_or_else(Vec::new, |s| s.held.clone()),
+        retired: known.as_ref().map_or_else(Vec::new, |s| s.retired.clone()),
         linked: false,
     };
     let written = match write_and_link(b, host, env, layout, next, [Cut::Written, Cut::Linked]) {
         Ok(written) => written,
         Err((at, None)) => return cut_at(at),
-        // the record was not written: nothing names the new folders
-        Err((Step::Swap, Some(e))) => {
-            let why = drop_copies(&e.to_string());
-            return after.start_again(b, Step::Swap, 1, &why);
-        }
+        // the write can fail after its rename: then the record names the new folders, and they stay
+        Err((Step::Swap, Some(e))) => match install::read(b, &data) {
+            Ok(on_disk) if on_disk.as_ref().is_none_or(|s| s.current != current) => {
+                let why = drop_copies(&e.to_string());
+                return after.start_again(b, held, Step::Swap, 1, &why);
+            }
+            Ok(_) => {
+                drop(held);
+                return after.roll_back(
+                    b,
+                    old.as_ref(),
+                    &current,
+                    jobs_start.as_ref(),
+                    &e.to_string(),
+                );
+            }
+            Err(unread) => {
+                let why = format!(
+                    "{e}; and the record does not read ({unread}), so the copies stay. Nothing else changed"
+                );
+                return after.start_again(b, held, Step::Swap, 1, &why);
+            }
+        },
         Err((_, Some(e))) => {
             drop(held);
-            return after.roll_back(b, old.as_ref(), &current, &e.to_string());
+            return after.roll_back(
+                b,
+                old.as_ref(),
+                &current,
+                jobs_start.as_ref(),
+                &e.to_string(),
+            );
         }
     };
-    drop(held);
     // step 11: start
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
+    if let Err(e) = ph.time(name::HUB_START, || {
+        host.start(b, &layout.stable_of(b), held)
+    }) {
         return after.roll_back(
             b,
             old.as_ref(),
             &current,
+            jobs_start.as_ref(),
             &format!("the new hub did not start: {e}"),
         );
     }
@@ -1051,7 +1168,9 @@ fn forward(
     // step 12: check
     match check_new(b, host, layout, ph, &plan, &commit, &staged.id) {
         Ok(said) => warnings += said,
-        Err(why) => return after.roll_back(b, old.as_ref(), &current, &why),
+        Err(why) => {
+            return after.roll_back(b, old.as_ref(), &current, jobs_start.as_ref(), &why);
+        }
     }
     if host.cut(Cut::Checked) {
         return cut_at(Step::Check);
@@ -1098,11 +1217,30 @@ fn old_of(
     })
 }
 
+/// Each store that is there now is marked made in STATE's current version: the new hub makes some at its first start.
+/// Whether a mark changed.
+fn made_now(b: &saman::Blocking, env: &Env, state: &mut State) -> villa::Result<bool> {
+    let stores = Stores::of(b, env)?.renumbered(state.current.numbers()?);
+    let mut changed = false;
+    for (name, folder) in &mut state.current.stores {
+        if let Some(kind) = way_back::kind_of(name)
+            && !folder.made
+            && made(b, &stores, kind)
+        {
+            folder.made = true;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// The record says that the current version passed its check; what a way back left is no more.
 fn record_checked(b: &saman::Blocking, env: &Env, mut state: State) -> villa::Result<()> {
+    made_now(b, env, &mut state)?;
     state.checked = true;
     state.left = None;
-    record::write(b, &paths::data_dir(env), &state)
+    state.held = Vec::new();
+    record::write(b, env, &state)
 }
 
 /// The check of the new hub, which the start of this run started: its build, its status and doctor, and the editor's
@@ -1185,7 +1323,9 @@ fn resume(
     host.say(&format!(
         "update: {commit} is current and was not checked: checking it"
     ));
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
+    if let Err(e) = ph.time(name::HUB_START, || {
+        host.start(b, &layout.stable_of(b), Vec::new())
+    }) {
         return failed(format!("the new hub did not start: {e}"));
     }
     let warnings = match check_new(b, host, layout, ph, &plan, commit, &staged.id) {
@@ -1387,10 +1527,17 @@ struct Old {
 }
 
 impl After<'_> {
-    /// The old hub started again when it ran; no store is touched.
-    fn start_again(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
+    /// The old hub started again when it ran; no store is touched. HELD, the leases, go before the start.
+    fn start_again(
+        &self,
+        b: &saman::Blocking,
+        held: Vec<urdr::Lease>,
+        at: Step,
+        code: i32,
+        why: &str,
+    ) -> UpdateEnd {
         if self.was_running
-            && let Err(e) = self.host.start(b, &self.layout.stable_of(b))
+            && let Err(e) = self.host.start(b, &self.layout.stable_of(b), held)
         {
             self.host
                 .say(&format!("WARNING: the old hub did not start again: {e}"));
@@ -1399,12 +1546,14 @@ impl After<'_> {
     }
 
     /// The new build failed after the record named it: the new hub stopped, the version that the update started from
-    /// made current again with its own store folders, its hub started. FROM is the new version.
+    /// made current again with its own store folders, its hub started. FROM is the new version, and JOBS what the jobs
+    /// store held when the update started.
     fn roll_back(
         &self,
         b: &saman::Blocking,
         old: Option<&Old>,
         from: &Version,
+        jobs: Option<&way_back::JobsNow>,
         why: &str,
     ) -> UpdateEnd {
         let host = self.host;
@@ -1454,19 +1603,21 @@ impl After<'_> {
             let target = way_back::target(b, &stores, from, &old.version)?;
             // what the way back costs, said before what it does
             let mut lines = way_back::texts(&stores, from, &target, host.now())?;
-            lines.extend(way_back::prepare(b, &stores, from, &target)?);
+            lines.extend(way_back::prepare(b, &stores, from, &target, jobs)?);
             let moved = way_back::moved(from, &target.version)?;
             let older = older_leases(b, &stores, &target.version, &moved)?;
-            Ok((held, older, target, lines))
+            // the record that names the new version keeps what an earlier way back left
+            let prior = install::read(b, &paths::data_dir(self.env))?;
+            let next = way_back::state_after(from, &target, old.checked, prior.as_ref())?;
+            Ok((held, older, next, lines))
         });
-        let (held, older, target, lines) = match made_ready {
+        let (held, older, mut next, lines) = match made_ready {
             Ok(m) => m,
             Err(e) => return cannot(e),
         };
         if host.cut(Cut::Prepared) {
             return cut_at(Step::RollBack);
         }
-        let mut next = way_back::state_after(from, &target, old.checked);
         if !old.checked {
             next.before = old.before.clone();
         }
@@ -1482,9 +1633,9 @@ impl After<'_> {
             Err((at, None)) => return cut_at(at),
             Err((_, Some(e))) => return cannot(e),
         }
-        drop((held, older));
+        let held = held.into_iter().chain(older).collect();
         lines.iter().for_each(|l| host.say(l));
-        if let Err(e) = host.start(b, &self.layout.stable_of(b)) {
+        if let Err(e) = host.start(b, &self.layout.stable_of(b), held) {
             host.say(&format!("WARNING: the old hub did not start again: {e}"));
         }
         if host.cut(Cut::BackStarted) {
@@ -1748,6 +1899,21 @@ fn way_back_asked(
         let target = way_back::target(b, &stores, &from, &before)?;
         let texts = way_back::texts(&stores, &from, &target, host.now())?;
         let moved = way_back::moved(&from, &target.version)?;
+        let older_jobs = older.file(Kind::Jobs);
+        if moved.contains(&Kind::Jobs)
+            && eitri::fs::present(b, &older_jobs)
+            && let Err(e) = way_back::jobs_now(
+                b,
+                &way_back::stores_of(&stores, &from)?.file(Kind::Jobs),
+            )
+        {
+            return Err(villa::Error::invalid(format!(
+                "{e}. A way back would bring back the older permissions of the runners, with nothing to replace them. \
+                 Make the jobs store of this version readable first (`drgnx store restore jobs.db <file>`, then `drgnx \
+                 store apply`), from your own backup or from the older copy {}",
+                older_jobs.display()
+            )));
+        }
         Ok((stores, target, texts, moved))
     });
     let (stores, target, texts, moved) = match chosen {
@@ -1800,11 +1966,21 @@ fn way_back_asked(
         way_back::stores_of(&stores, &from).and_then(|newer| leases(b, env, host, &[&newer]));
     let held = match held {
         Ok(held) => held,
-        Err(e) => return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed")),
+        Err(e) => {
+            return after.start_again(
+                b,
+                Vec::new(),
+                Step::Backup,
+                5,
+                &format!("{e}; nothing changed"),
+            );
+        }
     };
-    let lines = match way_back::prepare(b, &stores, &from, &target) {
+    let lines = match way_back::prepare(b, &stores, &from, &target, None) {
         Ok(lines) => lines,
-        Err(e) => return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed")),
+        Err(e) => {
+            return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
     };
     if host.cut(Cut::Prepared) {
         return cut_at(Step::Backup);
@@ -1812,9 +1988,16 @@ fn way_back_asked(
     let older = older_leases(b, &stores, &target.version, &moved);
     let older = match older {
         Ok(older) => older,
-        Err(e) => return after.start_again(b, Step::Backup, 5, &format!("{e}; nothing changed")),
+        Err(e) => {
+            return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
     };
-    let next = way_back::state_after(&from, &target, true);
+    let next = match way_back::state_after(&from, &target, true, Some(&state)) {
+        Ok(next) => next,
+        Err(e) => {
+            return after.start_again(b, held, Step::Backup, 5, &format!("{e}; nothing changed"));
+        }
+    };
     match write_and_link(
         b,
         host,
@@ -1827,9 +2010,11 @@ fn way_back_asked(
         Err((at, None)) => return cut_at(at),
         Err((at, Some(e))) => return refused(at, 1, format!("{e}; {}", ways_on(true))),
     }
-    drop((held, older));
+    let held = held.into_iter().chain(older).collect();
     lines.iter().for_each(|l| host.say(l));
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
+    if let Err(e) = ph.time(name::HUB_START, || {
+        host.start(b, &layout.stable_of(b), held)
+    }) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
     if host.cut(Cut::BackStarted) {
@@ -1875,6 +2060,7 @@ fn gone_back_check(
         backup_bytes: 0,
         free: Default::default(),
         enough_space: true,
+        old_backup_sets: 0,
     };
     match ph.time(name::BUNDLE_CHECK, || host.check(b, layout, &plan)) {
         Ok(c) if c.commit == commit => {
@@ -1917,6 +2103,10 @@ fn back_without_record(
     args: &Args,
     ph: &phases::Phases,
 ) -> UpdateEnd {
+    // with a numbered folder and no record, a version would read a store that is not the current one
+    if let Err(e) = Stores::of(b, env) {
+        return refused(Step::Choose, 2, format!("{e}; nothing changed"));
+    }
     let (Some(cur), Some(prev)) = (layout.current_id(b), layout.previous_id(b)) else {
         return refused(
             Step::Choose,
@@ -1970,7 +2160,9 @@ fn back_without_record(
     if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
+    if let Err(e) = ph.time(name::HUB_START, || {
+        host.start(b, &layout.stable_of(b), Vec::new())
+    }) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
     if let Some(end) = gone_back_check(b, host, layout, ph, &prev_m.commit) {

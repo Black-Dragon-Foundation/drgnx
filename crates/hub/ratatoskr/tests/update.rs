@@ -229,6 +229,10 @@ struct Fake {
     kit_check_fails: Cell<bool>,
     /// The run stops here, as a kill of the updater stops it.
     cut_at: Cell<Option<Cut>>,
+    /// The process dies at `cut_at`: no destructor runs. Only a child of the test binary sets it.
+    dies: Cell<bool>,
+    /// The process dies when it says a line that starts with this.
+    die_on: Cell<Option<&'static str>>,
     layout: Layout,
 }
 
@@ -269,6 +273,8 @@ impl Fake {
             kit_drift: RefCell::new(vec![]),
             kit_check_fails: Cell::new(false),
             cut_at: Cell::new(None),
+            dies: Cell::new(false),
+            die_on: Cell::new(None),
             layout,
         }
     }
@@ -442,13 +448,19 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()> {
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()> {
         self.note(format!(
             "start {}",
             self.layout.current_id(b).unwrap_or_default()
         ));
         self.note(format!("program {}", program.display()));
         self.note(format!("start-holding={}", self.holding.get()));
+        drop(leases);
         self.holding.set(false);
         // a hub opens its stores at once: a lease that the update still holds refuses it
         let stores = Stores::of(b, &self.env)?;
@@ -543,6 +555,9 @@ impl Host for Fake {
 
     fn say(&self, line: &str) {
         self.said.borrow_mut().push(line.to_string());
+        if self.die_on.get().is_some_and(|at| line.starts_with(at)) {
+            std::process::abort();
+        }
     }
 
     fn schemas(&self) -> Vec<&'static Schema> {
@@ -554,7 +569,11 @@ impl Host for Fake {
     }
 
     fn cut(&self, at: Cut) -> bool {
-        self.cut_at.get() == Some(at)
+        let here = self.cut_at.get() == Some(at);
+        if here && self.dies.get() {
+            std::process::abort();
+        }
+        here
     }
 }
 
@@ -2760,6 +2779,7 @@ fn a_foreign_manifest_is_named() {
 mod crash;
 mod editor;
 mod in_use;
+mod killed;
 #[cfg(feature = "test-hooks")]
 mod log_kept;
 mod rename;

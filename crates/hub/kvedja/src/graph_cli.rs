@@ -1100,7 +1100,8 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             for (key, text) in [
                 (
                     "backups_holding",
-                    "still holds the text (run again with --rotate-backups to remove it)",
+                    "still holds the text (--rotate-backups removes a backup or an export, never an older folder of a \
+                     store)",
                 ),
                 ("backups_removed", "removed"),
                 (
@@ -1111,6 +1112,14 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             ] {
                 for f in list(&a[key]) {
                     out.push_str(&format!("{f}: {text}\n"));
+                    let work = format!("/{}.db", runstav::stores::Kind::Work.name());
+                    let of_a_version =
+                        f.ends_with(&work) && !f.contains("/backup/") && !f.contains("/export/");
+                    if key == "backups_removed" && of_a_version {
+                        out.push_str(
+                            "  `drgnx update --back` to the version that used it is refused from now on\n",
+                        );
+                    }
                 }
             }
         }

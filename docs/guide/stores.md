@@ -53,8 +53,9 @@ before it gets a job, an allow-list that is lost allows nothing until you set it
 artifact stays pinned.
 
 Two numbers are the exception, the `epoch` and the version of the store. When one of them cannot be read, the hub starts and
-its runners stay down. Each command for them says the reason and the two ways back: `drgnx update --back`, or
-`drgnx store restore jobs.db FILE` with your last backup from the folder above.
+its runners stay down. Each command for them says the reason and the way back: `drgnx store restore jobs.db FILE`, with
+your last backup from the folder above or with the older copy that an update keeps of a store that it changed (`jobs.db`
+or `stores/jobs.N/jobs.db` in the hub's state folder).
 
 ## `jobs.db` missing at a start
 

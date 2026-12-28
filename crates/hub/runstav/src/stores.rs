@@ -2,7 +2,7 @@
 //!
 //! Each store has a folder number of its own. Number 0 is the place that the store always had (`<data>/work.db`,
 //! `<state>/hub/jobs.db`, `<state>/hub/streams/`); a store with another number is in `stores/<name>.<number>/`, on the
-//! same side ([`Kind::in_data`]). Every install uses number 0 for each store.
+//! same side ([`Kind::in_data`]). An update moves a store that it changes into a folder with a new number.
 //!
 //! The older folder of a store stays where it was. So a process that does not know the numbers would open the older store
 //! and write into it. For that reason there is no path without [`Numbers`], and they have no default: the hub reads them
@@ -96,7 +96,8 @@ impl Numbers {
     };
 
     /// The numbers of the install that ENV names: those of its state file ([`crate::install`]), or
-    /// [`Numbers::WITHOUT_STATE_FILE`] when it has none, or when the program that the file names does not read it.
+    /// [`Numbers::WITHOUT_STATE_FILE`] when it has none, or when the program that the file names does not read it. With
+    /// no state file, a numbered folder is an error: only the file says which folder of a store is current.
     pub fn of_install(b: &saman::Blocking, env: &Env) -> villa::Result<Numbers> {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(said) = env.get(TEST_NUMBERS) {
@@ -104,7 +105,11 @@ impl Numbers {
         }
         Ok(match crate::install::read(b, &data_dir(env))? {
             Some(state) if state.current.form > 0 => state.current.numbers()?,
-            Some(_) | None => Numbers::WITHOUT_STATE_FILE,
+            Some(_) => Numbers::WITHOUT_STATE_FILE,
+            None => {
+                lost_record(b, env)?;
+                Numbers::WITHOUT_STATE_FILE
+            }
         })
     }
 
@@ -230,6 +235,17 @@ impl Stores {
         self.renumbered(Numbers::WITHOUT_STATE_FILE)
     }
 
+    /// The stores of the same install with KIND in the folder NUMBER: a folder that a record lists, not one that the
+    /// version in use reads.
+    pub fn in_folder(&self, kind: Kind, number: u32) -> Stores {
+        self.renumbered(Numbers::WITHOUT_STATE_FILE.in_folder(kind, number))
+    }
+
+    /// The stores of the install that ENV names at their first places. No state file is read: what the writer of the
+    /// record starts from.
+    pub fn first_of(env: &Env) -> Stores {
+        Stores::at(data_dir(env), hub_dir(env), Numbers::WITHOUT_STATE_FILE)
+    }
     /// KIND's file for an open. A store that may be made is made by the open. Else it must be there: a store that is
     /// missing or empty is an error with its path, and nothing is made in its place. The streams must have the key of
     /// their seals too.
@@ -297,6 +313,47 @@ impl Stores {
     }
 }
 
+/// An error that names the state file and a numbered folder, when there is such a folder and no state file.
+fn lost_record(b: &saman::Blocking, env: &Env) -> villa::Result<()> {
+    let (data, hub) = (data_dir(env), hub_dir(env));
+    for side in [&data, &hub] {
+        let dir = side.join(NUMBERED);
+        let entries = match eitri::fs::read_dir(b, &dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(villa::Error::io(format!("{}: {e}", dir.display()))),
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.split_once('.').is_some_and(|(store, number)| {
+                    Kind::ALL.iter().any(|k| k.name() == store)
+                        && number.parse::<u32>().is_ok_and(|n| n > 0)
+                })
+            })
+            .map(|e| e.path())
+            .collect();
+        found.sort();
+        if let Some(folder) = found.first() {
+            return Err(villa::Error::invalid(format!(
+                "{} is not there, but {} is: a store is in a numbered folder, and only that file says which folder is \
+                 current. No store is opened and nothing is deleted. Put {} back from a backup of the data folder. With \
+                 no backup: move the files of the folder that you want to the first place of its store ({} for work.db, \
+                 {} for jobs.db, runtime.db, decisions.db and search.db, {} for the streams), move each `stores` folder \
+                 to another place, and start again",
+                crate::install::path(&data).display(),
+                folder.display(),
+                crate::install::FILE,
+                data.display(),
+                hub.display(),
+                streams_under(&hub).display(),
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The folder of a side that holds the numbered folders of its stores.
 pub const NUMBERED: &str = "stores";
 
@@ -342,6 +399,78 @@ pub fn other_work_files(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<Pa
         }
     }
     out
+}
+
+/// The files of the stores of the hub's folder HUB that the version in use does not use: its older folders, and the
+/// first place of a store that has moved. For a search of them; `work.db` is [`other_work_files`]'s. The streams' files
+/// are their database and segments, not their journals, worktrees or seal key. DATA holds the state file.
+pub fn other_hub_files(
+    b: &saman::Blocking,
+    data: &Path,
+    hub: &Path,
+) -> villa::Result<Vec<PathBuf>> {
+    let numbers = match crate::install::read(b, data)? {
+        Some(state) if state.current.form > 0 => state.current.numbers()?,
+        _ => Numbers::WITHOUT_STATE_FILE,
+    };
+    let first = Stores::at(data, hub, Numbers::WITHOUT_STATE_FILE);
+    let kinds = || Kind::ALL.into_iter().filter(|k| !k.in_data());
+    let mut folders: Vec<(Kind, PathBuf)> = kinds()
+        .filter(|kind| numbers.number(*kind) != 0)
+        .map(|kind| (kind, first.folder(kind)))
+        .collect();
+    let numbered = hub.join(NUMBERED);
+    match eitri::fs::read_dir(b, &numbered) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let older = name.split_once('.').and_then(|(store, number)| {
+                    let kind = kinds().find(|k| k.name() == store)?;
+                    let number = number.parse::<u32>().ok()?;
+                    (number != numbers.number(kind)).then_some(kind)
+                });
+                if let Some(kind) = older {
+                    folders.push((kind, entry.path()));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(villa::Error::io(format!("{}: {e}", numbered.display()))),
+    }
+    let mut out = Vec::new();
+    let is_file = |p: &Path| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file());
+    for (kind, folder) in folders {
+        if kind != Kind::Streams {
+            let file = format!("{}.db", kind.name());
+            out.extend(
+                ["", "-wal", "-shm"]
+                    .map(|side| folder.join(format!("{file}{side}")))
+                    .into_iter()
+                    .filter(|p| is_file(p)),
+            );
+            continue;
+        }
+        let mut to_read = vec![folder.clone()];
+        while let Some(dir) = to_read.pop() {
+            let Ok(entries) = eitri::fs::read_dir(b, &dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let (name, path) = (entry.file_name(), entry.path());
+                let name = name.to_string_lossy();
+                if dir == folder && (name == "journals" || name == "worktrees") {
+                    continue;
+                }
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    to_read.push(path);
+                } else if name != SEAL_KEY && is_file(&path) {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// [`Stores::streams_home`] of the install that ENV names: it has no number, so an editor finds it with no read.

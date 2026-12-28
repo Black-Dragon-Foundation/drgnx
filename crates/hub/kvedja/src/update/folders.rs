@@ -1,7 +1,7 @@
-//! The folders of the stores in an update: how much one takes, its copy into a new folder, the number of that folder, and
-//! the removal of each folder that the state file does not name. A store is copied with its side files (`-wal`, the
-//! streams' segments and seal key); the streams' journals and worktrees stay, at every number. The paths are the owner's
-//! ([`Stores`]).
+//! The folders of the stores in an update: how much one takes, its copy into a new folder, the number of that folder,
+//! what a folder holds at one time, and the removal of the files at number 0. A store is copied with its side files
+//! (`-wal`, the streams' segments and seal key); the streams' journals and worktrees stay, at every number. The paths
+//! are the owner's ([`Stores`]).
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
@@ -125,15 +125,20 @@ fn made(b: &saman::Blocking, folder: &Path) -> villa::Result<()> {
 
 /// KIND's store copied from where FROM has it to where TO has it, a folder that is not there yet, and the copy flushed.
 pub fn copy(b: &saman::Blocking, from: &Stores, to: &Stores, kind: Kind) -> villa::Result<()> {
-    let (src, dst) = (from.folder(kind), to.folder(kind));
-    if eitri::fs::present(b, &dst) {
+    copy_into(b, from, &to.folder(kind), kind)
+}
+
+/// KIND's store under FROM copied into the folder DST, which is not there yet, and the copy flushed.
+pub fn copy_into(b: &saman::Blocking, from: &Stores, dst: &Path, kind: Kind) -> villa::Result<()> {
+    let src = from.folder(kind);
+    if eitri::fs::present(b, dst) {
         return Err(villa::Error::invalid(format!(
             "{} is there already: a copy never goes over a folder",
             dst.display()
         )));
     }
     let parts = parts(b, from, kind)?;
-    made(b, &dst)?;
+    made(b, dst)?;
     for part in parts {
         let (source, target) = (src.join(&part), dst.join(&part));
         let m = eitri::fs::symlink_metadata(b, &source).map_err(|e| io(&source, e))?;
@@ -144,7 +149,26 @@ pub fn copy(b: &saman::Blocking, from: &Stores, to: &Stores, kind: Kind) -> vill
         }
     }
     // the copy, its folders and their names are on the disk before anything names them
-    flush(b, &dst)
+    flush(b, dst)
+}
+
+/// The bytes of the files of KIND's store under STORES, and the latest change of a file of it that is not empty, in
+/// nanoseconds since 1970. A store that is not there holds nothing.
+pub fn fingerprint(b: &saman::Blocking, stores: &Stores, kind: Kind) -> villa::Result<(u64, u64)> {
+    let folder = stores.folder(kind);
+    let (mut bytes, mut changed) = (0u64, 0u64);
+    for part in parts(b, stores, kind)? {
+        let at = folder.join(&part);
+        let m = eitri::fs::symlink_metadata(b, &at).map_err(|e| io(&at, e))?;
+        // an open for reading can make an empty `-wal`: it holds nothing, so it says nothing
+        if m.is_file() && m.len() > 0 {
+            bytes = bytes.saturating_add(m.len());
+            let secs = u64::try_from(m.mtime()).unwrap_or(0);
+            let nanos = u64::try_from(m.mtime_nsec()).unwrap_or(0);
+            changed = changed.max(secs.saturating_mul(1_000_000_000).saturating_add(nanos));
+        }
+    }
+    Ok((bytes, changed))
 }
 
 /// Each file and folder of ROOT on the disk, ROOT's name too: what the record of the install names next survives a
@@ -200,7 +224,10 @@ fn numbered(b: &saman::Blocking, side: &Path) -> villa::Result<Vec<(Kind, u32, P
 }
 
 /// Each numbered folder of an install: those of the data folder and of the hub's folder, each on its store's side.
-fn all_numbered(b: &saman::Blocking, stores: &Stores) -> villa::Result<Vec<(Kind, u32, PathBuf)>> {
+pub fn all_numbered(
+    b: &saman::Blocking,
+    stores: &Stores,
+) -> villa::Result<Vec<(Kind, u32, PathBuf)>> {
     let mut found = Vec::new();
     for (side, in_data) in [(stores.data(), true), (stores.hub(), false)] {
         found.extend(
@@ -237,24 +264,8 @@ pub fn next_number(
         })
 }
 
-/// Each numbered folder that NAMED does not have is removed; its paths are returned.
-pub fn remove_unnamed(
-    b: &saman::Blocking,
-    stores: &Stores,
-    named: &BTreeSet<(Kind, u32)>,
-) -> villa::Result<Vec<PathBuf>> {
-    let mut removed = Vec::new();
-    for (kind, number, dir) in all_numbered(b, stores)? {
-        if !named.contains(&(kind, number)) {
-            eitri::fs::remove_dir_all(b, &dir).map_err(|e| io(&dir, e))?;
-            removed.push(dir);
-        }
-    }
-    Ok(removed)
-}
-
 /// The files of KIND's store at number 0 removed: the store and its side files, and for the streams their segments and
-/// seal key; the journals and worktrees stay. The caller asks only when no version of the state file names number 0.
+/// seal key; the journals and worktrees stay. The caller asks only for a folder that the state file lists as left.
 pub fn remove_first(
     b: &saman::Blocking,
     stores: &Stores,

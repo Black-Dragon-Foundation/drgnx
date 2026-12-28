@@ -58,6 +58,13 @@ The folder of a kept store has a number, so that an update can give one store a 
 - The older folder of a store stays, as the way back. A process that does not know the numbers would open it and write into
   it. So there are no paths without `Numbers`, and `Numbers` has no default. `Numbers::WITHOUT_STATE_FILE` is the one named
   value of an install that has no state file.
+- No state file and a numbered folder present is an error of every reader and of the update: which folder is current is
+  lost. Nothing is opened and nothing is deleted.
+- A store folder is deleted only when the record lists it as `retired`: a folder that this install made and that an update
+  or a way back left. It goes only when no version names it, no program holds its lease, and its fingerprint (size and
+  newest write) is the one of when it was left. A folder that the record does not list is said and stays. No other code
+  deletes a store folder.
+- Each start of a hub takes the leases that the update holds by value, so that they are dropped before it.
 - The hub reads the numbers once, at its start, and gives them to its processes in their start arguments
   (`drgnx service NAME DIR SOCKET STORES`). A process that gets no numbers, or not all of them, does not start.
 - An open asks `Stores::to_open(kind)`. With no state file, the open may make the store. With a state file, a store that is

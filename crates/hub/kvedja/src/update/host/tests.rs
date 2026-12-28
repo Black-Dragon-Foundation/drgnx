@@ -466,6 +466,7 @@ fn a_store_that_the_plan_shows_as_refused_is_no_surprise_after_the_start() {
         backup_bytes: 0,
         free: Default::default(),
         enough_space: true,
+        old_backup_sets: 0,
     };
     let end = |file: &str, outcome: &str| StoreOutcome {
         file: file.into(),

@@ -418,12 +418,13 @@ mod tests {
     }
 
     /// A schema change of runtime.db: the file is left at a number below the chain's base (as an older binary leaves
-    /// it), so the next open, through the schema manager, backs it up and makes it again, empty (what every update that
-    /// changes runtime.db's schema does).
+    /// it), and the update, which alone may do it, makes it again, empty, in the next open (what every update that
+    /// changes runtime.db's schema does). From here this test is the update: a start of the hub would refuse it.
     fn rebuild_runtime_db(hub: &Path) {
         let c = urdr::open_fixture(&hub.join("runtime.db")).unwrap();
         c.execute("update meta set value = '6' where key = 'schema'", [])
             .unwrap();
+        urdr::schema::testing::as_the_update();
     }
 
     fn consent_of(model: &str, bytes: u64) -> Consent {
@@ -436,7 +437,6 @@ mod tests {
 
     /// The hub's start of the stores, as `server.rs` does it: runtime.db, then the kept facts' file.
     async fn start(hub: &Path) -> ((urdr::Store, urdr::Handle), (urdr::Store, urdr::Handle)) {
-        urdr::schema::testing::as_the_update();
         let runtime = runtime_at(hub).await;
         let kept = open(hub, &runtime.1, &urdr::disk::Disks::default())
             .await

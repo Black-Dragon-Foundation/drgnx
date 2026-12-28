@@ -716,10 +716,19 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
                 "\n{file}: made by a newer version (found {from}, this binary reads {to}): {}",
                 kvedja::update::guard::STREAMS_OFF
             )),
+            // no way back with no jobs store: it would bring back older permissions
+            "refused"
+                if why.starts_with("Missing(")
+                    && file.strip_suffix(".db") == Some(runstav::stores::Kind::Jobs.name()) =>
+                out.push_str(&format!(
+                "\n{file}: the file is missing or empty ({why}); it must be there, so it is not made again. Put it back \
+                 with `drgnx store restore jobs.db FILE` (your own backup, or the older copy that an update keeps: \
+                 `jobs.db` or `stores/jobs.N/jobs.db` in the hub's state folder) and start the hub again"
+            )),
             "refused" if why.starts_with("Missing(") => out.push_str(&format!(
                 "\n{file}: the file, or a file that it needs, is missing or empty ({why}); it must be there, so it is not \
-                 made again. Put it back and start the hub again. When the last update changed this store, `drgnx update \
-                 --back` serves its older copy"
+                  made again. Put it back and start the hub again. When the last update changed this store, `drgnx update \
+                  --back` serves its older copy"
             )),
             "refused" if why == "NeedsUpdate" => out.push_str(&format!(
                  "\n{file}: it has schema {from} and this program reads {to}; only `drgnx update` changes it (`drgnx store \

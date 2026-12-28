@@ -85,7 +85,7 @@ fn a_start_number_that_is_no_number_stops_the_start_with_the_way_back() {
                 Ok(s) => panic!("{sql}: started at epoch {}", s.epoch()),
                 Err(e) => e.message().to_string(),
             };
-            for word in [table, key, value, "update --back", "store restore jobs.db"] {
+            for word in [table, key, value, "older copy", "store restore jobs.db"] {
                 assert!(e.contains(word), "{sql}: {e:?} does not say {word:?}");
             }
         }
@@ -116,7 +116,7 @@ fn a_start_that_fails_on_the_store_thread_ends_the_open_with_its_reason() {
         let e = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(20))
             .expect("the open ends")
             .expect("the open is refused");
-        for word in ["meta", "epoch", "x7", "update --back"] {
+        for word in ["meta", "epoch", "x7", "older copy"] {
             assert!(e.contains(word), "{e:?} does not say {word:?}");
         }
     })

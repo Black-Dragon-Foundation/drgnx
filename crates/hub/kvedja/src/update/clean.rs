@@ -8,9 +8,10 @@ use forseti::disk::ItemKind;
 use forseti::disk::plan::{Version, versions_to_drop};
 use forseti::disk::policy::hub_defaults;
 use hattr::disk::builtin_backup_policy;
-use runstav::install::State;
+use runstav::install::{Retired, State};
 use runstav::stores::{Kind, Stores};
 
+use super::folders;
 use super::swap::Layout;
 use super::way_back;
 
@@ -92,7 +93,12 @@ fn name_of(path: &Path) -> String {
 }
 
 /// The entries of DIR named `PREFIX*SUFFIX`.
-fn matching(b: &saman::Blocking, dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+pub(super) fn matching(
+    b: &saman::Blocking,
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Vec<PathBuf> {
     let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
@@ -223,8 +229,9 @@ pub fn clean(
     Ok(out)
 }
 
-/// The store folders and first places that no version of RECORD names, and the backup sets of older programs: the new
-/// version passed its check, so none of them is a way back.
+/// The folders that RECORD lists as left and that no version of it needs, and the backup sets of older programs: the new
+/// version passed its check, so none of them is a way back. A folder goes only when it still holds what it held when it
+/// was left and no program has it open. A numbered folder that the record does not list is said and stays.
 fn clean_stores(
     b: &saman::Blocking,
     layout: &Layout,
@@ -233,18 +240,25 @@ fn clean_stores(
     say: &mut dyn FnMut(&str),
     out: &mut Cleaned,
 ) -> villa::Result<()> {
-    let named = way_back::named(Some(record));
-    for dir in super::folders::remove_unnamed(b, stores, &named)? {
-        say(&format!("removed the old store folder {}", dir.display()));
-        out.stores.push(dir);
-    }
-    for kind in Kind::ALL {
-        if named.contains(&(kind, 0)) {
+    let named = way_back::named(Some(record))?;
+    for retired in &record.retired {
+        let Some(kind) = way_back::kind_of(&retired.store) else {
             continue;
+        };
+        if !named.contains(&(kind, retired.number)) {
+            remove_left(b, stores, kind, retired, say, out)?;
         }
-        for file in super::folders::remove_first(b, stores, kind)? {
-            say(&format!("removed the old store file {}", file.display()));
-            out.stores.push(file);
+    }
+    for (kind, number, dir) in folders::all_numbered(b, stores)? {
+        let listed = record
+            .retired
+            .iter()
+            .any(|r| r.store == kind.name() && r.number == number);
+        if !listed && !named.contains(&(kind, number)) {
+            say(&format!(
+                "{} is not in the record of this install: it is not removed",
+                dir.display()
+            ));
         }
     }
     for set in matching(b, &layout.backup_root(), "pre-", "") {
@@ -252,5 +266,64 @@ fn clean_stores(
         remove(b, &set)?;
         out.backup_sets.push(name_of(&set));
     }
+    Ok(())
+}
+
+/// The folder of RETIRED, which is KIND's, removed when nothing wrote into it since it was left and no program has its
+/// store open; else it stays and the reason is said.
+fn remove_left(
+    b: &saman::Blocking,
+    stores: &Stores,
+    kind: Kind,
+    retired: &Retired,
+    say: &mut dyn FnMut(&str),
+    out: &mut Cleaned,
+) -> villa::Result<()> {
+    let number = retired.number;
+    let at = stores.in_folder(kind, number);
+    let file = at.file(kind);
+    let folder = at.folder(kind);
+    let there = if number == 0 {
+        eitri::fs::present(b, &file)
+    } else {
+        eitri::fs::present(b, &folder)
+    };
+    if !there {
+        return Ok(());
+    }
+    let what = if number == 0 { &file } else { &folder };
+    // held over the removal, so that no program opens the store meanwhile
+    let lease = if eitri::fs::present(b, &file) {
+        match urdr::take_lease(b, &file) {
+            Ok(lease) => Some(lease),
+            Err(e) => {
+                say(&format!("{} is open ({e}), so it is kept", what.display()));
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+    if folders::fingerprint(b, &at, kind)? != (retired.bytes, retired.changed) {
+        say(&format!(
+            "{} was written to after this install left it, so it is kept",
+            what.display()
+        ));
+        return Ok(());
+    }
+    if number == 0 {
+        for gone in folders::remove_first(b, stores, kind)? {
+            say(&format!("removed the old store file {}", gone.display()));
+            out.stores.push(gone);
+        }
+    } else {
+        remove(b, &folder)?;
+        say(&format!(
+            "removed the old store folder {}",
+            folder.display()
+        ));
+        out.stores.push(folder);
+    }
+    drop(lease);
     Ok(())
 }

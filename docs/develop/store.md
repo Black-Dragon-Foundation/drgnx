@@ -550,7 +550,7 @@ the store; the user's commands write them (call 8; question 5).
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/`) and `exports_holding`. The excise op also searches the older folders of the hub's other stores and the older `streams` folders (`runstav::stores::other_hub_files`) and lists a hit in `backups_holding`; no op removes such a file. **`apply` and `tick` never delete a file:** a
   change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
   {delete_copies}` (user only) calls it, which the revoke and deny commands send after
