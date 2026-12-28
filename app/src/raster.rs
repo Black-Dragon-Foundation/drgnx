@@ -9,7 +9,7 @@ use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId};
 use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
-use glitnir::prim::{Prim, Target};
+use glitnir::prim::{Prim, Target, Work};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// A window's picture as the raster left it: its pixels (premultiplied ARGB, rows packed), its size and the damage
-/// the compose covered.
+/// A window's picture as the raster left it: its pixels (premultiplied ARGB, rows packed), its size, the damage the
+/// compose covered and what it cost.
 #[derive(Debug, Clone)]
 pub struct Composed {
     pub window: u64,
@@ -27,6 +27,9 @@ pub struct Composed {
     pub size: (i32, i32),
     pub pixels: Arc<Vec<u32>>,
     pub damage: Vec<Rect>,
+    /// What the compose cost, its copy of the picture included. The copy into the window's buffer comes after it
+    /// ([`crate::run::present`] says its bytes).
+    pub work: Work,
 }
 
 /// What composes a frame: the real one fills the background and draws each layer's scene into the backing; a test
@@ -170,6 +173,7 @@ impl Compose for Scenes {
             .range((frame.window, LayerId(0))..=(frame.window, LayerId(u32::MAX)))
             .map(|(_, s)| &**s)
             .collect();
+        let mut work;
         if !damage.is_empty()
             && let Some(u) = &mut self.units
         {
@@ -184,9 +188,9 @@ impl Compose for Scenes {
                     drew |= ok;
                     ok
                 };
-                b.compose_layers(&layers, self.bg, Some(&mut draw));
+                work = b.compose_layers(&layers, self.bg, Some(&mut draw));
             } else {
-                b.compose_layers(&layers, self.bg, None);
+                work = b.compose_layers(&layers, self.bg, None);
             }
             if drew {
                 u.gpu_rasters += 1;
@@ -195,14 +199,17 @@ impl Compose for Scenes {
             u.plan
                 .observe(if drew { Unit::Gpu } else { Unit::Cpu }, t0.elapsed());
         } else {
-            b.compose_layers(&layers, self.bg, None);
+            work = b.compose_layers(&layers, self.bg, None);
         }
+        let pixels = Arc::new(b.pixels().to_vec());
+        work.copied_bytes += std::mem::size_of_val(pixels.as_slice()) as u64;
         Composed {
             window: frame.window,
             scale_gen: frame.scale_gen,
             size: b.size(),
-            pixels: Arc::new(b.pixels().to_vec()),
+            pixels,
             damage,
+            work,
         }
     }
 

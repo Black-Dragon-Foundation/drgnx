@@ -7,6 +7,7 @@ use drgnx::raster::{Compose, Composed, Raster, Scenes, Units};
 use glitnir::backing::Backings;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
+use glitnir::prim::Work;
 use kvardi::Px;
 use skel::event::{ConfigureEv, Record, ShellEvent};
 use std::collections::VecDeque;
@@ -63,6 +64,7 @@ impl Compose for Gated {
             size,
             pixels: Arc::default(),
             damage,
+            work: Work::default(),
         }
     }
 }
@@ -173,6 +175,29 @@ fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
     }
 }
 
+/// A frame says what it cost: the damage, the primitives, the masks and the copy of the picture. Counts, no clock.
+#[test]
+fn a_composed_frame_counts_its_work() {
+    saman::entry(|b2| {
+        let theme = &mot::Theme::builtin()[0];
+        let all = Rect::new(Px(0), Px(0), Px(64), Px(32));
+        let prims = vec![glitnir::frames::background(1, (64, 32), theme)];
+        let mut backings = Backings::default();
+        let mut scenes = Scenes::new(0);
+        let first = scenes.compose(b2, &mut backings, &quads_frame(prims.clone()), (64, 32));
+        assert_eq!(first.work.composed_px, all.area());
+        assert_eq!(first.work.items, 1);
+        assert_eq!(first.work.glyphs, 0);
+        assert_eq!(first.work.copied_bytes, all.area() * 4);
+        // a frame with less damage composes less
+        let mut part = quads_frame(prims);
+        part.layers[0].damage = vec![Rect::new(Px(0), Px(0), Px(64), Px(2))];
+        let next = scenes.compose(b2, &mut backings, &part, (64, 32));
+        assert_eq!(next.work.composed_px, 64 * 2);
+        assert_eq!(next.work.items, 1);
+    })
+    .unwrap();
+}
 /// The raster thread's `Unit::Gpu` arm (lavapipe in the check image): with `render.gpu = always` and the device awake,
 /// a change is drawn on the GPU, and its pixels are the CPU's.
 #[test]
@@ -261,6 +286,7 @@ impl Compose for Due {
             size,
             pixels: Arc::default(),
             damage: Vec::new(),
+            work: Work::default(),
         }
     }
     fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {

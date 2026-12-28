@@ -64,7 +64,8 @@ only the damage (`Plan::redraw_px` is 0).
 ## The cost model
 
 - At the first start the editor calibrates the CPU terms (`a`, `b`, `c`) on the work pool within 5 ms
-  (`plan::calibrate`: three timed probes, the fastest repeat of each counts). The GPU terms keep their defaults.
+  (`plan::calibrate`: three timed probes, the fastest repeat of each counts). `a` is a row fill's pixel, `c` a pixel whose
+  coverage is calculated. The GPU terms keep their defaults.
 - The model is kept in the state folder as `render-model.txt`, one `key = value` a line, and read at every later start
   (`app/src/render.rs`). A file with a value missing or not positive is calibrated again.
 - `Plan::observe` moves the terms of the unit that ran toward what it measured (an EWMA, weight 0.1, each sample
@@ -106,6 +107,27 @@ primitives of the window's layers) and asks `Plan::decide`:
 - The device's drop timer exists only while the device does: the raster thread's wait is bounded by
   `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
   only.
+
+### What a picture costs
+
+Each compose counts its work (`glitnir::prim::Work`): the pixels composed, the colours worked out for shapes, the
+primitives drawn, the masks asked of the atlases, and the bytes of the picture copied. `prim::compose` and
+`Backing::compose_layers` answer it, the raster puts it with its copy in `raster::Composed::work`, and `run::present` says
+the bytes that went into the window's buffer. The tests hold these counts (`crates/ui/glitnir/tests/shapes.rs`), so a
+slower way to draw fails on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
+
+The CPU draws a shape by its parts (`crates/ui/glitnir/src/shape.rs`), and the pixels are those of a calculation of each
+pixel, bit for bit:
+
+- **Quad and gradient:** the inside is filled by rows. A coverage is worked out only in the four squares at the corners,
+  as large as the radius. A gradient has one colour for each row or each column.
+- **Ring:** only its four sides and its corners are visited, never the inside.
+- **Shadow:** beside a straight side its strength depends on the distance to that side only, so there is one value for
+  each column or row; at the corners each pixel has its own. When the next primitive is an opaque quad (a card's surface
+  over its shadow), the shadow is not drawn below the quad's inside. So keep a card's shadow directly before its surface.
+- **A primitive whose bounds do not touch the damaged rectangle** is skipped, and its glyphs are not looked up.
+- A shape longer than 16384 px, with a radius over 1024 px or further than 2^20 px from the origin is calculated for each
+  pixel, because a float's step is not small there.
 
 ## Seeing the decisions
 

@@ -6,6 +6,7 @@
 
 use crate::atlas::{AtlasKind, GlyphId};
 use crate::geom::Rect;
+use std::borrow::Cow;
 
 /// One shaped glyph: its key, its pen x from the run's origin (device px), its advance, and its atlas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,15 +43,15 @@ impl TextRun {
         self.glyphs.last().map_or(0, |g| g.x + g.adv)
     }
 
-    /// The glyphs drawn: all of them when the run fits its clip; else those that end before the ellipsis, then the
-    /// ellipsis at the pen after the last one kept.
-    pub fn visible(&self) -> Vec<PlacedGlyph> {
+    /// The glyphs drawn: the run's own list when it fits its clip (or has no ellipsis); else those that end before the
+    /// ellipsis, then the ellipsis at the pen after the last one kept.
+    pub fn visible(&self) -> Cow<'_, [PlacedGlyph]> {
         let right = self.clip.x + self.clip.w;
         if self.x + self.width() <= right {
-            return self.glyphs.clone();
+            return Cow::Borrowed(&self.glyphs);
         }
         let Some(e) = self.ellipsis else {
-            return self.glyphs.clone();
+            return Cow::Borrowed(&self.glyphs);
         };
         let room = right - e.adv;
         let mut out: Vec<PlacedGlyph> = self
@@ -66,6 +67,6 @@ impl TextRun {
             adv: e.adv,
             kind: e.kind,
         });
-        out
+        Cow::Owned(out)
     }
 }

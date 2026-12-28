@@ -5,7 +5,7 @@
 
 use crate::committed::Committed;
 use crate::geom::Rect;
-use crate::prim::{Prim, Target};
+use crate::prim::{Prim, Target, Work};
 use kvardi::Px;
 use std::collections::BTreeMap;
 
@@ -95,19 +95,23 @@ impl Backing {
 
     /// Compose SCENE's layers over BG into the damage, which is then gone; the area composed.
     pub fn compose(&mut self, scene: Option<&Committed>, bg: u32) -> u64 {
-        self.compose_layers(scene.as_slice(), bg, None)
+        self.compose_layers(scene.as_slice(), bg, None).composed_px
     }
 
-    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; the area composed. GPU, when given,
+    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost. GPU, when given,
     /// draws each damaged part of a list first (its prims, and a target of that part, the composed pixels under it
-    /// in place); where it answers false the CPU draws the part.
+    /// in place); where it answers false the CPU draws the part. The GPU's parts count in the pixels composed only.
     pub fn compose_layers(
         &mut self,
         scenes: &[&Committed],
         bg: u32,
         mut gpu: Option<&mut GpuDraw<'_>>,
-    ) -> u64 {
+    ) -> Work {
         let clips = std::mem::take(&mut self.damage);
+        let mut work = Work {
+            composed_px: clips.iter().map(Rect::area).sum(),
+            ..Work::default()
+        };
         let stride = self.w as usize;
         for c in &clips {
             for y in c.y..c.y + c.h {
@@ -145,10 +149,11 @@ impl Backing {
                     stride,
                     origin: (0, 0),
                 };
-                crate::atlas::with_shared(|a| crate::prim::compose(&p.prims, a, part, &mut t));
+                work +=
+                    crate::atlas::with_shared(|a| crate::prim::compose(&p.prims, a, part, &mut t));
             }
         }
-        clips.iter().map(Rect::area).sum()
+        work
     }
 
     /// The picture's pixels, premultiplied ARGB in memory order (little-endian `u32`s).

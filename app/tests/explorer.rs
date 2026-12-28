@@ -174,11 +174,21 @@ pub(crate) fn app_at(
     dir: &Path,
     socket: PathBuf,
 ) -> App {
-    let pool = rt.handle();
-    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
-    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    let mut app = app_without_window(b, rt, dir, socket);
     app.add_window(1, (1024, 768), 120);
     app
+}
+
+/// An app over the hub at SOCKET with its settings in DIR: the test adds its window.
+pub(crate) fn app_without_window(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    socket: PathBuf,
+) -> App {
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    App::open(b, &Files::in_dir(dir), hub, pool).unwrap()
 }
 
 pub(crate) async fn woken(app: &App) {
