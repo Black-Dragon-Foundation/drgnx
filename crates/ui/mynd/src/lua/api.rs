@@ -288,6 +288,10 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "share" => {
                 b.share(num(&v).ok_or_else(|| err("`share` is a number"))? as f32);
             }
+            // the most width of a block of a row
+            "most" => {
+                b.at_most(Lp(num(&v).ok_or_else(|| err("`most` is a number"))? as f32));
+            }
             "flat" => {
                 if truthy(&v) {
                     b.flat();

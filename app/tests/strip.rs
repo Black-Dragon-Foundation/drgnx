@@ -147,7 +147,8 @@ run!(
         says(b, &rt, &mut app, "See both");
         command(&mut app, b, "file.keep-disk");
         rows_are(b, &rt, &mut app, &["theirs", "two"]);
-        assert!(app.unsaved_tabs().is_empty());
+        // the text comes first, and the end of the choice tells the tabs
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
         assert_eq!(
             titled(&app, KEPT),
             [(KEPT.to_owned(), "Your text is in Kept texts.".to_owned())]
@@ -385,7 +386,9 @@ fn files_that_no_pane_shows_have_one_notice_and_a_list() {
         assert_eq!(titled(&app, "b.txt changed on disk").len(), 1);
         command(&mut app, b, "file.open-changed");
         until_app_text(&mut app, b, "b.txt");
-        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+        // and the first one is behind it again
+        assert_eq!(titled(&app, "a.txt changed on disk").len(), 1);
+        assert_eq!(notices(&app).len(), 1, "{:?}", notices(&app));
         drop((stub, app, rt));
     })
     .unwrap();

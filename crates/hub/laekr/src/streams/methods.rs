@@ -590,16 +590,22 @@ pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
 }
 
 /// The writers whose events the user's undo takes back, and the writer of the inverse events. They are every editor's
-/// writer (one for each editor run) and the hub's undo writer, whose events a group can take back (a redo); the inverse is
-/// the hub's, of kind `Hub`: it writes no text that the document did not have.
+/// writer (one for each editor run) and the hub's undo writer (also the one of an older version), whose events a group can
+/// take back (a redo); the inverse is the hub's, of kind `Hub`: it writes no text that the document did not have.
 fn writers_of_user(st: &mut Store) -> villa::Result<(Vec<WriterId>, WriterId)> {
-    let undo = st.writer(WriterSpec {
+    let spec = WriterSpec {
         kind: WriterKind::Hub,
         name: "user".into(),
         machine: "hub".into(),
-    })?;
+    };
+    let undo = st.writer(spec.clone())?;
     let mut of = st.writers_of(WriterKind::Person, door::EDITOR)?;
-    of.push(undo);
+    let undos = st.writers_of(spec.kind, &spec.machine)?;
+    of.extend(
+        undos
+            .into_iter()
+            .filter(|w| st.writer_of(*w).as_ref() == Some(&spec)),
+    );
     Ok((of, undo))
 }
 

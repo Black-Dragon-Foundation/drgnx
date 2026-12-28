@@ -476,7 +476,6 @@ impl Models {
         self.ran.insert(0, command.to_owned());
     }
 
-    /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
     /// Quick open's list for a field that says `:`: one row that goes to line LINE, or no row and what to type.
     pub(crate) fn set_line(&mut self, e: &mut Engine, line: Option<u64>) {
         let rows: Vec<PathBuf> = line
@@ -497,6 +496,7 @@ impl Models {
         });
     }
 
+    /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
     pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {
         let asked = std::mem::take(&mut *self.chosen.borrow_mut());
         if asked.is_empty() {
@@ -598,6 +598,8 @@ impl App {
             }
         }
         self.palette.at = Some(os);
+        // the field is there from now, not from the next frame: a caller may write in it
+        self.docs.documents().sync(&mut self.engine);
         self.quick_sync();
         self.all_dirty()
     }

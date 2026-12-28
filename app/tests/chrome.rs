@@ -181,6 +181,32 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
     .unwrap();
 }
 
+/// The tab strip is below the title row. Names that are too long are cut: no word of a tab leaves the window.
+#[test]
+fn long_tab_names_are_cut_in_a_narrow_window() {
+    saman::entry(|b| {
+        const WIDE: i32 = 420;
+        let mut app = shown(b, (WIDE, 700));
+        let _dir = open_project(b, &mut app);
+        for n in 0..3 {
+            let name = format!("{n}_a_name_far_too_long_for_its_tab_in_a_narrow_window.rs");
+            open(&mut app, &name, How::Pin);
+        }
+        let f = next_frame(b, &mut app);
+        let words: Vec<Rect> = prims(&f)
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { .. } => Some(p.bounds()),
+                _ => None,
+            })
+            .filter(|r| r.y >= 40 && r.y + r.h <= 76)
+            .collect();
+        assert!(words.len() >= 3, "each tab has its name: {words:?}");
+        assert!(words.iter().all(|r| r.x + r.w <= WIDE), "{words:?}");
+    })
+    .unwrap();
+}
+
 /// The status bar is the window's last 24 px: nothing it draws leaves the window, however narrow the window is (the
 /// segments at the right go first).
 #[test]

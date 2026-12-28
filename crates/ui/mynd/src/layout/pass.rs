@@ -79,6 +79,8 @@ struct Sizing {
     cut: bool,
     /// The most of a row that is too narrow that such a text has.
     share: Option<f32>,
+    /// The most width that a block of a row has when it has no width of its own.
+    at_most: Option<f32>,
 }
 
 /// The text role and colour of a text in STYLE (HEADING: a heading's text).
@@ -263,6 +265,7 @@ impl<'a> Pass<'a> {
             spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
             cut: n.is_some_and(|n| n.mods.cut),
             share: n.and_then(|n| n.mods.share),
+            at_most: n.and_then(|n| n.mods.at_most).map(|l| l.0),
         };
         // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
         if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
@@ -549,6 +552,10 @@ impl<'a> Pass<'a> {
                 _ => None,
             };
             size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
+            if let Some(most) = s.at_most.filter(|m| w.is_none() && size[i].0 > *m) {
+                let w = Some(most);
+                size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
+            }
         }
         // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
         let mut hidden: Vec<bool> = (0..n)

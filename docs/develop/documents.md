@@ -39,10 +39,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 - **The hub does not give a text it cannot know.** Its text of such a document holds, or would get, edits that were not
   made on the file. When the intake reads a journal that says so (a `Base` record that sets unsaved events aside, or one of
   another text than before it with an edit after it), it writes a quarantine row `diverged` first; from then on a read of
-  that document's text (a reader of the store, `streams/text`, an agent's edit, the unsaved texts that search and commits
-  use) is an error that says why. The unsaved texts of a checkout still give every other file and name that one with its
-  reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit is refused only
-  when it writes that file. `history/compare` and `history/hunks` leave the file out and
+  that document's text (a reader of the store, `streams/text`, an agent's edit) is an error that says why.
+  The unsaved texts that search and commits use do not come from the store: they are the whole text that the journal says the
+  editor shows (`skra::Unsaved::draft`). Where the journal does not say it, they still give every other file and name that
+  one with its reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit is
+  refused only when it writes that file. `history/compare` and `history/hunks` leave the file out and
   name it in `unknown`, a session's diff names it in a comment line, and a take of its hunks is refused. An operation that
   needs the file's text (a read, an edit, a commit or a snapshot of the whole stream, a rebuilt worktree) gives the error. Nothing ends this yet: the hub has no event for a change outside the editor.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
@@ -180,7 +181,8 @@ lock). A constructor gives the first state; nothing else assigns it. An event th
 `Close` works from every state but `Closed`. Every edit path (`edit`, `stage` and `commit`, `apply_remote`) goes through
 the state, so an edit and its state change are one step. `Document::save_job` is the `SaveStarted` event; `saved` and
 `save_failed` end the save. The store publishes one version of `docs` for each change of state, so a view of the state
-(a tab's dot, the status line, the strip) follows the bus. The strip tells of a failed save ([text pane](text-pane.md)).
+(a tab's dot, the status line, the strip) follows the bus. The strip tells of a failed save ([text pane](text-pane.md)). A save that finds no file, or no
+folder of it, where the document had one gives `Gone`, not `SaveFailed`.
 
 **Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
 when nothing is unsaved. Then the document looks at its file as at any other time, so a question that waited comes again. A

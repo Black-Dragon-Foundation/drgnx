@@ -289,8 +289,10 @@ pub(crate) struct Mods {
     pub cut: bool,
     /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
     pub cut_middle: bool,
-    /// The most of its row (0 to 1) that such a text has while the row is too narrow for all of its blocks.
+    /// The most of its row (0 to 1) that a block has while the row is too narrow for all of its blocks.
     pub share: Option<f32>,
+    /// The most width that a block of a row has when it has no width of its own.
+    pub at_most: Option<Lp>,
     /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
     pub stale: bool,
     /// A text that breaks into lines at its width.

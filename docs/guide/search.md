@@ -51,8 +51,8 @@ while you have text in it that is not saved. An agent's own model reads the hits
 gives the text to no embedding provider and to no reranker, so a ranked answer names these files as `not ranked`.
 
 - `lags: the editor's unsaved text could not be read, the saved text answers`: the search looked only at the files on disk.
-- `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
-  a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
+- `the editor has 2 unsaved texts that cannot be read and that name no file`: the search cannot show them. The editor's
+  journal of them is damaged. Open the file in the editor to see its text.
 
 ## Code first, then a few docs
 

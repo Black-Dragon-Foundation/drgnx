@@ -7048,10 +7048,11 @@ worktree).
     at `commit` the permissions matrix through `stjorn::manager::gate_in` (`code.edit`, `code.ci-config`, `commit`). A new
     tool that writes files goes through it.
   - **Unsaved editor text** comes from one reader, `laekr::streams::Service::unsaved_texts(root)`, which search and `tx`
-    share: the editors' journals of that checkout, taken into the branch's trunk. It answers `muninn::host::EditorTexts`:
-    the texts by path, and `unplaced`, the journal ids of the documents that the trunk gives no path (`tx commit` refuses
-    a file whose `skra::doc_id_of` is one of them). A journal of a placed file that cannot be taken in full is an error
-    that names the file: `tx` then refuses, and a search answers from the saved text and says so
+    share. It reads the editors' journals of that checkout and nothing else: no stream, no intake. It answers
+    `muninn::host::EditorTexts`: `texts`, the whole text of each file as the editor shows it, by path; `unknown`, the files
+    whose journal cannot be read or does not say the text, each with why (`tx commit` refuses such a file, and a search
+    answers for it from the saved text and says so); and `unplaced`, the ids of the journals that cannot be read and name
+    no file (`tx commit` refuses a file whose `skra::doc_id_of` is one of them)
     ([hrafn-index.md](hrafn-index.md), "The editor's unsaved text and the answer"). `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
     each yes while another card waits.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's

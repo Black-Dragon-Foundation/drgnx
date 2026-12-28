@@ -28,9 +28,11 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - Controls: `icon_button(icon, label, cmd)`, `button(cmd, obj)`, `input(state)`. Tracks and cards: `row`, `column`,
   `card(level, …)`, `spacer`.
 - Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
-  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `wrap`.
+  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `share`, `at_most`, `wrap`.
 - Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
-  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height.
+  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height. A block of a
+  row with `share` has at most that part of the row while the row is too narrow, and one with `at_most` (`most` in Luau) is
+  never wider than that: the tabs of a strip have both.
 - `when`, `switch` and `each` have no box of their own: their blocks are blocks of the track that holds them, with its
   axis, gap, alignment and room. A `when` or an `each` with a width, height, gap, padding, surface, press, role or
   `drop_order` is a box. A box of blocks in a row (also a `show`) lays them along that row.
@@ -66,7 +68,7 @@ and `ui.keycap`.
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `small-code` (the code font, 12 px) and `mark` (the code font, 11 px 600).
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's

@@ -185,6 +185,7 @@ fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
             error: Box::new(villa::Error::io("a folder was not synced".to_string())),
             why: None,
             found: Some(Some(skra::content_hash(b"hello world"))),
+            gone: false,
             written: true,
         })
         .expect("the save ends");
@@ -502,6 +503,41 @@ fn a_deleted_file_makes_the_document_conflicted_not_closed() {
                 .map(|e| e.kind()),
             Some(villa::Kind::NotFound)
         );
+    })
+    .unwrap();
+}
+
+/// A save tells a file that is gone, or its folder, from one that it cannot write.
+#[test]
+fn a_save_with_no_file_to_write_over_says_that_the_file_is_gone() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let folder = sb.home().join("folder");
+        let path = folder.join("a.txt");
+        let open = || {
+            eitri::fs::create_dir_all(b, &folder).expect("a folder");
+            eitri::fs::write(b, &path, "hello").expect("the file");
+            let mut d = Document::open_file(b, &path, false).expect("open");
+            d.edit(b, ME, ins(5, "!")).expect("typing");
+            d
+        };
+        let why = |d: &Document| match d.state() {
+            DocState::Conflicted { why, .. } => why.clone(),
+            state => panic!("the save ended well: {state:?}"),
+        };
+        let mut d = open();
+        eitri::fs::remove_file(b, &path).expect("deleted");
+        d.save(b).expect_err("the file is gone");
+        assert_eq!(why(&d), Conflict::Gone);
+        let mut d = open();
+        eitri::fs::remove_dir_all(b, &folder).expect("deleted");
+        d.save(b).expect_err("the folder is gone");
+        assert_eq!(why(&d), Conflict::Gone);
+        // the user puts the file back, and there is still no folder
+        d.transition(skjal::DocEvent::KeepMine).expect("keep mine");
+        d.save(b).expect_err("no folder");
+        assert!(matches!(why(&d), Conflict::SaveFailed { .. }));
+        assert_eq!(text(&d), "hello!");
     })
     .unwrap();
 }

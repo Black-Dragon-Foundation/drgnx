@@ -133,6 +133,30 @@ pub struct Event {
     pub op: Op,
 }
 
+impl Event {
+    /// The edit that a text event makes, with its stamp; none for any other event.
+    pub fn edit(&self) -> Option<(vefr::Edit, vefr::Stamp)> {
+        let edit = match &self.op {
+            Op::Insert { pos, text, .. } => vefr::Edit {
+                at: *pos,
+                del: 0,
+                ins: text.clone(),
+            },
+            Op::Delete { pos, len, .. } => vefr::Edit {
+                at: *pos,
+                del: *len,
+                ins: String::new(),
+            },
+            _ => return None,
+        };
+        let stamp = vefr::Stamp {
+            writer: vefr::WriterKey(self.id.writer.0),
+            seq: self.id.seq,
+        };
+        Some((edit, stamp))
+    }
+}
+
 /// The documents' text at a version: what compaction and checkpoints fold the events before it into.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Snapshot {

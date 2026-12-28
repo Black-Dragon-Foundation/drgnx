@@ -3,7 +3,7 @@
 //! asks the hub's store.
 
 use crate::checkpoint::{Checkpoint, IndexSource, file_stamp};
-use crate::event::{DocId, Op, Record, Version};
+use crate::event::{DocId, Record, Version};
 use crate::segment::Segment;
 
 /// A document as opened: its text, the version of its last event, and how many events were replayed.
@@ -66,28 +66,11 @@ pub fn open_document(
     for item in seg.records_from(b, from) {
         let (_, rec) = item?;
         let Record::Event(ev) = rec else { continue };
-        let edit = match &ev.op {
-            Op::Insert { doc: d, pos, text } if *d == doc => vefr::Edit {
-                at: *pos,
-                del: 0,
-                ins: text.clone(),
-            },
-            Op::Delete {
-                doc: d, pos, len, ..
-            } if *d == doc => vefr::Edit {
-                at: *pos,
-                del: *len,
-                ins: String::new(),
-            },
-            _ => continue,
+        let of_doc = ev.edit().filter(|_| ev.op.doc() == Some(doc));
+        let Some((edit, stamp)) = of_doc else {
+            continue;
         };
-        buffer.apply(
-            edit,
-            vefr::Stamp {
-                writer: vefr::WriterKey(ev.id.writer.0),
-                seq: ev.id.seq,
-            },
-        )?;
+        buffer.apply(edit, stamp)?;
         version = Version(vec![ev.id]);
         replayed += 1;
     }

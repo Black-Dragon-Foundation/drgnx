@@ -277,6 +277,66 @@ fn a_cut_text_gives_up_width_so_the_row_holds_it() {
     .unwrap();
 }
 
+/// The tabs of a strip WIDE wide, each a name and its button: where the names and the buttons are.
+fn tabs_at(
+    b: &saman::Blocking,
+    wide: f32,
+    names: &'static [&'static str],
+) -> Vec<(String, LpRect)> {
+    let (_sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    docs.register("tabs", move |ui, _| {
+        ui.row(|ui| {
+            for name in names.iter().copied() {
+                ui.column(|ui| {
+                    ui.row(|ui| {
+                        ui.label(name).cut();
+                        ui.label("x").width(Lp(18.0));
+                    });
+                })
+                .share(1.0 / names.len() as f32)
+                .at_most(Lp(260.0));
+            }
+        })
+        .gap(Lp(2.0));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "tabs", Args::new(), at(wide, 300.0))
+        .expect("open");
+    frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+    let boxes = docs.boxes(docs.root(i).expect("a root"));
+    let all = boxes.iter().map(|x| (x.text.clone(), x.rect));
+    all.filter(|x| !x.0.is_empty()).collect()
+}
+
+#[test]
+fn tabs_have_a_most_width_and_share_a_row_that_is_too_narrow() {
+    const LONG: &str = "a name that is much too long for any tab that a person wants to see.rs";
+    saman::entry(|b| {
+        let right = |r: LpRect| r.x.0 + r.w.0;
+        let all = tabs_at(b, 1000.0, &["a.rs", LONG]);
+        let [a, ax, l, lx] = &all[..] else {
+            panic!("two names and two buttons: {all:?}");
+        };
+        assert_eq!(a.1.x, Lp(0.0));
+        assert_eq!(ax.1.x.0, a.1.w.0, "a short tab is as wide as its name");
+        assert!((right(lx.1) - (right(ax.1) + 2.0 + 260.0)).abs() < 0.01);
+        assert!(right(l.1) <= lx.1.x.0);
+
+        // no tab goes, and no button
+        let all = tabs_at(b, 300.0, &[LONG, "a.rs", LONG]);
+        assert_eq!(all.len(), 6, "{all:?}");
+        for pair in all.chunks(2) {
+            assert_eq!(pair[1].1.w, Lp(18.0));
+            assert!(pair[0].1.w.0 > 0.0 && right(pair[0].1) <= pair[1].1.x.0);
+        }
+        assert!(right(all[5].1) <= 300.01, "{all:?}");
+    })
+    .unwrap();
+}
+
 /// The strip of the pictures in a pane WIDE wide: where its icon, its words and its buttons are, and its height.
 fn strip_at(b: &saman::Blocking, wide: f32, name: &'static str) -> (Vec<(String, LpRect)>, f32) {
     let (_sb, mut e) = engine();

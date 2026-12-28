@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Op, Probe};
+use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Probe};
 use skra::{Settled, Step, StepEdit, StepKind, StreamId, Trouble, Version, WriterId};
 use vefr::{Buffer, Edit, Rope, Stamp, WriterKey};
 
@@ -22,7 +22,7 @@ use crate::delta::Delta;
 use crate::history::{Grow, History, Way, Whose};
 use crate::port::StreamPort;
 use crate::seq::SeqSpace;
-use crate::state::{DocEvent, DocState, ReadOnlyWhy};
+use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
 mod disk;
 mod moves;
@@ -257,6 +257,7 @@ impl SaveJob {
             Err(refused) => {
                 return Err(SaveFailed {
                     found: Some(refused.found),
+                    gone: self.expected.is_some() && is_gone(&refused.why),
                     written: refused.written,
                     why: words_of(&refused.why),
                     error: Box::new(refused.into()),
@@ -279,6 +280,11 @@ impl SaveJob {
     }
 }
 
+/// Whether WHY says that the file is not there, or its folder.
+fn is_gone(why: &eitri::safe::Why) -> bool {
+    use eitri::safe::Why;
+    matches!(why, Why::Gone | Why::Io(std::io::ErrorKind::NotFound))
+}
 /// The usual reasons of a write that failed, WHY, in words that go on a sentence; none for another one.
 fn words_of(why: &eitri::safe::Why) -> Option<&'static str> {
     use eitri::safe::Why;
@@ -300,6 +306,8 @@ pub struct SaveFailed {
     pub why: Option<&'static str>,
     /// The text at the path as the safe write left it (none inside: no file); none when the write was not tried.
     pub found: Option<Option<[u8; 32]>>,
+    /// The document's file was there before, and it is not there now.
+    pub gone: bool,
     /// The new text is at the path, and the write did not end.
     pub written: bool,
 }
@@ -310,6 +318,7 @@ impl From<villa::Error> for SaveFailed {
             error: Box::new(error),
             why: None,
             found: None,
+            gone: false,
             written: false,
         }
     }
@@ -589,28 +598,6 @@ pub fn undo_in<S: Slot>(
     Ok(undone)
 }
 
-/// The edit that a text event makes, with its stamp; none for any other event.
-fn edit_of(ev: &Event) -> Option<(Edit, Stamp)> {
-    let edit = match &ev.op {
-        Op::Insert { pos, text, .. } => Edit {
-            at: *pos,
-            del: 0,
-            ins: text.clone(),
-        },
-        Op::Delete { pos, len, .. } => Edit {
-            at: *pos,
-            del: *len,
-            ins: String::new(),
-        },
-        _ => return None,
-    };
-    let stamp = Stamp {
-        writer: WriterKey(ev.id.writer.0),
-        seq: ev.id.seq,
-    };
-    Some((edit, stamp))
-}
-
 fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
@@ -808,6 +795,13 @@ impl Document {
                 .why
                 .map_or_else(|| failed.error.message().to_owned(), str::to_owned),
         })?;
+        // what a look saw while the save ran says more
+        if failed.gone
+            && matches!(&self.state, DocState::Conflicted { why, .. } if !why.is_outside())
+        {
+            let why = Conflict::Gone;
+            self.transition(DocEvent::Outside { why })?;
+        }
         match failed.found {
             // the new text is at the path: the file holds it
             Some(found) if failed.written => {
@@ -1297,7 +1291,7 @@ impl Document {
 
     /// The edit an event of this document makes; `None` for any other event.
     fn edit_of(&self, ev: &Event) -> Option<Edit> {
-        edit_of(ev)
+        ev.edit()
             .filter(|_| ev.op.doc() == Some(self.id))
             .map(|(edit, _)| edit)
     }

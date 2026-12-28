@@ -1300,10 +1300,10 @@ fn the_seal_key_is_made_only_when_there_is_none() {
     .unwrap();
 }
 
-/// The unsaved texts of a checkout come from the editors' journals. A document that the intake cannot take in full is an
-/// error that names it, never a list without it: its file would else count as saved.
+/// A journal that cannot be read costs its own file, by name, and no other one. A journal that names no file either is told
+/// by its id: its file would else count as saved.
 #[test]
-fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
+fn a_journal_that_cannot_be_read_names_its_file_and_the_others_answer() {
     saman::entry(|b2| {
         run(async {
             let d = tempfile::tempdir().unwrap();
@@ -1320,24 +1320,30 @@ fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
             let names: Vec<&str> = texts.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(names, ["a.txt", "b.txt"]);
             drop(bad);
+            drop(Journal::open(b2, &root, DocId(3)).unwrap());
             let mut bytes = Vec::new();
             skra::frame(&[1, 99, 0], &mut bytes);
-            let segment = root.join(format!("{:016x}", 2)).join("0000.seg");
-            let mut f = eitri::open_append_async(&segment, None).await.unwrap();
-            std::io::Write::write_all(&mut f, &bytes).unwrap();
-            drop(f);
-            let e = svc.unsaved_texts(d.path()).await.unwrap_err().to_string();
-            assert!(e.contains("b.txt"), "{e}");
+            for doc in [2, 3] {
+                let segment = root.join(format!("{doc:016x}")).join("0000.seg");
+                let mut f = eitri::open_append_async(&segment, None).await.unwrap();
+                std::io::Write::write_all(&mut f, &bytes).unwrap();
+            }
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["a.txt"]);
+            let unknown: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(unknown, ["b.txt"]);
+            assert_eq!(got.unplaced, [3]);
         })
     })
     .unwrap();
 }
 
-/// An editor's journal whose document has no path in the trunk (it has edits and no `Create`) is not left out without a
-/// word: the answer holds its journal id, which is the one of its file.
+/// A reader gets the file, or the whole text that the editor shows: not the stream's text, which the trunk may not have,
+/// and not the draft mixed with what another program wrote into the file.
 #[test]
-fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
-    saman::entry(|b2| {
+fn a_reader_gets_the_file_or_a_draft_with_its_base() {
+    saman::entry(|b| {
         run(async {
             let d = tempfile::tempdir().unwrap();
             let svc = service(d.path()).await;
@@ -1345,21 +1351,87 @@ fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
             let root = journal_root(&svc, d.path());
             let w = editor_writer(&svc).await;
             let file = d.path().join("new.rs");
+            let hash = |t: &str| skra::content_hash(t.as_bytes());
+            eitri::fs::write(b, &file, "one\n").unwrap();
             let doc = skra::doc_id_of(&file);
-            name_journal(b2, &root, doc, &file);
             let mut e = Editor {
-                journal: Journal::open(b2, &root, doc).unwrap(),
+                journal: Journal::open(b, &root, doc).unwrap(),
                 w,
                 doc,
                 seq: 0,
                 last: None,
-                chars: 0,
+                chars: 4,
                 task: None,
             };
-            e.type_text(b2, "typed\n");
-            let got = svc.unsaved_texts(d.path()).await.unwrap();
-            assert!(got.texts.is_empty(), "{:?}", got.texts);
-            assert_eq!(got.unplaced, [doc.0]);
+            let (at, one) = (Some(file.as_path()), hash("one\n"));
+            e.journal
+                .base_text(b, doc, one, at, Box::new(|| Ok(b"one\n".to_vec())))
+                .unwrap();
+            let texts = || async {
+                let got = svc.unsaved_texts(d.path()).await.unwrap();
+                assert!(got.unknown.is_empty() && got.unplaced.is_empty(), "{got:?}");
+                let text = |t: &[u8]| String::from_utf8(t.to_vec()).unwrap();
+                let all = got.texts.iter().map(|(p, t)| (p.clone(), text(t)));
+                all.collect::<Vec<_>>()
+            };
+            let draft = |t: &str| vec![("new.rs".to_owned(), t.to_owned())];
+            assert!(texts().await.is_empty(), "nothing is typed");
+            e.type_text(b, "two\n");
+            assert_eq!(texts().await, draft("one\ntwo\n"));
+            // another program writes the file, the hub takes it in, and the editor did not look at it yet
+            eitri::fs::write(b, &file, "ONE\n").unwrap();
+            svc.intake_once().await.unwrap();
+            assert_eq!(texts().await, draft("one\ntwo\n"));
+            // the editor took the other line in
+            let step = skra::Step {
+                doc,
+                first: EventId {
+                    writer: WriterId([9; 16]),
+                    seq: 0,
+                },
+                parents: Version::of(e.last.into_iter().collect()),
+                time_ms: 1,
+                kind: skra::StepKind::Typed { continues: false },
+                user: false,
+                made: skra::Made::Disk,
+                group: None,
+                line: 0,
+                edits: vec![skra::StepEdit {
+                    at: 0,
+                    del: "one\n".into(),
+                    ins: "ONE\n".into(),
+                    ..skra::StepEdit::default()
+                }],
+                before: Vec::new(),
+                after: Vec::new(),
+            };
+            let taken = skra::Disk {
+                doc,
+                path: Some(file.clone()),
+                edits: step.edits.clone(),
+                step: Some(step),
+                file: hash("ONE\n"),
+                clean: false,
+                head: None,
+                time_ms: 1,
+            };
+            e.journal
+                .append_disk(b, taken, Box::new(|| Ok(b"ONE\n".to_vec())))
+                .unwrap();
+            e.journal.sync(b).unwrap();
+            assert_eq!(texts().await, draft("ONE\ntwo\n"));
+            // the last typing is taken back: the file has the text again
+            e.push(
+                b,
+                Op::Delete {
+                    doc,
+                    pos: 4,
+                    len: 4,
+                    text: "two\n".into(),
+                },
+            );
+            e.journal.sync(b).unwrap();
+            assert!(texts().await.is_empty(), "a reader gets the file");
         })
     })
     .unwrap();

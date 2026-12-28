@@ -30,8 +30,8 @@ pub use event::{
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Begin, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over, Probe,
-    SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
+    BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over,
+    Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
 pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, WhyKept};
 pub use open::{Opened, open_document};

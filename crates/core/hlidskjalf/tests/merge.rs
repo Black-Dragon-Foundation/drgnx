@@ -32,6 +32,63 @@ fn compare_finds_an_inserted_and_a_deleted_line() {
     );
 }
 
+/// The text that HUNKS make of A, with the lines of B.
+fn after(a: &str, b: &str, hunks: &[Hunk]) -> String {
+    let (al, bl): (Vec<&str>, Vec<&str>) = (
+        a.split_inclusive('\n').collect(),
+        b.split_inclusive('\n').collect(),
+    );
+    let mut out = String::new();
+    let mut at = 0;
+    for h in hunks {
+        assert!(h.a.start > at || at == 0, "two hunks touch: {hunks:?}");
+        out.push_str(&al[at..h.a.start].concat());
+        out.push_str(&bl[h.b.clone()].concat());
+        at = h.a.end;
+    }
+    out.push_str(&al[at..].concat());
+    out
+}
+
+#[test]
+fn a_large_text_that_is_all_new_is_one_hunk_and_costs_one_pass() {
+    // a search for the shortest script looks at 10^10 places here
+    let many = 200_000;
+    let same = "the same line\n".repeat(many);
+    let got = compare(&same, "short\n");
+    assert_eq!(
+        got,
+        [Hunk {
+            a: 0..many,
+            b: 0..1
+        }]
+    );
+    let new: String = (0..many).map(|n| format!("line {n}\n")).collect();
+    let got = compare(&same, &new);
+    assert_eq!(
+        got,
+        [Hunk {
+            a: 0..many,
+            b: 0..many
+        }]
+    );
+    // the base of a merge too
+    let m = merge3(&same, &same, &new);
+    assert!(m.result == new, "the file's text comes in");
+}
+
+#[test]
+fn lines_in_another_order_still_give_hunks_that_make_the_text() {
+    let lines: Vec<String> = (0..60_000).map(|n| format!("line {n}\n")).collect();
+    let a = lines.concat();
+    let b: String = lines.iter().rev().map(String::as_str).collect();
+    let got = compare(&a, &b);
+    assert!(after(&a, &b, &got) == b);
+    // a carriage return ends no line
+    let (a, b) = ("one\rtwo\nthree\n", "one\rTWO\nthree\n");
+    assert_eq!(compare(a, b), [Hunk { a: 0..1, b: 0..1 }]);
+}
+
 #[test]
 fn merge3_takes_a_change_on_one_side_cleanly() {
     let changed = "a\nB\nc\n";

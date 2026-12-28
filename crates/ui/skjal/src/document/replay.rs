@@ -28,17 +28,10 @@ fn gone() -> villa::Error {
 
 /// The text that the unsaved events stand on, as the journal has it: none when the journal does not say it.
 fn journal_text(unsaved: &Unsaved) -> villa::Result<Option<Text>> {
-    let (Some(text), Some(base)) = (&unsaved.text, unsaved.base) else {
+    let Some(base) = unsaved.base else {
         return Ok(None);
     };
-    let mut buffer = Buffer::from_bytes(text);
-    for ev in &unsaved.since {
-        if let Some((edit, stamp)) = super::edit_of(ev) {
-            buffer.apply(edit, stamp)?;
-        }
-    }
-    let is_base = skra::content_hash_of(buffer.rope().chunks()) == base;
-    Ok(is_base.then_some((buffer, base)))
+    Ok(unsaved.base_text()?.map(|text| (text, base)))
 }
 
 /// The text that the file had when the document last took one of it, as the journal has it.
@@ -84,7 +77,7 @@ fn is_disk_text(unsaved: &Unsaved) -> bool {
     else {
         return false;
     };
-    let mut edits = unsaved.events.iter().filter_map(super::edit_of);
+    let mut edits = unsaved.events.iter().filter_map(skra::Event::edit);
     edits.all(|(edit, stamp)| buffer.apply(edit, stamp).is_ok())
         && skra::content_hash_of(buffer.rope().chunks()) == disk.file
 }

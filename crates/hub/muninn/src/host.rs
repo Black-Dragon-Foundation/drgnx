@@ -30,14 +30,13 @@ pub struct VectorsProvider {
 /// What the user's editor holds and has not saved.
 #[derive(Clone, Debug, Default)]
 pub struct EditorTexts {
-    /// Each file of the checkout that has such a text, by its path below the root.
+    /// Each file of the checkout that has such a text, by its path below the root: the whole text, as the editor shows it.
     pub texts: hrafn::aside::Unsaved,
-    /// The journal ids of the documents with such a text that the branch's trunk gives no path: a file that it does not
-    /// know yet, or the old journal of a file that is gone (nothing removes a journal). The id of a new file is
+    /// The ids of the journals that cannot be read and that name no file. The id of a file's journal is
     /// `skra::doc_id_of` of its full path.
     pub unplaced: Vec<u64>,
-    /// The files whose text in the editor the hub does not know, each by its path below the root with why. They have no
-    /// entry in `texts`.
+    /// The files whose text in the editor is not known, each by its path below the root with why. They have no entry in
+    /// `texts`.
     pub unknown: Vec<(String, String)>,
 }
 

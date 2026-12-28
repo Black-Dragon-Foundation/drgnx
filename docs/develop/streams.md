@@ -86,6 +86,13 @@ in the transaction of the first take that has a whole event of it; a damaged or 
 names a writer of another kind (an agent, a tool, the hub) is not taken: it keeps its file and place, and one notice
 tells the user. A run that only reads leaves nothing in the store.
 
+**Two persons' agents are two writers.** The id of any other writer is a hash of five things: the person, the hub, the
+kind, the name and the folder. Two persons can each have an agent with the same name in the same folder; with one id for
+both, a hub that has the text of one refuses the text of the other. The caller of `Store::writer` gives the last three; the
+store adds the person and the hub, so an agent cannot say whom it acts for. Both ids come from the public half of the key
+that signs the hub's seals: a hub has one key for its whole life, and it belongs to one person. They stand in the registry
+in `writers.machine`, behind the folder and the character U+001F, and `Store::writer_of` leaves them out. A row of an older
+version has only the folder: it still says who wrote its events, and no new event gets its id.
 **Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
 later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
@@ -148,7 +155,8 @@ folder with its lock. Who knows which file is private is in [the documents](docu
 **Whose text a journal is.** Each journal names its file (`Journal::file_of`: the first `Base`, `Text` or `Whole` that has a
 path). The hub takes a journal for an open project when the file is in that project's checkout and not in another
 checkout below it (`laekr::streams::journals::is_of`). A journal that names no file is of no project, and nobody gets its
-text. `Service::unsaved_texts` reads the same folder, so an agent's search and commit see what the editor has not saved.
+text. `Service::unsaved_texts` reads the same folder, so an agent's search and commit see what the editor has not saved. It
+reads the journals only, never a stream: what it gives is the whole text that the editor shows (`skra::Unsaved::draft`).
 
 **Kept texts.** A text that the user did not save and that left its window is a file of its own, `kept/<id>.text` beside the
 journals (`skra::KeptText`): the file's path, the git head, why and when, how many lines are different, the text that it was

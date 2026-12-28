@@ -210,6 +210,10 @@ impl BlockRef<'_> {
             m.share = Some(share);
         })
     }
+    /// A block with no width of its own that is in a row is at most MOST wide.
+    pub fn at_most(&mut self, most: Lp) -> &mut Self {
+        self.mods(|m| m.at_most = Some(most))
+    }
     /// The row is a strip ([`Ui::strip`]).
     pub(crate) fn as_strip(&mut self) -> &mut Self {
         self.mods(|m| m.strip = true)

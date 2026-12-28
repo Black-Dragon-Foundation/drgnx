@@ -168,6 +168,8 @@ run!(
         save(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
         drop(app);
+        // the socket ends with the program: here the question that has no answer would keep it for a while
+        stub.drop_connection();
         stub.answer(ASKS, says("ignored"));
         app = app_at(b, &rt, dir, stub.socket());
         common::configure(&mut app, 1, (1440, 900));

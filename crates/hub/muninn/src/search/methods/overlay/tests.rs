@@ -29,7 +29,7 @@ fn whys(view: &w::QueryView) -> Vec<&str> {
 }
 
 /// The editor's unsaved text cannot be read: each answer still comes, from the saved text, and says so. It is not complete,
-/// and it does not repeat the error, which names a file that the deny-list can keep out. With texts of no known file the
+/// and it does not repeat the error, which names a file that the deny-list can keep out. With journals that name no file the
 /// answer stays exact and tells their number.
 #[test]
 fn an_answer_says_what_it_could_not_read_of_the_editor() {
