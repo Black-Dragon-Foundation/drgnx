@@ -147,7 +147,7 @@ impl Rig<'_> {
 
     fn top(&mut self) {
         for v in self.views() {
-            self.wheel((v.x.0 + v.w.0 / 2, v.y.0 + v.h.0 / 2), -100_000);
+            self.wheel((v.x + v.w / 2, v.y + v.h / 2), -100_000);
         }
     }
 
@@ -164,11 +164,11 @@ impl Rig<'_> {
     /// The painted surface of the cursor's line in the left view.
     fn current_line(&mut self) -> Rect {
         let view = self.views()[0];
-        let (high, wide) = (self.px(21.0), view.w.0 - self.px(12.0) - 1);
+        let (high, wide) = (self.px(21.0), view.w - self.px(12.0) - 1);
         self.quads()
             .into_iter()
             .map(|(r, _)| r)
-            .find(|r| r.x == view.x && r.w.0 >= wide && (r.h.0 - high).abs() <= 2)
+            .find(|r| r.x == view.x && r.w >= wide && (r.h - high).abs() <= 2)
             .unwrap_or_else(|| panic!("{:?}: no current line", self.case))
     }
 
