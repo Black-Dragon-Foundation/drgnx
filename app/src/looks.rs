@@ -90,6 +90,8 @@ pub(crate) struct Ends {
 impl Drop for Ends {
     fn drop(&mut self) {
         self.post.send(Msg::LookEnded(self.look));
+        // after the message: who waits on it finds the message there
+        drop(self.done.take());
     }
 }
 

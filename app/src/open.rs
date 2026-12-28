@@ -100,12 +100,12 @@ impl App {
 
     /// Start the thread of the open whose look is LOOK. False when no window waits for it.
     pub(crate) fn start_held_open(&mut self, look: u64) -> bool {
-        let Some((window, wanted)) = self
+        let Some(wanted) = self
             .opens
             .flights
-            .iter()
-            .find(|(_, f)| f.look == look)
-            .map(|(window, f)| (*window, f.wanted.clone()))
+            .values()
+            .find(|f| f.look == look)
+            .map(|f| f.wanted.clone())
         else {
             return false;
         };
