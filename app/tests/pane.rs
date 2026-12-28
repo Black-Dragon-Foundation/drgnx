@@ -1339,7 +1339,7 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     enter(&mut app, b, 1);
     assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "after a split");
 
-    // the focused tab closes: nothing has the focus, and Enter does nothing
+    // the focused tab closes: the text that shows then has the keys, so Enter makes a line in it
     app.pin_file_tab(2, &bee).unwrap();
     app.pin_file_tab(2, &sea).unwrap();
     app.pin_file_tab(2, &a).unwrap();
@@ -1348,7 +1348,8 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     app.close_file_tab(2, &sea).unwrap();
     common::draw(&mut app, b, 2);
     assert!(app.keys_in(2).is_some_and(|(_, text)| text), "no text has the keys");
-    let shown = app.window_rows(2);
+    let mut shown = app.window_rows(2);
+    shown.insert(0, String::new());
     assert_eq!(enter(&mut app, b, 2), shown, "Enter went to another tab");
     (stub, app, rt)
 }

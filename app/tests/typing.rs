@@ -413,6 +413,8 @@ run!(
         common::turn(&mut app, b, 1);
         assert!(app.unsaved_tabs().is_empty());
         app.pin_file_tab(1, &file).unwrap();
+        // the text is there: no read, so no wake comes, only the frame of the tab that opened
+        common::draw(&mut app, b, 1);
         rows_are(b, &rt, &mut app, &["my one"]);
         assert_eq!(app.unsaved_tabs(), ["long.txt"]);
         // its undo is there too

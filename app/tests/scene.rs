@@ -93,7 +93,10 @@ fn renders_at_s1_and_s2(n: usize) {
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
                 // a split centre has one card more
-                let shown = if name.starts_with("file-dock-focus") {
+                let shown = if ["file-dock-focus", "file-composing"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                {
                     4
                 } else if ["explorer", "file", "goto-line"]
                     .iter()
@@ -200,6 +203,12 @@ fn the_scenes_of_a_files_states_show_them() {
                 "You do not have permission to read this file.",
             ),
             ("file-deleted-hc", "lib.rs was deleted"),
+            ("file-unsaved-dark", "Not saved"),
+            ("file-window-closed-dark", "Open them"),
+            (
+                "file-next-start-dark",
+                "Your text from the last time is back.",
+            ),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             // a notice is a document of its own, over the window's

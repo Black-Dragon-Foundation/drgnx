@@ -39,6 +39,12 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
         open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
         open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;
+        if name.starts_with("file-select") {
+            open(app, "docs/notes.txt", NOTES, smidja::How::Pin)?;
+        }
+        if let Some(state) = file_state(name) {
+            show_state(app, state)?;
+        }
     }
     if let Some(path) = opening(name) {
         app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
@@ -447,6 +453,7 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
     }
     vec![(root.clone(), top), (root.join("src"), src)]
 }
+
 /// A project with its Explorer, and its index in the state of NAME. `explorer-empty` and `explorer-focus` have an empty
 /// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
 /// that gave up, `explorer-more` has a root with more entries than its window, `explorer-changed` shows the changed
