@@ -210,6 +210,13 @@ fn a_lower_disk_job_does_not_take_the_place_of_one_that_waits_for_memory() {
     });
 }
 
+/// SUBMITted job that may wait for a day: a test that lets hours pass keeps it in the queue.
+fn patient(q: &Queue, mut submit: Submit) -> Submit {
+    q.read_wait_limit(Arc::new(|| 86_400));
+    submit.spec.timeout_s = 86_400;
+    submit
+}
+
 // [D] the order's age counts for the limit too: a P4 disk job that waited 3 h goes as P2, so no place is kept from it
 // for the P2 jobs that wait beside it, and the next place is its own
 #[test]
@@ -219,7 +226,7 @@ fn a_disk_job_that_waited_long_is_not_held_for_newer_jobs_of_its_rank() {
         q.submit_on_owner(at_priority("w1", Priority::P2), 11_000);
         q.submit_on_owner(at_priority("w2", Priority::P2), 11_000);
         assert_eq!(asked(&q, "w1", 11_001), None);
-        q.submit_on_owner(at_priority("old", Priority::P4), 200);
+        q.submit_on_owner(patient(&q, at_priority("old", Priority::P4)), 200);
         assert_eq!(asked(&q, "old", 11_001), None);
         full(&q, "old", floor());
         ends(&q, "d0", 11_002);
@@ -237,7 +244,8 @@ fn a_light_job_that_waited_long_is_not_held_by_the_kept_memory() {
         q.submit_on_owner(of_key("w1", "w1", Priority::P2, 12000), 11_001);
         assert_eq!(asked(&q, "w1", 11_002), None);
         full(&q, "w1", floor());
-        q.submit_on_owner(of_key("old", "long", Priority::P4, 8000), 200);
+        let old = of_key("old", "long", Priority::P4, 8000);
+        q.submit_on_owner(patient(&q, old), 200);
         assert_eq!(asked(&q, "old", 11_003).as_deref(), Some("r1"));
     });
 }
