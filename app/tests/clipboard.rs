@@ -6,6 +6,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use drgnx::clipboard::owner::{Act, NotKept, Pieces, Private, limits};
 use drgnx::inbox::{Inbox, inbox};
@@ -339,9 +340,15 @@ fn bring_back_works_until_the_view_closes_and_writes_nothing_before() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let dir = folder(&sb);
+        // the place of a piece is its time: each copy has another one
+        let start = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let clock = stund::Manual::with_wall(start);
+        let _now = clock.on_this_thread();
         let mut bench = Bench::start(b, &dir, Limits::default());
         bench.copy("first-text");
+        clock.advance(Duration::from_secs(1));
         let id = bench.copy("second-text");
+        clock.advance(Duration::from_secs(1));
         bench.copy("third-text");
         bench.settle();
         bench.pieces.take(Act::Delete { id, os: WINDOW });

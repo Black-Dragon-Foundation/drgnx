@@ -350,6 +350,8 @@ fn letters_typed_in_a_list_go_to_its_field() {
         assert_eq!(t.backspace(b), Handled::Yes);
         assert_eq!(t.docs.focused(1), Some(t.field));
         assert_eq!(t.value().as_deref(), Some("l "));
+        // a process has one sandbox at a time
+        drop(t);
         let mut off = bench(b, false);
         assert_eq!(off.docs.text_target(1), None);
         assert_eq!(off.types(b, "l"), Handled::No);
