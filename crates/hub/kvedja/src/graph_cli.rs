@@ -1460,7 +1460,7 @@ mod tests {
     #[test]
     fn the_erase_names_each_file_before_it_asks() {
         let a = json!({"backups_holding": ["/d/backup/work-1.db", "/d/backup/replaced/work.db.1"],
-                       "exports_holding": ["/d/export/p/a.md"]});
+                       "exports_holding": ["/d/export/p/a.md"], "older_goes": "what it costs"});
         let mut said = Vec::new();
         let names = copies_to_erase(&a, Confirm::Ask, &mut &b"y\n"[..], &mut said);
         assert_eq!(
@@ -1478,6 +1478,10 @@ mod tests {
         assert!(line("a.md").contains("export"), "{said}");
         let asked = said.find('?').unwrap_or_else(|| panic!("{said}"));
         assert!(said.find("a.md").unwrap() < asked, "{said}");
+        assert!(
+            said.find("what it costs").is_some_and(|at| at < asked),
+            "{said}"
+        );
 
         let no = copies_to_erase(&a, Confirm::Ask, &mut &b"n\n"[..], &mut Vec::new());
         assert!(no.is_empty(), "{no:?}");

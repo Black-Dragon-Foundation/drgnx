@@ -1336,6 +1336,20 @@ fn the_excise_lists_the_backups_and_never_removes_one() {
         let older = dir.path().join("hub/stores/jobs.1/jobs.db");
         assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
         assert!(eitri::fs::present_async(&older).await);
+        // held, so that `graph/privacy` offers them again: the backup too
+        let held: Vec<String> = urdr::open_readonly(&dir.path().join("work.db"))
+            .unwrap()
+            .prepare("select path from held_copy order by path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            held,
+            [backup.to_string_lossy(), older.to_string_lossy()],
+            "{a}"
+        );
         assert_eq!(
             a["transcripts_redacted"],
             json!([transcript.to_string_lossy()]),

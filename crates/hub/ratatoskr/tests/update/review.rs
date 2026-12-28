@@ -172,6 +172,27 @@ fn a_streams_database_that_the_user_moved_away_keeps_the_logs_and_the_key() {
     .unwrap();
 }
 
+// more than what was left is not what a removal left either, also with an old time
+#[test]
+fn a_bigger_file_beside_a_moved_database_is_kept_also_when_it_is_old() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, _) = installed_twice(b, d.path());
+        let first = first_work(&fake.env);
+        eitri::fs::rename(b, &first, d.path().join("rescued.db")).unwrap();
+        let wal = first.with_extension("db-wal");
+        eitri::fs::write(b, &wal, vec![7u8; 1 << 22]).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        eitri::fs::open(b, &wal)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        *fake.schemas.borrow_mut() = vec![&AT_3];
+        done(fake.update(b, &fake.from(&build(b, d.path(), "c3"))), &fake);
+        assert!(there(b, &wal), "{}", fake.said());
+    })
+    .unwrap();
+}
 // 13: what an older program wrote at the first place after the store left it is not deleted
 #[test]
 fn a_first_place_with_newer_writes_is_kept_and_said() {
