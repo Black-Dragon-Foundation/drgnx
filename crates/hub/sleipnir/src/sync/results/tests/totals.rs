@@ -570,6 +570,84 @@ fn a_size_read_while_the_files_went_to_the_trash_is_not_kept() {
     .unwrap();
 }
 
+// [D] (the fourth review, 2026-12-28) A read that meets the move of the files finds none of them, before the move to the trash is
+// done. That is no size, also when the read ends before the move does. A size that is on record stays.
+#[test]
+fn a_size_read_inside_a_move_to_the_trash_is_not_kept() {
+    saman::entry(|b| {
+        for ends in [false, true] {
+            let c = Case::with_depth(b, stacking(64), 8);
+            c.line(0, 1);
+            c.removed_while_read(0, ends);
+            c.line(1, 1);
+            c.read_all();
+            c.removed_while_read(0, ends);
+        }
+    })
+    .unwrap();
+}
+
+// [D] (the same review) A folder is set aside, and a read begins between the record of its new place and the rename: there is no
+// folder there yet, which reads as nothing.
+#[test]
+fn a_size_read_before_a_folder_is_set_aside_is_not_kept() {
+    saman::entry(|b| {
+        for ends in [false, true] {
+            let c = Case::new(b, stacking(8));
+            let (id, mut reg) = ("jobs/x", c.reg());
+            let body = "x".repeat(BODY as usize);
+            put(b, &c.root.path().join(id).join("one"), &body);
+            reg.add(b, item(id, ItemKind::JobFolder), Path::new(id))
+                .unwrap();
+            // it has bytes on record, and is unread since
+            c.read_all();
+            reg.touch(b, id, 2).unwrap();
+            let mut read = vec![];
+            guard::set_aside_between(b, &mut reg, id, &mut || {
+                read = c.reg().read_sizes(b, LONG);
+                if ends {
+                    c.reg().keep_sizes(b, std::mem::take(&mut read)).unwrap();
+                }
+            })
+            .unwrap();
+            c.reg().keep_sizes(b, read).unwrap();
+            assert_eq!(c.reg().unread().len(), 1, "ends: {ends}");
+            c.read_all();
+            let items = c.reg().items();
+            assert!(items.iter().all(|i| i.bytes >= BODY), "{items:?}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] (the same review) An older build of drgnx wrote the register: it knows no change numbers, and its sizes do not go by the
+// flat folders. The start of the runner reads every part again, once.
+#[test]
+fn the_sizes_of_a_build_without_change_numbers_are_read_again() {
+    saman::entry(|b| {
+        let c = joined(b);
+        c.read_all();
+        let parts: BTreeSet<String> = c.reg().items().into_iter().map(|i| i.id).collect();
+        guard::restart(b, &mut c.reg());
+        assert!(c.reg().unread().is_empty(), "closed parts keep their sizes");
+        let file = c.root.path().join(crate::sync::register::FILE);
+        let text = eitri::read_string(b, &file, eitri::SMALL_FILE).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v.as_object_mut().unwrap().remove("change_seq");
+        for it in v["items"].as_array_mut().unwrap() {
+            it.as_object_mut().unwrap().remove("changed");
+        }
+        let older = serde_json::to_vec(&v).unwrap();
+        eitri::replace_file(b, &file, older.as_slice()).unwrap();
+        guard::restart(b, &mut c.reg());
+        assert_eq!(c.reg().unread(), parts);
+        c.read_all();
+        guard::restart(b, &mut c.reg());
+        assert!(c.reg().unread().is_empty(), "once");
+    })
+    .unwrap();
+}
+
 // [D] (the same review) The size that the maker of an item says stands, not one that was read while it was made.
 #[test]
 fn the_size_that_the_maker_says_stands() {
@@ -656,6 +734,39 @@ impl Case<'_> {
         true
     }
 
+    /// The removal of the kept item PICK, and a read of the sizes that begins inside it: the read walks the path of the item while
+    /// its files are at neither place. ENDS: the read ends before the files are in the trash. The item then has no size but one
+    /// that was on record before.
+    fn removed_while_read(&self, pick: usize, ends: bool) {
+        let (b, mut reg) = (self.b, self.reg());
+        let kept = reg.kept();
+        let Some(e) = kept.get(pick % kept.len().max(1)) else {
+            return;
+        };
+        let id = e.item.id.clone();
+        if let_go(b, &mut reg, &id).is_err() {
+            return;
+        }
+        let (was, rel) = self.reg().get(&id).unwrap();
+        let (at, away) = (self.root.path().join(rel), self.root.path().join("away"));
+        let mut read = vec![];
+        guard::trash_between(b, &mut reg, &id, &evict(&id), &mut || {
+            eitri::rename_dir(b, &at, &away).unwrap();
+            read = self.reg().read_sizes(b, LONG);
+            eitri::rename_dir(b, &away, &at).unwrap();
+            if ends {
+                let read = std::mem::take(&mut read);
+                self.reg().keep_sizes(b, read).unwrap();
+            }
+        })
+        .unwrap();
+        self.reg().keep_sizes(b, read).unwrap();
+        let now = self.reg().get(&id).unwrap().0;
+        let stays = was.sizing.settled() && now.bytes == was.bytes;
+        assert!(!now.sizing.settled() || stays, "{was:?}: {now:?}");
+        guard::empty(b, &mut self.reg(), &id).unwrap();
+    }
+
     /// The runner died and starts again, while the process of each of JOBS lives and holds the locks of its parts.
     fn restarted(&self, jobs: Vec<Reads>) -> Vec<Reads> {
         let alive: Vec<_> = jobs
@@ -694,12 +805,12 @@ proptest! {
     // [P] (the same review, and the third one) Builds, builds that write while others go on, joins, joins that fail, removals of
     // any part, reads that cannot end, reads of sizes, and a runner that starts again while its builds live, or after
     // they ended with no record of it. OVER: a read that began before the step ends after it, so each event is met by a read on
-    // its way; steps 10 and 11 keep one over several steps. At no point does the plan go by a total under what the disk holds,
-    // whatever `serve` opens the register (each step opens it again, as a restart does). With every size read, each file counts
-    // once.
+    // its way; steps 10 and 11 keep one over several steps, and in step 20 a read begins inside a removal. At no point does the
+    // plan go by a total under what the disk holds, whatever `serve` opens the register (each step opens it again, as a restart
+    // does). With every size read, each file counts once.
     #[test]
     fn no_step_makes_the_total_that_the_plan_uses_too_low(
-        steps in prop::collection::vec((0u8..20, any::<u8>(), any::<bool>()), 1..28),
+        steps in prop::collection::vec((0u8..21, any::<u8>(), any::<bool>()), 1..28),
     ) {
         saman::entry(|b| {
             let mut c = Case::with_depth(b, stacking(64), 3);
@@ -758,6 +869,7 @@ proptest! {
                         }
                         guard::restart(b, &mut c.reg());
                     }
+                    20 => c.removed_while_read(pick / 2, pick % 2 == 0),
                     _ => {
                         c.reg().measure(b, Duration::ZERO);
                     }

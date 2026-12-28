@@ -22,10 +22,11 @@
 //! - It is added: its folder is new, or a build or a job starts to write in one that has an item.
 //! - A job uses it, and it is of a kind that jobs write in ([`written_by_jobs`]).
 //! - A job that wrote in it ended, however it ended: its part, its folder, its slot, its caches ([`Register::wrote`]).
+//! - The checkout of its slot moved to other inputs, or failed on the way ([`super::slot::lease`]).
 //! - The runner starts: a job may have ended with no record of it ([`ResultsStep::interrupted`]).
 //! - Files in it were removed: the scratch of an ended job.
 //! - It is made (`Event::Made`): its folder is whole only then.
-//! - Its files move to the trash while it is unread: a read may walk the path that they leave.
+//! - Its files move to the trash while it is unread, before the move and after it ([`Register::moved`]), or are set aside.
 //! - A join: the parts, the flat folder, and each older flat folder ([`ResultsStep::joined`]).
 //! - An item that counted files for it, or shared some with it, goes ([`Register::gone`]).
 //! - A flat folder over it is found, or changes between readable and not ([`Register::peers_unread`]).
@@ -775,6 +776,28 @@ impl Register {
         })
     }
 
+    /// The files of the item ID moved, and before that [`Register::settled`] gave BEFORE: a read that met the move may have found
+    /// none of them. A size that was on record before it stays.
+    pub(super) fn moved(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        before: Option<u64>,
+    ) -> villa::Result<()> {
+        self.change(b, |r| {
+            if before.is_none() || r.settled(id) != before {
+                r.raise(id);
+            }
+            Ok(())
+        })
+    }
+
+    /// The change number of the item ID while its size is on record.
+    pub(super) fn settled(&self, id: &str) -> Option<u64> {
+        let e = self.entries.get(id)?;
+        (e.item.sizing != Sizing::Measuring).then_some(e.changed)
+    }
+
     /// The item ID leaves the register: what it counted for others, or they for it, is read again. A flat folder that never had a
     /// size, as one whose join failed, counted no files for others. One that is unreadable may be the only one now that has the
     /// files of a part that goes.
@@ -1353,11 +1376,12 @@ impl ResultsStep<'_> {
     }
 
     /// The runner starts, and a job may have ended with no record of it: the sizes of all that jobs write in are read again. A
-    /// closed part is written by none.
+    /// closed part is written by none; one with no change number has a size from a build of drgnx that had not this rule.
     pub fn interrupted(&mut self, b: &saman::Blocking) {
         let open = |e: &Entry| {
             super::results::part_of(&e.item.id).is_some()
-                && !super::results::is_closed(b, &self.reg.root.join(self.reg.place(b, e)))
+                && (e.changed == 0
+                    || !super::results::is_closed(b, &self.reg.root.join(self.reg.place(b, e))))
         };
         let all = self.reg.entries.values();
         let ids: Vec<String> = all

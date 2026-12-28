@@ -2087,7 +2087,9 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   write in the item, or ends; the runner starts (a job may have ended with no record of it); a join; a removal; a flat folder
   over it that is found, goes, or changes between readable and not. While a job writes, its size is that of the last read, so a
   limit can be judged while jobs run, and the end of the job has it read again. When a part goes, a flat folder over it that
-  could not be read is read again too. Tests: `sync::results::tests::totals` (one for each event, and
+  could not be read is read again too. An event that changes files itself (the checkout of a slot, a move to the trash, a folder
+  set aside) raises the number after its change too, for a read that began and ended inside it. A part with no change number
+  comes from an older drgnx, and the start of the runner reads it again. Tests: `sync::results::tests::totals` (one for each event, and
   `no_step_makes_the_total_that_the_plan_uses_too_low` for all of them in any order), and
   `the_end_of_a_job_reads_the_size_of_its_caches_again`.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
