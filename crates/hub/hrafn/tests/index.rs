@@ -569,9 +569,9 @@ async fn keys_of(s: &CodeStore, path: &str) -> Vec<([u8; 32], String)> {
 fn the_next_pass_drops_the_content_of_a_file_that_is_secret_by_its_name_now() {
     saman::block_on_current(async {
         let s = store().await;
-        let tree = Tree::new(&[("credentials.json", A), ("keys/auth.json", B), ("a.el", A)]);
+        let tree = Tree::new(&[("credentials.json", A), (".keys/auth.json", B), ("a.el", A)]);
         // as the older admission listed them: parsed, one with vectors and one without
-        let mut quiet = el("keys/auth.json", "b1");
+        let mut quiet = el(".keys/auth.json", "b1");
         quiet.embed = false;
         run(
             &s,
@@ -580,7 +580,11 @@ fn the_next_pass_drops_the_content_of_a_file_that_is_secret_by_its_name_now() {
         )
         .await;
         assert!(!keys_of(&s, "credentials.json").await.is_empty());
-        assert!(!keys_of(&s, "keys/auth.json").await.is_empty());
+        assert!(!keys_of(&s, ".keys/auth.json").await.is_empty());
+        assert_eq!(
+            s.meta_get("secret_names").await.unwrap(),
+            Some(stig::secret::version())
+        );
 
         // as the admission lists them now: the same blobs, the two secret ones unparsed
         let unparsed = |path: &str, blob: &str| Listed {
@@ -588,19 +592,20 @@ fn the_next_pass_drops_the_content_of_a_file_that_is_secret_by_its_name_now() {
             parsed: false,
             ..el(path, blob)
         };
+        let now = [
+            unparsed("credentials.json", "c1"),
+            unparsed(".keys/auth.json", "b1"),
+            el("a.el", "a1"),
+        ];
+        // a store that has seen this list does not look again
+        run(&s, &tree, &now).await;
+        assert!(!keys_of(&s, "credentials.json").await.is_empty());
+        // one that last saw an older list does
+        s.meta_set("secret_names", "an older list").await.unwrap();
         tree.reads();
-        run(
-            &s,
-            &tree,
-            &[
-                unparsed("credentials.json", "c1"),
-                unparsed("keys/auth.json", "b1"),
-                el("a.el", "a1"),
-            ],
-        )
-        .await;
+        run(&s, &tree, &now).await;
         assert_eq!(keys_of(&s, "credentials.json").await, []);
-        assert_eq!(keys_of(&s, "keys/auth.json").await, []);
+        assert_eq!(keys_of(&s, ".keys/auth.json").await, []);
         assert!(!keys_of(&s, "a.el").await.is_empty());
         assert_eq!(tree.reads(), 0, "no secret file is read for this");
         let left: i64 = s

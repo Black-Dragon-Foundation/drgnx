@@ -1037,7 +1037,7 @@ impl Store {
                     ),
                 ));
             }
-            if lost < bad.len() {
+            if bad.iter().any(|b| b.why == BadWhy::Diverged) {
                 notices.push((
                     format!("diverged:{root}:{}", doc.0),
                     format!(

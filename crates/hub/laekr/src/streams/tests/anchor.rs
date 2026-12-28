@@ -1482,7 +1482,7 @@ case!(
     the_intake_keeps_no_text_of_a_secret_file_in_a_stream_or_in_the_quarantine,
     b,
     {
-        for word in [Privacy::Denied, Privacy::Ignored, Privacy::NotKnown] {
+        for word in [Privacy::Denied, Privacy::Ignored] {
             let mut p = proj("v0\n", b).await;
             // the hub has the file's text from before it was private
             p.takes_the_file(b).await;
@@ -1546,6 +1546,114 @@ case!(a_file_that_becomes_secret_gives_the_hub_no_more_text, b, {
     let unsaved = p.svc.unsaved_texts(&p.dir).await.unwrap();
     assert_eq!(unsaved.unknown, Vec::new(), "{unsaved:?}");
 });
+
+// nobody can tell what the file is: nothing is taken and nothing is passed, so the answer comes with the word
+impl Proj {
+    /// Types in the file that the hub has, while `hooks` cannot say what it is; then lets them say that it is normal.
+    async fn types_while_the_hub_cannot_tell(&mut self, b: &saman::Blocking, hooks: Hooks) {
+        self.takes_the_file(b).await;
+        let before = self.events().await;
+        self.svc.set_hooks(hooks);
+        let mut r = self.open(b, 7);
+        let typed = self.type_text(b, &mut r, "SECRETWORD");
+        self.intake().await;
+        assert_eq!(self.events().await, before);
+        assert!(!self.held().await.contains("SECRET"));
+        assert_eq!(self.rows().await, Vec::new());
+        let unsaved = self.svc.unsaved_texts(&self.dir).await.unwrap();
+        assert!(unsaved.texts.is_empty(), "{unsaved:?}");
+        assert!(
+            matches!(&unsaved.unknown[..], [(at, why)] if at == "a.txt" && why.contains("cannot tell")),
+            "{unsaved:?}"
+        );
+        assert!(self.read().await.is_err());
+        // the next event asks again, and the position was not moved
+        self.answers(&Arc::new(std::sync::Mutex::new(Privacy::Normal)));
+        self.intake().await;
+        assert_eq!(self.event(typed.id).await.op, typed.op);
+        assert_eq!(self.read().await, Ok(Some("v0\nSECRETWORD".to_owned())));
+    }
+}
+
+case!(
+    a_hub_that_cannot_tell_keeps_the_position_and_says_not_known,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let hooks = Hooks {
+            private: Arc::new(|paths: Vec<PathBuf>| Ok(vec![Privacy::NotKnown; paths.len()])),
+            ..Hooks::default()
+        };
+        p.types_while_the_hub_cannot_tell(b, hooks).await;
+    }
+);
+
+case!(with_nobody_to_ask_the_unsaved_text_is_not_known, b, {
+    let mut p = proj("v0\n", b).await;
+    let hooks = Hooks {
+        private: Arc::new(|_: Vec<PathBuf>| Err(villa::Error::internal("the hub ends"))),
+        ..Hooks::default()
+    };
+    p.types_while_the_hub_cannot_tell(b, hooks).await;
+});
+
+case!(a_read_of_a_private_file_says_not_known_until_the_save, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    assert!(
+        matches!(p.read().await, Err(why) if why.contains("git ignores it")),
+        "the hub's text is behind the editor's"
+    );
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\n".to_owned())));
+});
+
+// the typing in a private file is no change from outside
+case!(the_typing_in_a_private_file_tells_the_user_nothing, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    let told = p.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+    assert!(!told.iter().any(|e| e.kind == "notice"), "{told:?}");
+});
+
+// the editor opened the private file and typed nothing: the typing after it is normal again stands on that opening
+case!(
+    a_private_opening_with_no_typing_lets_no_later_typing_stand_on_an_older_text,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Normal));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "a");
+        p.save(b, &mut r);
+        p.intake().await;
+        *saman::lock(&word) = Privacy::Denied;
+        p.write(b, "v1\n");
+        let mut r = p.open(b, 8);
+        p.intake().await;
+        let rows = p.bases().await;
+        assert!(
+            rows.last()
+                .and_then(|r| r.why.as_deref())
+                .is_some_and(|w| w.starts_with(spor::WITHHELD)),
+            "the opening has its row: {rows:?}"
+        );
+        *saman::lock(&word) = Privacy::Normal;
+        p.type_text(b, &mut r, "b");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(got.is_err(), "not known, not an older text: {got:?}");
+    }
+);
 
 // ---- the model ----
 //

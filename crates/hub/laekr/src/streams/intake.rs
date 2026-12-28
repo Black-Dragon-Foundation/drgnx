@@ -25,7 +25,7 @@ use skra::{
     BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, JournalPos, MarkWhat, Op, StreamId,
     TaskId, content_hash,
 };
-use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken, WITHHELD};
+use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken, UNASKED, WITHHELD};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
 use super::journals::{files_in, is_of};
@@ -218,6 +218,7 @@ fn set_aside(
 }
 
 /// One project of the intake: the journals' folder ROOT, the top DIR of its checkout and its BRANCH.
+#[derive(Clone, Copy)]
 struct Project<'a> {
     root: &'a Path,
     dir: &'a Path,
@@ -236,48 +237,86 @@ fn doc_of(op: &mut Op) -> Option<&mut DocId> {
     }
 }
 
-/// What a journal has since the position of the store, of a file that is secret, ignored or not known: the position
-/// moves past it and no text of it is kept. It is in the journal until the save, and then in the file. One row in the
-/// quarantine says why, and the typing that follows has no version to stand on until a save brings the file's text.
+/// What one pass read of the journal of the document `doc`, whose file is `file`.
+struct News<'a> {
+    doc: DocId,
+    file: &'a Path,
+    events: &'a [Event],
+}
+
+/// The row, at `place` of the journal, that says why the hub does not have what the editor holds of a file. The stream
+/// of the row and its document are those that the typing would go to.
+fn kept_out(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    news: &News<'_>,
+    (segment, offset): (u32, u64),
+    why: String,
+    unsaved: bool,
+) -> villa::Result<StreamId> {
+    let s = st.stream_for(b, news.events.first().and_then(|e| e.task), p.branch)?;
+    let rel = news.file.strip_prefix(p.dir).ok().map(Path::to_path_buf);
+    let stream_doc = match &rel {
+        Some(rel) => st.paths(b, s)?.get(rel).copied().unwrap_or(news.doc),
+        None => news.doc,
+    };
+    let row = JournalBase {
+        segment,
+        offset,
+        hash: [0; 32],
+        stream: s,
+        stream_doc,
+        anchor: None,
+        why: Some(why),
+        unsaved,
+        rel,
+        replaces: None,
+    };
+    st.put_journal_base(p.root, news.doc, &row)?;
+    Ok(s)
+}
+
+/// Nobody can tell now whether the file is private: no text is kept and the position stays, so the next event (typing,
+/// a change of the deny list, a new connection) asks again. Its unsaved text is not known until then.
+fn hold(b: &saman::Blocking, st: &mut Store, p: Project<'_>, news: &News<'_>) -> villa::Result<()> {
+    if !news.events.iter().any(|e| is_text(&e.op)) {
+        return Ok(());
+    }
+    let why = format!("{UNASKED}: the deny list or git gives no answer");
+    // the last place there is: the row is the newest one, and it is no record's
+    kept_out(b, st, p, news, (u32::MAX, 0), why, true)?;
+    Ok(())
+}
+
+/// What a journal has since the position of the store, of a file that is secret or ignored: the position moves past it
+/// and no text of it is kept. It is in the journal until the save, and then in the file. A row of `journal_base` says
+/// that the text is not known while some of the typing is in no file; one row in the quarantine says why.
 #[allow(clippy::too_many_arguments)]
 fn withhold(
     b: &saman::Blocking,
     st: &mut Store,
     p: Project<'_>,
-    (doc, file): (DocId, &Path),
+    news: &News<'_>,
     cause: &Cause,
     (from, pos): (JournalPos, JournalPos),
-    events: &[Event],
     word: Privacy,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
+    let doc = news.doc;
     let reason = match word {
-        Privacy::Denied => "it is on the deny list or has the name of a secret file",
         Privacy::Ignored => "git ignores it",
-        Privacy::NotKnown | Privacy::Normal => "the hub cannot tell whether it is private",
+        _ => "it is on the deny list or has the name of a secret file",
     };
     let why = format!("{WITHHELD}: {reason}");
-    let s = st.stream_for(b, events.first().and_then(|e| e.task), p.branch)?;
+    let unsaved = match Journal::read_unsaved(b, p.root, doc, &|_| Ok(false)) {
+        Ok(read) => !read.events.is_empty() || !read.aside.is_empty() || read.over.is_some(),
+        Err(_) => true,
+    };
+    let place = (from.segment, from.offset);
+    let s = kept_out(b, st, p, news, place, why.clone(), unsaved)?;
     let mut bad = Vec::new();
-    if events.iter().any(|e| is_text(&e.op)) {
-        let rel = file.strip_prefix(p.dir).ok().map(Path::to_path_buf);
-        let stream_doc = match &rel {
-            Some(rel) => st.paths(b, s)?.get(rel).copied().unwrap_or(doc),
-            None => doc,
-        };
-        let row = JournalBase {
-            segment: from.segment,
-            offset: from.offset,
-            hash: [0; 32],
-            stream: s,
-            stream_doc,
-            anchor: None,
-            why: Some(why.clone()),
-            unsaved: true,
-            rel,
-            replaces: None,
-        };
-        st.put_journal_base(p.root, doc, &row)?;
+    if news.events.iter().any(|e| is_text(&e.op)) {
         let known = st.quarantined(p.root, doc)?;
         if !known
             .iter()
@@ -333,13 +372,23 @@ fn intake_doc(
         return Ok(sum);
     }
     // asked at each intake, before anything of the news is written anywhere
-    match files.private(file) {
-        None | Some(None) => return Ok(sum),
-        Some(Some(Privacy::Normal)) => {}
-        Some(Some(word)) => {
-            let span = (from, pos);
-            return withhold(b2, st, p, (doc, file), cause, span, &events, word, told);
-        }
+    let word = match files.private(file) {
+        None => return Ok(sum),
+        // nobody to ask is not known, too
+        Some(word) => word.unwrap_or(Privacy::NotKnown),
+    };
+    let news = News {
+        doc,
+        file,
+        events: &events,
+    };
+    if word == Privacy::NotKnown {
+        hold(b2, st, p, &news)?;
+        return Ok(sum);
+    }
+    st.drop_unasked(p.root, doc)?;
+    if word != Privacy::Normal {
+        return withhold(b2, st, p, &news, cause, (from, pos), word, told);
     }
     let Project { root, dir, branch } = p;
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
@@ -930,17 +979,8 @@ impl Service {
                 Some(below.to_string_lossy().into_owned())
             };
             for Held { doc, whole } in unsaved {
-                // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
                 // the document that the intake placed the journal's typing on
                 let row = st.journal_bases(&journals, doc)?.pop();
-                // typing of a file that the hub keeps no text of: its text in the stream is behind the editor's
-                if let Some(row) = &row
-                    && let Some(why) = row.why.as_deref().filter(|w| w.starts_with(WITHHELD))
-                    && let Some(below) = row.rel.as_deref().and_then(&below)
-                {
-                    unknown.insert(below, why.to_owned());
-                    continue;
-                }
                 let of = row.as_ref().map(|r| r.stream_doc);
                 let placed: Vec<_> = known
                     .iter()

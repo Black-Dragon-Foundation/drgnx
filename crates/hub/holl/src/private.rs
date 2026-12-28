@@ -38,18 +38,21 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     // none: nobody knows now what the user keeps out
     let denied = f.search.refusals(paths.clone()).await.ok();
     let asked = paths.clone();
-    let git = crate::clock::blocking(move |b| git_says(b, &asked))
-        .await
-        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
-    let files = paths
-        .iter()
+    let (named, git) = crate::clock::blocking(move |b| {
+        let named: Vec<bool> = asked.iter().map(|p| secret_name(b, p)).collect();
+        (named, git_says(b, &asked))
+    })
+    .await
+    .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+    let files = named
+        .into_iter()
         .zip(git)
         .enumerate()
-        .map(|(i, (path, git))| {
+        .map(|(i, (named, git))| {
             let listed = denied
                 .as_ref()
                 .map(|d| d.get(i).is_some_and(Option::is_some));
-            if listed == Some(true) || stig::secret::named(&path.to_string_lossy()) {
+            if listed == Some(true) || named {
                 Privacy::Denied
             } else if git == Git::Ignored {
                 Privacy::Ignored
@@ -63,7 +66,30 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     Ok(files)
 }
 
-/// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
+/// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Each
+/// name is judged from the top of its checkout, where it has one.
+fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
+    let mut all = vec![path.to_path_buf()];
+    all.extend(names(b, path).unwrap_or_default());
+    all.iter().any(|name| {
+        let whole = stig::secret::named(&name.to_string_lossy());
+        let file = name.file_name().unwrap_or_default().to_string_lossy();
+        let configured = stig::secret::CONFIGURED.contains(&file.to_lowercase().as_str());
+        match top_of(b, name).and_then(|top| name.strip_prefix(top).ok()) {
+            // the folders above the checkout say nothing of a project's own `auth.json`
+            Some(rel) => stig::secret::named(&rel.to_string_lossy()) || (whole && !configured),
+            // in no checkout: nothing says that it is a project's data
+            None => whole || configured,
+        }
+    })
+}
+
+/// The nearest folder above NAME that holds a `.git`.
+fn top_of<'a>(b: &saman::Blocking, name: &'a Path) -> Option<&'a Path> {
+    name.ancestors()
+        .skip(1)
+        .find(|d| eitri::fs::present(b, d.join(".git")))
+}
 /// does not say.
 fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
@@ -90,10 +116,7 @@ fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
             continue;
         };
         for name in names {
-            let top = name
-                .ancestors()
-                .skip(1)
-                .find(|d| eitri::fs::present(b, d.join(".git")));
+            let top = top_of(b, &name);
             if let Some(top) = top
                 && let Ok(rel) = name.strip_prefix(top)
             {

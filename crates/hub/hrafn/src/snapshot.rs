@@ -1152,6 +1152,9 @@ fn row_parse(c: &Connection, tree: i64, path: &str) -> urdr::Result<Option<Strin
     )
 }
 
+/// The meta key of the list of secret names ([`stig::secret::version`]) that the store's content was last held to.
+const META_SECRET_NAMES: &str = "secret_names";
+
 /// The reference sweep of one parse key: its chunks (their FTS rows and symbols go by trigger) and references are
 /// deleted when no `file` row names the key any more. Whether they went.
 fn sweep(c: &Connection, parse: &str) -> urdr::Result<bool> {
@@ -1169,8 +1172,17 @@ fn sweep(c: &Connection, parse: &str) -> urdr::Result<bool> {
 }
 
 /// A file whose name is one of a secret file ([`stig::secret`]) has its row and no content, in every tree. A store
-/// that was made before its name was on the list holds its chunks and symbols: each pass takes them out as it begins.
+/// that was made before its name was on the list holds its chunks and symbols: the first pass with the new list takes
+/// them out as it begins.
 fn drop_secret_content(c: &Connection) -> urdr::Result<()> {
+    let version = stig::secret::version();
+    if urdr::meta(c, META_SECRET_NAMES)?.as_ref() == Some(&version) {
+        return Ok(());
+    }
+    c.execute(
+        "insert or replace into meta(key, value) values (?1, ?2)",
+        [META_SECRET_NAMES, &version],
+    )?;
     let held: Vec<(i64, String, String)> = c
         .prepare("select tree, path, parse from file where parse is not null")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

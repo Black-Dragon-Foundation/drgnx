@@ -3988,7 +3988,10 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 `{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
 
 - `denied`: the user's deny list keeps the file out, or its name is one of a secret file: the one list, `stig::secret`,
-  that the search, the step snapshots, the chat's file gate and the sandbox read too.
+  that the search, the step snapshots, the chat's file gate and the sandbox read too. A link also has the name of the
+  file, or of the folder, that it leads to. `auth.json` and `credentials.json` are secret at the top of the file's
+  checkout and below a folder whose name begins with a dot (the place where tools keep their settings); outside any
+  checkout the name alone counts.
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.

@@ -208,3 +208,72 @@ fn one_question_gives_one_answer_for_the_editor_and_the_hub() {
         w.f.end_now().await;
     });
 }
+
+/// A link to a secret file, or into a folder of secrets, is secret; a project's own `auth.json` below a folder is not.
+#[test]
+fn a_link_has_the_secret_name_of_the_file_that_it_leads_to() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, root.join(".ssh")).unwrap();
+            eitri::fs::create_dir_all(b, root.join("locales/en")).unwrap();
+            for file in [
+                ".env",
+                ".ssh/known_hosts",
+                "locales/en/auth.json",
+                "auth.json",
+            ] {
+                eitri::fs::write(b, root.join(file), "made up\n").unwrap();
+            }
+            eitri::fs::symlink(b, ".env", root.join("settings")).unwrap();
+            eitri::fs::symlink(b, ".ssh", root.join("keys")).unwrap();
+        })
+        .await
+        .unwrap();
+        let paths = [
+            "settings",
+            "keys/known_hosts",
+            "auth.json",
+            "locales/en/auth.json",
+        ]
+        .map(|n| w.root.join(n));
+        assert_eq!(
+            w.f.private(paths.to_vec()).await.unwrap(),
+            [
+                Privacy::Denied,
+                Privacy::Denied,
+                Privacy::Denied,
+                Privacy::Normal
+            ]
+        );
+        w.f.end_now().await;
+    });
+}
+
+/// A git that gives no answer makes a file not known, never normal.
+#[test]
+fn a_git_that_gives_no_answer_keeps_the_typing_out() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[]).await;
+        let svc = streams_as_the_hub_has_them(&w).await;
+        let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+        let config = w.root.join(".git/config");
+        crate::clock::blocking(move |b| eitri::fs::write(b, config, "[broken\n").unwrap())
+            .await
+            .unwrap();
+        typed_in(&svc, w.root.join("mine.rs")).await;
+        assert_eq!(
+            w.f.private(vec![w.root.join("mine.rs")]).await.unwrap(),
+            [Privacy::NotKnown]
+        );
+        svc.intake_once().await.unwrap();
+        let got = mine(&svc, trunk).await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("cannot tell")),
+            "{got:?}"
+        );
+        w.f.end_now().await;
+    });
+}

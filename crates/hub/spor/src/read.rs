@@ -20,6 +20,10 @@ pub const NO_LIST: &str = "the deny list has a problem, so no file is read";
 /// The start of the reason of a `Base` and of a row of typing that the hub keeps no text of.
 pub const WITHHELD: &str = "no text of it is kept";
 
+/// The start of the reason of the row that says: nobody can tell now whether the file is private, so its typing is not
+/// taken and the next pass asks again. That pass drops the row ([`Store::drop_unasked`]).
+pub const UNASKED: &str = "the hub cannot tell whether it is private";
+
 /// Why a text is not known, when the file changed outside the editor.
 pub const CHANGED_OUTSIDE: &str =
     "it changed outside the editor, and the hub has no record of that change yet";
@@ -320,16 +324,23 @@ impl Store {
     }
 
     /// Why the text of `doc` is not known, or none: an editor's journal of it has a mark (`unknown`,
-    /// [`Store::mark_unknown`]), or its newest `Base` still waits for the deny list.
+    /// [`Store::mark_unknown`]), or its newest `Base` row says that the hub cannot say now whether the file is private
+    /// ([`NO_LIST`], [`UNASKED`]) or that unsaved typing of it is kept nowhere in the store ([`WITHHELD`]).
     pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
         // the mark is keyed by the journal's document, which its `Base` rows tie to the stream's
         self.first_why(
             "select why from unknown u where u.doc = ?1 or exists(\
              select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
-             union all select why from journal_base j where stream_doc = ?1 and why like ?2 and not exists(\
+             union all select why from journal_base j where stream_doc = ?1 \
+             and (why like ?2 or why like ?3 or (why like ?4 and unsaved)) and not exists(\
              select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
              and (k.segment, k.offset) > (j.segment, j.offset))",
-            (doc.0 as i64, format!("{NO_LIST}%")),
+            (
+                doc.0 as i64,
+                format!("{NO_LIST}%"),
+                format!("{UNASKED}%"),
+                format!("{WITHHELD}%"),
+            ),
         )
     }
 
@@ -338,22 +349,24 @@ impl Store {
         Ok(self.why_not_known_at(stream, rel)?.is_some())
     }
 
-    /// Why the text of the file at `rel`, which no document of the store has, is not known: a journal of it has a mark,
-    /// or its newest `Base` waits for the deny list.
+    /// [`Store::why_not_known`] for the file at `rel`, which no document of the store has.
     fn why_not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<Option<String>> {
         // a journal's rows name its stream: a file at this path in another repository is not this one
         let parent = self.stream(stream)?.parent.unwrap_or(stream);
         self.first_why(
             "select why from unknown u where exists(\
              select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
-             and j.stream in (?3, ?4)) \
-             union all select why from journal_base j where rel = ?1 and why like ?2 and stream in (?3, ?4) \
+             and j.stream in (?5, ?6)) \
+             union all select why from journal_base j where rel = ?1 \
+             and (why like ?2 or why like ?3 or (why like ?4 and unsaved)) and stream in (?5, ?6) \
              and not exists(\
              select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
              and (k.segment, k.offset) > (j.segment, j.offset))",
             (
                 rel.to_string_lossy().into_owned(),
                 format!("{NO_LIST}%"),
+                format!("{UNASKED}%"),
+                format!("{WITHHELD}%"),
                 stream.0 as i64,
                 parent.0 as i64,
             ),

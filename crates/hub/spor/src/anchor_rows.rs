@@ -162,6 +162,22 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the [`crate::UNASKED`] row of the journal of `doc` in `root`.
+    pub fn drop_unasked(&mut self, root: &Path, doc: DocId) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from journal_base where root = ?1 and doc = ?2 and why like ?3",
+                (
+                    root.to_string_lossy().as_ref(),
+                    doc.0 as i64,
+                    format!("{}%", crate::UNASKED),
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// Removes the rows of records before `pos` (the journal is taken past them), but the newest row, which the events
     /// after it stand on.
     pub fn prune_journal_bases(

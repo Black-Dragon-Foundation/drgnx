@@ -100,12 +100,20 @@ position that is past the end of its segment, or inside a frame (a power cut cut
 the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
 
 **Files that the hub keeps no text of.** Before the intake takes anything of a journal, it asks what the file is
-(`Hooks::private`, the same function as `files/private`, [hub.md](hub.md), "Private files"), anew at each pass. For
-`denied`, `ignored` and `not-known` it moves the position past the events and puts no event into a stream: the typing is
-in the editor's journal until the save, and then in the file. One quarantine row (`BadWhy::Private`) says why, with no
-text; it is no loss and raises no notice. A `journal_base` row with the same reason stands for the text: `unsaved_texts`
-answers `unknown` for the file, and later typing has no version to stand on until a save brings the file's text in. A
-file that becomes private later keeps what the stream had; nothing of it is removed.
+(`Hooks::private`, the same function as `files/private`, [hub.md](hub.md), "Private files"), anew at each pass.
+
+- `denied` and `ignored`: it moves the position past the events and puts no event into a stream: the typing is in the
+  editor's journal until the save, and then in the file. One quarantine row (`BadWhy::Private`) says why, with no text;
+  it is no loss and raises no notice. A `journal_base` row with the same reason (`spor::WITHHELD`) stands for the text.
+  While some of that typing is in no file, every reader of the text says "not known" (`Store::why_not_known`, the one
+  place that decides it); a save ends that. Later typing has no version to stand on until a save brings the file's text
+  in. A file that becomes private later keeps what the stream had; nothing of it is removed.
+- `not-known`, or nobody to ask: it takes nothing and does not move the position. A `journal_base` row
+  (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next event (typing, a change of the deny
+  list, a new connection) asks again and drops the row; there is no timer. The row has segment `u32::MAX`, which no
+  record has, so it never replaces the row of a record and it is the newest row while it stands. It is no place in the
+  journal: the readers of a row's place look only below the position of the store (the `Base` that the events stand
+  on) or at a record's own place, and the pass that has an answer drops the row before it does either.
 
 The warning for a skipped record names the reason, the event and its length, never the text
 (`BadWhy::without_text`): a log is a copy that nobody removes. The typing of agents' tools does not ask this yet.
