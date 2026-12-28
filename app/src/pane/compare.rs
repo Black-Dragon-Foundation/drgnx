@@ -545,6 +545,23 @@ mod tests {
                 "  17 17"
             ]
         );
+        // the lines after the first change end where the line before the second one starts
+        let ours = theirs.replace("\n3\n", "\nx\n").replace("\n7\n", "\n");
+        assert_eq!(
+            said(&theirs, &ours),
+            [
+                "@@ 2 \u{b7} a \u{2192} b",
+                "  2 2",
+                "- 3 3",
+                "+ 3 x",
+                "  4 4",
+                "  5 5",
+                "  6 6",
+                "- 7 7",
+                "  7 8",
+                "  8 9"
+            ]
+        );
     }
 
     #[test]
