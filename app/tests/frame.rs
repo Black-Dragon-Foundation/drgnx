@@ -723,7 +723,12 @@ mod window {
                 rec.control(b, tell);
             }
             let ed = editor(&rec, home.path(), &[], &[root.as_os_str()]);
-            rec.wait_buffer_commits(b, 1);
+            let reply = rec.buffer_commits(b, 1);
+            assert!(
+                reply.contains("\"ok\":true"),
+                "the editor never committed its first frame: {reply}{}",
+                evidence(b, &rec, &ed, home.path())
+            );
             Started {
                 rec,
                 ed,
