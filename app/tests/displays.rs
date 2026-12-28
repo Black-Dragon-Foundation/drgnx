@@ -176,6 +176,12 @@ fn a_removed_display_moves_the_window_to_the_remaining_scale() {
     feed(&mut d, &cross_to_b()[..2]);
     assert_eq!(d.scale(W).unwrap().output, 1.5);
     feed(&mut d, &[rec(0, ShellEvent::OutputRemove(output(B, 0, 0)))]);
+    // the scale stays until the compositor says the one of the remaining display
+    assert_eq!(d.scale(W).unwrap().output, 1.5);
+    feed(
+        &mut d,
+        &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 120 }))],
+    );
     assert_eq!(d.scale(W).unwrap().output, 1.0);
 }
 
@@ -194,12 +200,14 @@ fn a_window_spanning_two_displays_uses_the_one_holding_most_of_it() {
         &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 120 }))],
     );
     assert_eq!(d.scale(W).unwrap().output, 1.0);
-    // a preferred scale no display has: the lowest id
+    // a preferred scale no display has: the window's zoom is the one of the lowest id, and the scale is the compositor's
+    d.zoom(W, zoom(Level::Window, Step::In));
     feed(
         &mut d,
         &[rec(W, ShellEvent::Scale(ScaleEv { scale120: 150 }))],
     );
-    assert_eq!(d.scale(W).unwrap().output, 1.0);
+    let s = d.scale(W).unwrap();
+    assert_eq!((s.output, s.window), (1.25, 1.1));
 }
 
 #[test]

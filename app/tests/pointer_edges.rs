@@ -303,26 +303,34 @@ impl Rig<'_> {
     /// A tab takes the hover and the click on its first px, and the px before it takes neither.
     fn tabs(&mut self) {
         let s = self.scale();
-        let card = self.app.cards(1)[1];
-        let mut tabs: Vec<Rect> = self
+        let boxes = self.app.window_boxes(1);
+        // the group with the two tabs: whether the docks beside it are folded depends on the zoom
+        let tabs: Vec<Rect> = self
             .app
-            .window_boxes(1)
+            .cards(1)
             .into_iter()
-            .filter(|x| {
-                x.rect.h.0 == 30.0
-                    && x.rect.y.0 == card.y.0 + 4.0
-                    && x.rect.x.0 >= card.x.0
-                    && x.rect.x.0 < card.x.0 + card.w.0
+            .map(|card| {
+                let mut tabs: Vec<Rect> = boxes
+                    .iter()
+                    .filter(|x| {
+                        x.rect.h.0 == 30.0
+                            && x.rect.y.0 == card.y.0 + 4.0
+                            && x.rect.x.0 >= card.x.0
+                            && x.rect.x.0 < card.x.0 + card.w.0
+                    })
+                    .map(|x| x.rect.to_px(&s))
+                    .collect();
+                tabs.sort_by_key(|r| r.x);
+                tabs.dedup();
+                tabs
             })
-            .map(|x| x.rect.to_px(&s))
-            .collect();
-        tabs.sort_by_key(|r| r.x);
-        tabs.dedup();
-        assert_eq!(tabs.len(), 2, "{:?}: {tabs:?}", self.case);
+            .find(|tabs| tabs.len() == 2)
+            .unwrap_or_else(|| panic!("{:?}: no group with two tabs", self.case));
         let y = tabs[0].y + tabs[0].h / 2;
         let (first, second) = ((tabs[0].x, y), (tabs[1].x, y));
         let gap = (tabs[1].x - 1, y);
         self.click(first);
+        let shows_first = self.tops();
         for (p, over) in [(second, true), (gap, false)] {
             self.move_to((1, 1));
             let was = self.quads();
@@ -338,12 +346,14 @@ impl Rig<'_> {
                 .any(|r| r.x <= p.0 && p.0 < r.x + r.w && r.y <= p.1 && p.1 < r.y + r.h);
             assert_eq!(there, over, "{:?}: a hover at {p:?}: {new:?}", self.case);
         }
-        for (p, shows) in [(gap, "line "), (second, "other "), (first, "line ")] {
+        // the px before the second tab takes no click, its first px does, and the first tab brings its file back
+        for (p, changes) in [(gap, false), (second, true), (first, false)] {
             self.click(p);
-            let top = self.tops().0;
-            assert!(
-                top.starts_with(shows),
-                "{:?}: a click at {p:?} shows {top}, not {shows}",
+            let shows = self.tops();
+            assert_eq!(
+                shows != shows_first,
+                changes,
+                "{:?}: a click at {p:?}: {shows_first:?} then {shows:?}",
                 self.case
             );
         }
