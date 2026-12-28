@@ -3,12 +3,14 @@
 //! their name tags on the view's overlay layer, so a blink or a cursor move never re-rasters text.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glitnir::decor::{self, Label};
 use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
-use kvardi::{Lp, Px};
+use glitnir::text::TextRun;
+use kvardi::{Lp, Px, Scale};
 use mot::Token;
 use skjal::{Docs, View};
 use skra::WriterId;
@@ -16,10 +18,11 @@ use skuggsja::highlight::{Highlighter, segments};
 use skuggsja::{
     DisplayCfg, DisplayMap, Highlights, LONG_LINE, NoHighlights, Window, layout_visible,
 };
-use stafr::Role;
+use stafr::{Fonts, LineCache, Role};
 use tafl::AnyObj;
 use vefr::Buffer;
 
+use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
 use super::nav;
 use super::{Deco, Drawn, Pane, Seen, Source, Texts};
@@ -104,6 +107,67 @@ struct Back {
     obj: Option<AnyObj>,
 }
 
+/// A row's text as it is drawn: its runs, one for each piece of one colour, each with its x from where column 0 of the
+/// row is, and where its columns are.
+struct Shaped {
+    pieces: Vec<(Arc<TextRun>, i32, Token)>,
+    columns: columns::Row,
+}
+
+/// The role of text in the colour COLOUR: the look writes a comment in italic.
+fn role_of(colour: Token) -> Role {
+    if colour == Token::Comment {
+        Role::CodeItalic
+    } else {
+        Role::Code
+    }
+}
+
+/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it. The pieces go
+/// as far as a view WIDTH px wide with column LEFT at its edge can show. A row has at most [`NUMBER`] pieces; the rest
+/// of a longer one is one piece in the text's colour.
+fn shape_row(
+    b: &saman::Blocking,
+    (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
+    (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
+    (left, width): (u32, i32),
+) -> Shaped {
+    let text = line.text.as_str();
+    let chars: Vec<usize> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
+    let mut pieces = segments(&line.spans, chars.len() - 1);
+    let last = NUMBER as usize - 1;
+    if pieces.len() > last + 1 {
+        let end = chars.len() - 1;
+        pieces.truncate(last);
+        let from = pieces.last().map_or(0, |p| p.0.end);
+        pieces.push((from..end, None));
+    }
+    let mut shaped = Shaped {
+        pieces: Vec::with_capacity(pieces.len()),
+        columns: columns::Row::new(from, cell),
+    };
+    for (r, token) in pieces {
+        let piece = &text[chars[r.start]..chars[r.end]];
+        if piece.is_empty() {
+            continue;
+        }
+        let token = token.unwrap_or(Token::Fg);
+        let run = cache.get(b, fonts, role_of(token), piece, None, scale);
+        let x = shaped.columns.end().1;
+        shaped.columns.piece(piece, x, &run);
+        shaped.pieces.push((run, x, token));
+        let (col, end) = shaped.columns.end();
+        if col >= left && end.saturating_sub(shaped.columns.x_of(left)) >= width {
+            break;
+        }
+    }
+    shaped
+}
+
 impl Emit<'_> {
     /// View block B's items at R (device px) inside CLIP, and what it drew (kept for hits, the meaning and tests).
     pub(crate) fn view(
@@ -165,65 +229,72 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        // the look writes a comment in italic
-        let role = if colour == Token::Comment {
-            Role::CodeItalic
-        } else {
-            Role::Code
-        };
-        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        let run = self
+            .cache
+            .get(b, self.fonts, role_of(colour), text, None, self.scale);
+        self.place(b, id, &run, row_r, clip, colour)?;
+        Ok(row_r.x + run.width())
+    }
+
+    /// The shaped text RUN as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour COLOUR.
+    fn place(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        run: &TextRun,
+        row_r: Rect,
+        clip: Rect,
+        colour: Token,
+    ) -> villa::Result<()> {
         for g in &run.glyphs {
             stafr::rasterise(self.fonts, g.key, self.atlases)?;
         }
         let m = self.fonts.metrics(b, Role::Code, self.scale);
-        let mut run = (*run).clone();
+        let mut run = run.clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.theme.colour(colour).to_argb();
         // a line that runs past the view is cut at its edge, with no ellipsis
         run.ellipsis = None;
         run.clip = row_r.intersect(&clip);
-        let end = row_r.x + run.width();
         self.push_content(Prim::Text { id, run });
-        Ok(end)
+        Ok(())
     }
 
-    /// Row ROW's text in the colours of SPANS (its chars): one item for each piece of one colour, each after the one
-    /// before it. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour.
-    fn coloured_row(
+    /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of
+    /// SELECTED is drawn in the text's colour (high contrast: a colour of the code is not clear enough on a selection);
+    /// the runs stay where they are, so a selection moves no glyph.
+    fn draw_row(
         &mut self,
         b: &saman::Blocking,
         name: BlockName,
-        (row, text, spans): (u64, &str, &[(std::ops::Range<usize>, Token)]),
-        row_r: Rect,
-        clip: Rect,
+        (row, shaped): (u64, &Shaped),
+        (origin, row_r, clip): (i32, Rect, Rect),
+        selected: Option<(i32, i32)>,
     ) -> villa::Result<()> {
-        let chars: Vec<usize> = text
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain([text.len()])
-            .collect();
-        let mut pieces = segments(spans, chars.len() - 1);
-        let last = NUMBER as usize - 1;
-        if pieces.len() > last + 1 {
-            let end = chars.len() - 1;
-            pieces.truncate(last);
-            let from = pieces.last().map_or(0, |p| p.0.end);
-            pieces.push((from..end, None));
-        }
-        let mut x = row_r.x;
-        for (i, (r, token)) in pieces.into_iter().enumerate() {
-            let at = Rect::new(Px(x), Px(row_r.y), Px(row_r.x + row_r.w - x), Px(row_r.h));
-            x = self.row_text(
-                b,
-                piece_id(name, row, i as u64, 1),
-                &text[chars[r.start]..chars[r.end]],
-                at,
-                clip,
-                token.unwrap_or(Token::Fg),
-            )?;
+        let right = row_r.x + row_r.w;
+        for (i, (run, x, token)) in shaped.pieces.iter().enumerate() {
+            let x = origin.saturating_add(*x);
             if x >= clip.x + clip.w {
                 break;
+            }
+            let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
+            let Some((from, to)) = selected else {
+                self.place(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
+                continue;
+            };
+            let parts = [
+                (i32::MIN / 2, from, 1, *token),
+                (from, to, 3, Token::Fg),
+                (to, i32::MAX / 2, 2, *token),
+            ];
+            for (a, z, sub, colour) in parts {
+                if x >= z || x.saturating_add(run.width()) <= a {
+                    continue;
+                }
+                let part = Rect::new(Px(a), Px(row_r.y), Px(z - a), Px(row_r.h));
+                let id = piece_id(name, row, i as u64, sub);
+                self.place(b, id, run, at, clip.intersect(&part), colour)?;
             }
         }
         Ok(())
@@ -261,10 +332,8 @@ impl Emit<'_> {
         let s = self.scale;
         let eff = s.effective();
         let lh = self.code_lh(b);
-        let cell_px = self
-            .cache
-            .get(b, self.fonts, Role::Code, "0", None, s)
-            .width() as f32;
+        // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
+        let cell_px = stafr::advance(b, self.fonts, Role::Code, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
         let store = self.text.store.clone();
         let st = store.state();
@@ -352,7 +421,6 @@ impl Emit<'_> {
             rows: fit,
             total,
             line_h: lh as f32 / eff,
-            cell: cell_px / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
             width: r.w as f32 / eff,
@@ -360,7 +428,7 @@ impl Emit<'_> {
             thumb: thumb as f32 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
-        let p = &*p;
+        let (n, reveal) = (p.n, p.reveal.take());
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
@@ -419,10 +487,57 @@ impl Emit<'_> {
             .find(|(w, _)| numbers && *w == me)
             .map(|(_, head)| map.to_display(buf, *head).row)
             .filter(|row| shown(*row));
-        let cell = |col: u32| (col as f32 * cell_px).round() as i32;
-        // how far the view is moved to the side: the text before it is cut off at the left edge
-        let left = u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX);
-        let shift = cell(left);
+        let at_left = view.scroll.left_col;
+        // a very long line's text is a part of it: it starts at that part's column
+        let from_of = |line: &skuggsja::DisplayLine| -> u32 {
+            if at_left == 0 {
+                return 0;
+            }
+            let start = buf
+                .line_chars(line.buffer_line)
+                .map_or(line.chars.start, |l| l.start);
+            u32::try_from(line.chars.start.saturating_sub(start)).unwrap_or(u32::MAX)
+        };
+        // how far the view is moved to the side: the text before it is cut off at the left edge. A cursor that is to
+        // show is found in its row as that row is shaped, and the edge goes to where it shows
+        let mut left = u32::try_from(at_left).unwrap_or(u32::MAX);
+        let measure = Rows::new(eff, cell_px);
+        if let (Some(was), Some(head)) = (reveal, caret) {
+            let at = map.to_display(buf, head);
+            if let Some((line, _)) = vis.lines.iter().find(|(l, _)| l.row == at.row) {
+                let shaped = shape_row(
+                    b,
+                    (self.fonts, &mut *self.cache, s),
+                    (line, from_of(line), cell_px),
+                    (at.col, r.w),
+                );
+                let was = u32::try_from(was).unwrap_or(u32::MAX);
+                left = shaped.columns.side(at.col, was, r.w, measure.caret());
+            }
+        }
+        let mut columns = measure;
+        let mut shapes: HashMap<u64, Shaped> = HashMap::new();
+        for (line, _) in &vis.lines {
+            // the rows that show, and one more on each side: a drag beyond the view goes there next
+            let near = [line.row.saturating_sub(1), line.row, line.row + 1];
+            if near.into_iter().any(shown) {
+                let shaped = shape_row(
+                    b,
+                    (self.fonts, &mut *self.cache, s),
+                    (line, from_of(line), cell_px),
+                    (left, r.w),
+                );
+                columns.insert(line.row, shaped.columns.clone());
+                shapes.insert(line.row, shaped);
+            }
+        }
+        // where a column of a row is, from the left edge of the text
+        let x_of = |row: u64, col: u32| {
+            let edges = columns.row(row);
+            edges.x_of(col).saturating_sub(edges.x_of(left))
+        };
+        // high contrast: what is selected in each row
+        let mut picked: HashMap<u64, (i32, i32)> = HashMap::new();
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
         let mut drawn = Drawn::default();
@@ -453,12 +568,12 @@ impl Emit<'_> {
                     continue;
                 }
                 let x0 = if row == a.row {
-                    (cell(a.col) - shift).max(0)
+                    x_of(row, a.col).max(0)
                 } else {
                     0
                 };
                 let x1 = if row == z.row {
-                    (cell(z.col) - shift).max(0)
+                    x_of(row, z.col).max(0)
                 } else {
                     r.w
                 };
@@ -475,6 +590,10 @@ impl Emit<'_> {
                 } else {
                     (x0.min(r.w), x1.min(r.w))
                 };
+                if bk.deco == Deco::Selection && self.theme.current_rings() {
+                    let hull = picked.entry(row).or_insert((r.x + x0, r.x + x1));
+                    *hull = (hull.0.min(r.x + x0), hull.1.max(r.x + x1));
+                }
                 let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
                 drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
                 let fill = self.theme.colour(bk.colour).to_argb();
@@ -514,10 +633,10 @@ impl Emit<'_> {
         let mut anchors: Vec<decor::Anchor> = Vec::new();
         let mut tag_of: HashMap<u64, (String, Token)> = HashMap::new();
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
-        let bar_w = Lp(2.0).to_px(s).0.max(1);
+        let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
         for (w, head) in &carets {
             let at = map.to_display(buf, *head);
-            let across = cell(at.col) - shift;
+            let across = x_of(at.row, at.col);
             if !shown(at.row) || across < 0 || across > r.w {
                 continue;
             }
@@ -552,8 +671,9 @@ impl Emit<'_> {
             if let Some(n) = names.get(w).cloned() {
                 let key = k as u64;
                 if tag_of.insert(key, (n, colour)).is_none() {
+                    let one = columns::cells(1, cell_px);
                     anchors.push(decor::Anchor {
-                        glyph: Rect::new(Px(bar.x - r.x), Px(bar.y - r.y), Px(cell(1)), Px(lh)),
+                        glyph: Rect::new(Px(bar.x - r.x), Px(bar.y - r.y), Px(one), Px(lh)),
                         clip: Rect::new(Px(0), Px(0), Px(r.w), Px(r.h)),
                         sprite: key,
                         row_top: 0,
@@ -572,6 +692,7 @@ impl Emit<'_> {
                 .then(|| (line.buffer_line + 1).to_string());
             texts.push((line, row_r, number));
         }
+        p.rows = columns;
         for q in quads {
             self.push_content(q);
         }
@@ -592,19 +713,12 @@ impl Emit<'_> {
                 };
                 self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
             }
-            let row = (line.row, line.text.as_str(), line.spans.as_slice());
-            // a very long line's text is a part of it: it starts at that part's column
-            let from = if left == 0 {
-                0
-            } else {
-                let start = buf
-                    .line_chars(line.buffer_line)
-                    .map_or(line.chars.start, |l| l.start);
-                u32::try_from(line.chars.start.saturating_sub(start)).unwrap_or(u32::MAX)
-            };
-            let over = cell(from) - shift;
-            let moved = Rect::new(Px(r.x + over), Px(row_r.y), Px(r.w - over), Px(row_r.h));
-            self.coloured_row(b, name, row, moved, r.intersect(&clip))?;
+            if let Some(shaped) = shapes.get(&line.row) {
+                let origin = r.x.saturating_sub(shaped.columns.x_of(left));
+                let selected = picked.get(&line.row).copied();
+                let at = (origin, *row_r, r.intersect(&clip));
+                self.draw_row(b, name, (line.row, shaped), at, selected)?;
+            }
             drawn
                 .rows
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
@@ -640,6 +754,11 @@ impl Emit<'_> {
             tag_of: &tag_of,
         };
         self.tags(b, name, r, tags, float, &mut drawn)?;
+        // the move to the side that shows the cursor: written when nothing reads the store any more
+        if usize::try_from(left).unwrap_or(usize::MAX) != at_left {
+            drop(st);
+            store.scroll_left(n, usize::try_from(left).unwrap_or(usize::MAX));
+        }
         Ok(drawn)
     }
 

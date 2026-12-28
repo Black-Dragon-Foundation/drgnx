@@ -84,6 +84,7 @@ fn g(glyph: u32, x: i32, kind: AtlasKind) -> PlacedGlyph {
         x,
         adv: 5,
         kind,
+        cluster: 0,
     }
 }
 

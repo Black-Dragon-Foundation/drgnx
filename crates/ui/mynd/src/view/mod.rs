@@ -11,6 +11,7 @@
 //! IME's preedit.
 
 mod a11y;
+mod columns;
 mod deco;
 mod excerpts;
 mod ime;
@@ -64,6 +65,10 @@ pub(crate) struct Pane {
     pub preedit: Option<String>,
     /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
     pub seen: Option<Seen>,
+    /// Where the columns of the rows of the last frame are.
+    pub rows: columns::Rows,
+    /// The cursor is to show at the next frame: the column that was at the left edge when it moved.
+    pub reveal: Option<usize>,
     /// The part of a line that a touchpad's scroll has not moved yet.
     pub wheel_rest: f32,
     /// What the last good draw stood on: what a text that is read again is found by.
@@ -84,7 +89,6 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
-    pub cell: f32,
     /// The left edge of the text's first column, and the view's top.
     pub x: f32,
     pub y: f32,
@@ -348,6 +352,8 @@ impl Documents {
                 cfg: None,
                 preedit: None,
                 seen: None,
+                rows: columns::Rows::default(),
+                reveal: None,
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,

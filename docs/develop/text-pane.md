@@ -127,6 +127,19 @@ and wakes the UI thread when it ends. A view draws the colours only of the text 
 
 A row's text is one item for each piece of one colour (`skuggsja::highlight::segments`), with 254 pieces at most.
 
+In a high-contrast theme, selected text has the text's colour, because a colour of the code is not clear enough on the
+selection. The runs of the row are drawn again, cut to the selection, so no glyph moves. When a row has more than one
+selection, the text between them has that colour too.
+
+## Where a column is
+
+`crates/ui/mynd/src/view/columns.rs` is the one owner of "column to x" and "x to column". A row's edges are those of the
+shaped runs that are drawn (each glyph tells the byte of its cluster), so a column is where the text shows it, also with
+wide characters and on a long line. The cursor, both ends of a selection, the move to the side, the reveal of the
+cursor and the pointer use it. A column that a row's text does not reach is one advance of "0", not rounded to a px. A
+frame keeps the edges of the rows that show and of one more on each side. A move to the side for the cursor is first
+told by these, and the next frame sets it right from the shaped row.
+
 ## Rows
 
 A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row

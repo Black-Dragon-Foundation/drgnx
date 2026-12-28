@@ -177,6 +177,7 @@ fn the_scenes_of_the_cursor_show_it() {
         for (name, said) in [
             ("file-select-dark", "Ln 6, Col 17"),
             ("file-side-light", "Ln 30, Col "),
+            ("file-code-select-hc", "Ln 16, Col "),
         ] {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(said), "{name}: {text}");

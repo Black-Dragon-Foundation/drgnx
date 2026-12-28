@@ -335,13 +335,15 @@ impl Documents {
         let buf = st.docs.get(view.doc).ok()?.buffer();
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
         let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
-        // no further than the last whole column: a cursor past it would not show
-        let cell = seen.cell.max(1.0);
-        let col = ((at.0.0 - seen.x) / cell)
-            .round()
-            .min((seen.width / cell).floor())
-            .max(0.0) as u32;
-        let col = col.saturating_add(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
+        // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
+        let edges = p.rows.row(row);
+        let origin = edges.x_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
+        let width = (seen.width * p.rows.eff).round() as i32;
+        let x = (((at.0.0 - seen.x) * p.rows.eff).round() as i32).clamp(0, width);
+        let col = edges.col_near(
+            origin.saturating_add(x),
+            origin.saturating_add(width - p.rows.caret()),
+        );
         Some(map.to_buffer(buf, DisplayPoint { row, col }))
     }
 

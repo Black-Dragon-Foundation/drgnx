@@ -347,14 +347,16 @@ impl Documents {
         true
     }
 
-    /// The view V moves as little as it must to show the user's cursor; whether it moved.
+    /// The view V moves as little as it must to show the user's cursor; whether it moved. The move to the side is told
+    /// to the next frame too ([`super::Pane::reveal`]): the frame has the cursor's row shaped, so it sets the edge right
+    /// for a row that the last frame did not draw.
     pub(super) fn show_cursor(&mut self, v: Obj<ViewModel>) -> bool {
-        let Some((n, line, col, top, left, seen)) =
+        let Some((n, line, at, top, left, seen)) =
             self.text.panes.get(&v.key()).map(|p| p.n).and_then(|n| {
                 self.on_text(v, |t| {
                     let line = t.line_of(t.sel.head);
-                    let col = t.map.to_display(t.buf, t.sel.head).col as usize;
-                    (n, line, col, t.top, t.left, t.seen)
+                    let at = t.map.to_display(t.buf, t.sel.head);
+                    (n, line, at, t.top, t.left, t.seen)
                 })
             })
         else {
@@ -368,16 +370,18 @@ impl Documents {
         } else {
             top
         };
-        let cols = ((seen.width / seen.cell.max(1.0)).floor() as usize).max(1);
-        let side = if col < left {
-            col
-        } else if col + 1 > left.saturating_add(cols) {
-            col + 1 - cols
-        } else {
-            left
+        let Some(p) = self.text.panes.get_mut(&v.key()) else {
+            return false;
         };
+        let was = *p.reveal.get_or_insert(left);
+        let side = p.rows.row(at.row).side(
+            at.col,
+            u32::try_from(was).unwrap_or(u32::MAX),
+            (seen.width * p.rows.eff).round() as i32,
+            p.rows.caret(),
+        );
         let down = to != top && self.scroll_top(v, i64::try_from(to).unwrap_or(i64::MAX));
-        let across = self.text.store.scroll_left(n, side);
+        let across = self.text.store.scroll_left(n, side as usize);
         down || across
     }
 

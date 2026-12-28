@@ -107,13 +107,20 @@ pub(super) fn press_open_folder(b: &saman::Blocking, app: &mut App) -> villa::Re
     Ok(())
 }
 
-/// The commands that the scene NAME runs in the view of its file: a selection over several lines (`file-select-*`), or
-/// the cursor at the end of a line that is longer than the card (`file-side-*`), where the view moves to the side.
+/// The commands that the scene NAME runs in the view of its file: a selection over several lines (`file-select-*`) or
+/// over coloured code (`file-code-select-*`), or the cursor at the end of a line that is longer than the card
+/// (`file-side-*`), where the view moves to the side.
 pub(super) fn moves(name: &str) -> Vec<&'static str> {
     if name.starts_with("file-select") {
         // from the end of the first word, over the tabbed rows, to the end of the wide characters
         let mut out = vec!["cursor.word-right"];
         out.extend(["select.down"; 5]);
+        out.extend(["select.word-right"; 3]);
+        out
+    } else if name.starts_with("file-code-select") {
+        // from a comment over constants, a function and its loops
+        let mut out = vec!["cursor.down"; 5];
+        out.extend(["select.down"; 10]);
         out.extend(["select.word-right"; 3]);
         out
     } else if name.starts_with("file-side") {
