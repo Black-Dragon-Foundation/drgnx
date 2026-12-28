@@ -1195,6 +1195,14 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     eitri::fs::write_async(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n"))
         .await
         .unwrap();
+    // an older folder of a hub store: searched, never removed
+    let older = dir.path().join("hub/stores/jobs.1/jobs.db");
+    eitri::fs::create_dir_all_async(older.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::write_async(&older, format!("row {TEXT} end"))
+        .await
+        .unwrap();
     let mut p = json!({"target": id, "reason": "r"});
     p.as_object_mut()
         .unwrap()
@@ -1221,7 +1229,13 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
             json!([backup.to_string_lossy()]),
             "{a}"
         );
-        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        let older = _dir.path().join("hub/stores/jobs.1/jobs.db");
+        assert_eq!(
+            a["backups_holding"],
+            json!([older.to_string_lossy()]),
+            "{a}"
+        );
+        assert!(eitri::fs::present_async(&older).await);
         assert_eq!(
             a["transcripts_redacted"],
             json!([transcript.to_string_lossy()]),
@@ -1238,10 +1252,11 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
 #[test]
 fn the_excise_leaves_the_copies_alone_unless_asked() {
     saman::block_on_current(async move {
-        let (a, backup, transcript, _dir) = excise_with_copies(json!({})).await;
+        let (a, backup, transcript, dir) = excise_with_copies(json!({})).await;
+        let older = dir.path().join("hub/stores/jobs.1/jobs.db");
         assert_eq!(
             a["backups_holding"],
-            json!([backup.to_string_lossy()]),
+            json!([backup.to_string_lossy(), older.to_string_lossy()]),
             "{a}"
         );
         assert_eq!(a["backups_removed"], json!([]), "{a}");

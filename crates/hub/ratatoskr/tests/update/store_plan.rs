@@ -209,3 +209,18 @@ fn store_apply_refuses_a_kept_store_that_is_not_there() {
     })
     .unwrap();
 }
+
+// the backup sets of older programs go after a checked update: the plan counts them before
+#[test]
+fn the_plan_counts_the_backup_sets_of_older_programs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        let set = paths::data_dir(&env).join("backup/pre-abc");
+        eitri::fs::create_dir_all(b, set).unwrap();
+        let found = plan::plan_all(b, &env, 0).unwrap();
+        assert_eq!(found.old_backup_sets, 1);
+        assert!(plan::text(&found).contains("1 backup sets of older programs"));
+    })
+    .unwrap();
+}

@@ -2207,6 +2207,13 @@ mod tests {
         assert!(t.contains("missing or empty"), "{t}");
         assert!(t.contains("drgnx update --back"), "{t}");
         assert!(!t.contains("store reset"), "{t}");
+
+        // no way back with no jobs store: the line never names one
+        let why = urdr::schema::RefuseWhy::Missing("/d/hub/jobs.db".into());
+        let rows = json!([{"file": "jobs.db", "outcome": "refused", "from": null, "to": 6, "why": format!("{why:?}")}]);
+        let t = outcome_lines(rows.as_array().unwrap());
+        assert!(t.contains("store restore jobs.db"), "{t}");
+        assert!(!t.contains("update --back"), "{t}");
     }
 
     // the update, `store` and the hub agree on where a store is: each schema of a kept store gives the place of number 0
