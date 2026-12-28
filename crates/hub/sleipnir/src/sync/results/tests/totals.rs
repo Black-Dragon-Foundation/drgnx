@@ -273,6 +273,9 @@ fn a_half_folder_that_stays_in_the_trash_has_a_size() {
         guard::trash(b, &mut c.reg(), &half, &evict(&half)).unwrap();
         c.read_all();
         assert!(c.reg().unread().is_empty(), "{:?}", c.reg().unread());
+        // it is read where its files are now, not at the path that they left
+        let size = c.reg().get(&half).unwrap().0.bytes;
+        assert!(size >= BODY, "{size}");
         c.not_too_low("the half folder is in the trash");
         let total = c.judged().expect("all sizes are read");
         assert!(total < c.real() + 4 * BODY, "{total} of {}", c.real());
