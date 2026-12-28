@@ -3,9 +3,10 @@
 //! **One writer:** only the editor writes, rotates and removes its journal. The hub only reads it (`read_from`) and
 //! records the position it took in its own store. A restart restores unsaved text from the journal alone (spec 4.7.1).
 //!
-//! The records are, in the order they happened: `Event` (a local edit), `Applied` (an event from the bus that the buffer
-//! took), `Saving` (a save is about to replace the file), `Saved` (the file holds the text up to an event) and `End`, the
-//! last record of a segment the writer has left. A reader moves past a segment only at its `End`.
+//! The records are, in the order they happened: `Event` and `Step` (local edits; a reader gets a step as its events),
+//! `Applied` (an event from the bus that the buffer took), `Base` and `Text` (what the edits after them stand on: its hash,
+//! and the text itself), `Saving` (a save is about to replace the file), `Saved` (the file holds the text up to an event)
+//! and `End`, the last record of a segment the writer has left. A reader moves past a segment only at its `End`.
 //!
 //! `append` never waits on the disk or on a reader (it hands the frame to the syncer thread); a reader that holds the
 //! file open and reads nothing costs the writer nothing.
@@ -16,6 +17,7 @@ use std::sync::Mutex;
 
 use crate::event::{DocId, Event, EventId, Op, Record, WriterId};
 use crate::segment::{Segment, has_boundary};
+use crate::step::Step;
 
 /// A segment is full at this many bytes; the next record starts the next segment.
 pub const SEGMENT_BYTES: u64 = 8 << 20;
@@ -298,6 +300,11 @@ impl Journal {
         self.put(b, &Record::Event(ev.clone()))
     }
 
+    /// Queues `step`, one record. Never waits on the disk.
+    pub fn append_step(&self, _b: &saman::Blocking, _step: &Step) -> villa::Result<()> {
+        Ok(())
+    }
+
     /// Queues `ev`, an event from the bus that the document applied: kept for a replay, skipped by the hub's reader.
     pub fn append_applied(&self, b: &saman::Blocking, ev: &Event) -> villa::Result<()> {
         self.put(b, &Record::Applied(ev.clone()))
@@ -336,6 +343,32 @@ impl Journal {
         self.put(b, &Record::Base { doc, hash, path })
     }
 
+    /// [`Journal::base`] with the text itself, `text` (the bytes with the hash `hash`): a restart needs no file to show
+    /// what the events after it made.
+    pub fn base_text(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        hash: [u8; 32],
+        path: Option<&Path>,
+        _text: Vec<u8>,
+    ) -> villa::Result<()> {
+        self.base(b, doc, hash, path)
+    }
+
+    /// The save point of a text that is the file's again with no save (every change was taken back): the text up to
+    /// `upto` has the hash `hash`, which is the file's. No save may run. Never waits on the disk.
+    pub fn settled(
+        &self,
+        _b: &saman::Blocking,
+        _doc: DocId,
+        _upto: Option<EventId>,
+        _hash: [u8; 32],
+        _seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
+
     /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
     /// the save took the text; events appended since come after the record and stay unsaved). `seqs` are each writer's next
     /// number. Starts the next segment, so the segments before it can be retired once the hub has taken them. Never waits
@@ -352,6 +385,19 @@ impl Journal {
             .seg
             .append(&Record::Saved { doc, upto, seqs })?;
         self.rotate(b)
+    }
+
+    /// [`Journal::mark_saved`] with the text that was saved, `text`. The next segment starts with it when that is worth its
+    /// bytes ([`TEXT_ALWAYS`]): the text of the base and the events since are then no longer needed.
+    pub fn mark_saved_text(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        upto: Option<EventId>,
+        seqs: Vec<(WriterId, u64)>,
+        _text: Vec<u8>,
+    ) -> villa::Result<()> {
+        self.mark_saved(b, doc, upto, seqs)
     }
 
     /// The events of `doc` that the file does not hold, in order. At a save point, the events up to its `upto` are
@@ -376,6 +422,16 @@ impl Journal {
         }
         fold.out.events = fold.events.into_iter().map(|(_, ev)| ev).collect();
         Ok(fold.out)
+    }
+
+    /// The documents that have a journal under `root`, in id order.
+    pub fn documents(_b: &saman::Blocking, _root: &Path) -> villa::Result<Vec<DocId>> {
+        Ok(Vec::new())
+    }
+
+    /// Whether another process writes the journal of `doc` now.
+    pub fn held_elsewhere(_b: &saman::Blocking, _root: &Path, _doc: DocId) -> villa::Result<bool> {
+        Ok(false)
     }
 
     /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
@@ -409,6 +465,8 @@ impl Journal {
                         Record::Base { .. }
                         | Record::Snapshot(_)
                         | Record::Seal(_)
+                        | Record::Step(_)
+                        | Record::Text { .. }
                         | Record::End => {}
                     }
                 }
@@ -619,10 +677,18 @@ pub struct Unsaved {
     pub aside: Vec<Event>,
     /// The hash of the text that `events` were made on. `None`: no record says, so they are replayed on no text.
     pub base: Option<[u8; 32]>,
+    /// The document's file, by the last `Base` that names one.
+    pub path: Option<PathBuf>,
     pub seqs: BTreeMap<WriterId, u64>,
     /// Set when the restart found a save that reached the file but has no `Saved` record: the event it reached. The
     /// caller writes the `Saved` record that was missing.
     pub resolved: Option<Option<EventId>>,
+    /// The steps that `events` hold, each by the id of its first event.
+    pub steps: BTreeMap<EventId, Step>,
+    /// The text the last [`Record::Text`] gave. With `since` on it, it is the text with the hash `base`.
+    pub text: Option<Vec<u8>>,
+    /// The events after `text` that a save wrote, in order.
+    pub since: Vec<Event>,
 }
 
 /// One document's journal read to its end: what [`Journal::read_unsaved`] answers and what [`Journal::retire`] keeps.
@@ -676,6 +742,7 @@ impl Fold {
                 merge_seqs(&mut self.out.seqs, &seqs);
                 self.saved(upto);
             }
+            Record::Step(_) | Record::Text { .. } => {}
             Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
         }
     }

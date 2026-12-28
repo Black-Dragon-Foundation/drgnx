@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use skra::{
-    DocId, Event, EventId, Op, Record, Seal, Snapshot, TaskId, Version, WriterId, decode, encode,
-    frame, redact_payload, unframe,
+    Caret, DocId, Event, EventId, Op, Record, Seal, Snapshot, Step, StepEdit, StepKind, TaskId,
+    Version, WriterId, decode, encode, frame, redact_payload, unframe,
 };
 
 fn writer() -> impl Strategy<Value = WriterId> {
@@ -94,6 +94,56 @@ fn event() -> impl Strategy<Value = Event> {
         })
 }
 
+/// A step of one to five changes, from the last place of the text to the first. A few texts stand at more than one of
+/// them, as they do when many cursors type the same.
+fn step() -> impl Strategy<Value = Step> {
+    let caret =
+        (0usize..1 << 30, 0usize..1 << 30).prop_map(|(anchor, head)| Caret { anchor, head });
+    let carets = proptest::collection::vec(caret, 0..5);
+    let word = prop_oneof![2 => Just(String::new()), 2 => Just("é".to_string()), 3 => text()];
+    let kind = prop_oneof![
+        any::<bool>().prop_map(|continues| StepKind::Typed { continues }),
+        event_id().prop_map(|of| StepKind::Undo { of }),
+        event_id().prop_map(|of| StepKind::Redo { of }),
+    ];
+    (
+        (event_id(), ids(), any::<u64>(), any::<u64>()),
+        kind,
+        any::<bool>(),
+        proptest::collection::vec((0usize..50, word.clone(), word), 1..6),
+        carets.clone(),
+        carets,
+    )
+        .prop_map(
+            |((first, parents, time_ms, doc), kind, user, changes, before, after)| {
+                let (mut at, mut edits) = (0, Vec::new());
+                for (gap, del, ins) in changes {
+                    at += gap;
+                    let ins = if del.is_empty() && ins.is_empty() {
+                        "x".into()
+                    } else {
+                        ins
+                    };
+                    let len = del.chars().count();
+                    edits.push(StepEdit { at, del, ins });
+                    at += len + 1;
+                }
+                edits.reverse();
+                Step {
+                    doc: DocId(doc),
+                    first,
+                    parents: Version::of(parents),
+                    time_ms,
+                    kind,
+                    user,
+                    edits,
+                    before,
+                    after,
+                }
+            },
+        )
+}
+
 fn record() -> impl Strategy<Value = Record> {
     prop_oneof![
         8 => event().prop_map(Record::Event),
@@ -111,6 +161,9 @@ fn record() -> impl Strategy<Value = Record> {
             }),
         1 => (any::<u64>(), any::<[u8; 32]>(), proptest::option::of("[a-z/]{0,12}"))
             .prop_map(|(d, hash, p)| Record::Base { doc: DocId(d), hash, path: p.map(Into::into) }),
+        2 => step().prop_map(Record::Step),
+        1 => (any::<u64>(), proptest::collection::vec(any::<u8>(), 0..60))
+            .prop_map(|(d, text)| Record::Text { doc: DocId(d), text }),
     ]
 }
 

@@ -4,6 +4,7 @@
 //! - `event`: the records (events, snapshots, seals) and their encoding, format 1; `frame`: the framing with a CRC.
 //! - `segment`: one file of framed records; `append` never waits on the disk (one syncer thread per process batches the
 //!   writes). `journal`: the editor's per-document journal, the editor its one writer; the hub only reads it.
+//! - `step`: what one key press does at every cursor, as one record of the journal.
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
@@ -14,6 +15,7 @@ mod frame;
 mod journal;
 mod open;
 mod segment;
+mod step;
 mod syncer;
 
 pub use checkpoint::{
@@ -31,4 +33,5 @@ pub use journal::{
 };
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment};
+pub use step::{Caret, Step, StepEdit, StepKind};
 pub use syncer::{BATCH, BATCH_WAIT};

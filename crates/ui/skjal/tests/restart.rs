@@ -7,10 +7,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use skjal::{
-    Conflict, DocState, Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore,
+    Conflict, DocEvent, DocState, Docs, Document, Sel, StreamPort, View, Wrap, restore,
     scratch_stream,
 };
-use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
+use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Version, WriterId};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
@@ -39,8 +39,6 @@ fn text(d: &Document) -> String {
 struct Hub(Option<JournalPos>);
 
 impl StreamPort for Hub {
-    fn undo(&self, _s: StreamId, _w: WriterId, _scope: UndoScope, _req: ReqId) {}
-
     fn journal_root(&self) -> PathBuf {
         PathBuf::new()
     }
@@ -224,43 +222,26 @@ fn a_document_changed_outside_since_its_save_restores_conflicted() {
             d.id
         };
         eitri::replace_file(b, &path, b"another text").expect("another program writes the file");
-        let changed = skra::content_hash(b"another text");
         // twice: the answer does not use up what it is made from
         for _ in 0..2 {
             let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
-            // the restore only queues its `Base`: a restart reads what is on disk
             back.sync_journal(b).expect("sync");
-            assert_eq!(
-                text(&back),
-                "another text",
-                "no edit is replayed on a text it was not made on"
-            );
-            assert!(
-                matches!(
-                    back.state(),
-                    DocState::Conflicted {
-                        why: Conflict::OutsideChange { hash: Some(h) },
-                        since: Some(_),
-                    } if *h == changed
-                ),
-                "{:?}",
-                back.state()
-            );
+            assert_eq!(text(&back), "hello world!", "the user's text shows");
+            assert_conflicted(&back, "another text");
         }
         assert_eq!(
             journal_events(b, &root, id).len(),
             2,
             "the journal keeps the edits"
         );
-        // set aside once, an edit stays aside: the file's old text coming back does not replay it unasked
+        // the file has the text of the save again: there is no conflict
         eitri::replace_file(b, &path, b"hello world").expect("the text of the save is back");
         let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
-        assert_eq!(text(&back), "hello world");
-        assert_conflicted(&back, "hello world");
-        assert_eq!(
-            journal_events(b, &root, id).len(),
-            2,
-            "the journal keeps the edits"
+        assert_eq!(text(&back), "hello world!");
+        assert!(
+            matches!(back.state(), DocState::Dirty { .. }),
+            "{:?}",
+            back.state()
         );
     })
     .unwrap();
@@ -283,7 +264,7 @@ fn a_file_never_saved_and_changed_outside_restores_conflicted() {
         eitri::replace_file(b, &path, b"HELLO").expect("same length, another text");
         for _ in 0..2 {
             let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
-            assert_eq!(text(&back), "HELLO");
+            assert_eq!(text(&back), "hello world", "the user's text shows");
             assert_conflicted(&back, "HELLO");
         }
         assert_eq!(journal_events(b, &root, id).len(), 1);
@@ -291,8 +272,9 @@ fn a_file_never_saved_and_changed_outside_restores_conflicted() {
     .unwrap();
 }
 
+/// A document in conflict takes typing, a restart gives it all back, and a save waits for the user's choice.
 #[test]
-fn edits_on_a_conflicted_document_come_back_and_the_set_aside_ones_stay() {
+fn edits_on_a_conflicted_document_come_back_and_no_save_writes_over_the_file() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
@@ -308,14 +290,16 @@ fn edits_on_a_conflicted_document_come_back_and_the_set_aside_ones_stay() {
         eitri::replace_file(b, &path, b"other").expect("another program writes the file");
         {
             let mut d = Document::restore(b, &root, id, Some(&path)).expect("restores");
-            d.edit(b, YOU, ins(5, "?"))
-                .expect("typing on the file's text");
+            d.edit(b, YOU, ins(11, "?")).expect("typing goes on");
             d.sync_journal(b).expect("sync");
         }
         let mut d = Document::restore(b, &root, id, Some(&path)).expect("restores");
-        assert_eq!(text(&d), "other?", "what was typed on this text is back");
+        assert_eq!(text(&d), "hello world?", "all that was typed is back");
         assert_conflicted(&d, "other");
-        // a save, with a hub that has all of the journal, does not remove what was set aside
+        let e = d.save(b).expect_err("the user did not choose");
+        assert_eq!(e.kind(), villa::Kind::Refused);
+        assert_eq!(eitri::fs::read(b, &path).expect("reads"), b"other");
+        d.transition(DocEvent::KeepMine).expect("the choice");
         d.save_on(
             b,
             &Hub(Some(JournalPos {
@@ -326,13 +310,83 @@ fn edits_on_a_conflicted_document_come_back_and_the_set_aside_ones_stay() {
         .expect("saves");
         drop(d);
         let back = Document::restore(b, &root, id, Some(&path)).expect("restores");
-        assert_eq!(text(&back), "other?");
-        assert_conflicted(&back, "other?");
+        assert_eq!(text(&back), "hello world?");
+        assert_eq!(back.state(), &DocState::Clean { v: None });
+    })
+    .unwrap();
+}
+
+/// A file that was deleted while its text was not saved: the text shows, and the document says that the file is gone.
+#[test]
+fn a_deleted_file_makes_the_document_conflicted_not_closed() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_bytes(&path, b"hello", None).with_journal_root(root.clone());
+        d.edit(b, ME, ins(5, "!")).expect("typing");
+        d.transition(DocEvent::DiskChanged { hash: None })
+            .expect("the file is gone");
+        d.sync_journal(b).expect("sync");
+        eitri::fs::remove_file(b, &path).expect("deleted");
+        let back = Document::restore_text(b, &root, &path, None, None).expect("the text is there");
+        for doc in [&d, &back] {
+            assert_eq!(text(doc), "hello!");
+            assert!(
+                matches!(
+                    doc.state(),
+                    DocState::Conflicted {
+                        why: Conflict::OutsideChange { hash: None },
+                        ..
+                    }
+                ),
+                "{:?}",
+                doc.state()
+            );
+        }
+        // a file with nothing unsaved that is gone is not found
+        let other = sb.home().join("b.txt");
+        assert_eq!(
+            Document::restore_text(b, &root, &other, None, None)
+                .err()
+                .map(|e| e.kind()),
+            Some(villa::Kind::NotFound)
+        );
+    })
+    .unwrap();
+}
+
+/// The marks of a start: the files with text that is not saved, and not those whose changes were saved or taken back.
+#[test]
+fn the_journals_name_the_files_with_unsaved_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
         assert!(
-            journal_events(b, &root, id)
-                .iter()
-                .any(|e| matches!(&e.op, Op::Insert { text, .. } if text == " world")),
-            "the set-aside text is still readable"
+            skjal::unsaved_files(b, &root)
+                .expect("no journals")
+                .is_empty(),
+            "no folder yet"
+        );
+        let mut open = |name: &str| {
+            let path = file(b, &sb, name, "hello");
+            let mut d = Document::open_bytes(&path, b"hello", None).with_journal_root(root.clone());
+            d.edit(b, ME, ins(0, "x")).expect("typing");
+            (d, path)
+        };
+        let (typed, typed_path) = open("typed.txt");
+        let (mut saved, _) = open("saved.txt");
+        saved.save(b).expect("saves");
+        let (mut undone, _) = open("undone.txt");
+        undone
+            .undo(b, ME, false, false, Vec::new())
+            .expect("taken back");
+        for d in [&typed, &saved, &undone] {
+            d.sync_journal(b).expect("sync");
+        }
+        assert_eq!(
+            skjal::unsaved_files(b, &root).expect("the journals read"),
+            [typed_path]
         );
     })
     .unwrap();

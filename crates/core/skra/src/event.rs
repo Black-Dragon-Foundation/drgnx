@@ -12,9 +12,12 @@
 //! `4 Create doc path bytes(u8)`, `5 Remove doc`, `6 Redact target`, `7 Conflict doc base sides lines`,
 //! `8 Resolve conflict keep`.
 //! A snapshot: `at | docs (doc path bytes text)*`. A seal: `first | count | hash (32 bytes) | sig (64 bytes)`.
+//! A step of the editor's journal (`9`) is in `step.rs`; the text of a document (`10`) is `doc | bytes`.
 
 use std::ops::Range;
 use std::path::PathBuf;
+
+use crate::step::{Step, decode_step, encode_step};
 
 /// The format's version. A payload of another version is `Kind::Invalid`: there is never a second reader.
 pub const FORMAT_VERSION: u16 = 1;
@@ -179,6 +182,15 @@ pub enum Record {
         /// The document's file; none for an untitled one. The hub needs it for a document it does not have.
         path: Option<std::path::PathBuf>,
     },
+    /// The editor's journal only: what one key press did, whole ([`Step`]). A reader gets its events.
+    Step(Step),
+    /// The editor's journal only: the text of `doc` that the events after this record stand on (the bytes that the last
+    /// `Base` or `Saved` before it names by its hash). A restart shows the user's text from it also when the file has
+    /// another text by then, or is gone.
+    Text {
+        doc: DocId,
+        text: Vec<u8>,
+    },
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
     End,
 }
@@ -191,11 +203,13 @@ pub const KIND_APPLIED: u8 = 5;
 pub const KIND_SAVING: u8 = 6;
 pub const KIND_END: u8 = 7;
 pub const KIND_BASE: u8 = 8;
+pub const KIND_STEP: u8 = 9;
+pub const KIND_TEXT: u8 = 10;
 pub const FLAG_REDACTED: u8 = 1;
 /// What a redacted char decodes to.
 pub const REDACTED: char = '\u{fffd}';
 
-fn put_var(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_var(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let b = (v & 0x7f) as u8;
         v >>= 7;
@@ -212,7 +226,7 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-fn put_text(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_text(out: &mut Vec<u8>, s: &str) {
     put_var(out, s.chars().count() as u64);
     put_bytes(out, s.as_bytes());
 }
@@ -222,7 +236,7 @@ fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
     put_bytes(out, p.as_os_str().as_bytes());
 }
 
-fn put_id(out: &mut Vec<u8>, id: &EventId) {
+pub(crate) fn put_id(out: &mut Vec<u8>, id: &EventId) {
     out.extend_from_slice(&id.writer.0);
     put_var(out, id.seq);
 }
@@ -331,24 +345,39 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
                 }
             }
         }
+        Record::Step(s) => {
+            put_head(out, KIND_STEP);
+            encode_step(s, out);
+        }
+        Record::Text { doc, text } => {
+            put_head(out, KIND_TEXT);
+            put_var(out, doc.0);
+            put_bytes(out, text);
+        }
         Record::End => put_head(out, KIND_END),
     }
 }
 
-fn encode_event(ev: &Event, out: &mut Vec<u8>) {
-    put_head(out, KIND_EVENT);
-    put_id(out, &ev.id);
-    match ev.task {
+/// The fields of an event before its op, which a step has too.
+pub(crate) fn put_header(
+    out: &mut Vec<u8>,
+    id: &EventId,
+    task: Option<TaskId>,
+    time_ms: u64,
+    parents: &Version,
+) {
+    put_id(out, id);
+    match task {
         None => out.push(0),
         Some(t) => {
             out.push(1);
             put_var(out, t.0);
         }
     }
-    put_var(out, ev.time_ms);
-    put_var(out, ev.parents.0.len() as u64);
-    for p in &ev.parents.0 {
-        if p.writer == ev.id.writer {
+    put_var(out, time_ms);
+    put_var(out, parents.0.len() as u64);
+    for p in &parents.0 {
+        if p.writer == id.writer {
             out.push(0);
         } else {
             out.push(1);
@@ -356,6 +385,11 @@ fn encode_event(ev: &Event, out: &mut Vec<u8>) {
         }
         put_var(out, p.seq);
     }
+}
+
+fn encode_event(ev: &Event, out: &mut Vec<u8>) {
+    put_head(out, KIND_EVENT);
+    put_header(out, &ev.id, ev.task, ev.time_ms, &ev.parents);
     match &ev.op {
         Op::Insert { doc, pos, text } => {
             out.push(1);
@@ -416,19 +450,19 @@ fn encode_event(ev: &Event, out: &mut Vec<u8>) {
     }
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     b: &'a [u8],
     i: usize,
 }
 
 impl Reader<'_> {
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         let v = *self.b.get(self.i)?;
         self.i += 1;
         Some(v)
     }
 
-    fn var(&mut self) -> Option<u64> {
+    pub(crate) fn var(&mut self) -> Option<u64> {
         let mut v = 0u64;
         let mut shift = 0;
         loop {
@@ -455,7 +489,7 @@ impl Reader<'_> {
         Some(WriterId(self.take(16)?.try_into().ok()?))
     }
 
-    fn id(&mut self) -> Option<EventId> {
+    pub(crate) fn id(&mut self) -> Option<EventId> {
         let writer = self.writer()?;
         Some(EventId {
             writer,
@@ -494,7 +528,7 @@ impl Reader<'_> {
         Some(self.take(n)?.to_vec())
     }
 
-    fn text(&mut self, redacted: bool) -> Option<String> {
+    pub(crate) fn text(&mut self, redacted: bool) -> Option<String> {
         let chars = self.var()? as usize;
         let b = self.bytes()?;
         if redacted {
@@ -524,7 +558,7 @@ impl Reader<'_> {
     }
 
     /// The fields of an event before its op; leaves the reader at the op tag.
-    fn event_header(&mut self) -> Option<(EventId, Option<TaskId>, u64, Version)> {
+    pub(crate) fn event_header(&mut self) -> Option<(EventId, Option<TaskId>, u64, Version)> {
         let id = self.id()?;
         let task = match self.u8()? {
             0 => None,
@@ -663,6 +697,11 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
                 1 => Some(r.path()?),
                 _ => return None,
             },
+        }),
+        KIND_STEP => Some(Record::Step(decode_step(r)?)),
+        KIND_TEXT => Some(Record::Text {
+            doc: DocId(r.var()?),
+            text: r.bytes()?,
         }),
         KIND_END => Some(Record::End),
         _ => None,

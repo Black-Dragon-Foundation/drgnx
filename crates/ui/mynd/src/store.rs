@@ -115,6 +115,27 @@ impl skjal::Slot for Door<'_> {
     }
 }
 
+/// SELS as a step of the journal has them.
+fn carets_of(sels: &[Sel]) -> Vec<skra::Caret> {
+    sels.iter()
+        .map(|s| skra::Caret {
+            anchor: s.anchor,
+            head: s.head,
+        })
+        .collect()
+}
+
+/// The selections that a step of the journal has as CARETS.
+fn sels_of(carets: &[skra::Caret]) -> Vec<Sel> {
+    carets
+        .iter()
+        .map(|c| Sel {
+            anchor: c.anchor,
+            head: c.head,
+        })
+        .collect()
+}
+
 struct Shared {
     state: Mutex<State>,
     /// The one writer's turn ([`DocStore::write`]): the journal is written with no lock of `state` held, so the order of
@@ -260,26 +281,35 @@ impl DocStore {
                 None => Ok(self.shared.owner.cursor().version),
             };
         }
+        let carets = carets.as_ref().filter(|_| failed.is_none());
+        let version = self.landed(doc, by, carets.map(|(n, sels)| (*n, sels.as_slice())))?;
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(version),
+        }
+    }
+
+    /// The end of a change of document DOC by BY, in the writer's turn: CARETS are BY's cursors of a view (by its number)
+    /// now, and the change is one version, published in the same hold of the lock.
+    fn landed(
+        &self,
+        doc: DocId,
+        by: WriterId,
+        carets: Option<(u64, &[Sel])>,
+    ) -> villa::Result<u64> {
         let mut g = saman::lock(&self.shared.state);
         let s = &mut *g;
         s.writes += 1;
-        if let Some((at, sels)) = &carets
-            && failed.is_none()
-        {
+        if let Some((at, sels)) = carets {
             let buf = s.docs.get(doc)?.buffer();
-            if let Some(v) = s.views.get_mut(at).filter(|v| v.doc == doc) {
+            if let Some(v) = s.views.get_mut(&at).filter(|v| v.doc == doc) {
                 v.cursors.set(by, buf, sels);
             }
         }
         self.shared.owner.transition(straumr::Delta::Docs {
             ids: BTreeSet::from([doc.0.to_string()]),
         });
-        let version = self.shared.owner.cursor().version;
-        drop(g);
-        match failed {
-            Some(err) => Err(err),
-            None => Ok(version),
-        }
+        Ok(self.shared.owner.cursor().version)
     }
 
     /// The state, to read, under the lock: one read. Never call a writer of the store while holding it.
@@ -331,17 +361,23 @@ impl DocStore {
         self.transition(doc, DocEvent::Close(why))
     }
 
-    /// Asks the hub to undo BY's latest change in document DOC through PORT (`Unavailable` with no stream).
-    pub fn undo(
-        &self,
-        doc: DocId,
-        by: WriterId,
-        port: &dyn skjal::StreamPort,
-    ) -> villa::Result<skjal::ReqId> {
-        saman::lock(&self.shared.state)
-            .docs
-            .get_mut(doc)?
-            .undo(by, port)
+    /// Takes back the user's last step in the document of view N, or with REDO brings back the last one that was taken
+    /// back: one step, one version, and the view's cursors go where they were. No hub is asked. With nothing to take back,
+    /// or when others removed what the step did, there is no version, and the text stays.
+    pub fn undo(&self, b: &saman::Blocking, n: u64, redo: bool) -> villa::Result<skjal::Undone> {
+        let _turn = self.shared.writer.enter(b);
+        let (doc, me, before) = {
+            let s = self.state();
+            let v = s.view(n)?;
+            let sels = v.cursors.get(s.me, s.docs.get(v.doc)?.buffer())?;
+            (v.doc, s.me, carets_of(&sels))
+        };
+        let door = Door { store: self, doc };
+        let undone = skjal::undo_in(b, &door, me, true, redo, before)?;
+        if let skjal::Undone::Done(after) = &undone {
+            self.landed(doc, me, Some((n, &sels_of(after))))?;
+        }
+        Ok(undone)
     }
 
     /// What a save of document DOC writes, taken now (`Refused` read-only, `Invalid` with no file).

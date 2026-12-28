@@ -6,10 +6,10 @@
 //! |---|---|---|
 //! | `Opening` | the path, if any | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
 //! | `Clean` | the event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a file that is there stays, of a deleted file gives `Conflicted` |
-//! | `Dirty` | the first unsaved event | `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
-//! | `Saving` | since, upto, the first edit made meanwhile | `Edited` is kept; `Saved` gives `Clean`, or `Dirty` after an edit; `SaveFailed` gives `Conflicted` |
-//! | `Conflicted` | why, the first unsaved event | `Edited` stays; `SaveStarted` gives `Saving`; `Reloaded` gives `Clean`; `KeepMine` gives `Dirty` |
-//! | `ReadOnly` | why | `Edited` and `SaveStarted` are refused; `DiskChanged` and `Reloaded` stay |
+//! | `Dirty` | the first unsaved event | `BackToSaved` gives `Clean`; `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
+//! | `Saving` | since, upto, the first edit made meanwhile, the content the file was seen with | `Edited` and `DiskChanged` are kept; `Saved` gives `Clean`, or `Dirty` after an edit, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
+//! | `Conflicted` | why, the first unsaved event | `Edited` stays; `SaveStarted` gives `Saving` after a failed save, and is refused after a change from outside: `KeepMine` (gives `Dirty`) or `Reloaded` (gives `Clean`) comes first; `DiskSame` ends a change from outside |
+//! | `ReadOnly` | why | `Edited` and `SaveStarted` are refused; `DiskChanged`, `DiskSame` and `Reloaded` stay |
 //! | `Closed` | why | terminal: every event is refused |
 //!
 //! `Close` is allowed from every state but `Closed`. A refused event is [`villa::Kind::Refused`] and names the state.
@@ -39,6 +39,28 @@ pub enum ReadOnlyWhy {
     Perm,
     /// The file is over the edit limit.
     Large { bytes: u64 },
+    /// The file is not UTF-8 text: an edit would change bytes that nobody typed.
+    NotText,
+    /// Another run of the editor has unsaved text of it.
+    Elsewhere,
+}
+
+impl ReadOnlyWhy {
+    /// The reason in words, for the refusal of an edit.
+    pub fn words(&self) -> String {
+        match self {
+            ReadOnlyWhy::Mapped => "This file is open to read only.".into(),
+            ReadOnlyWhy::Perm => "You do not have the permission to write this file.".into(),
+            ReadOnlyWhy::Large { bytes } => format!(
+                "The file has {} MB, and that is too large to edit.",
+                bytes.div_ceil(1 << 20)
+            ),
+            ReadOnlyWhy::NotText => "This file is not UTF-8 text.".into(),
+            ReadOnlyWhy::Elsewhere => {
+                "Another drgnx has text of this file that is not saved.".into()
+            }
+        }
+    }
 }
 
 /// Why a document is `Closed`.
@@ -64,11 +86,13 @@ pub enum DocState {
         since: EventId,
     },
     /// A save is on its way: it writes the text up to event `upto`. `since` is the first unsaved event before it,
-    /// `edited` the first edit made while it runs.
+    /// `edited` the first edit made while it runs. `changed`: the file was seen with this content meanwhile, which is the
+    /// save's own write or a change from outside; the end of the save tells which.
     Saving {
         since: Option<EventId>,
         upto: Option<EventId>,
         edited: Option<EventId>,
+        changed: Option<FileHash>,
     },
     Conflicted {
         why: Conflict,
@@ -102,8 +126,14 @@ pub enum DocEvent {
     SaveStarted {
         upto: Option<EventId>,
     },
-    /// The save reached the file.
-    Saved,
+    /// The save reached the file, which has the content `hash` now.
+    Saved {
+        hash: [u8; 32],
+    },
+    /// Undo or redo brought the text of the file back; `v` is the last event.
+    BackToSaved {
+        v: Option<EventId>,
+    },
     /// The save did not reach the file.
     SaveFailed {
         kind: villa::Kind,
@@ -112,6 +142,8 @@ pub enum DocEvent {
     DiskChanged {
         hash: FileHash,
     },
+    /// The file was read, and it has the text that the document last read or wrote.
+    DiskSame,
     /// The text was read again from the file; `v` is the last event it holds.
     Reloaded {
         v: Option<EventId>,
@@ -146,7 +178,7 @@ impl DocState {
     /// Whether an edit may be made now: `Refused` (and why) when not.
     pub fn editable(&self) -> villa::Result<()> {
         match self {
-            DocState::ReadOnly { .. } => Err(villa::Error::refused("This document is read-only.")),
+            DocState::ReadOnly { why } => Err(villa::Error::refused(why.words())),
             DocState::Opening { .. } | DocState::Closed { .. } => Err(villa::Error::refused(
                 format!("This document takes no edit: it is {}.", self.name()),
             )),
@@ -185,6 +217,7 @@ impl DocState {
                 since: None,
                 upto: *upto,
                 edited: None,
+                changed: None,
             },
             (S::Clean { v }, E::DiskChanged { hash: Some(_) }) => S::Clean { v: *v },
             (S::Clean { .. }, E::DiskChanged { hash: None }) => S::Conflicted {
@@ -197,6 +230,7 @@ impl DocState {
                 since: Some(*since),
                 upto: *upto,
                 edited: None,
+                changed: None,
             },
             (S::Dirty { since }, E::DiskChanged { hash }) => S::Conflicted {
                 why: Conflict::OutsideChange { hash: *hash },
@@ -207,14 +241,16 @@ impl DocState {
                     since,
                     upto,
                     edited,
+                    changed,
                 },
                 E::Edited { id },
             ) => S::Saving {
                 since: *since,
                 upto: *upto,
                 edited: edited.or(Some(*id)),
+                changed: *changed,
             },
-            (S::Saving { upto, edited, .. }, E::Saved) => match edited {
+            (S::Saving { upto, edited, .. }, E::Saved { .. }) => match edited {
                 Some(first) => S::Dirty { since: *first },
                 None => S::Clean { v: *upto },
             },
@@ -232,6 +268,7 @@ impl DocState {
                 since: *since,
                 upto: *upto,
                 edited: None,
+                changed: None,
             },
             (S::Conflicted { .. }, E::Reloaded { v }) => S::Clean { v: *v },
             (S::Conflicted { since: Some(s), .. }, E::KeepMine) => S::Dirty { since: *s },
@@ -252,10 +289,12 @@ impl DocEvent {
             DocEvent::Loaded { .. } => "loaded",
             DocEvent::Restored { .. } => "restored",
             DocEvent::Edited { .. } => "edited",
+            DocEvent::BackToSaved { .. } => "back-to-saved",
             DocEvent::SaveStarted { .. } => "save-started",
-            DocEvent::Saved => "saved",
+            DocEvent::Saved { .. } => "saved",
             DocEvent::SaveFailed { .. } => "save-failed",
             DocEvent::DiskChanged { .. } => "disk-changed",
+            DocEvent::DiskSame => "disk-same",
             DocEvent::Reloaded { .. } => "reloaded",
             DocEvent::KeepMine => "keep-mine",
             DocEvent::Close(_) => "close",

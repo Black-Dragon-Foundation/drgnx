@@ -84,8 +84,9 @@ impl SeqSpace {
 
     /// Raises the counters to every number the journals under `root` hold; once for each root. The read of the journals
     /// runs in the space's turn, with no data lock held: no number is drawn while it runs, and a second caller for the
-    /// same root finds it seeded.
-    pub(crate) fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+    /// same root finds it seeded. The editor calls it on a file thread at its start, so that the first key press does not
+    /// read them.
+    pub fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         let _turn = self.enter(b);
         if self.lock().seeded.contains(root) {
             return Ok(());

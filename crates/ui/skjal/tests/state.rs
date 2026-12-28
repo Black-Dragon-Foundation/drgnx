@@ -70,7 +70,8 @@ fn a_save_of_a_dirty_document_is_saving_upto_its_last_event() {
             &DocState::Saving {
                 since: Some(first),
                 upto: Some(upto),
-                edited: None
+                edited: None,
+                changed: None
             }
         );
     })
@@ -92,12 +93,14 @@ fn an_edit_while_saving_ends_dirty_after_saved() {
             "the edit is kept: {:?}",
             d.state()
         );
-        d.transition(DocEvent::Saved).expect("the save ends");
+        let hash = [7; 32];
+        d.transition(DocEvent::Saved { hash })
+            .expect("the save ends");
         assert_eq!(d.state(), &DocState::Dirty { since: during });
         // without an edit meanwhile, the end is clean at the event the save reached
         d.transition(DocEvent::SaveStarted { upto: Some(during) })
             .expect("the second save starts");
-        d.transition(DocEvent::Saved).expect("it ends");
+        d.transition(DocEvent::Saved { hash }).expect("it ends");
         assert_eq!(d.state(), &DocState::Clean { v: Some(during) });
     })
     .unwrap();
@@ -126,6 +129,92 @@ fn a_failed_save_is_conflicted_with_its_kind() {
         );
     })
     .unwrap();
+}
+
+/// The state after EVENTS, from a document with one unsaved event.
+fn after(events: &[DocEvent]) -> villa::Result<DocState> {
+    let mut s = DocState::Dirty { since: id(0) };
+    for ev in events {
+        s = s.next(ev)?;
+    }
+    Ok(s)
+}
+
+const OURS: [u8; 32] = [7; 32];
+const THEIRS: [u8; 32] = [8; 32];
+
+fn save() -> DocEvent {
+    DocEvent::SaveStarted { upto: Some(id(0)) }
+}
+
+fn seen(hash: Option<[u8; 32]>) -> DocEvent {
+    DocEvent::DiskChanged { hash }
+}
+
+#[test]
+fn a_disk_change_during_a_save_is_never_ignored() {
+    let saved = DocEvent::Saved { hash: OURS };
+    let failed = DocEvent::SaveFailed {
+        kind: villa::Kind::Io,
+    };
+    for (what, end) in [("written", &saved), ("failed", &failed)] {
+        for hash in [Some(THEIRS), None] {
+            assert_eq!(
+                after(&[save(), seen(hash), end.clone()]).expect("the save ends"),
+                DocState::Conflicted {
+                    why: Conflict::OutsideChange { hash },
+                    since: Some(id(0))
+                },
+                "a save that was {what}, and the file seen as {hash:?}"
+            );
+        }
+    }
+    // the last look counts: the file was changed, and the save wrote over it after that
+    assert_eq!(
+        after(&[save(), seen(Some(THEIRS)), seen(Some(OURS)), saved]).expect("the save ends"),
+        DocState::Clean { v: Some(id(0)) }
+    );
+}
+
+#[test]
+fn the_editors_own_save_is_not_an_outside_change() {
+    let saved = DocEvent::Saved { hash: OURS };
+    assert_eq!(
+        after(&[save(), seen(Some(OURS)), saved.clone()]).expect("the save ends"),
+        DocState::Clean { v: Some(id(0)) },
+        "the file event came before the end of the save"
+    );
+    assert_eq!(
+        after(&[save(), saved, DocEvent::DiskSame]).expect("the save ends"),
+        DocState::Clean { v: Some(id(0)) },
+        "and after it"
+    );
+}
+
+#[test]
+fn no_save_starts_from_a_conflict_without_a_choice() {
+    let conflict = after(&[seen(Some(THEIRS))]).expect("a conflict");
+    let e = conflict
+        .next(&save())
+        .expect_err("the file has a text that the user did not see");
+    assert_eq!(e.kind(), villa::Kind::Refused);
+    assert!(matches!(
+        after(&[seen(Some(THEIRS)), DocEvent::KeepMine, save()]),
+        Ok(DocState::Saving { .. })
+    ));
+    // the file has its old text again: there is nothing to choose
+    assert_eq!(
+        after(&[seen(Some(THEIRS)), DocEvent::DiskSame]).expect("no conflict"),
+        DocState::Dirty { since: id(0) }
+    );
+    // a save that failed changed nothing: it may be tried again
+    let failed = DocEvent::SaveFailed {
+        kind: villa::Kind::Io,
+    };
+    assert!(matches!(
+        after(&[save(), failed, save()]),
+        Ok(DocState::Saving { .. })
+    ));
 }
 
 #[test]
@@ -168,6 +257,7 @@ fn close_is_allowed_from_every_state_but_closed() {
             since: Some(id(0)),
             upto: Some(id(1)),
             edited: None,
+            changed: None,
         },
         DocState::Conflicted {
             why: Conflict::OutsideChange { hash: None },
@@ -209,7 +299,9 @@ fn closed_takes_no_event() {
         },
         DocEvent::Edited { id: id(0) },
         DocEvent::SaveStarted { upto: None },
-        DocEvent::Saved,
+        DocEvent::Saved { hash: [0; 32] },
+        DocEvent::BackToSaved { v: None },
+        DocEvent::DiskSame,
         DocEvent::SaveFailed {
             kind: villa::Kind::Io,
         },
