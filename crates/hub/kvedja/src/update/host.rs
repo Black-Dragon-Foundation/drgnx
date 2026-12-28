@@ -17,6 +17,7 @@ use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
 use crate::client::{Client, Process, Wait, moves_services};
 use crate::lock::HoldError;
+use runstav::stores::Kind;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(10);
@@ -275,11 +276,22 @@ impl Host for RealHost<'_> {
         b: &saman::Blocking,
         bin: &Path,
         accept_loss: bool,
+        copies: Option<&[(Kind, u32)]>,
     ) -> villa::Result<Vec<Applied>> {
         let lock_fd = LOCK_FD.to_string();
+        let list = copies.map(|copies| {
+            copies
+                .iter()
+                .map(|(kind, number)| format!("{}={number}", kind.name()))
+                .collect::<Vec<_>>()
+                .join(",")
+        });
         let mut args = vec!["store", "apply", "--json", "--held-lock-fd", &lock_fd];
         if accept_loss {
             args.push("--accept-loss");
+        }
+        if let Some(list) = &list {
+            args.extend(["--copies", list]);
         }
         // the child gets the update's lock as it is, and takes none: no hub can start between the backup and the swap
         let held = {

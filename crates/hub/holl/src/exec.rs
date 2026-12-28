@@ -256,7 +256,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             log_watch: Some(Arc::new(log_watch::watch)),
             // the job store's urdr store joins the hub's disks, so a disk's pressure is one state for every store on it
             disks: f.search.disks(),
-            ..Hooks::on(b, store, stores.must_exist())
+            ..Hooks::on(b, store, stores.must_exist(runstav::stores::Kind::Jobs))
         };
         if let Some((serde_json::Value::String(m), _)) =
             f.settings.effective("agents.job-memory", None)

@@ -435,8 +435,12 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     });
     // where the stores are, read once here, under the hub's lock: every open of the hub uses it, and the hub's processes get
     // it in their start arguments
-    let kept = match Numbers::of_install(&env) {
-        Ok(numbers) => Stores::at(paths::data_dir(&env), hub_dir.clone(), numbers),
+    let kept = {
+        let (env, hub_dir) = (env.clone(), hub_dir.clone());
+        step(move |b| served_stores(b, &env, hub_dir)).await
+    };
+    let kept = match kept {
+        Ok(kept) => kept,
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
@@ -1590,7 +1594,7 @@ async fn open_store(
         // a group of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
         health: saman::beat::Health::Service,
         data: Some(data),
-        must_exist: stores.must_exist(),
+        must_exist: stores.must_exist(StoreKind::Work),
     };
     // the open (the lease, the rule, the start's give-back) reads and writes the store's file: on a blocking thread, and
     // whole when `spawn` returns
@@ -2016,6 +2020,26 @@ where
         Ok(r) => r.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The stores that this hub serves. A state file that names another version as current is a refusal: this program does
+/// not serve those stores, and `drgnx ensure` starts the one that does.
+fn served_stores(
+    b: &saman::Blocking,
+    env: &Env,
+    hub_dir: std::path::PathBuf,
+) -> villa::Result<Stores> {
+    let data = paths::data_dir(env);
+    let own = runstav::install::version_id(crate::version::commit(), crate::version::build_id());
+    // a test that gives the numbers runs this build over an install whose record names versions it never built
+    #[cfg(feature = "test-hooks")]
+    let given = env.get(runstav::stores::TEST_NUMBERS).is_some();
+    #[cfg(not(feature = "test-hooks"))]
+    let given = false;
+    if !given && let Some(state) = runstav::install::read(b, &data)? {
+        state.serves(&own)?;
+    }
+    Ok(Stores::at(data, hub_dir, Numbers::of_install(b, env)?))
 }
 
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.

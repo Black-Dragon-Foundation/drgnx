@@ -155,10 +155,10 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
         drop(c);
         let big = eitri::fs::metadata(b, &path).unwrap().len();
         // only keeping (the file is at the target): the size stays
-        plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
+        plan::apply_with(b, &env, &[&AT_1], "c1", false, None).unwrap();
         assert_eq!(eitri::fs::metadata(b, &path).unwrap().len(), big);
         // migrating: smaller afterwards, the rows are there
-        let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
+        let done = plan::apply_with(b, &env, &[&AT_2], "c1", false, None).unwrap();
         assert_eq!(done[0].outcome, "migrated");
         assert!(eitri::fs::metadata(b, &path).unwrap().len() < big / 2);
         assert_eq!(look(b, &path), (Some(2), 3001));
@@ -179,12 +179,12 @@ fn store_apply_refuses_a_kept_store_that_is_not_there() {
             .with(Kind::Runtime, 3);
         env.vars
             .insert(TEST_NUMBERS.to_string(), numbers.to_string());
-        let stores = Stores::of(&env).unwrap();
+        let stores = Stores::of(b, &env).unwrap();
         let kept = [&vitni::decisions_db::SCHEMA, &vitni::runtime_db::SCHEMA];
         for schema in kept {
             made_at(b, &env, schema);
         }
-        let apply = || plan::apply_with(b, &env, &kept, "c1", false);
+        let apply = || plan::apply_with(b, &env, &kept, "c1", false, None);
         assert_eq!(apply().unwrap().len(), 2);
         let (first, second) = (stores.file(Kind::Decisions), stores.file(Kind::Runtime));
         let before = eitri::fs::read(b, &first).unwrap();
@@ -202,7 +202,7 @@ fn store_apply_refuses_a_kept_store_that_is_not_there() {
         assert_eq!(eitri::fs::metadata(b, &second).unwrap().len(), 0);
         // with no state file, a store that is not there is not made here and is no error
         env.vars.remove(TEST_NUMBERS);
-        let applied = plan::apply_with(b, &env, &kept, "c1", false).unwrap();
+        let applied = plan::apply_with(b, &env, &kept, "c1", false, None).unwrap();
         assert!(applied.is_empty(), "{applied:?}");
     })
     .unwrap();

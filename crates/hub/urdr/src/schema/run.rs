@@ -17,7 +17,7 @@ type Done = (Option<Connection>, Opened);
 /// A connection to the existing file at PATH, waiting BUSY for a file another connection holds. The journal mode is left
 /// as it is: a file that is refused or rolled back is not changed by being opened ([`settle`] sets WAL once the file is
 /// the right one).
-fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
+pub(super) fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -329,7 +329,8 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
         install,
         cfg,
     } = *c;
-    let made = if s.class == Class::Derived {
+    // the update's own copy of a store is not copied again: the folder it was copied from is the way back
+    let made = if s.class == Class::Derived || matches!(install.by, By::Copy { .. }) {
         None
     } else {
         match snapshot(b, path, install) {
@@ -489,7 +490,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
         existing,
     } = again;
     let mut kept = existing;
-    if backup && kept.is_none() {
+    if backup && kept.is_none() && !matches!(install.by, By::Copy { .. }) {
         let made = if install.by == By::StoreReset {
             backup::keep(b, path, install).map(|k| k.backup)
         } else if aside {

@@ -33,10 +33,7 @@ pub fn program_of(b: &saman::Blocking, layout: &Layout, id: &str) -> &'static st
     Manifest::read(b, &layout.version(id)).map_or(OLD_PROGRAM, |m| program_in(&m))
 }
 
-/// The name of a version's folder.
-pub fn version_id(commit: &str, build_id: &str) -> String {
-    format!("{commit}-{build_id}")
-}
+pub use runstav::install::version_id;
 
 impl Layout {
     pub fn new(root: &Path) -> Layout {

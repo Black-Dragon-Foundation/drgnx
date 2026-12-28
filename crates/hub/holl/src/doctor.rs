@@ -535,7 +535,7 @@ fn derived_nocow(b: &saman::Blocking, env: &Env, stores: &Stores) -> Vec<Value> 
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
 fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
-    let stores = match Stores::of(env) {
+    let stores = match Stores::of(b2, env) {
         Ok(stores) => stores,
         Err(e) => {
             v["store"]["warnings"] = json!([format!("the stores were not looked at: {e}")]);
@@ -718,11 +718,16 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
             )),
             "refused" if why.starts_with("Missing(") => out.push_str(&format!(
                 "\n{file}: the file, or a file that it needs, is missing or empty ({why}); it must be there, so it is not \
-                 made again. Put it back and start the hub again, or `drgnx update --back` restores the older install"
+                 made again. Put it back and start the hub again. When the last update changed this store, `drgnx update \
+                 --back` serves its older copy"
+            )),
+            "refused" if why == "NeedsUpdate" => out.push_str(&format!(
+                "\n{file}: it has schema {from} and this program reads {to}; only `drgnx update` changes it, so it is left \
+                 as it is"
             )),
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
-                 `drgnx update --back` restores the older install; `drgnx store reset {file}` \
+                 `drgnx update --back` goes back to the version before; `drgnx store reset {file}` \
                  backs the file up and makes it again"
             )),
             "rebuilt" => out.push_str(&format!(

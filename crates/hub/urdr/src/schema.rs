@@ -207,6 +207,9 @@ pub enum RefuseWhy {
     WouldLoseData(RebuildWhy),
     /// The file at the path must be there with its tables ([`Cfg::must_exist`]), and is missing or empty.
     Missing(std::path::PathBuf),
+    /// A source or live store whose schema number is not this program's, at a hub or process start: only the update
+    /// migrates, in a copy of the store (design of the update's states, rule 4).
+    NeedsUpdate,
 }
 
 impl Opened {
@@ -276,6 +279,19 @@ pub fn missing(s: &Schema, path: &Path, needed: &Path) {
 /// Whether the file at PATH is missing or has no tables. Read-only.
 pub(crate) fn holds_nothing(b: &saman::Blocking, path: &Path) -> Result<bool> {
     Ok(policy::probe(b, path)?.holds_nothing())
+}
+
+/// The counters of the store at PATH set as a way back needs them: each (key, value) of META written, and a new
+/// `instance` when NEW_INSTANCE, so that a client reads all again. No schema step runs.
+pub fn stamp(path: &Path, meta: &[(&str, &str)], new_instance: bool) -> Result<()> {
+    let conn = run::rw_conn(path, BUSY)?;
+    for (key, value) in meta {
+        crate::set_meta(&conn, key, value)?;
+    }
+    if new_instance {
+        crate::set_meta(&conn, "instance", &crate::new_instance())?;
+    }
+    Ok(())
 }
 
 /// The schema S at its target on CONN, an empty database (a fixture's, a unit test's, a file put in place while the hub

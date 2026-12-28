@@ -991,9 +991,14 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let (data, kept_needles) = (writer.data().to_path_buf(), rep.needles.clone());
+    let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
+    let kept_needles = rep.needles.clone();
     let holding = crate::clock::blocking(move |b| {
-        excise::holding(b, &excise::kept_copies_in(b, &data), &kept_needles)
+        excise::holding(
+            b,
+            &norn::privacy::kept_copies(b, &data, &live),
+            &kept_needles,
+        )
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
@@ -2216,8 +2221,8 @@ async fn privacy(
     let removed = if wanted.is_empty() {
         Vec::new()
     } else {
-        let data = g.writer.data().to_path_buf();
-        crate::clock::blocking(move |b| norn::privacy::delete_copies_in(b, &data, &wanted))
+        let (data, live) = (g.writer.data().to_path_buf(), g.writer.path().to_path_buf());
+        crate::clock::blocking(move |b| norn::privacy::delete_copies_in(b, &data, &live, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };

@@ -149,7 +149,7 @@ pub fn open_at(
             // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
             // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
         },
-        must_exist: stores.must_exist(),
+        must_exist: stores.must_exist(Kind::Runtime),
         schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| match e {

@@ -499,8 +499,9 @@ fn holds(b: &saman::Blocking, path: &Path, needles: &[&[u8]]) -> io::Result<bool
     }
 }
 
-/// The FILES that hold any of NEEDLES (a byte search over backups and exports). A file that is gone is left out; one
-/// that cannot be read is listed, since it cannot be shown not to hold them.
+/// The FILES that hold any of NEEDLES (a byte search over backups, exports and older store folders), each database with
+/// its `-wal` and `-shm`: one of them never goes without the others. A file that is gone is left out; one that cannot be
+/// read is listed, since it cannot be shown not to hold them.
 pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     let needles: Vec<&[u8]> = needles
         .iter()
@@ -510,12 +511,25 @@ pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> V
     if needles.is_empty() {
         return Vec::new();
     }
-    files
+    let database = |f: &Path| {
+        let name = f.to_string_lossy();
+        let name = name
+            .strip_suffix("-wal")
+            .or_else(|| name.strip_suffix("-shm"))
+            .unwrap_or(&name);
+        name.to_string()
+    };
+    let held: BTreeSet<String> = files
         .iter()
         .filter(|f| match holds(b, f, &needles) {
             Ok(held) => held,
             Err(e) => e.kind() != ErrorKind::NotFound,
         })
+        .map(|f| database(f))
+        .collect();
+    files
+        .iter()
+        .filter(|f| held.contains(&database(f)))
         .cloned()
         .collect()
 }

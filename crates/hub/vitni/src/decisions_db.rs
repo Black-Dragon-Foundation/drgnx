@@ -72,7 +72,7 @@ pub fn open_at(
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
-        must_exist: stores.must_exist(),
+        must_exist: stores.must_exist(Kind::Decisions),
         schema: Some(&SCHEMA),
     };
     urdr::Store::spawn_on(b, spec, disks, saman::beat::Health::Shown).map_err(|e| match e {

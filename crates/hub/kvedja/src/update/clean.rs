@@ -1,5 +1,5 @@
-//! Step 15 of the update: the versions and the backup sets that are no longer needed, and once the debris of the old
-//! installs (design §6.2, §9 answer 5).
+//! Step 15 of the update: the versions, the store folders and the backup sets that are no longer needed, and once the
+//! debris of the old installs (design §6.2, §9 answer 5).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -8,8 +8,11 @@ use forseti::disk::ItemKind;
 use forseti::disk::plan::{Version, versions_to_drop};
 use forseti::disk::policy::hub_defaults;
 use hattr::disk::builtin_backup_policy;
+use runstav::install::State;
+use runstav::stores::{Kind, Stores};
 
 use super::swap::Layout;
+use super::way_back;
 
 /// The file that says the old debris was removed.
 pub const DEBRIS_DONE: &str = ".debris-cleaned";
@@ -19,6 +22,8 @@ pub const DEBRIS_DONE: &str = ".debris-cleaned";
 pub struct Cleaned {
     pub versions: Vec<String>,
     pub backup_sets: Vec<String>,
+    /// Store folders and store files.
+    pub stores: Vec<PathBuf>,
     pub debris: Vec<PathBuf>,
 }
 
@@ -120,16 +125,23 @@ pub fn debris(b: &saman::Blocking, layout: &Layout, state: &Path) -> Vec<PathBuf
     all
 }
 
-/// The versions and backup sets that go, the old debris once. SAY is told each thing before it is removed.
+/// The versions, the store folders and the backup sets that go, the old debris once. SAY is told each thing before it
+/// is removed. STATE is the record of the install: when it names the current version, checked, only what it names
+/// stays; with no such record, the versions and sets of an older program's updates are thinned out as that program did.
 pub fn clean(
     b: &saman::Blocking,
     layout: &Layout,
     state: &Path,
+    stores: &Stores,
+    record: Option<&State>,
     say: &mut dyn FnMut(&str),
 ) -> villa::Result<Cleaned> {
     let mut out = Cleaned::default();
-    // versions: the engine's version rule (`forseti::disk::plan::versions_to_drop`): the running one, every newer one
-    // and the previous one (the rollback target) stay; of the older ones the newest few stay. A staging folder never does.
+    let current = layout.current_id(b);
+    let record = record.filter(|s| s.checked && current.as_deref() == Some(s.current.id.as_str()));
+    // versions: with a record, the ones it names and the two that the links name; with none, the engine's version rule
+    // (`forseti::disk::plan::versions_to_drop`): the running one, every newer one and the previous one (the rollback
+    // target) stay; of the older ones the newest few stay. A staging folder never does.
     let mut list = Vec::new();
     for dir in folders(b, &layout.versions(), |_| true) {
         let name = name_of(&dir);
@@ -143,26 +155,52 @@ pub fn clean(
         let held = layout.previous_id(b).as_deref() == Some(name.as_str());
         list.push(Version { name, mtime, held });
     }
-    let keep_newest = hub_defaults()
-        .kinds
-        .get(&ItemKind::Version)
-        .and_then(|k| k.keep_newest)
-        .unwrap_or(4);
-    if let Some(running) = layout.current_id(b) {
-        for name in versions_to_drop(&list, &running, keep_newest) {
-            say(&format!("removing the old version {name}"));
-            remove(b, &layout.versions().join(&name))?;
-            out.versions.push(name);
+    let drop: Vec<String> = match (record, &current) {
+        (Some(record), _) => {
+            let named: Vec<&str> = [
+                Some(&record.current),
+                record.before.as_ref(),
+                record.left.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|v| v.id.as_str())
+            .collect();
+            list.into_iter()
+                .filter(|v| !v.held && !named.contains(&v.name.as_str()))
+                .map(|v| v.name)
+                .collect()
         }
+        (None, Some(running)) => {
+            let keep_newest = hub_defaults()
+                .kinds
+                .get(&ItemKind::Version)
+                .and_then(|k| k.keep_newest)
+                .unwrap_or(4);
+            versions_to_drop(&list, running, keep_newest)
+        }
+        (None, None) => Vec::new(),
+    };
+    for name in drop {
+        say(&format!("removing the old version {name}"));
+        remove(b, &layout.versions().join(&name))?;
+        out.versions.push(name);
     }
-    // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much); the hub is
-    // stopped, so the built-in numbers of `disk.kinds.store-backup` apply
-    let removed =
-        urdr::graph::backup::rotate_sets(b, &layout.backup_root(), builtin_backup_policy())
-            .map_err(|e| villa::Error::io(format!("{}: {e}", layout.backup_root().display())))?;
-    for dir in removed {
-        say(&format!("removed the old backup set {}", name_of(&dir)));
-        out.backup_sets.push(name_of(&dir));
+    match record {
+        Some(record) => clean_stores(b, layout, stores, record, say, &mut out)?,
+        // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much); the hub is
+        // stopped, so the built-in numbers of `disk.kinds.store-backup` apply
+        None => {
+            let removed =
+                urdr::graph::backup::rotate_sets(b, &layout.backup_root(), builtin_backup_policy())
+                    .map_err(|e| {
+                        villa::Error::io(format!("{}: {e}", layout.backup_root().display()))
+                    })?;
+            for dir in removed {
+                say(&format!("removed the old backup set {}", name_of(&dir)));
+                out.backup_sets.push(name_of(&dir));
+            }
+        }
     }
     // the old debris, listed and then removed, once
     let done = layout.root.join(DEBRIS_DONE);
@@ -183,4 +221,36 @@ pub fn clean(
         out.debris = found;
     }
     Ok(out)
+}
+
+/// The store folders and first places that no version of RECORD names, and the backup sets of older programs: the new
+/// version passed its check, so none of them is a way back.
+fn clean_stores(
+    b: &saman::Blocking,
+    layout: &Layout,
+    stores: &Stores,
+    record: &State,
+    say: &mut dyn FnMut(&str),
+    out: &mut Cleaned,
+) -> villa::Result<()> {
+    let named = way_back::named(Some(record));
+    for dir in super::folders::remove_unnamed(b, stores, &named)? {
+        say(&format!("removed the old store folder {}", dir.display()));
+        out.stores.push(dir);
+    }
+    for kind in Kind::ALL {
+        if named.contains(&(kind, 0)) {
+            continue;
+        }
+        for file in super::folders::remove_first(b, stores, kind)? {
+            say(&format!("removed the old store file {}", file.display()));
+            out.stores.push(file);
+        }
+    }
+    for set in matching(b, &layout.backup_root(), "pre-", "") {
+        say(&format!("removed the old backup set {}", name_of(&set)));
+        remove(b, &set)?;
+        out.backup_sets.push(name_of(&set));
+    }
+    Ok(())
 }

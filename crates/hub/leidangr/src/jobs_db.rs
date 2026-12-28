@@ -521,7 +521,7 @@ pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<bool> {
 /// a state file, one that is not there is an error ([`Stores::to_open`]).
 pub fn make_at(b: &saman::Blocking, stores: &Stores) -> villa::Result<bool> {
     let path = stores.to_open(b, Kind::Jobs)?;
-    let spec = spec(path.clone(), stores.must_exist());
+    let spec = spec(path.clone(), stores.must_exist(runstav::stores::Kind::Jobs));
     let was_there = eitri::fs::present(b, &path);
     urdr::open_store(b, &spec)
         .map(|_| was_there)

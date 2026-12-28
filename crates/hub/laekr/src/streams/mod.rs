@@ -202,7 +202,7 @@ impl Places {
         }
         stores.to_open(b, Kind::Streams)?;
         Ok(Places {
-            must_exist: stores.must_exist(),
+            must_exist: stores.must_exist(Kind::Streams),
             store: stores.folder(Kind::Streams),
             home: stores.streams_home(),
         })

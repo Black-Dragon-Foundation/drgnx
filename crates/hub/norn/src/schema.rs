@@ -324,14 +324,21 @@ inventory::submit!(urdr::schema::Registered(&CHAIN));
 fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
     if let urdr::schema::RefuseWhy::Missing(path) = why {
         return format!(
-            "work.db is missing or empty ({}); it must be there, so it is not made again. Put the file back, or \
-             `drgnx update --back` restores the older install",
+            "work.db is missing or empty ({}); it must be there, so it is not made again. Put the file back. When the \
+             last update changed this store, `drgnx update --back` serves its older copy",
             path.display()
+        );
+    }
+    if matches!(why, urdr::schema::RefuseWhy::NeedsUpdate) {
+        return format!(
+            "work.db has schema {found} and this program reads {SCHEMA}; only `drgnx update` changes it, so it is left \
+             as it is"
         );
     }
     format!(
         "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \
-         `drgnx update --back` restores the older install; `drgnx store reset work.db` backs it up and makes it again"
+         `drgnx update --back` goes back to the version before; `drgnx store reset work.db` backs it up and makes it \
+         again"
     )
 }
 

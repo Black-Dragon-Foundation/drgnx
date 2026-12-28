@@ -501,7 +501,11 @@ impl Inner {
                 Ok(store) => store,
                 Err(e) => return inner.runner.set_down(e.message().to_string()),
             };
-            let base = Hooks::on(b, store, inner.stores.must_exist());
+            let base = Hooks::on(
+                b,
+                store,
+                inner.stores.must_exist(runstav::stores::Kind::Jobs),
+            );
             let hooks = Hooks {
                 store: base.store,
                 store_must_exist: base.store_must_exist,

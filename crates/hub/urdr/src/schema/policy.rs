@@ -8,17 +8,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Who opens the file. Only the user's own commands may rebuild a source store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The hub, its timers and its start: never prompts, never empties a source store.
+    /// The hub, its timers, its start and its processes: never prompts, never empties a source store, and never changes
+    /// the schema of a source or live store (only the update migrates, in a copy).
     HubStart,
-    /// `ratatoskr update`, with the user's answer (or `--accept-loss`).
+    /// `drgnx update`, with the user's answer (or `--accept-loss`).
     Update { accept_loss: bool },
-    /// `ratatoskr store reset`.
+    /// `drgnx update` on its copy of a store, in a folder that nothing reads yet: no snapshot is made, the folder that
+    /// was copied is the way back.
+    Copy { accept_loss: bool },
+    /// `drgnx store reset`.
     StoreReset,
 }
 
 impl By {
     fn may_lose_source(self) -> bool {
-        matches!(self, By::Update { accept_loss: true } | By::StoreReset)
+        matches!(
+            self,
+            By::Update { accept_loss: true } | By::Copy { accept_loss: true } | By::StoreReset
+        )
     }
 }
 
@@ -224,10 +231,16 @@ pub(super) enum Decision {
     },
 }
 
-/// The §4.4 table, with §9 answer 3.
+/// The §4.4 table, with §9 answer 3. At a hub or process start ([`By::HubStart`]) a source or live store is made or
+/// kept, and nothing else: its number must be this program's.
 pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
+    let kept_at_start = by == By::HubStart && s.class != Class::Derived;
     match p {
         Probe::Missing | Probe::Empty => Decision::Make,
+        Probe::Unreadable(e) if kept_at_start => Decision::Refuse {
+            found: 0,
+            why: RefuseWhy::WouldLoseData(RebuildWhy::Unreadable(e.clone())),
+        },
         Probe::Unreadable(e) => lossy(s, by, 0, RebuildWhy::Unreadable(e.clone()), true),
         Probe::Found { app_id, number } => {
             if *app_id != 0 && *app_id != APPLICATION_ID {
@@ -245,8 +258,17 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
                         found: n,
                         why: RefuseWhy::NewerSource,
                     },
+                    Class::Live if kept_at_start => Decision::Refuse {
+                        found: n,
+                        why: RefuseWhy::NewerSource,
+                    },
                     Class::Live => rebuild(n, RebuildWhy::Newer, true, false),
                     Class::Derived => rebuild(n, RebuildWhy::Newer, false, false),
+                }
+            } else if kept_at_start {
+                Decision::Refuse {
+                    found: n,
+                    why: RefuseWhy::NeedsUpdate,
                 }
             } else if n < s.base {
                 lossy(s, by, n, RebuildWhy::BelowBase, false)

@@ -84,44 +84,69 @@ const WITHOUT: &str = "without-state-file";
 pub struct Numbers {
     /// In the order of [`Kind::ALL`].
     of: [u32; Kind::ALL.len()],
-    may_be_made: bool,
+    /// In the order of [`Kind::ALL`]: a store that was not there when its state was written may be made.
+    may_be_made: [bool; Kind::ALL.len()],
 }
 
 impl Numbers {
     /// An install that has no state file: each store is at the place that it always had, and may be made.
     pub const WITHOUT_STATE_FILE: Numbers = Numbers {
         of: [0; Kind::ALL.len()],
-        may_be_made: true,
+        may_be_made: [true; Kind::ALL.len()],
     };
 
-    /// The numbers of the install that ENV names. No install has a state file.
-    pub fn of_install(env: &Env) -> villa::Result<Numbers> {
+    /// The numbers of the install that ENV names: those of its state file ([`crate::install`]), or
+    /// [`Numbers::WITHOUT_STATE_FILE`] when it has none, or when the program that the file names does not read it.
+    pub fn of_install(b: &saman::Blocking, env: &Env) -> villa::Result<Numbers> {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(said) = env.get(TEST_NUMBERS) {
             return said.parse();
         }
-        let _unused: &Env = env;
-        Ok(Numbers::WITHOUT_STATE_FILE)
+        Ok(match crate::install::read(b, &data_dir(env))? {
+            Some(state) if state.current.form > 0 => state.current.numbers()?,
+            Some(_) | None => Numbers::WITHOUT_STATE_FILE,
+        })
+    }
+
+    /// Each store in the folder that `of` names, made again only where `may_be_made` says so: what a state file holds.
+    pub(crate) fn from_state(
+        of: [u32; Kind::ALL.len()],
+        may_be_made: [bool; Kind::ALL.len()],
+    ) -> Numbers {
+        Numbers { of, may_be_made }
+    }
+
+    /// The folder number of KIND.
+    pub fn number(&self, kind: Kind) -> u32 {
+        self.of[kind as usize]
+    }
+
+    /// These numbers with KIND in the folder NUMBER, where it must be there: what the update's copy of a store is.
+    pub fn in_folder(mut self, kind: Kind, number: u32) -> Numbers {
+        self.of[kind as usize] = number;
+        self.may_be_made[kind as usize] = false;
+        self
     }
 
     /// These numbers with KIND in the folder NUMBER, as a state file has them: each store must be there.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with(mut self, kind: Kind, number: u32) -> Numbers {
-        self.of[kind as usize] = number;
-        self.may_be_made = false;
-        self
+        self.may_be_made = [false; Kind::ALL.len()];
+        self.in_folder(kind, number)
     }
 }
 
-/// As a start argument has them: `without-state-file`, or the number of each store (`work=3,jobs=0,…`).
+/// As a start argument has them: `without-state-file`, or the number of each store (`work=3,jobs=0,…`), with a `?` after
+/// the number of a store that may be made.
 impl fmt::Display for Numbers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.may_be_made {
+        if *self == Numbers::WITHOUT_STATE_FILE {
             return f.write_str(WITHOUT);
         }
         for (at, kind) in Kind::ALL.into_iter().enumerate() {
             let comma = if at == 0 { "" } else { "," };
-            write!(f, "{comma}{}={}", kind.name(), self.of[at])?;
+            let may = if self.may_be_made[at] { "?" } else { "" };
+            write!(f, "{comma}{}={}{may}", kind.name(), self.of[at])?;
         }
         Ok(())
     }
@@ -141,17 +166,20 @@ impl FromStr for Numbers {
         if words.len() != Kind::ALL.len() {
             return Err(wrong());
         }
-        let mut of = [0; Kind::ALL.len()];
-        for ((number, kind), word) in of.iter_mut().zip(Kind::ALL).zip(words) {
-            *number = word
+        let mut numbers = Numbers::WITHOUT_STATE_FILE;
+        for ((at, kind), word) in Kind::ALL.into_iter().enumerate().zip(words) {
+            let rest = word
                 .strip_prefix(kind.name())
-                .and_then(|rest| rest.strip_prefix('=')?.parse().ok())
+                .and_then(|rest| rest.strip_prefix('='))
                 .ok_or_else(wrong)?;
+            let (number, may) = match rest.strip_suffix('?') {
+                Some(number) => (number, true),
+                None => (rest, false),
+            };
+            numbers.of[at] = number.parse().map_err(|_| wrong())?;
+            numbers.may_be_made[at] = may;
         }
-        Ok(Numbers {
-            of,
-            may_be_made: false,
-        })
+        Ok(numbers)
     }
 }
 
@@ -165,8 +193,8 @@ pub struct Stores {
 
 impl Stores {
     /// The stores of the install that ENV names, for a command: a process of the hub gets the numbers from the hub.
-    pub fn of(env: &Env) -> villa::Result<Stores> {
-        let numbers = Numbers::of_install(env)?;
+    pub fn of(b: &saman::Blocking, env: &Env) -> villa::Result<Stores> {
+        let numbers = Numbers::of_install(b, env)?;
         Ok(Stores::at(data_dir(env), hub_dir(env), numbers))
     }
 
@@ -191,7 +219,18 @@ impl Stores {
         &self.numbers
     }
 
-    /// KIND's file for an open. With no state file the open may make it. With a state file it must be there: a store that is
+    /// The stores of the same install in the folders that NUMBERS says: what the update's copies and another version
+    /// of the record are.
+    pub fn renumbered(&self, numbers: Numbers) -> Stores {
+        Stores::at(self.data.clone(), self.hub.clone(), numbers)
+    }
+
+    /// The stores of the same install at their first places, where a version from before the record reads them.
+    pub fn first(&self) -> Stores {
+        self.renumbered(Numbers::WITHOUT_STATE_FILE)
+    }
+
+    /// KIND's file for an open. A store that may be made is made by the open. Else it must be there: a store that is
     /// missing or empty is an error with its path, and nothing is made in its place. The streams must have the key of
     /// their seals too.
     pub fn to_open(&self, b: &saman::Blocking, kind: Kind) -> villa::Result<PathBuf> {
@@ -207,7 +246,7 @@ impl Stores {
 
     /// The file that KIND needs and that is missing or empty, when it must be there ([`Stores::must_exist`]).
     pub fn missing(&self, b: &saman::Blocking, kind: Kind) -> Option<PathBuf> {
-        if !self.must_exist() {
+        if !self.must_exist(kind) {
             return None;
         }
         let key = (kind == Kind::Streams).then(|| self.folder(kind).join(SEAL_KEY));
@@ -216,15 +255,20 @@ impl Stores {
             .find(|needed| !eitri::fs::metadata(b, needed).is_ok_and(|m| m.len() > 0))
     }
 
-    /// Whether a store that is not there is an error, not made: what the open of each store takes
+    /// Whether KIND's store that is not there is an error, not made: what the open of each store takes
     /// (`urdr::StoreSpec::must_exist`), so that a later open again keeps the rule.
-    pub fn must_exist(&self) -> bool {
-        !self.numbers.may_be_made
+    pub fn must_exist(&self, kind: Kind) -> bool {
+        !self.numbers.may_be_made[kind as usize]
     }
 
     /// The data folder.
     pub fn data(&self) -> &Path {
         &self.data
+    }
+
+    /// The hub's folder (`<state>/hub`).
+    pub fn hub(&self) -> &Path {
+        &self.hub
     }
 
     /// The folder that holds KIND's file and the files beside it.
@@ -237,7 +281,7 @@ impl Stores {
         match (self.numbers.of[kind as usize], kind) {
             (0, Kind::Streams) => self.streams_home(),
             (0, _) => base.clone(),
-            (n, _) => base.join("stores").join(format!("{}.{n}", kind.name())),
+            (n, _) => base.join(NUMBERED).join(format!("{}.{n}", kind.name())),
         }
     }
 
@@ -253,12 +297,51 @@ impl Stores {
     }
 }
 
-fn hub_dir(env: &Env) -> PathBuf {
+/// The folder of a side that holds the numbered folders of its stores.
+pub const NUMBERED: &str = "stores";
+
+/// `<state>/hub`: where the hub's stores are, but for `work.db`.
+pub fn hub_dir(env: &Env) -> PathBuf {
     state_dir(env).join("hub")
 }
 
 fn streams_under(hub: &Path) -> PathBuf {
     hub.join(Kind::Streams.name())
+}
+
+/// The files of `work.db` that the data folder DATA holds for other versions: at its first place and in each numbered
+/// folder, but not those in the folder of LIVE, the file in use. A version that a way back can serve keeps them, and so
+/// does a text that was removed from LIVE since.
+pub fn other_work_files(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
+    let real = |p: &Path| eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
+    let live = live.parent().map(real);
+    let numbered = format!("{}.", Kind::Work.name());
+    let mut folders = vec![data.to_path_buf()];
+    if let Ok(entries) = eitri::fs::read_dir(b, data.join(NUMBERED)) {
+        folders.extend(
+            entries
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&numbered))
+                .map(|e| e.path()),
+        );
+    }
+    folders.sort();
+    let mut out = Vec::new();
+    for folder in folders {
+        if Some(real(&folder)) == live {
+            continue;
+        }
+        let file = Stores::at(&folder, &folder, Numbers::WITHOUT_STATE_FILE).file(Kind::Work);
+        for side in ["", "-wal", "-shm"] {
+            let mut name = file.clone().into_os_string();
+            name.push(side);
+            let path = PathBuf::from(name);
+            if eitri::fs::symlink_metadata(b, &path).is_ok_and(|m| m.is_file()) {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 /// [`Stores::streams_home`] of the install that ENV names: it has no number, so an editor finds it with no read.
@@ -303,7 +386,7 @@ mod tests {
             ],
             1,
         );
-        let s = Stores::of(&env).unwrap();
+        let s = saman::entry(|b| Stores::of(b, &env)).unwrap().unwrap();
         assert_eq!(s.file(Kind::Work), Path::new("/d/work.db"));
         assert_eq!(
             s.file(Kind::Runtime),
@@ -387,7 +470,7 @@ mod tests {
     #[test]
     fn numbers_that_do_not_read_give_no_paths() {
         let env = Env::new(&[(stig::HOME_VAR, "/hm"), (TEST_NUMBERS, "work=1")], 1);
-        assert!(Stores::of(&env).is_err());
+        assert!(saman::entry(|b| Stores::of(b, &env)).unwrap().is_err());
         assert_eq!(streams_home(&env), state_dir(&env).join("hub/streams"));
     }
 

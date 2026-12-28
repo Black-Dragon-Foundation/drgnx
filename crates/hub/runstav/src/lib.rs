@@ -22,6 +22,7 @@ pub mod control;
 pub mod decode;
 pub mod editor;
 pub mod events;
+pub mod install;
 pub mod jsonrpc;
 pub mod line;
 pub mod methods;

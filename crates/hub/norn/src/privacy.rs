@@ -428,14 +428,13 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         }
         // the byte search reads every backup and export: on a blocking class, never on a runtime worker
         let data = writer.data().to_path_buf();
-        #[cfg(test)]
-        let db = writer.path().to_path_buf();
+        let live = writer.path().to_path_buf();
         let (deletable, holding) = saman::blocking::FS
             .run("privacy-copies", move |b| {
                 #[cfg(test)]
-                tests::hooks::copies(&db);
-                let holding = excise::holding(b, &excise::kept_copies_in(b, &data), &needles);
-                (deletable_copies_in(b, &data), holding)
+                tests::hooks::copies(&live);
+                let holding = excise::holding(b, &kept_copies(b, &data, &live), &needles);
+                (deletable_copies_in(b, &data, &live), holding)
             })
             .await?;
         for f in holding {
@@ -471,11 +470,19 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     Ok(report)
 }
 
-/// The copies in the data folder DATA that a revoke may delete: [`excise::kept_copies_in`] (the backups) without the
-/// exports, which are the user's own files.
-pub fn deletable_copies_in(b: &saman::Blocking, data: &Path) -> Vec<PathBuf> {
+/// The copies of the content of the file LIVE that the install with the data folder DATA keeps: [`excise::kept_copies_in`]
+/// (the backups and the exports) and `work.db` in the folders of other versions.
+pub fn kept_copies(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
+    let mut files = excise::kept_copies_in(b, data);
+    files.extend(runstav::stores::other_work_files(b, data, live));
+    files
+}
+
+/// The copies that a revoke may delete: [`kept_copies`] without the exports, which are the user's own files. A way back
+/// to a version whose `work.db` is deleted is refused from then on.
+pub fn deletable_copies_in(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
     let export = data.join("export");
-    excise::kept_copies_in(b, data)
+    kept_copies(b, data, live)
         .into_iter()
         .filter(|p| !p.starts_with(&export))
         .collect()
@@ -484,13 +491,13 @@ pub fn deletable_copies_in(b: &saman::Blocking, data: &Path) -> Vec<PathBuf> {
 /// [`deletable_copies_in`] the folder of WORK_DB.
 #[cfg(test)]
 fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
-    deletable_copies_in(b, work_db.parent().unwrap())
+    deletable_copies_in(b, work_db.parent().unwrap(), work_db)
 }
 
 /// [`delete_copies_in`] the folder of WORK_DB.
 #[cfg(test)]
 fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
-    delete_copies_in(b, work_db.parent().unwrap(), wanted)
+    delete_copies_in(b, work_db.parent().unwrap(), work_db, wanted)
 }
 
 /// Delete the copies of WANTED that are [`deletable_copies_in`] the data folder DATA (anything else is left alone); those
@@ -498,7 +505,12 @@ fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec
 /// never delete: a change of the opt-in file by anything else must not cost a backup.
 /// A name counts only when it is absolute with no `.` or `..`, is itself a regular file (not a link), resolves
 /// (`canonicalize`) inside the resolved data folder, and is one of the copies as listed.
-pub fn delete_copies_in(b: &saman::Blocking, data: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+pub fn delete_copies_in(
+    b: &saman::Blocking,
+    data: &Path,
+    live: &Path,
+    wanted: &[PathBuf],
+) -> Vec<PathBuf> {
     use std::path::Component;
     let Ok(real_data) = eitri::fs::canonicalize(b, data) else {
         return Vec::new();
@@ -512,7 +524,7 @@ pub fn delete_copies_in(b: &saman::Blocking, data: &Path, wanted: &[PathBuf]) ->
     };
     let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
     let mut gone = Vec::new();
-    for f in deletable_copies_in(b, data) {
+    for f in deletable_copies_in(b, data, live) {
         if !wanted.contains(&&f) {
             continue;
         }
