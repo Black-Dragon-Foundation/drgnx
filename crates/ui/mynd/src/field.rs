@@ -13,7 +13,7 @@ use crate::input::{Handled, TextEv};
 impl Documents {
     /// Field B's composition in progress (shown underlined, not in its state).
     pub fn preedit(&self, b: BlockId) -> Option<&str> {
-        self.inp.preedit.get(&b).map(String::as_str)
+        self.inp.preedit.get(&b).map(|(text, _)| text.as_str())
     }
 
     /// Window WINDOW's focused field and its value; none while the focus is on no field.
@@ -62,15 +62,18 @@ impl Documents {
         let Some(b) = self.focused(window) else {
             return Handled::No;
         };
+        // what the user types is for the block that has the focus: the focus stays with it
+        self.choose(window);
         let Some(state) = self.field_state(b) else {
             return self.view_text_input(b2, e, b, ev);
         };
         match ev {
-            TextEv::Preedit(p) if p.is_empty() => {
+            TextEv::Preedit { text, .. } if text.is_empty() => {
                 self.inp.preedit.remove(&b);
             }
-            TextEv::Preedit(p) => {
-                self.inp.preedit.insert(b, p);
+            TextEv::Preedit { text, cursor } => {
+                let caret = caret_of(&text, cursor);
+                self.inp.preedit.insert(b, (text, caret));
             }
             TextEv::Commit(t) => {
                 self.inp.preedit.remove(&b);
@@ -108,4 +111,18 @@ impl Documents {
         e.write(Origin::User, |w| state.set(w, s));
         true
     }
+}
+
+/// Where the caret stands in the composed text TEXT for the input method's CURSOR (byte offsets): none when it hides it,
+/// the end of the range, or the end of the text when the range is not between two characters.
+fn caret_of(text: &str, cursor: (i32, i32)) -> Option<usize> {
+    if cursor == (-1, -1) {
+        return None;
+    }
+    let at = |x: i32| {
+        usize::try_from(x)
+            .ok()
+            .filter(|x| text.is_char_boundary(*x))
+    };
+    Some(at(cursor.0).and(at(cursor.1)).unwrap_or(text.len()))
 }

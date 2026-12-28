@@ -44,7 +44,7 @@ pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};
 pub use frame::{BoxFact, Counters, WindowFrame};
 pub use host::{Args, Documents, Placement};
-pub use input::{Button, Handled, PointerEv, TextEv};
+pub use input::{Button, Handled, KeysMark, PointerEv, TextEv};
 pub use keys::context_terms;
 pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
 pub use link::{LinkLine, Site};

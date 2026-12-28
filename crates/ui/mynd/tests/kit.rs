@@ -195,7 +195,12 @@ fn drawn_in(
         let i = docs
             .open(&mut e, "one", Args::new(), at(400.0, 600.0))
             .expect("open");
-        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        // every layer: a popup or a modal card floats, in a layer of its own
+        let prims = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i])
+            .iter()
+            .filter_map(|c| c.scene.as_ref())
+            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter().cloned()))
+            .collect();
         let boxes = docs.boxes(docs.root(i).expect("a root"));
         (prims, boxes, w.theme)
     })
@@ -331,21 +336,118 @@ fn a_rows_ring_lies_over_the_surface_of_its_state() {
         "surface {fill:?}, ring {edge:?}"
     );
 }
+// Proves: a dimmed text is in the theme's faded colour in every theme; on a selection high contrast keeps the
+// selection's own ink, and there each of the two is at least 7:1 on every ground that it is drawn on.
 #[test]
-fn a_dimmed_text_keeps_its_full_colour_in_high_contrast_only() {
-    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
-        let (prims, _, t) = drawn_in(theme, |ui| {
-            ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+fn a_dimmed_text_is_faded_and_on_a_selection_high_contrast_keeps_its_ink() {
+    for (theme, selected) in [
+        ("dark", false),
+        ("light", false),
+        ("high-contrast", false),
+        ("high-contrast", true),
+    ] {
+        let (prims, _, t) = drawn_in(theme, move |ui| {
+            let mut row = ui.row(move |ui| {
+                ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+            });
+            if selected {
+                row.shows(State::Selected);
+            }
         });
-        let fg = t.colour(Token::Fg).to_argb();
+        let want = if selected { Token::Fg } else { Token::Faded };
         let drawn = runs(&prims);
         assert_eq!(drawn.len(), 1, "{theme}");
         assert_eq!(
-            drawn[0].2 == fg,
-            full,
-            "{theme}: {:#x} of {fg:#x}",
-            drawn[0].2
+            drawn[0].2,
+            t.colour(want).to_argb(),
+            "{theme}, selected {selected}"
         );
+        if theme != "high-contrast" {
+            continue;
+        }
+        let grounds: &[Token] = if selected {
+            &[Token::Sel, Token::SelQuiet]
+        } else {
+            &[Token::Editor, Token::Panel, Token::Raised, Token::Hover]
+        };
+        for &ground in grounds {
+            let ratio = contrast(drawn[0].2, t.colour(ground).to_argb());
+            assert!(
+                ratio >= 7.0,
+                "{ratio:.2} on {ground:?}, selected {selected}"
+            );
+        }
+    }
+}
+
+// Proves: the palette's card has the ring of the theme's modal width, and the field that is its head has no ring of
+// its own, also in high contrast and with the focus.
+#[test]
+fn a_modal_card_has_the_modal_ring_and_its_head_field_none() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            let q = ui.state("q", String::new());
+            ui.card(mynd::Level::Modal, move |ui| {
+                ui.input(q).head().label("Query").autofocus();
+            });
+        });
+        let ring = t.colour(Token::ShModalRing).to_argb();
+        let width = t.metric(Token::ShModalRingW).0 as u32;
+        assert_eq!(surfaces(&prims).1, [(ring, width)], "{theme}");
+    }
+}
+
+// Proves: a text that is cut in the middle keeps its first and its last letters, and is whole where it fits.
+#[test]
+fn a_text_cut_in_the_middle_keeps_its_end() {
+    const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
+    let (prims, _, _) = drawn(|ui| {
+        ui.row(|ui| {
+            ui.label(LONG).cut_middle();
+        })
+        .width(Lp(100.0));
+        ui.label("z");
+        ui.label("a");
+        ui.row(|ui| {
+            ui.label("aaz").cut_middle();
+        });
+    });
+    // a glyph's key holds its subpixel place above its 16 bits of glyph
+    let drawn: Vec<Vec<u32>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => {
+                Some(run.glyphs.iter().map(|g| g.key.glyph & 0xffff).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let (z, a) = (drawn[1][0], drawn[2][0]);
+    assert!(drawn[0].len() < LONG.len(), "cut by the clip: {drawn:?}");
+    assert_eq!(drawn[0].first(), Some(&a), "the start goes: {drawn:?}");
+    assert_eq!(drawn[0].last(), Some(&z), "the end goes: {drawn:?}");
+    assert_eq!(drawn[3], [a, a, z], "a name that fits is cut");
+}
+
+// Proves: the marks of a row that is stale are drawn at the look's strength (55 %), except in high contrast.
+#[test]
+fn a_stale_mark_is_weaker_except_in_high_contrast() {
+    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.row(|ui| {
+                ui.label("M").colour(Token::Warn);
+            })
+            .stale();
+        });
+        let whole = t.colour(Token::Warn).to_argb();
+        let drawn = runs(&prims)[0].2;
+        // premultiplied: each channel, the alpha too, is that part of the whole one
+        for shift in [24, 16, 8, 0] {
+            let was = (whole >> shift) & 0xff;
+            let want = if full { was } else { (was * 0x8c + 127) / 255 };
+            let got = (drawn >> shift) & 0xff;
+            assert!(got.abs_diff(want) <= 1, "{theme}: {drawn:#x} of {whole:#x}");
+        }
     }
 }
 
@@ -480,6 +582,18 @@ fn contrast(ink: u32, ground: u32) -> f32 {
     };
     let (a, b) = (light(ink, ground, 1.0 - alpha), light(ground, ground, 0.0));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn a_zero_count_of_the_status_bar_reads_on_the_bar() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        let (_, _, t) = drawn_in(theme, |ui| {
+            ui.label("0");
+        });
+        let c = |x: Token| t.colour(x).to_argb();
+        let got = contrast(c(Token::ZeroCount), c(Token::Gap));
+        assert!(got >= least, "{theme}: {got}");
+    }
 }
 
 #[test]

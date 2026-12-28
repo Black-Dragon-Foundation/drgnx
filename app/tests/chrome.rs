@@ -206,21 +206,17 @@ fn status_bar_never_wider_than_its_window() {
     .unwrap();
 }
 
-/// The status bar draws both counts, grey at zero; an error count above zero is red, a warning count amber.
+/// The status bar of a window with a project draws both counts, grey at zero; an error count above zero is red, a
+/// warning count amber. A window on its start page draws none of them: it says only the hub.
 #[test]
 fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
     saman::entry(|b| {
         let themes = mot::Theme::builtin();
         let dark = &themes[0];
         let ink = |token| dark.colour(token).to_argb();
-        for (errors, warnings) in [(0, 0), (3, 12)] {
-            let (mut app, mut f) = first_frame(b, (1440, 900));
-            // the first frame draws the two zeros
-            if errors + warnings > 0 {
-                app.made_counts(errors, warnings);
-                f = next_frame(b, &mut app);
-            }
-            let inks: Vec<u32> = prims(&f)
+        // the grey, the red and the amber parts of the status row of F
+        let counts = |f: &Frame| {
+            let inks: Vec<u32> = prims(f)
                 .into_iter()
                 .filter(|p| p.bounds().y >= 900 - 24)
                 .filter_map(|p| match p {
@@ -230,15 +226,25 @@ fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
                 })
                 .collect();
             let of = |token| inks.iter().filter(|i| **i == ink(token)).count();
-            let grey = of(mot::Token::Subtle);
+            let grey = of(mot::Token::ZeroCount);
             let (red, amber) = (of(mot::Token::Error), of(mot::Token::Warn));
+            (grey.min(4), red, amber)
+        };
+        for (errors, warnings) in [(0, 0), (3, 12)] {
+            let (mut app, f) = first_frame(b, (1440, 900));
+            assert_eq!(counts(&f), (0, 0, 0), "counts on the start page");
+            let dir = tempfile::tempdir().unwrap();
+            let project = dir.path().join("orchard");
+            eitri::fs::create_dir(b, &project).unwrap();
+            app.open_now(b, &project).unwrap();
+            // the first frame with a project draws the two zeros
+            if errors + warnings > 0 {
+                app.made_counts(errors, warnings);
+            }
+            let f = app.commit(b).expect("a frame for the project");
             // an icon and its number for each count
             let want = if errors == 0 { (4, 0, 0) } else { (0, 2, 2) };
-            assert_eq!(
-                (grey.min(4), red, amber),
-                want,
-                "{errors} {warnings}: {inks:08x?}"
-            );
+            assert_eq!(counts(&f), want, "{errors} {warnings}");
         }
     })
     .unwrap();

@@ -316,6 +316,7 @@ impl<'a> Pass<'a> {
             && m.label.is_none()
             && m.role.is_none()
             && m.round.is_none()
+            && m.mark_top.is_none()
             && m.rule_below.is_none()
             && !m.centre
             && !m.ring_current

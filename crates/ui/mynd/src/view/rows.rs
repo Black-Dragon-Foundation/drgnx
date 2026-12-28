@@ -292,7 +292,7 @@ impl Emit<'_> {
         };
         let whole = r;
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
-        // a long line stops before it, bar or not
+        // the text of a file ends before it, bar or not (the current line's surface goes on to the edge)
         let total = (buf.lines() - usize::from(skuggsja::ends_with_newline(buf))).max(1) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         let bar = if numbers {
@@ -300,8 +300,7 @@ impl Emit<'_> {
         } else {
             0
         };
-        // the scroll bar lies over the text and takes no width
-        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter), Px(r.h));
+        let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter - bar), Px(r.h));
         let cfg = DisplayCfg {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
@@ -351,7 +350,8 @@ impl Emit<'_> {
             cell: cell_px / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
-            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w - bar) as f32 / eff),
+            width: r.w as f32 / eff,
+            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
         let p = &*p;
         let Some(map) = p.map.as_ref() else {
@@ -447,14 +447,15 @@ impl Emit<'_> {
                 if x1 <= x0 && bk.deco != Deco::CurrentLine && bk.deco != Deco::Link {
                     continue;
                 }
+                // a surface of a whole line goes on under the strip of the bar, the text's ranges do not
                 let (x0, x1) = if bk.deco == Deco::CurrentLine
                     || bk.deco == Deco::Link
                     || bk.deco == Deco::Added
                     || bk.deco == Deco::Removed
                 {
-                    (0, r.w)
+                    (0, r.w + bar)
                 } else {
-                    (x0, x1)
+                    (x0.min(r.w), x1.min(r.w))
                 };
                 let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
                 drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
@@ -498,7 +499,7 @@ impl Emit<'_> {
         let bar_w = Lp(2.0).to_px(s).0.max(1);
         for (w, head) in &carets {
             let at = map.to_display(buf, *head);
-            if !shown(at.row) {
+            if !shown(at.row) || cell(at.col) > r.w {
                 continue;
             }
             let bar = Rect::new(Px(r.x + cell(at.col)), Px(y_of(at.row)), Px(bar_w), Px(lh));
@@ -579,7 +580,7 @@ impl Emit<'_> {
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
         }
         if bar > 0 && total > fit {
-            let track = Rect::new(Px(r.x + r.w - bar), Px(r.y), Px(bar), Px(r.h));
+            let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let least = Lp(THUMB_LEAST).to_px(s).0.min(track.h);
             let part = |rows: u64| (track.h as u64 * rows / total) as i32;
             let high = part(fit).clamp(least, track.h);

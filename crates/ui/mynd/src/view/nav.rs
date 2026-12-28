@@ -331,7 +331,12 @@ impl Documents {
         let buf = st.docs.get(view.doc).ok()?.buffer();
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
         let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
-        let col = ((at.0.0 - seen.x) / seen.cell.max(1.0)).round().max(0.0) as u32;
+        // no further than the last whole column: a cursor past it would not show
+        let cell = seen.cell.max(1.0);
+        let col = ((at.0.0 - seen.x) / cell)
+            .round()
+            .min((seen.width / cell).floor())
+            .max(0.0) as u32;
         Some(map.to_buffer(buf, DisplayPoint { row, col }))
     }
 

@@ -17,6 +17,7 @@ pub mod index;
 pub mod install;
 pub mod keys;
 pub mod link;
+pub(crate) mod looks;
 pub mod markup;
 pub mod models;
 pub mod nav;

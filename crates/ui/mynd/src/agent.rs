@@ -200,10 +200,8 @@ impl Documents {
         let Some(x) = self.instances.get(pane as usize).and_then(Option::as_ref) else {
             return false;
         };
-        self.inp
-            .focus
-            .get(&x.at.window)
-            .and_then(|b| self.tree.get(*b))
+        self.focused(x.at.window)
+            .and_then(|b| self.tree.get(b))
             .is_some_and(|n| n.key.instance == InstanceId(pane))
     }
 

@@ -55,6 +55,24 @@ A press in the text puts the cursor at the nearest character. A press on the scr
 the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
 they scroll. A key that would change the text says that the file is read only, one time for each tab.
 
+The text of a view with line numbers ends 12 px before the edge of its card, also when the file has no scroll bar. The
+thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and
+the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`). A press past it puts the cursor on the last whole
+column, where the caret shows.
+
+While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
+(`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before is abandoned.
+Each tab that waits has a read of its own, and the first answer counts for every tab of the file; from then the reads
+are the file's, so that a tab that closes does not cut what the other tabs show. The reads are looks
+(`app/src/looks.rs`; see ui.md).
+A file's text and its read live together, while a tab of an open window shows the file (`App::release` is the one
+rule). When none does, because a tab closed, turned to another file, or its window closed (the tabs of a closed window
+stay), both go: the reads are abandoned, the text is closed and the note of a change is dropped. So no file stays with
+only its first part, or with a text from before a change. The next tab that shows the file reads it again.
+"Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. The line shows only after a
+frame drawn after the ask was shown (the window's `FrameDone`) and there is still no text: the tab's place is empty
+until then, so a fast read never shows the words. No timer is used.
+
 ## Colours
 
 The language of a file is what the packs' manifests say of its name (`skald::builtin::language_of`), asked on the thread

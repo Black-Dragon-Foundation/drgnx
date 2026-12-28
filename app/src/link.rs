@@ -32,7 +32,9 @@ pub enum Msg {
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
-    /// The look of an open request ended (`app::open`): the project, or why not. The windows that wait for it are kept
+    /// The thread of a look ended (`app::looks`), with or without an answer.
+    LookEnded(u64),
+    /// The look of an open request ended (`app::open`): the project, or why not. The window that waits for it is kept
     /// under the look's number.
     Opened {
         flight: u64,
@@ -46,8 +48,8 @@ pub enum Msg {
     },
     /// The recent list was written after an open: the roots it holds now.
     Recent(Vec<std::path::PathBuf>),
-    /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
-    Gone(Vec<(std::path::PathBuf, bool)>),
+    /// A recent folder was looked at (`App::check_recent`), and whether it is gone.
+    Gone(std::path::PathBuf, bool),
     /// The desktop's file chooser ended window WINDOW's request NUMBER (`app::chooser`).
     Chosen {
         window: u64,

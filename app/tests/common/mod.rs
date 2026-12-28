@@ -27,7 +27,7 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
     assert!(changed.redraws(), "a configure asks for a frame");
 }
 
-/// The frame of window ID now, shown at once ([`shown`] answers in the same call, as the compositor does). The window
+/// Every frame that is due now, each shown at once ([`shown`] answers in the same call, as the compositor does). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
 /// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
 /// whichever changed: each frame drawn on the way is shown too, for its own window.
@@ -36,13 +36,13 @@ pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
         !app.frame_in_flight(id),
         "window {id} still waits for its last frame: call `shown` (use `draw` for every frame of the test)"
     );
+    // until no frame is left: showing one may ask for the next
+    let mut drawn = false;
     while let Some(frame) = app.commit(b) {
         shown(app, frame.window);
-        if frame.window == id {
-            return true;
-        }
+        drawn |= frame.window == id;
     }
-    false
+    drawn
 }
 
 /// Window ID's submitted frame is committed and its frame callback came, as the run loop and the shell answer.
@@ -133,6 +133,8 @@ pub fn compose_in(app: &mut App, b: &saman::Blocking, at: (u64, u32), commit: bo
     let ev = TextEv {
         id: named,
         len: u32::try_from(text.len()).expect("a short text"),
+        cursor_begin: i32::try_from(text.len()).expect("a short text"),
+        cursor_end: i32::try_from(text.len()).expect("a short text"),
         enable,
         ..TextEv::default()
     };
@@ -220,7 +222,12 @@ pub fn press(
 
 /// The user presses EV in window ID, and the turn runs. The key waits for the turn as `App::step` makes it wait (the
 /// shell's raw key is read by lykill only).
+/// The user sees the screen before he presses, so the frames that are due are shown first (a test of a key that comes
+/// sooner queues it and runs the turn).
 pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed {
+    if !app.frame_in_flight(id) {
+        draw(app, b, id);
+    }
     app.queue_key(id, ev);
     turn(app, b, id)
 }

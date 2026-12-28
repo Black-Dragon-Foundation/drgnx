@@ -163,6 +163,17 @@ impl BlockRef<'_> {
     pub fn cut(&mut self) -> &mut Self {
         self.mods(|m| m.cut = true)
     }
+    /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
+    pub fn cut_middle(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_middle = true;
+        })
+    }
+    /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
+    pub fn stale(&mut self) -> &mut Self {
+        self.mods(|m| m.stale = true)
+    }
     /// A text that breaks into lines at its width.
     pub fn wrap(&mut self) -> &mut Self {
         self.mods(|m| m.wrap = true)
@@ -178,6 +189,14 @@ impl BlockRef<'_> {
     /// The field draws no ring of its own.
     pub fn plain(&mut self) -> &mut Self {
         self.mods(|m| m.plain = true)
+    }
+    /// The field is the head of its card: no ring of its own, in any theme.
+    pub fn head(&mut self) -> &mut Self {
+        self.mods(|m| m.head = true)
+    }
+    /// The block keeps its room and shows nothing.
+    pub fn unseen(&mut self) -> &mut Self {
+        self.mods(|m| m.unseen = true)
     }
     /// The block's ring takes the focus colour while the focus is in it.
     pub(crate) fn focus_within(&mut self) -> &mut Self {
@@ -198,6 +217,11 @@ impl BlockRef<'_> {
     /// The radius (logical px) of the upper corners of the block's surface and ring; the lower edge is square.
     pub fn round_top(&mut self, lp: f32) -> &mut Self {
         self.mods(|m| m.round_top = Some(lp))
+    }
+    /// A line 2 px high on the upper edge, 10 px in from each side: the look's sign of the current place (the tab of the
+    /// group worked in last).
+    pub fn mark_top(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.mark_top = Some(colour))
     }
     /// A hairline along the lower edge, under the block's children.
     pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {

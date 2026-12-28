@@ -17,7 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, wrap_lines};
+use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -39,6 +39,8 @@ pub(crate) struct Emit<'a> {
     pub into: Option<usize>,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
+    /// What the input method still composes, by field: shown, never in the field's value.
+    pub preedit: &'a std::collections::HashMap<BlockId, (String, Option<usize>)>,
     /// What the frame read for each view block: its focus, its blink, its decorations.
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
@@ -55,6 +57,8 @@ pub(crate) struct Emit<'a> {
     pub hover: Option<BlockId>,
     /// Whether the block being emitted is dimmed.
     pub dim: bool,
+    /// Whether what the block being emitted shows may be out of date.
+    pub stale: bool,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -110,7 +114,7 @@ impl Emit<'_> {
         // it stays in it)
         let outer = self.into;
         match kind {
-            Some(Kind::Card(Level::Overlay)) if outer.is_none() => {
+            Some(Kind::Card(Level::Overlay | Level::Modal)) if outer.is_none() => {
                 self.floats.push((b, Vec::new(), (0, 0)));
                 self.into = Some(self.floats.len() - 1);
             }
@@ -192,6 +196,11 @@ impl Emit<'_> {
         self.above(b, |n, _| n.mods.dim)
     }
 
+    /// Whether B, or a block above it, is stale.
+    fn staled(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.stale)
+    }
+
     /// Whether B, or a block above it, is drawn on a selection's surface.
     fn selected_under(&self, b: BlockId) -> bool {
         use crate::kit::State;
@@ -221,6 +230,9 @@ impl Emit<'_> {
         let Some(n) = tree.get(b) else {
             return Ok(());
         };
+        if tree.unseen(b) {
+            return Ok(());
+        }
         let (t, s) = (self.theme, self.scale);
         let name = n.key;
         // a block's own surface and ring (a chip, a tab, a search box)
@@ -271,6 +283,21 @@ impl Emit<'_> {
             }
             self.push(Prim::Unclip { id: name.item(14) });
         }
+        if let Some(mark) = n.mods.mark_top {
+            let inset = Lp(10.0).to_px(s).0;
+            self.push(Prim::Quad {
+                // past the sub ids of a wrapped text's lines
+                id: name.item(220),
+                rect: Rect::new(
+                    Px(r.x + inset),
+                    Px(r.y),
+                    Px((r.w - 2 * inset).max(0)),
+                    Px(Lp(2.0).to_px(s).0.max(1)),
+                ),
+                radius: Lp(1.0).to_px_f32(s),
+                fill: t.colour(mark).to_argb(),
+            });
+        }
         if let Some(rule) = n.mods.rule_below {
             let line = hairline(s) as i32;
             self.push(Prim::Quad {
@@ -313,9 +340,11 @@ impl Emit<'_> {
         };
         let off = self.disabled(b);
         let selected = self.selected_under(b);
-        self.dim = self.dimmed(b);
-        // on a selection, high contrast has one ink (the selection's own); a key hint is muted, not subtle
         let hc = t.current_rings();
+        // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
+        self.dim = self.dimmed(b) && !(hc && selected);
+        self.stale = self.staled(b);
+        // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
             _ if selected && hc => Token::Fg,
@@ -403,6 +432,13 @@ impl Emit<'_> {
         match &n.kind {
             Kind::Card(level) => {
                 let (radius, shadow, blur, fall, ring) = match level {
+                    Level::Modal => (
+                        Token::RModal,
+                        Token::ShModal,
+                        Token::ShModalBlur,
+                        Token::ShModalY,
+                        Token::ShModalRing,
+                    ),
                     Level::Overlay => (
                         Token::RPop,
                         Token::ShPop,
@@ -419,15 +455,21 @@ impl Emit<'_> {
                     ),
                 };
                 let radius = t.metric(n.mods.round.unwrap_or(radius)).to_px_f32(s);
-                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge
-                let line = hairline(s) as i32;
+                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge.
+                // A modal's ring is as wide as the theme says (two in high contrast)
+                let wide = if *level == Level::Modal {
+                    u32::try_from(t.metric(Token::ShModalRingW).to_px(s).0.max(1)).unwrap_or(1)
+                } else {
+                    hairline(s)
+                };
+                let line = wide as i32;
                 let out = Rect::new(
                     Px(r.x - line),
                     Px(r.y - line),
                     Px(r.w + 2 * line),
                     Px(r.h + 2 * line),
                 );
-                let round = radius + hairline(s) as f32;
+                let round = radius + wide as f32;
                 let raised = *level != Level::InBuffer;
                 if raised {
                     self.push(Prim::Shadow {
@@ -451,7 +493,7 @@ impl Emit<'_> {
                         id: name.item(2),
                         rect: out,
                         radius: round,
-                        width: hairline(s),
+                        width: wide,
                         argb: t.colour(ring).to_argb(),
                     });
                 }
@@ -486,7 +528,12 @@ impl Emit<'_> {
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
                     // cached shaped line has, not by the sum of the rounded glyph advances
-                    let words = ellipsize(b2, self.fonts, role, text, r.w, s);
+                    let cut = if n.mods.cut_middle {
+                        ellipsize_middle
+                    } else {
+                        ellipsize
+                    };
+                    let words = cut(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
@@ -596,7 +643,10 @@ impl Emit<'_> {
                 let focused = self.focus == Some(b);
                 // a box around a plain field may show its focus already
                 let boxed = self.above(b, |m, _| m.mods.focus_within && m.mods.ring.is_some());
-                if !n.mods.plain || (focused && !boxed) {
+                // the field that is the head of its card has none, in any theme: the caret and the line under it are
+                // the sign
+                let ringed = !n.mods.head && (!n.mods.plain || (focused && !boxed));
+                if ringed {
                     self.push(Prim::Ring {
                         id: name.item(0),
                         rect: r,
@@ -609,48 +659,89 @@ impl Emit<'_> {
                     });
                 }
                 let pad = Lp(PAD / 2.0).to_px(s).0;
+                // the value, and after it the text that the input method still composes
+                let composed = self.preedit;
+                let preedit = composed.get(&b).map(|(text, _)| text);
+                // where the input method's caret stands in it; none when it hides the caret
+                let at_caret = composed.get(&b).map(|(_, caret)| *caret);
+                let shown = preedit.map_or_else(
+                    || std::borrow::Cow::Borrowed(text),
+                    |p| std::borrow::Cow::Owned(format!("{text}{p}")),
+                );
+                let wide = |me: &mut Self, words: &str| {
+                    if words.is_empty() {
+                        return 0;
+                    }
+                    me.cache
+                        .get(b2, me.fonts, TextRole::Ui, words, None, me.scale)
+                        .width()
+                };
+                let end = wide(self, &shown);
+                let caret_at = match at_caret {
+                    None => Some(end),
+                    Some(at) => at.map(|at| wide(self, &shown[..text.len() + at])),
+                };
+                // a composed text longer than the field moves to the left, so that the caret shows (its end, when the
+                // caret is there or hidden)
+                let moved = if preedit.is_some() {
+                    (pad + caret_at.unwrap_or(end) + hairline(s) as i32 - r.w).max(0)
+                } else {
+                    0
+                };
+                let at = Placed {
+                    r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
+                    clip: clip.intersect(&r),
+                };
                 match n.mods.hint.as_deref() {
-                    Some(hint) if text.is_empty() => {
+                    Some(hint) if shown.is_empty() => {
                         let muted = (TextRole::Ui, Token::Muted);
                         self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
                     }
-                    _ => self.text(
-                        b2,
-                        name.item(1),
-                        (TextRole::Ui, Token::Fg),
-                        text,
-                        Placed { r, clip },
-                        pad,
-                    )?,
+                    _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
+                }
+                let line = self
+                    .fonts
+                    .metrics(b2, TextRole::Ui, self.scale)
+                    .line_height
+                    .0;
+                // the look's `.pre`: a thin underline in the text's colour, 3 px under the baseline
+                if preedit.is_some() {
+                    let m = self.fonts.metrics(b2, TextRole::Ui, self.scale);
+                    let baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
+                    let from = wide(self, text);
+                    self.push(Prim::Quad {
+                        id: name.item(2),
+                        rect: Rect::new(
+                            Px(r.x + pad + from - moved),
+                            Px(baseline + Lp(3.0).to_px(s).0),
+                            Px(end - from),
+                            Px(hairline(s) as i32),
+                        )
+                        .intersect(&r.intersect(&clip)),
+                        radius: 0.0,
+                        fill: t.colour(Token::Fg).to_argb(),
+                    });
                 }
                 // the caret, after the text: a field's cursor is at its end
                 if focused {
-                    let wide = if text.is_empty() {
-                        0
-                    } else {
-                        self.cache
-                            .get(b2, self.fonts, TextRole::Ui, text, None, self.scale)
-                            .width()
-                    };
-                    let line = self
-                        .fonts
-                        .metrics(b2, TextRole::Ui, self.scale)
-                        .line_height
-                        .0;
-                    let x = (r.x + pad + wide).min(r.x + r.w - hairline(s) as i32);
+                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved)
+                        .min(r.x + r.w - hairline(s) as i32);
                     let caret = Rect::new(
                         Px(x),
                         Px(r.y + (r.h - line) / 2),
                         Px(hairline(s) as i32),
                         Px(line),
                     );
+                    // the input method's window stands at it, also when it hides the caret
                     self.caret = Some((b, caret));
-                    self.push(Prim::Quad {
-                        id: name.item(13),
-                        rect: caret,
-                        radius: 0.0,
-                        fill: t.colour(Token::Fg).to_argb(),
-                    });
+                    if caret_at.is_some() {
+                        self.push(Prim::Quad {
+                            id: name.item(13),
+                            rect: caret,
+                            radius: 0.0,
+                            fill: t.colour(Token::Fg).to_argb(),
+                        });
+                    }
                 }
             }
             Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,
@@ -838,14 +929,19 @@ impl Emit<'_> {
     }
 
     /// COLOUR as the block being emitted draws it: a dimmed block's ink is the theme's faded colour (the look's
-    /// `.dim`), except in high contrast, where every text keeps its own.
+    /// `.dim`); on a selection high contrast keeps the selection's ink, so no block is dimmed there. A stale block's
+    /// ink is as strong as the alpha of the `stale` token says.
     fn ink(&self, colour: Token) -> u32 {
-        let colour = if self.dim && !self.theme.current_rings() {
-            Token::Faded
-        } else {
-            colour
-        };
-        self.theme.colour(colour).to_argb()
+        let colour = if self.dim { Token::Faded } else { colour };
+        let ink = self.theme.colour(colour).to_argb();
+        if !self.stale {
+            return ink;
+        }
+        // the colour is premultiplied: each channel takes the part, the alpha too
+        let part = self.theme.colour(Token::Stale).to_argb() >> 24;
+        [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
+            out | ((((ink >> shift) & 0xff) * part + 127) / 255) << shift
+        })
     }
 }
 

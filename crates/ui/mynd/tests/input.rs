@@ -9,13 +9,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, win};
+use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, frame_in, win};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, PointerEv, Present, TextEv, Ui,
 };
-use tafl::{AnyObj, Engine, Origin, Splice};
+use tafl::{AnyObj, Engine, InstanceKey, Origin, Splice};
 
 impl Present for File {
     fn present(ui: &mut Ui, it: Obj<Self>) {
@@ -435,7 +435,15 @@ fn field_preedit_never_writes_state_until_commit() {
         let (b, q) = field.get().expect("the field");
         assert!(docs.set_focus(1, b), "the field takes no focus");
         assert_eq!(
-            docs.text_input(b2, &mut e, 1, TextEv::Preedit("ka".into())),
+            docs.text_input(
+                b2,
+                &mut e,
+                1,
+                TextEv::Preedit {
+                    text: "ka".into(),
+                    cursor: (2, 2),
+                }
+            ),
             Handled::Yes
         );
         assert_eq!(e.peek(q), "", "the preedit reached the state");
@@ -770,6 +778,354 @@ fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_
     .unwrap();
 }
 
+/// Proves: after a list is built again the focus is on the block that runs the same command, else on the arm's
+/// `autofocus` block, else nowhere, and a lost focus is not taken by a later frame.
+#[test]
+fn after_a_rebuild_the_focus_is_on_the_same_block_or_nowhere() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // 0: three rows; 1: the same three; 2: without the third; 3: with an asking row in its place
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.one", "x.two"] {
+                            ui.row(|ui| {
+                                ui.label(cmd);
+                            })
+                            .press(cmd, None);
+                        }
+                        if n < 2 {
+                            ui.row(|ui| {
+                                ui.label("x.three");
+                            })
+                            .press("x.three", None);
+                        }
+                        if n == 3 {
+                            ui.row(|ui| {
+                                ui.label("x.ask");
+                            })
+                            .press("x.ask", None)
+                            .autofocus();
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "strip", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let on = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        for _ in 0..3 {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        assert_eq!(on(&docs).as_deref(), Some("x.three"));
+        for (value, want) in [(1, Some("x.three")), (2, None), (0, None)] {
+            e.write(Origin::User, |wr| n.set(wr, value));
+            docs.sync(&mut e);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert_eq!(on(&docs).as_deref(), want, "arm {value}");
+        }
+        // the focused row goes, and the new arm asks with an `autofocus` block
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        while on(&docs).as_deref() != Some("x.three") {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        e.write(Origin::User, |wr| n.set(wr, 3));
+        docs.sync(&mut e);
+        assert_eq!(on(&docs).as_deref(), Some("x.ask"));
+    })
+    .unwrap();
+}
+
+/// Proves: each arrow between a given and a chosen focus, with two windows. A given focus follows `autofocus` also when
+/// its old block is still there; Tab, a click, Enter and a typed character make it chosen; a chosen one whose block goes
+/// is given again where the new arm asks.
+#[test]
+fn a_given_focus_follows_autofocus_and_a_chosen_one_stays() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // the rows that ask with `autofocus`: 0: a; 1: c; 2: a, and c too; 3: c, and b is gone
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.a", "x.b", "x.c"] {
+                            if n == 3 && cmd == "x.b" {
+                                continue;
+                            }
+                            let mut row = ui.row(|ui| {
+                                ui.label(cmd);
+                            });
+                            row.press(cmd, None);
+                            let asks = match n {
+                                0 => cmd == "x.a",
+                                2 => cmd == "x.a" || cmd == "x.c",
+                                _ => cmd == "x.c",
+                            };
+                            if asks {
+                                row.autofocus();
+                            }
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let mut roots = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            roots.push(
+                docs.open(&mut e, "strip", Args::new(), place)
+                    .expect("open"),
+            );
+        }
+        let on = |docs: &Documents, w: u64| docs.focus_press(w).map(|(id, _)| id.to_string());
+        let mut both = |docs: &mut Documents, e: &mut Engine| {
+            for window in [1, 2] {
+                frame_in(b2, docs, e, &mut w, 1.0, window, &roots);
+            }
+            (on(docs, 1), on(docs, 2))
+        };
+        let want = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+        let arm = |e: &mut Engine, v: u32| e.write(Origin::User, |wr| n.set(wr, v));
+
+        // nowhere -> given
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.a"));
+        // given -> chosen, by Tab
+        assert_eq!(docs.key(b2, &mut e, 2, key(Named::Tab)), Handled::Yes);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // a given one follows `autofocus`, though its block is still there; a chosen one stays
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by Enter
+        docs.key(b2, &mut e, 1, key(Named::Enter));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by a click on the block that has the focus
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        let row = docs.focused(1).expect("the focused row");
+        let middle = centre(&docs, row);
+        docs.click_focus(&mut e, 1, middle);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // given -> chosen, by a typed character
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        docs.key(b2, &mut e, 1, KeyEvent::ch('z'));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // chosen -> given, when its block goes and the arm asks; then it follows
+        arm(&mut e, 3);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.a"));
+        // a given one stays while an `autofocus` block still puts it there
+        docs.clear_focus(1);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 2);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+    })
+    .unwrap();
+}
+
+/// Proves: a chosen focus that is nowhere stays so when an overlay opens and closes: no `autofocus` takes it.
+#[test]
+fn a_chosen_focus_that_is_nowhere_stays_so_under_an_overlay() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        let gone = e.state(slab, false);
+        docs.register("page", move |ui, _| {
+            ui.column(move |ui| {
+                ui.row(|ui| {
+                    ui.label("first");
+                })
+                .press("x.first", None)
+                .autofocus();
+                ui.switch(
+                    move |r| gone.get(r),
+                    |ui, gone| {
+                        if !*gone {
+                            ui.row(|ui| {
+                                ui.label("second");
+                            })
+                            .press("x.second", None);
+                        }
+                    },
+                );
+            });
+            Ok(())
+        });
+        docs.register("over", move |ui, _| {
+            ui.label("over");
+            Ok(())
+        });
+        let page = docs
+            .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let mut roots = vec![page];
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        e.write(Origin::User, |wr| gone.set(wr, true));
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(docs.focused(1).is_none(), "its block is gone");
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        roots.push(over);
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        docs.close(&mut e, over);
+        roots.pop();
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(
+            docs.focused(1).is_none(),
+            "`autofocus` took a focus of the user"
+        );
+    })
+    .unwrap();
+}
+
+/// Proves: the focus that an overlay holds back follows a part that is built again under it, as the focus itself does.
+#[test]
+fn the_focus_under_an_overlay_follows_a_part_that_is_built_again() {
+    saman::entry(|b2| {
+        for chosen in [false, true] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let slab = e.slab(InstanceKey {
+                doc: "test".into(),
+                path: Vec::<u32>::new().into(),
+            });
+            let n = e.state(slab, 0u32);
+            docs.register("page", move |ui, _| {
+                ui.column(move |ui| {
+                    // the first row asks only after the change: at first the third row has the focus
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, n| {
+                            let mut row = ui.row(|ui| {
+                                ui.label("first");
+                            });
+                            row.press("x.first", None);
+                            if *n > 0 {
+                                row.autofocus();
+                            }
+                        },
+                    );
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, _| {
+                            ui.row(|ui| {
+                                ui.label("third");
+                            })
+                            .press("x.third", None)
+                            .autofocus();
+                        },
+                    );
+                });
+                Ok(())
+            });
+            docs.register("over", move |ui, _| {
+                ui.label("over");
+                Ok(())
+            });
+            let page = docs
+                .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            let mut roots = vec![page];
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            if chosen {
+                // round the two rows, back to the third
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+            }
+            let over = docs
+                .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            docs.open_overlay(1, over);
+            roots.push(over);
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            e.write(Origin::User, |wr| n.set(wr, 1));
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            docs.close(&mut e, over);
+            roots.pop();
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            let on = docs.focus_press(1).map(|(id, _)| id.to_string());
+            assert_eq!(on.as_deref(), Some("x.third"), "chosen: {chosen}");
+        }
+    })
+    .unwrap();
+}
+
+/// Proves: `autofocus` lands on the first block inside it that does something with Enter, and on a `show` block only
+/// when nothing inside does.
+#[test]
+fn autofocus_lands_on_what_enter_runs_before_the_block_that_only_shows() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (mut docs, _calls) = docs_with_spies(false);
+        let (_, objs) = files(&mut e, 1);
+        let it = objs[0];
+        for (name, with_row) in [("with", true), ("without", false)] {
+            docs.register(name, move |ui, _| {
+                ui.column(|ui| {
+                    ui.show(it);
+                    if with_row {
+                        ui.row(|ui| {
+                            ui.label("Open");
+                        })
+                        .press("x.open", None);
+                    }
+                })
+                .autofocus();
+                Ok(())
+            });
+        }
+        for (window, name, want) in [(1, "with", Some("x.open")), (2, "without", None)] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            let i = docs.open(&mut e, name, Args::new(), place).expect("open");
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, window, &[i]);
+            assert!(docs.focused(window).is_some(), "{name}: no focus");
+            let got = docs.focus_press(window).map(|(id, _)| id.to_string());
+            assert_eq!(got.as_deref(), want, "{name}");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_focused_press_row_has_the_focus_ring_and_enter_names_its_command() {
     saman::entry(|b2| {
@@ -910,6 +1266,149 @@ fn a_focused_plain_field_has_a_caret_and_a_ring() {
         assert!(docs.set_focus(1, field.get().expect("the field")));
         let after = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
         assert_eq!(marks_of(&after), (1, 1), "{after:?}");
+    })
+    .unwrap();
+}
+
+/// Of COMMITS: the underlines (quads 1 px high in the text's colour) and the caret's left edge (a quad 1 px wide).
+fn underlines_and_caret(
+    commits: &[glitnir::layer::LayerCommit],
+    ink: u32,
+) -> (Vec<glitnir::geom::Rect>, Option<i32>) {
+    let mut lines = Vec::new();
+    let mut caret = None;
+    for p in content_prims(commits) {
+        if let glitnir::prim::Prim::Quad { rect, fill, .. } = p
+            && fill == ink
+        {
+            if rect.h == 1 && rect.w > 1 {
+                lines.push(rect);
+            } else if rect.w == 1 {
+                caret = Some(rect.x);
+            }
+        }
+    }
+    (lines, caret)
+}
+
+#[test]
+fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own_window() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let fields = Rc::new(RefCell::new(Vec::new()));
+        let out = fields.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::from("ab"));
+            out.borrow_mut().push(ui.input(q).label("Query").id());
+            Ok(())
+        });
+        let ink = w.theme.colour(mot::Token::Fg).to_argb();
+        let wide = |w: &mut common::Win, text: &str| {
+            w.cache
+                .get(
+                    b2,
+                    &w.fonts,
+                    stafr::Role::Ui,
+                    text,
+                    None,
+                    &common::scale(1.0),
+                )
+                .width()
+        };
+        let mut shown = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 100.0);
+            place.window = window;
+            let i = docs
+                .open(&mut e, "field", Args::new(), place)
+                .expect("open");
+            shown.push(i);
+        }
+        let draw = |docs: &mut Documents, e: &mut Engine, w: &mut common::Win, window: u64| {
+            docs.frame(
+                b2,
+                mynd::WindowFrame {
+                    engine: e,
+                    window,
+                    scale: common::scale(1.0),
+                    fonts: &w.fonts,
+                    cache: &mut w.cache,
+                    atlases: &mut w.atlases,
+                    theme: &w.theme,
+                },
+                &[shown[usize::try_from(window - 1).expect("a window")]],
+            )
+            .expect("the frame")
+        };
+        draw(&mut docs, &mut e, &mut w, 1);
+        draw(&mut docs, &mut e, &mut w, 2);
+        let block = fields.borrow()[0];
+        assert!(docs.set_focus(1, block), "the field takes no focus");
+        let plain = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, before) = underlines_and_caret(&plain, ink);
+        assert_eq!(lines, [], "an underline with no composed text");
+        let before = before.expect("the caret");
+
+        let compose = |text: &str, cursor| TextEv::Preedit {
+            text: text.into(),
+            cursor,
+        };
+        docs.text_input(b2, &mut e, 1, compose("cd", (2, 2)));
+        let composed = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&composed, ink);
+        let under = wide(&mut w, "abcd") - wide(&mut w, "ab");
+        assert_eq!(
+            lines.iter().map(|r| (r.x, r.w)).collect::<Vec<_>>(),
+            [(before, under)],
+            "the underline is not under the composed text"
+        );
+        assert_eq!(caret, Some(before + under), "the caret is not after it");
+        let other = draw(&mut docs, &mut e, &mut w, 2);
+        assert_eq!(underlines_and_caret(&other, ink).0, [], "another window");
+
+        docs.text_input(b2, &mut e, 1, TextEv::Commit("cd".into()));
+        let done = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(underlines_and_caret(&done, ink).0, [], "after the commit");
+
+        // a composed text longer than the field shows its end, with the caret after it
+        docs.text_input(b2, &mut e, 1, compose(&"x".repeat(100), (100, 100)));
+        let long = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&long, ink);
+        let line = lines.first().expect("the underline");
+        assert!(
+            line.x < before,
+            "the start of the text still shows: {line:?}"
+        );
+        assert_eq!(caret, Some(line.x + line.w), "the end does not show");
+
+        // the caret stands where the input method says it, and none shows when it hides it
+        docs.text_input(
+            b2,
+            &mut e,
+            1,
+            TextEv::DeleteSurrounding {
+                before: 2,
+                after: 0,
+            },
+        );
+        docs.text_input(b2, &mut e, 1, compose("cd", (1, 1)));
+        let within = draw(&mut docs, &mut e, &mut w, 1);
+        let part = wide(&mut w, "abc") - wide(&mut w, "ab");
+        assert_eq!(underlines_and_caret(&within, ink).1, Some(before + part));
+        docs.text_input(b2, &mut e, 1, compose("cd", (-1, -1)));
+        let hidden = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(
+            underlines_and_caret(&hidden, ink).1,
+            None,
+            "a hidden caret shows"
+        );
+        // bytes that are not between two characters put it at the end
+        docs.text_input(b2, &mut e, 1, compose("\u{306b}", (1, 1)));
+        let odd = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&odd, ink);
+        assert_eq!(caret, lines.first().map(|l| l.x + l.w), "not at the end");
     })
     .unwrap();
 }

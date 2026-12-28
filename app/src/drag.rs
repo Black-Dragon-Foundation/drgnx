@@ -205,7 +205,7 @@ impl App {
 
     /// What a drag ends in, as one intent.
     fn run_drop(&mut self, os: u64, cmd: &DropCommand) -> Changed {
-        let done = self.intent(os, |d, w| match cmd {
+        let done = self.intent_keeping_text(os, |d, w| match cmd {
             DropCommand::TabMove { tab, target } => {
                 d.move_tab(*tab, *target, Origin::User).map(|_| ())
             }

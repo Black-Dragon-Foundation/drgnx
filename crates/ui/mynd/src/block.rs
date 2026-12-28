@@ -265,6 +265,8 @@ pub(crate) struct Mods {
     /// The corner radius (logical px) of a surface and ring whose lower edge is square: a tab, and the strip that holds
     /// it under a card's round corners.
     pub round_top: Option<f32>,
+    /// A line 2 px high on the upper edge, 10 px in from each side.
+    pub mark_top: Option<mot::Token>,
     /// A hairline along the lower edge, under the block's children.
     pub rule_below: Option<mot::Token>,
     /// A surface that goes from `fill` at the left to this colour at the right.
@@ -277,6 +279,10 @@ pub(crate) struct Mods {
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.
     pub cut: bool,
+    /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
+    pub cut_middle: bool,
+    /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
+    pub stale: bool,
     /// A text that breaks into lines at its width.
     pub wrap: bool,
     /// A button that is the one action of its view: the accent's surface.
@@ -297,6 +303,11 @@ pub(crate) struct Mods {
     pub tag: Option<String>,
     /// A field with no ring of its own: the box or the line around it is its sign.
     pub plain: bool,
+    /// A field that is the head of its card: the caret and the line under it say where the keys are, so it has a ring
+    /// only where the theme's sign of the keys must be a ring (high contrast).
+    pub head: bool,
+    /// The block keeps its room and is not drawn and not read out: words that will be there again.
+    pub unseen: bool,
     /// The block's ring takes the focus colour while the focus is in the block.
     pub focus_within: bool,
 }
@@ -380,6 +391,18 @@ impl Tree {
             return None;
         }
         self.nodes.get_mut(b.idx as usize).and_then(Option::as_mut)
+    }
+
+    /// Whether B, or a block above it, keeps its room and shows nothing.
+    pub fn unseen(&self, b: BlockId) -> bool {
+        let mut at = Some(b);
+        while let Some(n) = at.and_then(|x| self.get(x)) {
+            if n.mods.unseen {
+                return true;
+            }
+            at = n.parent;
+        }
+        false
     }
 
     /// Take block B out of the arena (its children stay; the caller frees them first).

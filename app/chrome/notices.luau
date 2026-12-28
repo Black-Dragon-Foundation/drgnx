@@ -31,7 +31,8 @@ ui.present("NoticeRow", function(ui, n)
             ui.text(function() return "×" .. n.count end, { style = "subtle", colour = "muted" })
           end)
         end)
-        ui.text(function() return n.text end, { style = "subtle", colour = "subtle", wrap = true })
+        -- the second line is the look's `.tx .s`: 12 px, the kit's `small`
+        ui.text(function() return n.text end, { style = "small", colour = "subtle", wrap = true })
       end)
       ui.icon_button("x", "Dismiss", "notices.dismiss", n,
                      { width = 24, height = 24, flat = true, colour = "subtle", glyph = 14 })

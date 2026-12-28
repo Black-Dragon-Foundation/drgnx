@@ -238,8 +238,12 @@ define_class!(
         }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
-        fn set_marked_text(&self, s: &AnyObject, _selected: NSRange, _replacement: NSRange) {
-            ime::mark(*self.ivars(), &text_of(s));
+        fn set_marked_text(&self, s: &AnyObject, selected: NSRange, _replacement: NSRange) {
+            ime::mark(
+                *self.ivars(),
+                &text_of(s),
+                (selected.location, selected.length),
+            );
         }
 
         #[unsafe(method(unmarkText))]

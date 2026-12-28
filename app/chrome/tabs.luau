@@ -4,13 +4,15 @@
 -- when its tabs, their names, marks or the active tab change (the key below), so what it reads at build time is current.
 local ui = require "drgnx.ui"
 
-local function tab(ui, t, on)
+local function tab(ui, t, on, last)
   local opts = { height = 30, center = true, gap = 7, pad = { left = 10, right = 8 }, round_top = 7,
                  press = "tab.activate", arg = t }
   if on then
     opts.fill = "editor"
     opts.ring = "border-subtle"
   end
+  -- the group worked in last says so with a line on its current tab (a window with two groups or more)
+  if on and last then opts.mark_top = "accent" end
   local style = "muted"
   if on then style = "normal" end
   if ui.field(t, "preview") then style = "italic" end
@@ -35,7 +37,7 @@ end
 
 ui.present("Group", function(ui, g)
   local key = function()
-    local k = tostring(g.active)
+    local k = tostring(g.active) .. ":" .. tostring(g.marked)
     for i = 1, #g.tabs do
       local t = g.tabs[i]
       k = k .. ";" .. t.id .. ":" .. t.title .. ":" .. tostring(t.preview) .. ":" .. tostring(t.dirty)
@@ -55,7 +57,7 @@ ui.present("Group", function(ui, g)
         ui.row({ gap = 2 }, function(ui)
           for _, t in ipairs(tabs) do
             ui.column({ pad = { top = 4 } }, function(ui)
-              tab(ui, t, active ~= nil and ui.field(t, "id") == active)
+              tab(ui, t, active ~= nil and ui.field(t, "id") == active, ui.field(g, "marked"))
             end)
           end
         end)

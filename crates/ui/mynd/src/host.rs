@@ -2,6 +2,7 @@
 //! their blocks. A document function runs once per instance ([`Documents::open`]); [`Documents::sync`] builds and drops
 //! the children of `when`, `switch`, `each` and `list` as their formulas change, and the frame runs it.
 
+use crate::focus::Same;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -352,6 +353,11 @@ impl Documents {
             return;
         };
         self.end_overlay(i);
+        // the document is gone, not built again: its windows have no focus, and the next autofocus block takes it
+        let tree = &self.tree;
+        self.inp
+            .focus
+            .retain(|_, f| tree.get(f.block).is_none_or(|n| n.key.instance != i));
         self.drop_blocks(e, x.root);
         e.drop_slab(x.slab);
     }
@@ -360,6 +366,8 @@ impl Documents {
     /// built here is synced in the same pass). How many blocks were built.
     pub fn sync(&mut self, e: &mut Engine) -> usize {
         let mut built = 0;
+        // the arms that are built again while the focus is in them: the focus goes to the new blocks, after the pass
+        let mut had_focus = Vec::new();
         let mut stack: Vec<BlockId> = self
             .instances
             .iter()
@@ -368,12 +376,41 @@ impl Documents {
             .rev()
             .collect();
         while let Some(b) = stack.pop() {
+            had_focus.extend(self.focus_under(e, b));
             built += self.reconcile(e, b);
             if let Some(n) = self.tree.get(b) {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
+        for (window, b, same, given, held) in had_focus {
+            if held {
+                self.refocus_back(window, b, &same, given);
+            } else {
+                self.refocus(window, b, &same, given);
+            }
+        }
         built
+    }
+
+    /// The windows whose focus is under branch block B, when B is about to build another arm: the focus itself, and the
+    /// one that an overlay holds back (the last value: true). Each with what its block was, and whether it was given.
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool, bool)> {
+        let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return Vec::new();
+        };
+        if shown.is_none_or(|k| k == e.pull(*key)) {
+            return Vec::new();
+        }
+        let under = self.tree.subtree(b);
+        let now = self.inp.focus.iter().map(|(w, f)| (*w, *f, false));
+        let back = self.inp.overlay.iter();
+        let back = back.filter_map(|(w, o)| Some((*w, o.back?, true)));
+        now.chain(back)
+            .filter(|(_, f, _)| under.contains(&f.block))
+            .filter_map(|(window, f, held)| {
+                Some((window, b, self.sameness(f.block)?, f.given, held))
+            })
+            .collect()
     }
 
     /// Bring structure block B's children to its formula: a branch to its key's arm, a list to its rows.

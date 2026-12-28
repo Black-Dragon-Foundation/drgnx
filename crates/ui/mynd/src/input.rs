@@ -2,7 +2,12 @@
 //! moved past the threshold starts a drag), keys (lists and fields first, then the keymap in the focus's context) and
 //! text input for fields (the preedit is display-only until it is committed).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::view::ViewModel;
 use std::collections::HashMap;
+use tafl::Obj;
 
 use kvardi::Lp;
 use tafl::{AnyObj, Engine, Key, Origin};
@@ -41,8 +46,9 @@ pub enum PointerEv {
 /// Text input for the focused field (the IME's events, and plain typed text as a commit).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TextEv {
-    /// The text being composed, shown underlined in the field; not in its state.
-    Preedit(String),
+    /// The text being composed, shown underlined in the field; not in its state. CURSOR is the input method's caret in
+    /// it, as byte offsets (begin, end), both -1 when it hides the caret.
+    Preedit { text: String, cursor: (i32, i32) },
     /// Text to insert at the cursor: the composition's result, or a typed character.
     Commit(String),
     /// Delete BEFORE chars before the cursor and AFTER chars after it.
@@ -63,7 +69,15 @@ pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 /// compositions and the lists' selections (one per list, or per group).
 #[derive(Default)]
 pub(crate) struct Input {
-    pub focus: HashMap<u64, BlockId>,
+    /// Each window's focus. An entry whose block is gone is a focus that is nowhere.
+    pub focus: HashMap<u64, Focus>,
+    /// What each window's focus goes to when its block is built ([`Documents::focus_view`]). Any other move of the focus
+    /// ends the wait.
+    pub wanted: HashMap<u64, Wanted>,
+    /// The block with a given focus in each window's frame that was built last, and in the frame that is on the screen
+    /// ([`Documents::shown`]).
+    pub drawn: HashMap<u64, BlockId>,
+    pub seen: HashMap<u64, BlockId>,
     pub keymap: lykill::Keymap,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
@@ -71,7 +85,8 @@ pub(crate) struct Input {
     /// The blocks of the hover link between a block and its source line (`Documents::link`).
     pub linked: Vec<BlockId>,
     pub menu: Option<Menu>,
-    pub preedit: HashMap<BlockId, String>,
+    /// Each field's composed text, with the byte offset of the input method's caret in it (none: it hides the caret).
+    pub preedit: HashMap<BlockId, (String, Option<usize>)>,
     pub selection: HashMap<String, Key>,
     /// The type a command is picking an argument of, and the object picked.
     pub picking: Option<String>,
@@ -86,7 +101,42 @@ pub(crate) struct Input {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Overlay {
     pub instance: crate::block::InstanceId,
-    pub back: Option<BlockId>,
+    pub back: Option<Focus>,
+}
+
+/// A window's focused block, and who put the focus there (docs/develop/ui.md, "given" and "chosen").
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Focus {
+    pub block: BlockId,
+    /// `autofocus` put it there, and it follows `autofocus`; else the user chose it.
+    pub given: bool,
+}
+
+/// What a window's focus waits for.
+#[derive(Clone)]
+pub(crate) enum Wanted {
+    /// The block of the view that the cell holds (empty until the view is made).
+    View(Rc<Cell<Option<Obj<ViewModel>>>>),
+    /// The field of the group.
+    Field(String),
+    /// The windowed list of the group.
+    List(String),
+}
+
+impl Wanted {
+    pub(crate) fn is(&self, other: &Wanted) -> bool {
+        match (self, other) {
+            (Wanted::View(a), Wanted::View(b)) => Rc::ptr_eq(a, b),
+            (Wanted::Field(a), Wanted::Field(b)) | (Wanted::List(a), Wanted::List(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Where a window's keys were, by the user ([`Documents::keys_mark`]).
+pub struct KeysMark {
+    pub(crate) chosen: Option<crate::focus::Same>,
+    pub(crate) wanted: Option<Wanted>,
 }
 
 /// A press not yet released.
@@ -185,7 +235,7 @@ impl Documents {
     fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
-            self.inp.focus.insert(window, *f);
+            self.choose_block(window, *f);
         }
         let Some(obj) = self
             .shape_at(b, at)
@@ -263,6 +313,7 @@ impl Documents {
                     .map(|(key, _)| (*l, *key)),
                 _ => None,
             });
+        self.inp.wanted.remove(&window);
         let before = self.focused(window);
         let mut changed = false;
         let target = match row {
@@ -274,11 +325,10 @@ impl Documents {
             }
             None => h.blocks.iter().copied().find(|b| self.focusable(*b)),
         };
-        if let Some(t) = target
-            && before != Some(t)
-        {
-            self.inp.focus.insert(window, t);
-            changed = true;
+        if let Some(t) = target {
+            // a click on the block that has the focus chooses it too
+            changed |= before != Some(t);
+            self.choose_block(window, t);
         }
         // a press in a view puts the cursor under the pointer, or jumps with its scroll bar
         if let Some(t) = h.blocks.iter().copied().find(|b| self.focusable(*b))

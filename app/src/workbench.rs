@@ -13,7 +13,7 @@ use smidja::{
     Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
     Region, TabFields, TabId, WinId, WinSize, WorkbenchRead,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::chooser::Purpose;
 use crate::chrome::Mode;
@@ -23,6 +23,8 @@ use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar,
 use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
+use crate::nav::FileStatus;
+use crate::project::Wanted;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -268,12 +270,107 @@ impl App {
         Ok(r)
     }
 
+    /// The tab of window OS that has the keys, and whether its text has them (else its tab in the strip, its close button
+    /// or a word of its place).
+    pub(crate) fn focused_tab(&mut self, os: u64) -> Option<(TabId, bool)> {
+        if let Some(view) = self.docs.docs().focused_view(os) {
+            return self.tab_of_view(view).map(|t| (t, true));
+        }
+        // a command sent the keys to a text that no frame has built yet
+        if let Some(tab) = self
+            .docs
+            .docs()
+            .wanted_view(os)
+            .and_then(|view| self.tab_of_cell(view))
+        {
+            return Some((tab, true));
+        }
+        let (_, arg) = self.docs.docs().focus_press(os)?;
+        let arg = arg?;
+        let strip = arg
+            .downcast::<Tab>()
+            .and_then(|o| self.workbench.snapshot(&mut self.engine).tab_id(o))
+            .map(TabId);
+        strip.or_else(|| self.tab_of_place(arg)).map(|t| (t, false))
+    }
+
+    /// The current tab of window OS's active group.
+    pub(crate) fn current_tab(&mut self, os: u64) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        snap.read().active_tab(w)
+    }
+
+    /// A command says where window OS's keys go: the text of tab TAB (when it is built). With no tab the window has no
+    /// focus, and an `autofocus` block (the start page's) takes it. No other window changes.
+    pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
+        match tab.and_then(|t| self.view_cell(t)) {
+            Some(view) => self.docs.documents().focus_view(os, view),
+            None => self.docs.documents().clear_focus(os),
+        }
+    }
+
+    /// The user asks to open the file PATH in window OS: its tab shows it, and the keys go to its text.
+    pub(crate) fn open_for_user(
+        &mut self,
+        os: u64,
+        path: &Path,
+        how: How,
+    ) -> villa::Result<Changed> {
+        let changed = self.open_tab(os, path, how)?;
+        let tab = self.current_tab(os);
+        self.keys_to(os, tab);
+        Ok(changed)
+    }
+
+    /// The user closes tab TAB of window OS: when it had the keys, they go to the tab that is current then in the active
+    /// group.
+    pub(crate) fn close_tab(&mut self, os: u64, tab: TabId) -> Result<(), Refusal> {
+        let had = self.focused_tab(os).is_some_and(|(t, _)| t == tab);
+        self.intent(os, |d, _| d.close(tab, Origin::User).map(|_| ()))?;
+        if had {
+            let to = self.current_tab(os);
+            self.keys_to(os, to);
+        }
+        Ok(())
+    }
+
+    /// The user's intent F changes the split of window OS: a document's text that had the keys has them after it too.
+    pub(crate) fn intent_keeping_text<R>(
+        &mut self,
+        os: u64,
+        f: impl FnOnce(&mut Draft, WinId) -> Result<R, Refusal>,
+    ) -> Result<R, Refusal> {
+        let held = self.focused_tab(os).filter(|(_, text)| *text);
+        let done = self.intent(os, f)?;
+        // always: the old blocks are still there, so what has the focus now says nothing of the new ones
+        if let Some((tab, _)) = held {
+            // a drop can cover the text: the keys go to what its group shows now
+            let to = self.covering(os, tab).unwrap_or(tab);
+            self.keys_to(os, Some(to));
+        }
+        Ok(done)
+    }
+
+    /// The current tab of the group of window OS that holds tab TAB.
+    fn covering(&mut self, os: u64, tab: TabId) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        let group = draft
+            .groups(w)
+            .into_iter()
+            .find(|g| draft.tabs_of(*g).contains(&tab))?;
+        draft.group(group)?.active
+    }
+
     /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a
     /// source (`open_path`, `poll_hub`, an intent): the view models are write-through copies, never a source.
     pub(crate) fn sync_chrome(&mut self) {
         // a tab's place is registered before a window's view names it
         self.sync_panes();
         self.mark_file_tabs();
+        self.say_held();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
@@ -322,6 +419,10 @@ impl App {
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
+                if spec.welcome {
+                    spec.recent = self.welcome.roots().to_vec();
+                    (spec.opening_root, spec.opening) = self.start_opening(os);
+                }
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
                 if !self.docs.documents().has(&spec.left_view) {
                     spec.left_view.clear();
@@ -331,6 +432,46 @@ impl App {
             }
         }
         self.mark_open_row();
+    }
+
+    /// What window OS's start page says is on its way: the folder of the recent row that asked, else the name of the
+    /// folder, at "Open folder…".
+    fn start_opening(&self, os: u64) -> (Option<PathBuf>, String) {
+        match self.opens.on_its_way(os) {
+            None | Some(Wanted::Recent(_)) => (None, String::new()),
+            Some(Wanted::Path(p)) if self.welcome.roots().contains(p) => {
+                (Some(p.clone()), String::new())
+            }
+            Some(Wanted::Path(_)) => (None, self.opening_name(os).unwrap_or_default()),
+        }
+    }
+
+    /// The name of what window OS waits for: the last part of its path, or of the recent project's.
+    fn opening_name(&self, os: u64) -> Option<String> {
+        let path = match self.opens.on_its_way(os)? {
+            Wanted::Path(p) => p,
+            // the page had no such place: nothing to name
+            Wanted::Recent(_) => return None,
+        };
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        Some(name.to_string_lossy().into_owned())
+    }
+
+    /// The words of the file that tab TAB of window OS shows, and whether they only hold their room: a file that is
+    /// read keeps the room of the words that the window showed before.
+    fn status_of(&mut self, os: u64, tab: Option<TabId>) -> (FileStatus, bool) {
+        let unread = tab.and_then(|t| self.first_read(t)).map(Path::to_path_buf);
+        if let Some(path) = unread {
+            let held = self.status_words.get(&os).cloned();
+            return (held.unwrap_or_else(|| FileStatus::unread(&path)), true);
+        }
+        let file = tab.map(|t| self.file_status(t)).unwrap_or_default();
+        if file.cursor.is_empty() {
+            self.status_words.remove(&os);
+        } else {
+            self.status_words.insert(os, file.clone());
+        }
+        (file, false)
     }
 
     /// What window OS's chrome holds: the project, the hub link, the index, the attention count, and what that window (WIN
@@ -348,9 +489,13 @@ impl App {
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
-        let file = crate::nav::shown_tab(parts, win)
-            .map(|tab| self.file_status(tab))
-            .unwrap_or_default();
+        let (file, hold) = self.status_of(os, crate::nav::shown_tab(parts, win));
+        let empty = self.shows_start(os);
+        // a window on its start page says it there
+        let opening = match self.opening_name(os) {
+            Some(name) if !self.shows_start(os) => name,
+            _ => String::new(),
+        };
         ChromeParts {
             title: TitleRow {
                 project,
@@ -362,7 +507,12 @@ impl App {
             status: StatusBar {
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
-                index,
+                // a hub that is away says nothing about its index: what is held may be out of date
+                index: if empty || !words.away.is_empty() {
+                    String::new()
+                } else {
+                    index
+                },
                 needs_you: attention,
                 cursor: file.cursor,
                 errors: self.counts.0,
@@ -371,6 +521,9 @@ impl App {
                 encoding: file.encoding,
                 eol: file.eol,
                 language: file.language,
+                opening,
+                hold,
+                empty,
                 ..StatusBar::default()
             },
             left: DockHeader {
@@ -498,15 +651,14 @@ impl App {
                 else {
                     return Changed::Nothing;
                 };
-                let close = id == "tab.close";
-                let done = self.intent(os, |d, w| {
-                    if close {
-                        d.close(TabId(t), Origin::User).map(|_| ())
-                    } else {
+                let done = if id == "tab.close" {
+                    self.close_tab(os, TabId(t))
+                } else {
+                    self.intent(os, |d, w| {
                         d.focus(w, FocusTarget::Tab(TabId(t)), Origin::User)
                             .map(|_| ())
-                    }
-                });
+                    })
+                };
                 match done {
                     Ok(()) => self.all_dirty(),
                     Err(r) => {
@@ -527,6 +679,19 @@ impl App {
                     Ok(_) => Changed::Nothing,
                     Err(e) => self.command_failed(id, &e),
                 }
+            }
+            "open.cancel" => self.cancel_open(os),
+            // the two words of a file that is still read
+            "file.read-again" | "file.stop-wait" => {
+                let Some(tab) = arg.and_then(|a| self.tab_of_place(a)) else {
+                    return Changed::Nothing;
+                };
+                if id == "file.read-again" {
+                    self.read_again(tab);
+                } else if let Err(r) = self.close_tab(os, tab) {
+                    tracing::debug!("`{id}` was refused: {r}");
+                }
+                self.all_dirty()
             }
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(os, id, arg),
@@ -559,7 +724,7 @@ impl App {
                     Ok(self.choose(os, Purpose::NewFile, Some(&dir))),
                 ),
                 Intent::Preview(p) => ("file.preview", self.open_tab(os, &p, How::Preview)),
-                Intent::Open(p) => ("file.open", self.open_tab(os, &p, How::Pin)),
+                Intent::Open(p) => ("file.open", self.open_for_user(os, &p, How::Pin)),
                 Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
                 Intent::Rename(_) => ("file.rename", Err(not_yet())),
                 Intent::CopyPath(p) => (

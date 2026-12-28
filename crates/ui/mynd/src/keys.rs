@@ -38,6 +38,10 @@ impl Documents {
                 Handled::No
             };
         }
+        // Enter or a typed character is for the block that has the focus: the focus stays with it
+        if plain {
+            self.choose(window);
+        }
         let focus = self.focused(window);
         if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key) {
             if self.list_key(e, b, k) || self.field_key(b2, e, b, k) {

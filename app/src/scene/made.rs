@@ -4,7 +4,7 @@
 use crate::explorer::Item;
 use crate::frame::App;
 use crate::index::View;
-use crate::project::Project;
+use crate::project::{Project, Wanted};
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
 use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
@@ -41,9 +41,69 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if let Some(state) = file_state(name) {
         show_state(app, state)?;
     }
+    if let Some(path) = opening(name) {
+        app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
+    }
+    // the open that waits for a place, with its notice
+    if name.starts_with("file-held") {
+        app.hold_made_held(super::WINDOW, Wanted::Path("/projects/billing".into()));
+    }
     if name.starts_with("file-counts") {
         app.made_counts(3, 12);
     }
+    app.sync_chrome();
+    Ok(())
+}
+
+/// The made-up home folder of the start page's scenes, so that a row shows it as `~`, and the first recent project.
+const HOME: &str = "/people/dev";
+const AURORA: &str = "/people/dev/src/aurora";
+
+/// What the window of the scene NAME opens now: another project from a project's window (`file-opening-*`) or a recent
+/// project from the start page (`start-opening-*`). A folder that is no recent one is asked by the action
+/// ([`press_open_folder`], `start-opening-folder-*`).
+fn opening(name: &str) -> Option<&'static str> {
+    if name.starts_with("file-opening") {
+        Some("/projects/billing")
+    } else if name.starts_with("start-opening-folder") {
+        None
+    } else if name.starts_with("start-opening") {
+        // the first row, as the approved picture has it: the waiting row has the focus
+        Some(AURORA)
+    } else {
+        None
+    }
+}
+
+/// The user presses "Open folder…" on the start page, which was drawn: the focus goes to the action, Enter runs it,
+/// and the open of what the dialog answers is on its way.
+pub(super) fn press_open_folder(b: &saman::Blocking, app: &mut App) -> villa::Result<()> {
+    let boxes = app.window_boxes(super::WINDOW);
+    let mut at = boxes
+        .iter()
+        .find(|x| x.kind == "text" && x.text == "Open folder\u{2026}")
+        .map(|x| x.id);
+    // the words take no focus: the row around them does
+    while let Some(id) = at {
+        if app.docs.documents().set_focus(super::WINDOW, id) {
+            break;
+        }
+        at = boxes.iter().find(|x| x.id == id).and_then(|x| x.parent);
+    }
+    if at.is_none() {
+        return Err(villa::Error::internal(
+            "The scene has no \"Open folder…\" to focus.",
+        ));
+    }
+    let enter = lykill::KeyCode::Named(lykill::Named::Enter);
+    app.key(b, super::WINDOW, lykill::KeyEvent::plain(enter));
+    // no desktop shows the dialog: the scene is its answer
+    if app.take_chooser().is_none() {
+        return Err(villa::Error::internal(
+            "\"Open folder…\" asked for no dialog.",
+        ));
+    }
+    app.hold_made_open(super::WINDOW, Wanted::Path("/projects/notes".into()));
     app.sync_chrome();
     Ok(())
 }
@@ -170,21 +230,28 @@ pub struct Gateway {
 /// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
 /// path does not fit.
 fn start(app: &mut App, name: &str) {
-    let long =
-        "/projects/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
+    let home = PathBuf::from(HOME);
+    let long = "src/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
     let first = if name == "start-long" {
-        PathBuf::from(long)
+        home.join(long)
     } else {
-        PathBuf::from("/projects").join("aurora")
+        PathBuf::from(AURORA)
     };
     let roots = [
         first,
-        PathBuf::from("/projects").join("harbour-tools"),
+        home.join("src").join("harbour-tools"),
         PathBuf::from("/projects").join("old-notes"),
     ];
+    app.welcome.set_home(Some(home));
     app.welcome
         .set_recent(roots.to_vec(), vec![false, false, true]);
-    let embedder = match name {
+    // the scenes of an open on its way show the page of a ready desktop
+    let page = if name.starts_with("start-opening") {
+        "start-ready"
+    } else {
+        name
+    };
+    let embedder = match page {
         "start-ready" | "start-light" | "start-hc" | "start-long" => EmbedderStatus {
             state: EmbedderState::Running,
             device: Some(Device {
@@ -297,7 +364,7 @@ fn explorer(app: &mut App, name: &str) {
                 x.listed(dir, Ok((entries, total)));
             }
         }
-        if name == "explorer-filter" {
+        if name == "explorer-filter" || name.starts_with("explorer-composing") {
             // the field shows; the text is typed after the first frame, as the user types it
             x.start_filter();
         }
@@ -309,6 +376,10 @@ fn explorer(app: &mut App, name: &str) {
             x.set_away(&app.hub_state.words(&app.engine).away);
         }
         x.sync(&mut app.engine);
+    }
+    if name == "explorer-filter" || name.starts_with("explorer-composing") {
+        // as the filter's command does
+        app.docs.documents().focus_field(super::WINDOW, "explorer");
     }
     let state = match name {
         "explorer-at-work" => IndexState::Running,

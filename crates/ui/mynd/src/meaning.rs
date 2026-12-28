@@ -106,7 +106,7 @@ impl Documents {
         places: &HashMap<BlockId, (usize, usize)>,
         out: &mut Vec<(NodeId, Node)>,
     ) {
-        let Some(n) = self.tree.get(b) else {
+        let Some(n) = self.tree.get(b).filter(|_| !self.tree.unseen(b)) else {
             return;
         };
         let parent = n.parent.and_then(|p| self.tree.get(p));

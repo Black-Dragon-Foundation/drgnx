@@ -34,6 +34,7 @@ stund.workspace = true
 kvardi.workspace = true
 bod.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }  # the end of a look's thread (`oneshot`)
 toml_edit.workspace = true  # the recent projects' list
 eitri.workspace = true
 skald = { path = "../crates/hub/skald", version = "0.1.0" }  # the grammars the views colour with

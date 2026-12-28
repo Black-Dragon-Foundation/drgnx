@@ -129,7 +129,7 @@ impl App {
                     .to_str()
                     .ok_or_else(|| villa::Error::invalid("The source's path is not text."))?
                     .to_owned();
-                self.intent(os, |d, w| {
+                self.intent_keeping_text(os, |d, w| {
                     let (_, tab) = d.open(
                         w,
                         Ref::File { path, at: None },

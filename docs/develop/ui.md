@@ -72,20 +72,35 @@ one does not, and the hover ends when the pointer leaves or a key is pressed); a
 surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only, and
 with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast); a closed folder that holds the active file
 has a softer mark still (`sel-holds`);
-`.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
-it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
+`.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it in the
+theme's `faded` colour (on a selection, high contrast keeps the selection's ink) and it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `unreadable`, `deleted`, `empty`,
 `loading`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
-below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card.
+below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card. `.mark_top`
+draws a line 2 px high on the upper edge of a block, 10 px in from each side.
+
+A window with two groups or more draws that line, in the accent colour, on the current tab of the group worked in last,
+also when the focus is in a dock. No group has a ring. The group's model says it (`marked`, derived from the window's
+`active_group` by the one writer of the models, `app/src/models/workbench.rs`).
+The scenes `file-opening-<theme>` show a project's window that opens another one; `start-opening-<theme>` and
+`start-opening-folder-<theme>` show the start page with a recent project, or a folder, on its way. The folder scenes press "Open folder…" as the user does, so that the focus is where the app leaves it.
+The scenes `palette-composing-<theme>` and `explorer-composing-<theme>` show a field with composed text;
+`explorer-dialog-<theme>` shows the notice of a second "Open folder…".
 A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
 errors and warnings in the status bar.
+A window with no project shows only the hub there. While a tab's file is read, the file's words in the bar (line,
+indent, encoding, line ending, language) keep their room and are not drawn (`unseen`), so no other part moves. An
+`input` that is the head of its card (`head`) has no ring of its own, in any theme: the caret and the line under it
+show where the keys are. A `text` with `cut` ends in an ellipsis where it does not fit; with `cut_middle` its middle
+goes and its end stays (a path). A block with `stale` draws its marks as strong as the `stale` token says.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
-`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb.
+`-hc` split the centre in two groups and put the focus in the Explorer's list: each group keeps its breadcrumb, and the
+group worked in last has the line on its tab.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.
@@ -103,8 +118,8 @@ impl Present for File {
 - `Documents::present::<T>()` takes T's `Present` impl; `present_with` registers a form and a menu directly. A later
   registration of a type replaces the earlier one (a Luau overlay wins while it is loaded).
 - `ui.show(it)` and `ui.show_as(it, Form::Row)` build the object's presentation in a slab of its own. `Form` is
-  `Default`, `Row`, `Tab`, `Chip`, `Field`, `Gutter` or `Inline`; `Level` (`InBuffer`, `Raised`, `Overlay`) is the
-  look's elevation of a card.
+  `Default`, `Row`, `Tab`, `Chip`, `Field`, `Gutter` or `Inline`; `Level` (`InBuffer`, `Raised`, `Overlay`, `Modal`) is
+  the look's elevation of a card. A modal card (the palette) has the theme's `r-modal`, `sh-modal` and ring width.
 - `Documents::command::<T>(id, f)` is a typed command taking an `Obj<T>`; `command2::<T, U>` takes a T and a U (what
   a T dropped on a U runs). `Documents::run(e, id, args, origin)` runs one in a write transaction of its own.
 - For any block, `object(b)` is the object it shows (it or a block above it is a presentation or a list item),
@@ -122,7 +137,7 @@ instances. The host runs the engine's own frame (`tafl::Engine::frame`) first. T
    which rounds each edge on its own through `kvardi` (half away from zero), so the parts of a track sum to the track;
 3. places them, emits their display items (`items.rs`) and diffs them with the window's last items (`damage.rs`);
 4. gives the window's layer commits (`layers.rs`, the one store of what each layer drew last): the `Content` layer
-   (id 1) and one `Floating` layer per overlay card (`Level::Overlay`), which holds the card and everything inside it.
+   (id 1) and one `Floating` layer per overlay or modal card (`Level::Overlay`, `Level::Modal`), which holds the card and everything inside it.
    A card keeps its layer id while it shows, so a change under it never damages it. A layer's scene is `Some` only
    when an item of it changed, and its damage is exact; a new floating layer's damage is only its own items' reach,
    and a card that goes commits an empty scene over its old reach once.
@@ -283,13 +298,54 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   presentation of it; a primary click on one gives it.
 - **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
   with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping.
+- **The focus of a window is "given" or "chosen".**
+  - *Given:* `autofocus` put it there. It follows `autofocus` at each rebuild, also when its old block still exists.
+  - *Chosen:* the user put it there (click, Tab, arrow, or a command of the user through `keys_to`). It stays on the
+    same thing, or goes to `autofocus` as "given" where the rule already says that, or nowhere. It never moves to another
+    thing by itself.
+  - Any key that moves it, and a click, makes it "chosen". Enter or typing on a given focus makes it "chosen" too, so
+    that a wait that starts there does not lose it.
+
+  A given focus stays while an `autofocus` block still puts it on its block (a page can have more than one that asks: a
+  row that waits, and the first recent row); when none does, it goes where the topmost document's first one puts it.
+  When the part that holds it is built again (`switch`, `when`), it looks first for a block that asks inside the new
+  part, and only then in the whole window: after an open fails, the keys are on the row that asked, not on the first one.
+  **Enter acts on a given focus only when the user saw it there:** `Documents::shown` (the app calls it on `FrameDone`)
+  records the block of the frame on the screen, and `Documents::focus_unseen` says that the focus moved since. The app
+  then does nothing for Enter; a frame that moved the focus damages one pixel when nothing else changed. No timer.
+  `autofocus` puts it on the first block inside it that does something with Enter (a press or a text field), and on the
+  `ui.show` block itself only when nothing inside it does.
+- **A chosen focus and a branch** (`switch`, `when`) that builds another arm while the focus is in it: it goes to (1) the
+  one new block that is the same: the same kind, the same press command and the same object (the press's argument, else
+  the list item's); a block with no press and no object is known by its `label`; a text view is the document and the tab
+  it shows, so two texts are never the same block; else (2) where an `autofocus` block of the new arm puts it, as a given
+  focus; else (3) nowhere. It is never "the first with a press" or "the only one", so an Enter that was meant for one
+  thing never does another. A block that left a list (`each`) gives the focus to nothing too. A chosen focus that was
+  lost this way stays nowhere until a click or Tab: a later `autofocus` block does not take it, and an overlay that opens
+  and closes leaves it so. The focus that an overlay holds back follows a part that is built again under it, as the focus
+  does. A closed document is not
+  built again: its window's focus goes with it, and `autofocus` takes it again.
+- **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
+  at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
+  filter does), in its own window only. Close of a tab (the strip's button, "Cancel"
+  of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
+  group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
+  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it; when a dropped
+  tab covers it, the tab that is current in its group takes the keys. An open that
+  the user asks for (quick open, the answer of "New file", an Explorer open, a recent row) gives the keys to the text of
+  the tab it opens; a preview gives nothing. The answer of an open moves the keys only when they are where they were at
+  the ask, or nowhere that the user put them (`Documents::keys_mark`, `keys_stayed`). A tab or part
+  that goes by no command of the user moves nothing: the focus is nowhere, and Tab starts at the active group's text.
+  There is no command yet that closes a group or hides a dock.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
   focus's object.
 - **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
   `.group()` share one. An item that left the list is selected no more.
-- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`) and never written to the state; a commit appends to
+- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the input
+  method's caret in it (byte offsets; none shows when it hides it, and a range that is not between two characters puts it
+  at the end). A composed text longer than the field moves to the left so that the caret shows. It is never written to the state; a commit appends to
   the state; a surrounding delete removes chars before the cursor (at the field's end).
 - **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
 
@@ -381,13 +437,28 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   source). The reason is `why_words(PauseWhy)`: an exhaustive match, so a new reason cannot go unsaid; the hub's own text
   is shown beside it as a detail. The buttons are the commands of the palette (`index.*`); `App::press` runs them, and
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
+- **An open on its way.** `Opens` (`app/src/open.rs`) is the one owner of the open requests: a window waits for one at
+  most. `Opens::on_its_way` says what a window waits for; `sync_chrome` puts it in that window's status bar
+  (`StatusBar.opening`), or on its start page (`WindowView.opening_row` and `.opening`). It says it only after a frame
+  drawn after the ask was shown (the window's `FrameDone`, `App::say_waits`), so a fast open shows no words; an ask that
+  changes no pixel damages one pixel of the content layer, so that the compositor answers. The waiting row has the press
+  `open.cancel`, so Enter on it cancels, and the focus stays on the row that asked. A held key runs nothing.
+- **Looks** (`app/src/looks.rs`, `App::asks`). Each open and each read of a tab's file is a look of its own, on a thread of its own:
+  no ask joins another look, so a new ask is never behind one that hangs. A look that nobody waits for any more (a newer
+  ask of the window or the tab, "Cancel", a closed window or tab) is abandoned. Only abandoned looks that still run are
+  counted, with 32 for the app (`MOST_ABANDONED`): at that number a new ask waits until one ends, and says so. The notice
+  "… has not started" has one owner (`App::say_held`): it is there while the window has a look that is held, and no
+  longer. A look that ends with no answer (a panic, a thread that cannot start) ends its wait with an error. The app does
+  not wait for a look to end: the last window closes and the app ends.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
-  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
+  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `App::check_recent` marks the
   folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
   none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
   which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
-  to `9` open the rows ([key dispatch](#key-dispatch)). The first recent project, else the first action, has the
+  to `9` open the rows ([key dispatch](#key-dispatch)): only a row that the frame on the screen has at that place, as
+  Enter acts only on what was seen. The keys of a row whose wait ended go back to its folder, not to its place
+  (`Views` holds the folder). The first recent project, else the first action, has the
   `autofocus` of mynd: the page's first frame gives it the focus and its ring.
 - **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
   of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows
@@ -407,7 +478,7 @@ text of a focused field. A list key, Enter and the wheel first bring a
 filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
 ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
-focus of a window that has none.
+focus of a window that has none (not of one whose focused block is gone; see Focus).
 
 ## The window, its frames and the pointer
 
@@ -485,7 +556,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
   `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
   hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
-  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). The
+  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). A list
+  that a filter or the chip leaves empty says so in `Head::none` (`No file matches.`): words, not a row, so no key or
+  click goes there. The
   Explorer's `sync` is the one writer of its `Head`; the Search view and the index controls read the same words.
 - **Filter and "Changed".** `App::explorer_filter` takes the typed text (the focus's key routing calls it; Esc is the empty
   text). A filter or the chip narrows the rows; a folder whose listing is here opens to show what it holds that passes, and
@@ -495,7 +568,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   `file.show-all` lists it again with the method's most (20,000).
 - **States.** The first listing is three bars (one for a folder), with no animation: nothing moves while nothing changes.
   An empty project is the kit's empty state with its two actions (`file.new`, `file.open-folder`). A hub that is away
-  shows a chip and a notice under the head; the rows stay.
+  shows a chip and a notice under the head; the rows stay, their git marks weaker (`stale`), and the status bar says
+  nothing about the index.
+- **Keys.** `explorer.focus` shows the left dock of its window and gives the keys to its list; it has no key binding.
 - **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the empty state's buttons
   run `explorer.filter`, `explorer.toggle-changed`, `file.new`, `file.open-folder` and `file.show-all`. What asks the
   disk or the window (new file, open folder, rename, move) waits as an intent; `App::do_intents` runs it in the same
@@ -521,15 +596,14 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
   of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
-  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value; `mynd` does not draw it yet.
+  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
-  task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
-  counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
-  path that is being opened already is not asked again: the window waits for the answer on its way. A look on a mount
-  that hangs keeps its thread until the kernel lets go; when all four threads are taken, the next request says that it
-  waits. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
+  look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
+  older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
   what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
-  The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
+  Each recent folder has at most one look under way, on a thread of its own, which nothing waits for, and an answer of
+  its own (`Msg::Gone`): a folder that hangs hides nothing about the others and costs one thread. A check that is asked
+  meanwhile looks once more after that answer, so the answers for one folder come in order (`Welcome` holds the looks). A new file is made by `App::io`, so on a
   mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
   thread (`App::open_now`).
 - **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the

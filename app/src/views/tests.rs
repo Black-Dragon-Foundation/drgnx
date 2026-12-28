@@ -76,6 +76,7 @@ fn the_head_says_what_is_on_and_what_is_away() {
         filtering: true,
         found: 5,
         of: 9412,
+        none: String::new(),
     };
     let h = e.write(tafl::Origin::Model, |w| w.insert(head));
     let at = mynd::Placement {

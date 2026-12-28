@@ -19,7 +19,7 @@ use kvardi::Lp;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
-    TextEv, Ui, Wheel,
+    TextEv, Ui, Wheel, WindowFrame,
 };
 use skjal::{Document, ExcerptPos, Excerpts, Sel};
 use skra::{DocId, WriterId};
@@ -351,7 +351,15 @@ fn preedit_is_display_only_and_commits_one_edit() {
                 .expect("the document")
         };
         let v0 = version(&docs);
-        docs.text_input(b2, &mut e, 1, TextEv::Preedit("ni".into()));
+        docs.text_input(
+            b2,
+            &mut e,
+            1,
+            TextEv::Preedit {
+                text: "ni".into(),
+                cursor: (2, 2),
+            },
+        );
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(version(&docs), v0, "the preedit edited the document");
         assert_eq!(text_of(&docs, doc), "hello\nworld\n");
@@ -1042,6 +1050,142 @@ fn a_read_only_view_with_the_focus_keeps_its_caret_and_arms_no_timer() {
         assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(e.stats().timers, 0, "a read-only view armed a timer");
+    })
+    .unwrap();
+}
+
+/// The right edges of the clips of the code text among COMMITS, without the line numbers.
+fn text_right_edges(commits: &[glitnir::layer::LayerCommit], after: i32) -> Vec<i32> {
+    content_prims(commits)
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } if run.x >= after => Some(run.clip.x + run.clip.w),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A file of TEXT in a view with line numbers, 800 by 600, drawn with the focus and the cursor at CHAR.
+fn long_file(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    (docs, e, w): (&mut Documents, &mut Engine, &mut common::Win),
+    text: &str,
+    at: usize,
+) -> (BlockId, Obj<ViewModel>, Vec<glitnir::layer::LayerCommit>) {
+    let doc = docs.open_text(document(b, sb, "wide.txt", text));
+    let (i, v) = editor(docs, e, doc, 800.0, 600.0, |ui, v| {
+        ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+    });
+    frame(b, docs, e, w, 1.0, &[i]);
+    docs.set_user_writer(ME);
+    docs.set_cursors(
+        e,
+        v,
+        ME,
+        &[Sel {
+            anchor: at,
+            head: at,
+        }],
+    )
+    .expect("the cursor");
+    let block = view_block(docs, i);
+    assert!(docs.set_focus(1, block), "a view does not take the focus");
+    let commits = frame(b, docs, e, w, 1.0, &[i]);
+    (block, v, commits)
+}
+
+#[test]
+fn the_text_of_a_file_ends_12_px_before_the_edge_with_and_without_a_thumb() {
+    saman::entry(|b2| {
+        for more in [0, 100] {
+            let (sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let text = format!("{}\n{}", "x".repeat(300), lines(more));
+            let (_, _, commits) = long_file(b2, &sb, (&mut docs, &mut e, &mut w), &text, 0);
+            let edges = text_right_edges(&commits, 53);
+            assert_eq!(
+                edges.iter().max(),
+                Some(&(800 - 12)),
+                "{more} lines: {edges:?}"
+            );
+            // the band of the current line still goes to the edge
+            let lh = line_h(b2, &w);
+            assert!(
+                content_prims(&commits).iter().any(|p| matches!(
+                    p,
+                    Prim::Quad { rect, .. } if rect.x == 0 && rect.w == 800 && rect.h == lh
+                )),
+                "{more} lines: the band stops short of the edge"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_pointer_and_the_caret_stop_where_the_text_stops() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let text = format!("{}\n", "x".repeat(300));
+        // the cursor is at a column that does not show
+        let (block, v, _) = long_file(b2, &sb, (&mut docs, &mut e, &mut w), &text, 200);
+        assert_eq!(docs.caret(block), None, "a caret past the edge of the text");
+        let cell = w
+            .cache
+            .get(b2, &w.fonts, stafr::Role::Code, "0", None, &scale(1.0))
+            .width() as f32;
+        // the strip of the thumb, in a file that has none: the last whole column, so that the caret shows
+        docs.click_focus(&mut e, 1, (Lp(796.0), Lp(5.0)));
+        let last = ((800.0 - 12.0 - 53.0) / cell).floor() as usize;
+        assert_eq!(docs.view_cursor(v), Some((0, last)));
+        let shown = docs.instances();
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &shown);
+        assert!(docs.caret(block).is_some(), "the caret does not show");
+    })
+    .unwrap();
+}
+
+#[test]
+fn each_window_ends_the_text_of_its_view_12_px_before_its_own_edge() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "wide.txt", &"x".repeat(300)));
+        for (window, width) in [(1, 800.0_f32), (2, 500.0)] {
+            let v = docs.open_view(&mut e, doc).expect("open the view");
+            let name = format!("editor-{window}");
+            docs.register(&name, move |ui, _| {
+                ui.view(v).line_numbers().width(Lp(width)).height(Lp(600.0));
+                Ok(())
+            });
+            let mut place = at(width, 600.0);
+            place.window = window;
+            let i = docs
+                .open(&mut e, &name, Args::new(), place)
+                .expect("open the editor");
+            let commits = docs
+                .frame(
+                    b2,
+                    WindowFrame {
+                        engine: &mut e,
+                        window,
+                        scale: scale(1.0),
+                        fonts: &w.fonts,
+                        cache: &mut w.cache,
+                        atlases: &mut w.atlases,
+                        theme: &w.theme,
+                    },
+                    &[i],
+                )
+                .expect("the frame");
+            let edges = text_right_edges(&commits, 53);
+            assert_eq!(edges.iter().max(), Some(&(width as i32 - 12)), "{window}");
+        }
     })
     .unwrap();
 }

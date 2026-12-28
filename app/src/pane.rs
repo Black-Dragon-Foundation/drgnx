@@ -6,7 +6,7 @@
 //! its tab closes as any other.
 //!
 //! A tab's place is the document `source:<tab>`, which the window's card embeds. It shows the file's text in a view
-//! block, nothing while the file is read, or the reason why there is no text.
+//! block, "Waiting for PATH" with "Try again" and "Cancel" while the file is read, or the reason why there is no text.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -17,16 +17,18 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use kvardi::Lp;
 use mynd::view::ViewModel;
 use runstav::path_text;
 use skald::registry::Grammars;
 use skra::DocId;
-use smidja::{Ref, TabId};
+use smidja::{Ref, TabId, WorkbenchRead as _};
 use tafl::{Obj, Origin};
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
+use crate::looks::Ends;
 
 /// What a tab's place says when its tab is not a file.
 const NOT_A_FILE: &str = "The editor cannot show this tab yet.";
@@ -78,18 +80,14 @@ const FAILED: u64 = 2;
 /// changes it.
 struct File {
     shows: Shows,
-    /// A thread reads it: only the answer with this number is taken.
-    reading: Option<u64>,
+    /// The reads that run or wait for a place, newest last: the first answer counts, and the others are abandoned.
+    reads: Vec<FileRead>,
     /// The file changed while it was read: it is read again.
     again: bool,
     /// The file was deleted while it showed its text.
     gone: bool,
     /// The watches that say when the file changes: of its folder, and of the folder that a link points into.
     watches: Vec<eitri::watch::Watch>,
-    /// Ends the read that runs, when no tab shows the file any more.
-    stop: saman::Cancel,
-    /// When the read that runs starts its work (after its wait).
-    started: Option<stund::Instant>,
     /// Before this time no read of the file starts.
     not_before: Option<stund::Instant>,
     /// The reads in a row that ended because the file changed under them.
@@ -100,16 +98,25 @@ impl File {
     fn new(shows: Shows) -> File {
         File {
             shows,
-            reading: None,
+            reads: Vec::new(),
             again: false,
             gone: false,
             watches: Vec::new(),
-            stop: saman::Cancel::new(),
-            started: None,
             not_before: None,
             tries: 0,
         }
     }
+}
+
+/// One read of a file: a look of [`crate::looks`].
+struct FileRead {
+    look: u64,
+    /// The tab that waits for it: each tab that waits has a read of its own. None for a read of a changed file.
+    tab: Option<u64>,
+    /// Ends it, when nobody waits for it any more.
+    stop: saman::Cancel,
+    /// When its thread starts its work (after its wait).
+    started: Option<stund::Instant>,
 }
 
 /// What a file's tabs show.
@@ -128,6 +135,11 @@ struct Tab {
     model: Obj<Source>,
     /// The tab's own view of the document: its scroll and cursors.
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
+    /// The OS window that shows it.
+    os: u64,
+    /// The window that asked for the tab's file and the window's frame it was asked after: the place says nothing of
+    /// the wait until a later frame was shown ([`App::say_tabs`]).
+    quiet: Option<(u64, u64)>,
 }
 
 /// What a thread read, or what a watch heard.
@@ -359,8 +371,26 @@ fn drop_on_a_thread(what: Box<dyn std::any::Any + Send>) {
     }
 }
 
-/// The document of a tab's place: the view of its file; nothing while the file is read; else the kit's empty state
-/// with the reason.
+bod::command! {
+    id: "file.read-again",
+    title: "Try again",
+    doc: "Start a new read of the file that a tab waits for. A click on the words under \"Waiting for\" runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(serde_json::json!({})),
+}
+
+bod::command! {
+    id: "file.stop-wait",
+    title: "Cancel",
+    doc: "Close the tab that waits for its file. A click on the words under \"Waiting for\" runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(serde_json::json!({})),
+}
+
+/// The document of a tab's place: the view of its file; what it waits for while the file is read, with "Try again" and
+/// "Cancel" (the look's `opening.html`); else the kit's empty state with the reason.
 fn install(
     docs: &mut mynd::Documents,
     tab: u64,
@@ -383,6 +413,7 @@ fn install(
                             .width(mynd::Size::Fill(1.0))
                             .height(mynd::Size::Fill(1.0));
                     }
+                    (LOADING, _) => waiting(ui, model),
                     (FAILED, _) => {
                         ui.centred_state("file", move |r| model.get(r).sentence)
                             .width(mynd::Size::Fill(1.0))
@@ -405,7 +436,119 @@ fn install(
     });
 }
 
+/// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
+fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
+    ui.when(
+        move |r| !model.get(r).sentence.is_empty(),
+        move |ui| {
+            ui.column(move |ui| {
+                // two lines, 21 px from one to the next (`opening.html`, `.waits`)
+                ui.row(move |ui| {
+                    ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
+                        .colour(mot::Token::Muted)
+                        .cut();
+                })
+                .centre()
+                .height(Lp(21.0));
+                ui.row(move |ui| {
+                    for (words, command) in [
+                        ("Try again", "file.read-again"),
+                        ("Cancel", "file.stop-wait"),
+                    ] {
+                        ui.text(move |_| words.to_owned())
+                            .press(command, Some(model.erase()));
+                    }
+                })
+                .centre()
+                .gap(Lp(14.0))
+                .height(Lp(21.0));
+            })
+            .pad(mynd::Pad {
+                left: 53.0,
+                top: 0.0,
+                right: 16.0,
+                bottom: 0.0,
+            });
+        },
+    );
+}
+
 impl App {
+    /// The tab whose place is PLACE.
+    pub(crate) fn tab_of_place(&self, place: tafl::AnyObj) -> Option<TabId> {
+        self.panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.model.erase() == place)
+            .map(|(id, _)| TabId(*id))
+    }
+
+    /// The first tab that shows PATH: window OS's own when it has one.
+    fn tab_showing(&self, os: u64, path: &Path) -> villa::Result<TabId> {
+        let shows = |t: &&Tab| t.path.as_deref() == Some(path);
+        let tabs = &self.panes.tabs;
+        tabs.iter()
+            .find(|(_, t)| shows(t) && t.os == os)
+            .or_else(|| tabs.iter().find(|(_, t)| shows(t)))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))
+    }
+
+    /// The tab that shows view VIEW.
+    pub(crate) fn tab_of_view(&self, view: Obj<ViewModel>) -> Option<TabId> {
+        self.panes
+            .tabs
+            .iter()
+            .find(|(_, t)| t.view.get() == Some(view))
+            .map(|(id, _)| TabId(*id))
+    }
+
+    /// The tab whose view is to be in VIEW.
+    pub(crate) fn tab_of_cell(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> Option<TabId> {
+        self.panes
+            .tabs
+            .iter()
+            .find(|(_, t)| Rc::ptr_eq(&t.view, view))
+            .map(|(id, _)| TabId(*id))
+    }
+
+    /// The file of tab TAB, while it is read for the first time.
+    pub(crate) fn first_read(&self, tab: TabId) -> Option<&Path> {
+        let path = self.panes.tabs.get(&tab.0)?.path.as_deref()?;
+        let file = self.panes.files.get(path)?;
+        (matches!(file.shows, Shows::Nothing) && !file.reads.is_empty()).then_some(path)
+    }
+
+    /// Where tab TAB's view is, once the tab has one.
+    pub(crate) fn view_cell(&self, tab: TabId) -> Option<Rc<Cell<Option<Obj<ViewModel>>>>> {
+        self.panes.tabs.get(&tab.0).map(|t| t.view.clone())
+    }
+
+    /// The file of the tab of window OS that has the keys, and whether its text has them (else its tab in the strip or a
+    /// word of its place); a test reads it.
+    #[doc(hidden)]
+    pub fn keys_in(&mut self, os: u64) -> Option<(PathBuf, bool)> {
+        let (tab, text) = self.focused_tab(os)?;
+        let path = self.panes.tabs.get(&tab.0)?.path.clone()?;
+        Some((path, text))
+    }
+
+    /// Read the file of tab TAB again, when it still waits for it: its read before is abandoned.
+    pub(crate) fn read_again(&mut self, tab: TabId) {
+        let Some(path) = self.panes.tabs.get(&tab.0).and_then(|t| t.path.clone()) else {
+            return;
+        };
+        let Some(file) = self.panes.files.get_mut(&path) else {
+            return;
+        };
+        if !matches!(file.shows, Shows::Nothing) {
+            return;
+        }
+        file.not_before = None;
+        self.start_read(path, Some(tab.0));
+        self.say_held();
+    }
+
     /// Load the grammars that ENV's folders name, on a thread of their own: the views have their colours from the frame
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
@@ -556,14 +699,8 @@ impl App {
     /// Closes the tab that shows PATH in window OS: for a test, which presses no tab.
     #[doc(hidden)]
     pub fn close_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
-        let tab = self
-            .panes
-            .tabs
-            .iter()
-            .find(|(_, t)| t.path.as_deref() == Some(path))
-            .map(|(id, _)| TabId(*id))
-            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
-        self.intent(os, |d, _| d.close(tab, smidja::Origin::User).map(|_| ()))
+        let tab = self.tab_showing(os, path)?;
+        self.close_tab(os, tab)
             .map_err(|r| villa::Error::refused(r.to_string()))
     }
 
@@ -580,13 +717,7 @@ impl App {
     /// file. For a test.
     #[doc(hidden)]
     pub fn split_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
-        let tab = self
-            .panes
-            .tabs
-            .iter()
-            .find(|(_, t)| t.path.as_deref() == Some(path))
-            .map(|(id, _)| TabId(*id))
-            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        let tab = self.tab_showing(os, path)?;
         let group = self
             .workbench
             .snapshot(&mut self.engine)
@@ -600,7 +731,11 @@ impl App {
             d.split(group, smidja::Side::Right, smidja::Origin::User)
                 .map(|_| ())
         })
-        .map_err(|r| villa::Error::refused(r.to_string()))
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        // the keys go to the same document in the group that the split made active
+        let to = self.current_tab(os);
+        self.keys_to(os, to);
+        Ok(())
     }
 
     /// Whether a read of the file PATH runs: a huge file shows its start while its whole is still read.
@@ -609,7 +744,7 @@ impl App {
         self.panes
             .files
             .get(path)
-            .is_some_and(|f| f.reading.is_some())
+            .is_some_and(|f| !f.reads.is_empty())
     }
 
     /// How the table holds the file PATH: `loading`, `ready` or `failed`; none for a file no tab showed.
@@ -633,23 +768,30 @@ impl App {
             .copied()
             .filter(|id| !parts.tabs.contains_key(&TabId(*id)))
             .collect();
-        let shown: Vec<(u64, Option<PathBuf>)> = parts
+        // the OS window that shows each group
+        let draft = snap.read();
+        let windows: BTreeMap<_, u64> = self
+            .wins
+            .iter()
+            .flat_map(|(os, w)| draft.groups(*w).into_iter().map(move |g| (g, *os)))
+            .collect();
+        let shown: Vec<(u64, u64, Option<PathBuf>)> = parts
             .groups
-            .values()
-            .filter_map(|g| g.active)
-            .filter_map(|id| {
+            .iter()
+            .filter_map(|(g, x)| Some((windows.get(g).copied().unwrap_or(0), x.active?)))
+            .filter_map(|(os, id)| {
                 let path = match &parts.tabs.get(&id)?.r {
                     Ref::File { path, .. } => Some(PathBuf::from(path_text::decode(path))),
                     _ => None,
                 };
-                Some((id.0, path))
+                Some((id.0, os, path))
             })
             .collect();
         for id in gone {
             self.unbind_tab(id);
         }
-        for (id, path) in shown {
-            self.bind_tab(id, path);
+        for (id, os, path) in shown {
+            self.bind_tab(id, os, path);
         }
     }
 
@@ -677,6 +819,7 @@ impl App {
     pub(crate) fn reset_panes(&mut self) {
         let old = std::mem::take(&mut self.panes.tabs);
         self.panes.spare.extend(old.into_values().map(|t| t.model));
+        self.abandon_reads(|_| true);
         let files = std::mem::take(&mut self.panes.files);
         (self.panes.closer)(Box::new(
             files.into_values().map(|f| f.watches).collect::<Vec<_>>(),
@@ -696,26 +839,47 @@ impl App {
         }
         docs.unregister(&source_name(id));
         self.panes.spare.push(t.model);
+        self.abandon_reads(|r| r.tab == Some(id));
         self.release(t.path);
     }
 
-    /// The file PATH is let go when no tab shows it. A read that still runs for it is dropped when it answers.
+    /// The one rule of a file's text and its read: they live together, while a tab of an open window shows the file.
+    /// When none does, both go: the reads are ended, the text is closed and the note of a change is dropped, so that no
+    /// file stays with its first part, or with a text from before a change, and no read for the rest. The next tab that
+    /// shows PATH reads it again.
     fn release(&mut self, path: Option<PathBuf>) {
         let Some(path) = path else {
             return;
         };
-        if self
+        let shown = self
             .panes
             .tabs
             .values()
-            .any(|o| o.path.as_ref() == Some(&path))
-        {
+            .any(|t| t.path.as_ref() == Some(&path) && self.windows.contains_key(&t.os));
+        if shown {
             return;
         }
         let Some(file) = self.panes.files.remove(&path) else {
             return;
         };
-        file.stop.cancel();
+        for read in &file.reads {
+            read.stop.cancel();
+            self.asks.abandon(read.look);
+        }
+        // the tabs of closed windows lose their view of the text that goes
+        let left: Vec<_> = self
+            .panes
+            .tabs
+            .values()
+            .filter(|t| t.path.as_ref() == Some(&path))
+            .map(|t| (t.model, t.view.clone()))
+            .collect();
+        for (model, view) in left {
+            if let Some(v) = view.take() {
+                self.docs.documents().close_view(v);
+            }
+            self.clear_place(model);
+        }
         let doc = match file.shows {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,
@@ -740,7 +904,11 @@ impl App {
     /// The token that ends the read of the file PATH: for a test.
     #[doc(hidden)]
     pub fn pane_stop(&self, path: &Path) -> Option<saman::Cancel> {
-        self.panes.files.get(path).map(|f| f.stop.clone())
+        self.panes
+            .files
+            .get(path)
+            .and_then(|f| f.reads.last())
+            .map(|r| r.stop.clone())
     }
 
     /// How many reads were started: a test counts the reads of a file that changes all the time.
@@ -751,18 +919,22 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
-    fn bind_tab(&mut self, id: u64, path: Option<PathBuf>) {
+    fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
+        let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         match self.panes.tabs.get_mut(&id) {
             Some(t) if t.path != path => {
+                t.os = os;
                 let old = std::mem::replace(&mut t.path, path.clone());
                 let (model, view) = (t.model, t.view.take());
                 if let Some(v) = view {
                     self.docs.documents().close_view(v);
                 }
                 self.clear_place(model);
+                // the tab waits for its file before no more
+                self.abandon_reads(|r| r.tab == Some(id));
                 self.release(old);
             }
-            Some(_) => {}
+            Some(t) => t.os = os,
             None => {
                 let model = match self.panes.spare.pop() {
                     Some(m) => {
@@ -783,16 +955,75 @@ impl App {
                     path: path.clone(),
                     model,
                     view,
+                    os,
+                    quiet: None,
                 };
                 self.panes.tabs.insert(id, tab);
             }
         }
+        // each tab that waits has a read of its own, so that a new click is never behind a read that hangs (a made
+        // scene's file has none, and gets none); the tab of a closed window waits for nothing
         if let Some(path) = &path
-            && !self.panes.files.contains_key(path)
+            && self.windows.contains_key(&os)
+            && self
+                .panes
+                .files
+                .get(path)
+                .is_none_or(|f| fresh && matches!(f.shows, Shows::Nothing) && !f.reads.is_empty())
         {
-            self.start_read(path.clone());
+            self.start_read(path.clone(), Some(id));
+        }
+        // a read that is on its way is said after a frame drawn for this ask: a fast one shows its text with no words
+        // before it
+        if fresh {
+            let waits = path.as_ref().is_some_and(|p| {
+                self.panes
+                    .files
+                    .get(p)
+                    .is_some_and(|f| matches!(f.shows, Shows::Nothing) && !f.reads.is_empty())
+            });
+            let asked = self
+                .windows
+                .get(&os)
+                .filter(|_| waits)
+                .map(|w| (os, w.commits));
+            if let Some(t) = self.panes.tabs.get_mut(&id) {
+                t.quiet = asked;
+            }
+        } else if let Some(commits) = self.windows.get(&os).map(|w| w.commits)
+            && let Some(t) = self.panes.tabs.get_mut(&id)
+            && t.quiet.is_some_and(|(w, _)| w != os)
+        {
+            // the tab moved to another window: that one's frames say its wait
+            t.quiet = Some((os, commits));
         }
         self.show_tab(id);
+    }
+
+    /// A tab of window OS waits to say its read after the frame COMMITS.
+    pub(crate) fn panes_unsaid(&self, os: u64, commits: u64) -> bool {
+        self.panes
+            .tabs
+            .values()
+            .any(|t| t.quiet == Some((os, commits)))
+    }
+
+    /// Window OS showed its frame SHOWN: its tabs that were asked for before it say their wait now.
+    pub(crate) fn say_tabs(&mut self, os: u64, shown: u64) -> bool {
+        let due: Vec<u64> = self
+            .panes
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.quiet.is_some_and(|(w, asked)| w == os && asked < shown))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &due {
+            if let Some(t) = self.panes.tabs.get_mut(id) {
+                t.quiet = None;
+            }
+            self.show_tab(*id);
+        }
+        !due.is_empty()
     }
 
     /// The place MODEL holds nothing of the file before: its next round.
@@ -806,27 +1037,130 @@ impl App {
         });
     }
 
-    /// A thread reads PATH; [`App::take_read`] takes its answer.
-    fn start_read(&mut self, path: PathBuf) {
-        self.panes.ticket += 1;
-        let ticket = self.panes.ticket;
+    /// The reads of the files that WHICH names are abandoned.
+    fn abandon_reads(&mut self, which: impl Fn(&FileRead) -> bool) {
+        for file in self.panes.files.values_mut() {
+            file.reads.retain(|r| {
+                let out = which(r);
+                if out {
+                    r.stop.cancel();
+                    self.asks.abandon(r.look);
+                }
+                !out
+            });
+        }
+    }
+
+    /// PATH is read, for tab TAB when one waits for it (its read before is abandoned); [`App::take_read`] takes the
+    /// answer.
+    fn start_read(&mut self, path: PathBuf, tab: Option<u64>) {
+        if tab.is_some() {
+            self.abandon_reads(|r| r.tab == tab);
+        }
+        let (look, now) = self.asks.ask();
         let file = self
             .panes
             .files
             .entry(path.clone())
             .or_insert_with(|| File::new(Shows::Nothing));
-        file.reading = Some(ticket);
         file.again = false;
-        let first = matches!(file.shows, Shows::Nothing);
-        let (stop, huge) = (file.stop.clone(), self.panes.huge);
+        file.reads.push(FileRead {
+            look,
+            tab,
+            stop: saman::Cancel::new(),
+            started: None,
+        });
+        if now {
+            self.spawn_read(path, look);
+        }
+    }
+
+    /// Start the thread of the read whose look is LOOK, when a file still has it.
+    pub(crate) fn start_held_read(&mut self, look: u64) {
+        let Some(path) = self
+            .panes
+            .files
+            .iter()
+            .find(|(_, f)| f.reads.iter().any(|r| r.look == look))
+            .map(|(path, _)| path.clone())
+        else {
+            return;
+        };
+        self.spawn_read(path, look);
+    }
+
+    /// The window that waits for the read LOOK.
+    pub(crate) fn window_of_read(&self, look: u64) -> Option<u64> {
+        let read = self
+            .panes
+            .files
+            .values()
+            .find_map(|f| f.reads.iter().find(|r| r.look == look))?;
+        self.panes.tabs.get(&read.tab?).map(|t| t.os)
+    }
+
+    /// The thread of LOOK ended: a read that it still is gave no answer, and its file says so. Whether one did.
+    pub(crate) fn read_ended(&mut self, look: u64) -> bool {
+        let mut lost = None;
+        for (path, file) in &mut self.panes.files {
+            let reads = file.reads.len();
+            file.reads.retain(|r| r.look != look);
+            if file.reads.len() < reads && file.reads.is_empty() {
+                lost = Some(path.clone());
+            }
+        }
+        let Some(path) = lost else {
+            return false;
+        };
+        self.no_reader(&path, &"the read ended with no answer");
+        for id in self.tabs_of_file(&path) {
+            self.show_tab(id);
+        }
+        true
+    }
+
+    /// A window closed (its tabs stay in the workbench): the reads that its tabs waited for are abandoned, and the files
+    /// that it showed are let go unless another open window shows them ([`App::release`]).
+    pub(crate) fn abandon_closed_reads(&mut self) {
+        let (windows, tabs) = (&self.windows, &self.panes.tabs);
+        let closed: BTreeMap<u64, Option<PathBuf>> = tabs
+            .iter()
+            .filter(|(_, t)| !windows.contains_key(&t.os))
+            .map(|(id, t)| (*id, t.path.clone()))
+            .collect();
+        self.abandon_reads(|r| r.tab.is_some_and(|t| closed.contains_key(&t)));
+        for path in closed.into_values() {
+            self.release(path);
+        }
+    }
+
+    fn spawn_read(&mut self, path: PathBuf, look: u64) {
+        self.panes.ticket += 1;
         let hold = self.panes.hold.take();
+        let huge = self.panes.huge;
         let now = stund::Instant::now();
+        let Some(file) = self.panes.files.get_mut(&path) else {
+            return;
+        };
         let wait = file
             .not_before
             .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
-        file.started = now.checked_add(wait);
+        let first = matches!(file.shows, Shows::Nothing);
+        let Some(read) = file.reads.iter_mut().find(|r| r.look == look) else {
+            return;
+        };
+        read.started = now.checked_add(wait);
+        let stop = read.stop.clone();
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
+        // made here and moved in: a thread that does not start says that it ended too
+        let ends = Ends {
+            post: post.clone(),
+            look,
+            done: None,
+        };
         let started = saman::spawn_thread("app:open-file", move |b| {
+            // dropped last: after the answer is sent
+            let _ends = ends;
             if !wait.is_zero() {
                 // a file that changes all the time (a log) is left alone for a pause after each read. No event says that
                 // its writer is done, so this is a one-time wait, on the reading thread
@@ -847,7 +1181,7 @@ impl App {
             let answer = |doc: villa::Result<skjal::Document>, head, watches| {
                 let read = Read::File {
                     path: at.clone(),
-                    ticket,
+                    ticket: look,
                     doc: doc.map(Box::new),
                     head,
                     watches,
@@ -867,7 +1201,12 @@ impl App {
         });
         match started {
             Ok(thread) => drop(thread),
-            Err(e) => self.no_reader(&path, &e),
+            Err(e) => {
+                if let Some(file) = self.panes.files.get_mut(&path) {
+                    file.reads.retain(|r| r.look != look);
+                }
+                self.no_reader(&path, &e);
+            }
         }
     }
 
@@ -876,7 +1215,6 @@ impl App {
         let Some(file) = self.panes.files.get_mut(path) else {
             return;
         };
-        file.reading = None;
         let why = format!("The file could not be read: {e}");
         if matches!(file.shows, Shows::Text(_)) {
             self.not_read(path, &why);
@@ -900,7 +1238,13 @@ impl App {
                     shows: Shows::Nothing,
                     ..
                 }),
-            ) => (LOADING, String::new()),
+            ) => (
+                LOADING,
+                t.path
+                    .as_ref()
+                    .filter(|_| t.quiet.is_none())
+                    .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+            ),
             Some(Some(File {
                 shows: Shows::Why(why),
                 ..
@@ -942,8 +1286,8 @@ impl App {
     /// The file at PATH changed on disk: it is read again, after the read that runs when one does.
     fn file_changed(&mut self, path: PathBuf) {
         match self.panes.files.get_mut(&path) {
-            Some(f) if f.reading.is_some() => f.again = true,
-            Some(_) => self.start_read(path),
+            Some(f) if !f.reads.is_empty() => f.again = true,
+            Some(_) => self.start_read(path, None),
             None => {}
         }
     }
@@ -961,7 +1305,7 @@ impl App {
             .panes
             .files
             .get_mut(&path)
-            .filter(|f| f.reading == Some(ticket))
+            .filter(|f| f.reads.iter().any(|r| r.look == ticket))
         else {
             (self.panes.closer)(Box::new((watches, doc.ok())));
             return;
@@ -972,12 +1316,27 @@ impl App {
             (self.panes.closer)(Box::new(before));
         }
         if !head {
-            file.reading = None;
             let now = stund::Instant::now();
             let took = file
-                .started
+                .reads
+                .iter()
+                .find(|r| r.look == ticket)
+                .and_then(|r| r.started)
                 .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
             file.not_before = now.checked_add(pause_after(took));
+            // it answered: its thread ends, and it is waited for no more
+            file.reads.retain(|r| r.look != ticket);
+        }
+        // the first answer counts for every tab of the file
+        for r in file.reads.iter().filter(|r| r.look != ticket) {
+            r.stop.cancel();
+            self.asks.abandon(r.look);
+        }
+        file.reads.retain(|r| r.look == ticket);
+        // the read whose start shows is the file's from here: it ends with the file's last tab, not with the tab that
+        // asked it
+        for r in &mut file.reads {
+            r.tab = None;
         }
         let mut again = !head && std::mem::take(&mut file.again);
         let deleted_before = file.gone;
@@ -1054,7 +1413,7 @@ impl App {
             self.all_dirty();
         }
         if again {
-            self.start_read(path);
+            self.start_read(path, None);
         }
     }
 
@@ -1070,7 +1429,13 @@ impl App {
     /// write into a read.
     #[doc(hidden)]
     pub fn conflict_a_read(&mut self, path: &Path) {
-        let Some(ticket) = self.panes.files.get(path).and_then(|f| f.reading) else {
+        let Some(ticket) = self
+            .panes
+            .files
+            .get(path)
+            .and_then(|f| f.reads.last())
+            .map(|r| r.look)
+        else {
             return;
         };
         let changed = villa::Error::conflict("the file changed under the read");
@@ -1166,6 +1531,8 @@ impl App {
                 Read::Changed(path) => self.file_changed(path),
             }
         }
+        // a read that answered abandoned the others, which may have waited for a place
+        self.say_held();
     }
 
     fn colour_with(&mut self, grammars: Grammars, wake: mynd::view::Wake) {

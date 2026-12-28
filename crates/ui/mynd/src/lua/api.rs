@@ -299,6 +299,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "round_top" => {
                 b.round_top(num(&v).ok_or_else(|| err("`round_top` is a number"))? as f32);
             }
+            "mark_top" => {
+                b.mark_top(token(&v)?);
+            }
             "rule_below" => {
                 b.rule_below(token(&v)?);
             }
@@ -318,6 +321,16 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "plain" => {
                 if truthy(&v) {
                     b.plain();
+                }
+            }
+            "head" => {
+                if truthy(&v) {
+                    b.head();
+                }
+            }
+            "unseen" => {
+                if truthy(&v) {
+                    b.unseen();
                 }
             }
             "colour" => {
@@ -349,6 +362,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "fg" => T::Fg,
         "muted" => T::Muted,
         "subtle" => T::Subtle,
+        "zero-count" => T::ZeroCount,
         "disabled" => T::Disabled,
         "border" => T::Border,
         "border-subtle" => T::BorderSubtle,
@@ -409,6 +423,7 @@ fn level(o: &Option<Table>) -> mlua::Result<Level> {
         None | Some("in-buffer") => Ok(Level::InBuffer),
         Some("raised") => Ok(Level::Raised),
         Some("overlay") => Ok(Level::Overlay),
+        Some("modal") => Ok(Level::Modal),
         Some(l) => Err(err(format!("there is no level `{l}`"))),
     }
 }

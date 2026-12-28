@@ -86,6 +86,9 @@ fn text_event(text: &str) -> TextEv {
     TextEv {
         id,
         len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        // a commit has no caret: a marked text's is set by `mark` from the selected range
+        cursor_begin: i32::try_from(text.len()).unwrap_or(i32::MAX),
+        cursor_end: i32::try_from(text.len()).unwrap_or(i32::MAX),
         ..TextEv::default()
     }
 }
@@ -108,9 +111,24 @@ pub fn interpret(k: Option<KeyEv>, chars: String, interpret: impl FnOnce()) {
 }
 
 /// `setMarkedText:selectedRange:replacementRange:` (empty text ends the composition).
-pub fn mark(window: WindowId, text: &str) {
+pub fn mark(window: WindowId, text: &str, selected: (usize, usize)) {
     with(window, |p| p.marked = text.chars().count());
-    send(window, ShellEvent::Preedit(text_event(text)));
+    let mut ev = text_event(text);
+    if !text.is_empty() {
+        // the selected range is in UTF-16 units of the marked text; the record wants bytes
+        let at = |units: usize| {
+            let mut seen = 0;
+            let byte = text.char_indices().find_map(|(byte, c)| {
+                let here = seen;
+                seen += c.len_utf16();
+                (here >= units).then_some(byte)
+            });
+            i32::try_from(byte.unwrap_or(text.len())).unwrap_or(i32::MAX)
+        };
+        ev.cursor_begin = at(selected.0);
+        ev.cursor_end = at(selected.0.saturating_add(selected.1));
+    }
+    send(window, ShellEvent::Preedit(ev));
 }
 
 /// `unmarkText`.

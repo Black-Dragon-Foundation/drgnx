@@ -26,19 +26,28 @@ use std::process::ExitCode;
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
-/// the Explorer's list. A
+/// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 58] = [
+pub const SCENES: [(&str, &str); 79] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
     ("palette-dark", "dark"),
     ("palette-light", "light"),
     ("palette-hc", "high-contrast"),
+    ("palette-composing-dark", "dark"),
+    ("palette-composing-light", "light"),
+    ("palette-composing-hc", "high-contrast"),
     ("start-ready", "dark"),
     ("start-light", "light"),
     ("start-hc", "high-contrast"),
     ("start-long", "dark"),
+    ("start-opening-dark", "dark"),
+    ("start-opening-light", "light"),
+    ("start-opening-hc", "high-contrast"),
+    ("start-opening-folder-dark", "dark"),
+    ("start-opening-folder-light", "light"),
+    ("start-opening-folder-hc", "high-contrast"),
     ("start-waiting", "dark"),
     ("start-no-gpu", "dark"),
     ("explorer-ready", "dark"),
@@ -50,6 +59,12 @@ pub const SCENES: [(&str, &str); 58] = [
     ("explorer-focus", "dark"),
     ("explorer-listing", "dark"),
     ("explorer-filter", "dark"),
+    ("explorer-composing-dark", "dark"),
+    ("explorer-composing-light", "light"),
+    ("explorer-composing-hc", "high-contrast"),
+    ("explorer-dialog-dark", "dark"),
+    ("explorer-dialog-light", "light"),
+    ("explorer-dialog-hc", "high-contrast"),
     ("explorer-away", "dark"),
     ("explorer-away-light", "light"),
     ("explorer-away-hc", "high-contrast"),
@@ -65,6 +80,12 @@ pub const SCENES: [(&str, &str); 58] = [
     ("file-dock-focus-light", "light"),
     ("file-dock-focus-hc", "high-contrast"),
     ("file-counts-dark", "dark"),
+    ("file-opening-dark", "dark"),
+    ("file-opening-light", "light"),
+    ("file-opening-hc", "high-contrast"),
+    ("file-held-dark", "dark"),
+    ("file-held-light", "light"),
+    ("file-held-hc", "high-contrast"),
     ("file-closed-dark", "dark"),
     ("file-closed-light", "light"),
     ("file-closed-hc", "high-contrast"),
@@ -91,6 +112,20 @@ pub const SCENES: [(&str, &str); 58] = [
 
 /// What a `palette` scene has typed in the palette's field.
 pub const PALETTE_QUERY: &str = "open";
+
+/// What the field of a `*-composing-*` scene holds, and what the input method composes after it.
+fn composing(name: &str) -> Option<(&'static str, &'static str)> {
+    if name.starts_with("palette-composing") {
+        Some(("\u{8a2d}\u{5b9a}", "\u{306b}\u{307b}\u{3093}\u{3054}"))
+    } else if name.starts_with("explorer-composing") {
+        Some((
+            "\u{928}\u{94b}\u{91f} ",
+            "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+        ))
+    } else {
+        None
+    }
+}
 
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
@@ -303,13 +338,44 @@ pub fn render(
         let size = (SIZE.0 as f32, SIZE.1 as f32);
         app.docs.open_page(&mut app.engine, WINDOW, "kit", size)?;
     }
-    if name.starts_with("palette") {
+    if name.starts_with("palette") && !name.starts_with("palette-composing") {
         // the palette opens, its field takes the focus at the first frame, and the query is typed as the keys come
         app.palette_open(WINDOW, crate::palette::Mode::Commands);
         app.scene_frame(b, WINDOW, &theme)?;
         for c in PALETTE_QUERY.chars() {
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
+    }
+    // text that an input method still composes, after what is typed already (the look's `input-method.html`)
+    if let Some((typed, composed)) = composing(name) {
+        if name.starts_with("palette") {
+            app.palette_open(WINDOW, crate::palette::Mode::Commands);
+        }
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in typed.chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+        app.field_input(
+            b,
+            WINDOW,
+            mynd::TextEv::Preedit {
+                text: composed.to_owned(),
+                cursor: (
+                    i32::try_from(composed.len()).unwrap_or(-1),
+                    i32::try_from(composed.len()).unwrap_or(-1),
+                ),
+            },
+        );
+    }
+    if name.starts_with("explorer-dialog") {
+        // a second "Open folder…" while the first dialog is open
+        for _ in 0..2 {
+            app.choose(WINDOW, crate::chooser::Purpose::OpenFolder, None);
+        }
+    }
+    if name.starts_with("start-opening-folder") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        made::press_open_folder(b, &mut app)?;
     }
     if name == "explorer-filter" {
         // the filter's field takes the focus at the first frame, and typing selects the first file that passes

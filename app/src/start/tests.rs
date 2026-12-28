@@ -263,9 +263,9 @@ fn recent_projects_are_presentations() {
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         assert_eq!(
             rows.iter()
-                .map(|r| (r.index, r.name.as_str(), r.dir.as_str()))
+                .map(|r| (r.index, r.name.as_str(), r.path.as_str()))
                 .collect::<Vec<_>>(),
-            [(0, "alpha", "/work"), (1, "beta", "/work")]
+            [(0, "alpha", "/work/alpha"), (1, "beta", "/work/beta")]
         );
         let t = p.text();
         assert!(t.contains("alpha") && t.contains("beta"), "{t}");
@@ -291,6 +291,31 @@ fn recent_projects_are_presentations() {
         }
         assert_eq!(p.w.take_opens(), roots(&["alpha", "beta"]));
         assert!(p.w.take_opens().is_empty(), "taken once");
+    })
+    .unwrap();
+}
+
+// Proves: a recent row says the project's own path, the home folder as `~`, and a home that is the file system's
+// root changes nothing.
+#[test]
+fn a_recent_row_says_the_projects_path_with_home_as_a_tilde() {
+    saman::entry(|b| {
+        let mut p = page(b, &[]);
+        let roots = ["/people/dev", "/people/dev/code/alpha", "/work/beta"];
+        for (home, want) in [
+            ("/people/dev", ["~", "~/code/alpha", "/work/beta"]),
+            ("/", roots),
+        ] {
+            p.w.set_home(Some(PathBuf::from(home)));
+            p.w.set_recent(roots.iter().map(PathBuf::from).collect(), vec![false; 3]);
+            p.w.sync(&mut p.e, false, "", &Gpu::default());
+            let paths: Vec<String> =
+                p.w.rows(&mut p.e)
+                    .into_iter()
+                    .map(|(_, r)| r.path)
+                    .collect();
+            assert_eq!(paths, want, "home {home}");
+        }
     })
     .unwrap();
 }
