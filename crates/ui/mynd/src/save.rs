@@ -28,24 +28,32 @@ bod::command! {
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
+/// How a save ended: what to tell of a text that it set aside, or why it did not come to its end.
+type Ended = Result<Option<String>, skjal::SaveFailed>;
+
 /// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
 /// the result is kept) and then calls the wake.
 pub(crate) struct Pending {
     pool: Arc<saman::Executor>,
     task: saman::Task<()>,
-    done: Arc<Mutex<Option<villa::Result<()>>>>,
+    done: Arc<Mutex<Option<Ended>>>,
 }
 
-/// The notice of a save that did not happen: ERR's message.
-fn notice(err: &villa::Error) -> tidindi::Notice {
+/// The notice of a save that did not come to its end: ERR's message. WRITTEN: the new text is in the file all the same.
+fn notice(err: &villa::Error, written: bool) -> tidindi::Notice {
     let level = match err.kind() {
         villa::Kind::Refused | villa::Kind::Invalid => tidindi::Level::Warning,
         _ => tidindi::Level::Error,
     };
+    let title = if written {
+        "The file was written, but the save did not end."
+    } else {
+        "The file was not saved."
+    };
     tidindi::Notice {
         source: "editor".into(),
         level,
-        title: "The file was not saved.".into(),
+        title: title.into(),
         text: err.to_string(),
         ..tidindi::Notice::default()
     }
@@ -68,26 +76,30 @@ pub fn run(
     let job = match store.save_job(doc) {
         Ok(job) => job,
         Err(err) => {
-            notices.post(notice(&err));
+            notices.post(notice(&err, false));
             return Ok(());
         }
     };
     let pool = e.pool();
-    let done: Arc<Mutex<Option<villa::Result<()>>>> = Arc::default();
+    let done: Arc<Mutex<Option<Ended>>> = Arc::default();
     let (slot, wake) = (done.clone(), docs.text.save_wake.clone());
     let task = pool.spawn("mynd-file-save", async move {
-        let res: villa::Result<()> = async {
+        let res: Ended = async {
             let written = saman::blocking::FS
                 .run("mynd-file-save", move |b| job.run(b))
                 .await
                 .map_err(skjal::SaveFailed::from)
                 .and_then(|r| r);
             match written {
-                Ok(receipt) => store.saved(doc, receipt),
+                Ok(receipt) => {
+                    let kept = receipt.kept_note();
+                    store.saved(doc, receipt)?;
+                    Ok(kept)
+                }
                 Err(failed) => {
                     // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
                     store.save_failed(doc, &failed)?;
-                    Err(failed.error)
+                    Err(failed)
                 }
             }
         }
@@ -102,10 +114,22 @@ pub fn run(
     Ok(())
 }
 
-/// The result of finished save, its failure posted on NOTICES.
-fn post(res: villa::Result<()>, notices: &tidindi::Notices) {
-    if let Err(err) = res {
-        notices.post(notice(&err));
+/// What a finished save has to say, posted on NOTICES.
+fn post(res: Ended, notices: &tidindi::Notices) {
+    match res {
+        Ok(None) => {}
+        Ok(Some(kept)) => {
+            notices.post(tidindi::Notice {
+                source: "editor".into(),
+                level: tidindi::Level::Warning,
+                title: "The file was saved, and a text is kept beside it.".into(),
+                text: kept,
+                ..tidindi::Notice::default()
+            });
+        }
+        Err(failed) => {
+            notices.post(notice(&failed.error, failed.written));
+        }
     }
 }
 
@@ -132,7 +156,7 @@ impl Documents {
                 if let Poll::Ready(Err(err)) =
                     task.as_mut().poll(&mut Context::from_waker(Waker::noop()))
                 {
-                    post(Err(err), notices);
+                    post(Err(err.into()), notices);
                 }
             } else {
                 running.push(p);
@@ -145,6 +169,7 @@ impl Documents {
     pub fn settle_saves(&mut self, notices: &tidindi::Notices) {
         for p in std::mem::take(&mut self.text.saves) {
             let joined = p.pool.block_on(p.task);
+            let joined = joined.map(|()| None).map_err(skjal::SaveFailed::from);
             post(saman::lock(&p.done).take().unwrap_or(joined), notices);
         }
     }

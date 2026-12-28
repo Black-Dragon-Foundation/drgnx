@@ -727,8 +727,15 @@ pub(super) async fn write_whole(
             tracing::info!(file = %real.display(), "a write did not keep: {}", lost.join(", "));
         }
         // the rename survives a crash; after the record's step, which no sync holds up
-        eitri::sync::dir(b, &parent)?;
-        Ok(eitri::safe::kept_note(&kept))
+        let note = eitri::safe::kept_note(&kept);
+        if let Err(e) = eitri::sync::dir(b, &parent) {
+            // the failure is the answer, so it tells of the text set aside too
+            return Err(match &note {
+                Some(note) => villa::Error::io(format!("{e}; {note}")),
+                None => e.into(),
+            });
+        }
+        Ok(note)
     })
     .await?
 }

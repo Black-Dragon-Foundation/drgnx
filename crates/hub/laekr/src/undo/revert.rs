@@ -877,6 +877,11 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
             {
                 written.push(rel);
             }
+            // the new text is in the file and a later step failed: the file is reverted, and the words are told
+            Err(e) if e.written => {
+                aside.push((rel.clone(), e.to_string()));
+                written.push(rel);
+            }
             Err(e) => {
                 tracing::warn!("a revert leaves a file: {e}");
                 let why = match e.why {
@@ -894,7 +899,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         }
     }
     if !links.is_empty() {
-        let r = snapshot::restore_links(b, &p.root, &p.cwd, &p.checkpoint, &links)?;
+        let r = snapshot::restore_links(b, &p.root, &p.cwd, &p.now, &p.checkpoint, &links)?;
         written.extend(r.written);
         skipped.extend(r.skipped);
     }
@@ -1450,19 +1455,15 @@ pub async fn finish_pending(f: &dyn Host) {
         };
         saved.id = id;
         let _held = f.reverts().hold(&saved.plan.cwd);
-        for (path, note) in recover_writes(&saved.plan.cwd).await {
-            tracing::warn!("{}: {note}", path.display());
-        }
+        // the start has no caller: what was set aside is told at the project's next open
+        svc.tell_at_open(&saved.plan.cwd, recover_writes(&saved.plan.cwd).await);
+        let cwd = saved.plan.cwd.clone();
         match run(f, saved, true).await {
             Ok(a) => {
-                for left in &a.skipped {
-                    tracing::warn!(
-                        session = a.session,
-                        "a revert finished at start left {}: {}",
-                        left.path,
-                        left.reason
-                    );
-                }
+                let why = "a revert finished at start left it";
+                let left = a.skipped.iter();
+                let left = left.map(|l| (cwd.join(&l.path), format!("{why}: {}", l.reason)));
+                svc.tell_at_open(&cwd, left.collect());
                 tracing::info!(op = a.op, sid = a.session, "a running revert finished");
             }
             Err(e) => tracing::warn!(id, "a running revert did not finish: {}", e.message),

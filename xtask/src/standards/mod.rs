@@ -779,6 +779,7 @@ fn scan_file(
         hits.extend(project_writes::check(
             &table.project_writes,
             &relative,
+            krate,
             &parsed,
         ));
     }

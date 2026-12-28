@@ -643,6 +643,13 @@ pub async fn open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Opened, Err
         return Err(invalid("root", "the project's folder is an absolute path"));
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
+    let (late, of) = (svc.clone(), root.clone());
+    saman::spawn("end-cut-writes", async move {
+        if let Err(e) = late.end_cut_writes(&of, trunk).await {
+            tracing::warn!("the unfinished writes of a project were not told: {e}");
+        }
+    })
+    .detach("the open does not wait for a search of the project's folders");
     let (following, at) = (svc.clone(), root.clone());
     crate::clock::blocking(move |b| following.follow(b, &at))
         .await

@@ -36,20 +36,21 @@ impl Hidden {
     }
 
     /// The text that an exchange put into the swap file.  One that the hub EXPECTED is not a save: it goes, and the answer
-    /// is none.  Any other stays in the swap file until the store has it.
+    /// is none.  Any other stays in the swap file until the store has it.  The second word says whether a text moved to
+    /// a save file that the user is told of.
     pub(super) fn displaced(
         &self,
         b: &saman::Blocking,
         expected: &[Digest],
-    ) -> villa::Result<Option<String>> {
+    ) -> villa::Result<(Option<String>, bool)> {
         let Some(text) = self.swapped(b) else {
-            return Ok(None);
+            return Ok((None, false));
         };
         if !expected.contains(&view::digest(&text)) {
-            return Ok(Some(text));
+            return Ok((Some(text), false));
         }
-        self.dispose(b, &mut |now| is_one_of(now, expected))?;
-        Ok(None)
+        let kept = self.dispose(b, &mut |now| is_one_of(now, expected))?;
+        Ok((None, kept))
     }
 
     /// Whether there is a swap file.
@@ -110,15 +111,15 @@ impl Hidden {
         })
     }
 
-    /// The swap file removed when it holds exactly RENDER, byte for byte.
-    pub(super) fn drop_render(&self, b: &saman::Blocking, render: &str) -> villa::Result<()> {
+    /// The swap file removed when it holds exactly RENDER, byte for byte: whether a text moved to a save file that the
+    /// user is told of.
+    pub(super) fn drop_render(&self, b: &saman::Blocking, render: &str) -> villa::Result<bool> {
         match eitri::fs::read(b, &self.swap) {
             Ok(bytes) if bytes == render.as_bytes() => {
-                self.dispose(b, &mut |now| now == render.as_bytes())?;
-                Ok(())
+                self.dispose(b, &mut |now| now == render.as_bytes())
             }
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(io(&self.swap, e)),
         }
     }
@@ -319,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_text_written_into_the_swap_file_as_the_render_is_dropped_stays() {
-        written_under(|b, h| h.drop_render(b, "render\n"));
+        written_under(|b, h| h.drop_render(b, "render\n").map(|_| ()));
     }
 
     #[test]

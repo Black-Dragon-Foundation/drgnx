@@ -289,6 +289,11 @@ impl SaveReceipt {
     pub fn kept(&self) -> &[PathBuf] {
         &self.kept
     }
+
+    /// The words for the user about [`SaveReceipt::kept`]; none when no text was set aside.
+    pub fn kept_note(&self) -> Option<String> {
+        eitri::safe::kept_note(&self.kept)
+    }
 }
 
 /// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.

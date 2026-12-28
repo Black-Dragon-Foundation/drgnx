@@ -346,7 +346,8 @@ impl Book {
     }
 
     /// Write the notebook to its file by the safe write: over the text that the file had when this book last saw it.
-    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+    /// The answer is what to tell of a text that the write set aside.
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<Option<String>> {
         let text = self.render();
         let (new, done) = write_text(b, &self.path, self.disk, &text);
         if let Some(new) = new {
@@ -379,13 +380,13 @@ impl Book {
 
 /// TEXT written to the notebook file PATH over the text with the id EXPECTED (none: there is no file), by the safe
 /// write: the id of what the file holds now when TEXT is in it (also after a write that landed and then failed), and
-/// whether the write ended.
+/// whether the write ended, with what to tell of a text that it set aside.
 pub fn write_text(
     b: &saman::Blocking,
     path: &Path,
     expected: Option<eitri::safe::Id>,
     text: &str,
-) -> (Option<eitri::safe::Id>, villa::Result<()>) {
+) -> (Option<eitri::safe::Id>, villa::Result<Option<String>>) {
     let new = eitri::safe::id(text.as_bytes());
     let request = eitri::safe::Request {
         path,
@@ -396,13 +397,8 @@ pub fn write_text(
         root: None,
     };
     match eitri::safe::write(b, &request) {
-        Ok(done) => {
-            if let Some(note) = eitri::safe::kept_note(&done.into_parts().1) {
-                tracing::warn!(file = %path.display(), "{note}");
-            }
-            (Some(new), Ok(()))
-        }
-        Err(r) if r.is_saved_already(new) => (Some(new), Ok(())),
+        Ok(done) => (Some(new), Ok(eitri::safe::kept_note(&done.into_parts().1))),
+        Err(r) if r.is_saved_already(new) => (Some(new), Ok(None)),
         Err(r) => (r.written.then_some(new), Err((*r).into())),
     }
 }

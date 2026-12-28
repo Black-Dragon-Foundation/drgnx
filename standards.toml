@@ -1234,8 +1234,10 @@ why = "a search for a project: what it does not find makes a record that no agen
 # safe write"): they write through `eitri::safe` only, so a file that holds a text nobody saw is never replaced. A module
 # that begins to write files of a project is added here in the same change.
 # Not listed, with the reason: `mirror/hidden.rs` keeps its own exchange (the swap file is a state of the mirror, and
-# the comment there says why); `skyggna/src/views.rs` and `laekr/src/undo/branches.rs` are switched off (the hub refuses
-# them); `laekr/src/snapshot.rs` `restore_links` writes links, which have no text to compare.
+# the comment there says why); `laekr/src/streams/views.rs` is switched off (the hub refuses it); in
+# `laekr/src/undo/branches.rs` the hub refuses take and redo, and fork and drop_fork write the fork's own tree only;
+# `laekr/src/snapshot.rs` `restore_links` writes links, which have no text to compare: it compares the tree with the
+# preview just before, and leaves a path that changed.
 [project_writes]
 files = [
     "crates/ui/skjal/src/document.rs",
@@ -1302,8 +1304,45 @@ apis = [
     "eitri::fs::remove_file",
     "eitri::fs::remove_file_async",
     "eitri::remove_beneath",
+    "std::fs::remove_dir_all",
+    "eitri::fs::remove_dir_all",
+    "eitri::fs::remove_dir_all_async",
 ]
 fns = ["dispose_at", "remove_record"]
+# A rename, an exchange or a write ends the text that it lands on: these functions only, each of which looks first.
+moves = [
+    "std::fs::rename",
+    "std::fs::write",
+    "std::fs::copy",
+    "std::fs::File::create",
+    "rustix::fs::renameat",
+    "rustix::fs::renameat_with",
+    "eitri::exchange",
+    "eitri::exchange_async",
+    "eitri::rename_new",
+    "eitri::rename_file",
+    "eitri::replace_file",
+    "eitri::replace_file_async",
+    "eitri::replace_file_mode",
+    "eitri::replace_file_mode_async",
+    "eitri::write_regular",
+    "eitri::write_in_place",
+    "eitri::replace_via",
+    "eitri::symlink_beneath",
+    "eitri::fs::write",
+    "eitri::fs::write_async",
+    "eitri::fs::write_mode",
+    "eitri::fs::write_atomic",
+    "eitri::fs::write_in_place",
+    "eitri::fs::write_via",
+    "eitri::fs::rename",
+    "eitri::fs::rename_async",
+    "eitri::fs::copy",
+    "eitri::write::exchange_unsynced",
+    "eitri::write::rename_new_unsynced",
+    "eitri::write::replace_file_mode",
+]
+movers = ["dispose_at", "swap", "put_back", "prepare", "write", "swap_in", "keep"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

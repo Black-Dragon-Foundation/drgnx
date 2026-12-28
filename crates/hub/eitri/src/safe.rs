@@ -28,11 +28,11 @@ use crate::FsError;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-use linux::{mount_of, writers};
+use linux::{mount_of, writers, writers_on};
 #[cfg(not(target_os = "linux"))]
 mod other;
 #[cfg(not(target_os = "linux"))]
-use other::{mount_of, writers};
+use other::{mount_of, writers, writers_on};
 
 /// The SHA-256 of a file's bytes.
 pub type Id = [u8; 32];
@@ -326,7 +326,20 @@ pub fn recover_checkout(b: &Blocking, from: &Path) -> Vec<(PathBuf, Recovery)> {
         match recover(b, &target, Some(root)) {
             Ok(Some(ended)) => out.push((target, ended)),
             Ok(None) => {}
-            Err(e) => tracing::warn!("an unfinished write is not ended: {e}"),
+            Err(e) => {
+                tracing::warn!("an unfinished write is not ended: {e}");
+                // what it set aside before it stopped is told all the same
+                if !e.kept.is_empty() {
+                    let ended = Recovered::Refused;
+                    out.push((
+                        target,
+                        Recovery {
+                            ended,
+                            kept: e.kept,
+                        },
+                    ));
+                }
+            }
         }
     }
     out
@@ -344,8 +357,12 @@ fn records_in(state: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The records beside their files at ROOT and below it, but not in another checkout.
+/// The records beside their files at ROOT and below it, on its file system, but not in another checkout: another mount
+/// can be large, or not answer.
 fn records_beside(root: &Path) -> Vec<PathBuf> {
+    let Ok(on) = std::fs::metadata(root).map(|m| m.dev()) else {
+        return Vec::new();
+    };
     let (mut found, mut folders) = (Vec::new(), vec![root.to_path_buf()]);
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(folder) else {
@@ -355,7 +372,10 @@ fn records_beside(root: &Path) -> Vec<PathBuf> {
             let (path, name) = (entry.path(), entry.file_name());
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 // a checkout's records are with it
-                if name != ".git" && std::fs::symlink_metadata(path.join(".git")).is_err() {
+                if name != ".git"
+                    && std::fs::symlink_metadata(path.join(".git")).is_err()
+                    && std::fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == on)
+                {
                     folders.push(path);
                 }
             } else if is_side(&path) && name.as_bytes().ends_with(b".drgnx-intent") {
@@ -364,6 +384,14 @@ fn records_beside(root: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// Whether the checkout of FROM holds the records of its writes in its git folder, so that [`recover_checkout`] has one
+/// folder to read; else it walks the folders below FROM.
+pub fn lists_records(from: &Path) -> bool {
+    checkout_of(&from.join("file"))
+        .and_then(state_dir)
+        .is_some()
 }
 
 /// Why a write stopped.
@@ -477,7 +505,16 @@ impl Place {
             if let Some(inside) = inside
                 && !real.starts_with(std::fs::canonicalize(inside)?)
             {
-                return Err(FsError::Escapes.into());
+                let how = if is_link {
+                    "it is a link to"
+                } else {
+                    "its folder is a link, and the file is"
+                };
+                return Err(io::Error::other(format!(
+                    "{how} {}, outside the project; open that file to change it",
+                    real.display()
+                ))
+                .into());
             }
             target = real;
         }
@@ -623,17 +660,14 @@ fn dispose_at(
     aside: &mut dyn FnMut(&[u8], bool) -> io::Result<PathBuf>,
     step: Steps<'_>,
 ) -> Result<Disposed, Stop> {
-    // no file: nothing to look at
-    if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-        return Ok(Disposed::Absent);
-    }
-    let writers = writers(path);
-    at(step, At::Look)?;
-    #[cfg(any(test, feature = "test-support"))]
-    crate::fs::disk::gate(&path.join("look"));
     let Some(mut file) = open_regular(path)? else {
         return Ok(Disposed::Absent);
     };
+    // the look is at the file that is read, so no other file under the name can pass for it
+    let writers = writers_on(&file, path);
+    at(step, At::Look)?;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::fs::disk::gate(&path.join("look"));
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let spare = spared(&bytes);
@@ -980,8 +1014,12 @@ impl Job {
 
     /// The side file, then the syncs of the folders, then the record. The record stays while a folder is not synced: the
     /// next write of the path ends this one then.
-    fn clean(&mut self, allowed: Option<Id>, step: Steps<'_>) -> Result<(), Stop> {
-        self.discard(&mut |text| Some(id(text)) == allowed, step)?;
+    fn clean(
+        &mut self,
+        spared: &mut dyn FnMut(&[u8]) -> bool,
+        step: Steps<'_>,
+    ) -> Result<(), Stop> {
+        self.discard(spared, step)?;
         at(step, At::Sync)?;
         sync_parent(&self.place.target)?;
         sync_parent(&self.place.side)?;
@@ -1072,9 +1110,11 @@ fn recover_place(
     let record = match std::fs::read(&place.intent) {
         Ok(record) => record,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            // the record is on disk before any exchange: a side file without one holds its write's own text
+            // a side file with no record: nothing says what its write did
             let aside = &mut |text: &[u8], _| place.keep_name(text);
-            let done = dispose_at(&place.side, &mut |_| true, aside, step)?;
+            let spared =
+                &mut |text: &[u8]| id_of(&place.target).is_ok_and(|now| now == Some(id(text)));
+            let done = dispose_at(&place.side, spared, aside, step)?;
             if let Disposed::Moved { to, told: true } = done {
                 kept.push(to);
             }
@@ -1099,25 +1139,27 @@ fn recover_place(
     };
     let side = id_of(&place.side)?;
     let now = id_of(&place.target)?;
-    let ended = if now == new {
-        Recovered::Done
-    } else {
-        Recovered::Refused
-    };
     let done = (|| {
-        let (ended, allowed) = match expected {
+        let ended = match expected {
             // the exchange happened and the displaced file was not looked at, or was not put back
             Some(expected) if side.is_some() && side != new && now == new => {
-                let end = job.settle(expected, step)?;
-                match end.why {
-                    None => (Recovered::Done, end.allowed),
-                    // the write may have answered "the new text is in the file": that text is not dropped here
-                    Some(_) => (Recovered::Refused, None),
+                match job.settle(expected, step)?.why {
+                    None => Recovered::Done,
+                    Some(_) => Recovered::Refused,
                 }
             }
-            _ => (ended, new),
+            _ if now == new => Recovered::Done,
+            _ => Recovered::Refused,
         };
-        job.clean(allowed, step)?;
+        // The one rule of what a recovery removes, from what the files hold now and not from what the dead write may
+        // have done: the side file goes when the path holds its text, or when it holds the expected text and the path
+        // the new one. Each other text is kept.
+        let target = job.place.target.clone();
+        let spared = &mut |text: &[u8]| {
+            let text = Some(id(text));
+            id_of(&target).is_ok_and(|now| text == now || (text == expected && now == new))
+        };
+        job.clean(spared, step)?;
         Ok(Some(ended))
     })();
     kept.append(&mut job.kept);
@@ -1228,25 +1270,27 @@ impl Landed {
         let stop = match self.end {
             // the process died: nothing is undone
             Err(stop) if stop.died() => stop,
-            Ok(End { allowed, why }) => match (why, job.clean(allowed, step)) {
-                (Some(why), cleaned) => {
-                    if let Err(Stop::Fs(e)) = cleaned {
-                        tracing::warn!("a safe write of {} did not end: {e}", path.display());
+            Ok(End { allowed, why }) => {
+                match (why, job.clean(&mut |text| Some(id(text)) == allowed, step)) {
+                    (Some(why), cleaned) => {
+                        if let Err(Stop::Fs(e)) = cleaned {
+                            tracing::warn!("a safe write of {} did not end: {e}", path.display());
+                        }
+                        Stop::Refuse(why)
                     }
-                    Stop::Refuse(why)
+                    (None, Err(stop)) => stop,
+                    (None, Ok(())) => {
+                        return Ok(Done {
+                            lost: job.lost,
+                            kept: job.kept,
+                        });
+                    }
                 }
-                (None, Err(stop)) => stop,
-                (None, Ok(())) => {
-                    return Ok(Done {
-                        lost: job.lost,
-                        kept: job.kept,
-                    });
-                }
-            },
+            }
             Err(stop) => {
                 let new = job.new;
                 let cleaned = if job.swapped {
-                    job.clean(new, step)
+                    job.clean(&mut |text| Some(id(text)) == new, step)
                 } else {
                     job.undo(&mut |text| Some(id(text)) == new, step)
                 };

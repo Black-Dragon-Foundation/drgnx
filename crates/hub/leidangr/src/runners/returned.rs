@@ -911,8 +911,12 @@ fn apply(
             mode: *mode,
         };
         // a write that fails halfway leaves the others: said, never undone behind the user's back
-        let done = returned_write::write(b2, tree, root.as_fd(), &change)
-            .map_err(|e| kept(format!("written in part: {e}")))?;
+        let done = returned_write::write(b2, tree, root.as_fd(), &change).map_err(|e| {
+            let before = told
+                .iter()
+                .fold(String::new(), |all, t| format!("{all}; {t}"));
+            kept(format!("written in part: {e}{before}"))
+        })?;
         told.extend(done.map(|note| format!("{rel}: written, and {note}")));
     }
     Ok((writes.len(), told))
@@ -1518,6 +1522,28 @@ mod tests {
         })
         .unwrap();
     }
+    /// A file that changes after the patch was checked against it, and before its write, is not written over.
+    #[test]
+    fn a_returned_patch_does_not_write_over_a_text_saved_after_its_check() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            });
+            // the user saves as the history is told, which is after the check and before the write
+            let save = |at: &Path, _: &Writes| -> Result<(), Unrecorded> {
+                eitri::fs::write(b, at.join("README"), "mine\n").unwrap();
+                Ok(())
+            };
+            let lines = take_back(b, &job, &back(&tree), false, &save);
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "mine\n",
+                "{lines:?}"
+            );
+        })
+        .unwrap();
+    }
+
     /// [D]A file the user changed since the job's inputs were frozen keeps the patch back, the tree untouched.
     #[test]
     fn a_patch_against_a_file_changed_since_is_kept_for_review() {

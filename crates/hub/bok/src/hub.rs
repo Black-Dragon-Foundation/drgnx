@@ -457,11 +457,12 @@ impl Notebooks {
         // rendered and written on the FS class's thread, one save at a time: two saves keep their order. The book's lock
         // is held for the render only, never for the write, and no lock is held across an await
         let cells: Option<Vec<CellSync>> = cells.map(<[CellSync]>::to_vec);
-        saman::blocking::FS
-            .run("bok-save", move |b| -> villa::Result<()> {
-                let _turn = open.saves.enter(b);
+        let saving = open.clone();
+        let kept = saman::blocking::FS
+            .run("bok-save", move |b| -> villa::Result<Option<String>> {
+                let _turn = saving.saves.enter(b);
                 let (path, text, disk) = {
-                    let mut book = saman::lock(&open.book);
+                    let mut book = saman::lock(&saving.book);
                     if let Some(c) = &cells {
                         book.sync(c);
                     }
@@ -470,11 +471,17 @@ impl Notebooks {
                 };
                 let (new, done) = crate::book::write_text(b, &path, disk, &text);
                 if let Some(new) = new {
-                    saman::lock(&open.book).saved(new);
+                    saman::lock(&saving.book).saved(new);
                 }
                 done
             })
             .await??;
+        // the answer is a plain yes: a text that the save set aside is told in the kernel log
+        if let Some(note) = kept {
+            let seq = saman::lock(&open.log).push("kept", &note);
+            let data = json!({"id": open.id, "seq": seq});
+            self.sink.send_lossy(conn, "notebook-log", data);
+        }
         Ok(())
     }
 

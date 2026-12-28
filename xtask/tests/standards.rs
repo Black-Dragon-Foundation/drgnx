@@ -2069,7 +2069,7 @@ fn a_removal_outside_the_one_function_is_refused() {
             "[files/project-write-past-safe-write]",
         );
         let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
-        assert_eq!(at, ["10"], "{out}");
+        assert_eq!(at, ["10", "15", "19", "23", "27"], "{out}");
     })
     .unwrap();
 }

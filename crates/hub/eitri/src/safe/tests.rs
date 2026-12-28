@@ -11,6 +11,8 @@ use std::sync::mpsc::channel;
 
 use super::*;
 
+mod orders;
+
 const OLD: &[u8] = b"old\n";
 const NEW: &[u8] = b"new\n";
 
@@ -239,8 +241,9 @@ fn a_crash_at_each_step_ends_done_or_refused_and_leaves_no_side_file() {
             let ended = recover(b, &r.file, None).unwrap().map(|r| r.ended);
             let text = fs::read(&r.file).unwrap();
             match crash {
-                At::Lock | At::Side => assert_eq!((ended, &*text), (None, OLD), "{crash:?}"),
-                At::Intent | At::Compare => {
+                At::Lock => assert_eq!((ended, &*text), (None, OLD), "{crash:?}"),
+                // the new text is in no file of the project, so it is kept
+                At::Side | At::Intent | At::Compare => {
                     assert_eq!(
                         (ended, &*text),
                         (Some(Recovered::Refused), OLD),
@@ -1061,7 +1064,12 @@ fn recovery_finds_the_records_beside_files_where_there_is_no_git() {
         cut(b, &file, At::Compare);
         let ended = recover_checkout(b, dir.path());
         assert_eq!(ended.len(), 1, "{ended:?}");
-        assert_eq!(files_below(dir.path()), vec![file.clone()]);
+        // the new text of the dead write is kept
+        let mut left = ended[0].1.kept.clone();
+        assert_eq!(left.len(), 1, "{ended:?}");
+        left.push(file.clone());
+        left.sort();
+        assert_eq!(files_below(dir.path()), left);
         assert_eq!(fs::read(&file).unwrap(), OLD);
     })
     .unwrap();
