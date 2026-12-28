@@ -738,7 +738,9 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
         assert_eq!(numbers, [35, 35, 35], "{runs:?}");
         let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
         assert_eq!(text, [53, 53], "{runs:?}");
-        assert_eq!(docs.view_rows(view_block(&docs, i)), ["ab", "cd", ""]);
+        let rows = docs.view_rows(view_block(&docs, i));
+        let rows: Vec<&str> = rows.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(rows, ["ab", "cd", ""]);
     })
     .unwrap();
 }
