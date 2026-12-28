@@ -74,6 +74,8 @@ pub enum Style {
     Italic,
     /// A row or a notice (12.5 px).
     Label,
+    /// What a strip says first (12.5 px, 500).
+    LabelMedium,
     /// A row's name (12.5 px, 600).
     LabelStrong,
     /// A path or the status bar (12 px, muted).
@@ -283,6 +285,8 @@ pub(crate) struct Mods {
     pub cut: bool,
     /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
     pub cut_middle: bool,
+    /// The most of its row (0 to 1) that such a text has while the row is too narrow for all of its blocks.
+    pub share: Option<f32>,
     /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
     pub stale: bool,
     /// A text that breaks into lines at its width.
@@ -291,6 +295,12 @@ pub(crate) struct Mods {
     pub primary: bool,
     /// The small button of a notice or a strip.
     pub small: bool,
+    /// A small button beside the one that comes first: no surface and no ring of its own, and muted words.
+    pub quiet: bool,
+    /// The key that presses a button, as a cap after its words.
+    pub cap: Option<String>,
+    /// A row of an icon, words and buttons that puts the buttons below the words when it is too narrow.
+    pub strip: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
     pub rest_dot: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.

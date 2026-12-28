@@ -612,6 +612,11 @@ impl Documents {
         self.text.store.update(|s| s.me = by);
     }
 
+    /// The writer of what comes from the disk.
+    pub fn set_disk_writer(&mut self, by: WriterId) {
+        self.text.store.update(|s| s.disk = by);
+    }
+
     /// The user's writer.
     pub fn user_writer(&self) -> WriterId {
         self.text.store.me()

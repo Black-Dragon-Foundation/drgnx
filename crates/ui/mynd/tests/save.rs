@@ -151,7 +151,7 @@ fn a_save_runs_saving_then_clean() {
 }
 
 #[test]
-fn a_failed_save_is_conflicted_and_posts_one_notice() {
+fn a_failed_save_is_conflicted_and_the_state_says_why() {
     saman::entry(|b| {
         let (sb, mut e) = engine();
         let registry = bod::Registry::linked().expect("the registry");
@@ -185,17 +185,17 @@ fn a_failed_save_is_conflicted_and_posts_one_notice() {
         docs.settle_saves(&notices);
         eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700))
             .expect("the folder opens again");
-        assert_eq!(notices.len(), 1, "a failed save posts one notice");
+        assert!(notices.is_empty(), "the state says it, and no notice");
         let state = docs.store().doc_state(doc).expect("the state");
         assert!(
             matches!(
-                state,
+                &state,
                 DocState::Conflicted {
-                    why: Conflict::SaveFailed { .. },
+                    why: Conflict::SaveFailed { why, .. },
                     since: Some(_)
-                }
+                } if !why.is_empty()
             ),
-            "a failed save is conflicted with its kind: {state:?}"
+            "a failed save is conflicted with its kind and its words: {state:?}"
         );
     })
     .unwrap();

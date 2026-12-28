@@ -14,12 +14,15 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Kind, Size, Tree};
+use crate::block::{BlockId, BlockName, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
 use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
+
+/// The strength of the cap of a key in a button, of its colour's 255 (the look's `.btn .k`).
+const CAP_ALPHA: u8 = 179;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -575,7 +578,8 @@ impl Emit<'_> {
                 let focused =
                     self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
                 let primary = n.mods.primary && !off;
-                let bare = icon.is_some() || n.mods.flat;
+                let quiet = n.mods.quiet;
+                let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
                 } else if hovered {
@@ -583,6 +587,8 @@ impl Emit<'_> {
                 } else if bare {
                     let fg = if icon.is_some() {
                         Token::Subtle
+                    } else if quiet {
+                        Token::Muted
                     } else {
                         Token::Fg
                     };
@@ -601,7 +607,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if hovered || (!primary && !bare) {
+                if (hovered && !quiet) || (!primary && !bare) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else {
@@ -661,6 +667,9 @@ impl Emit<'_> {
                             Placed { r, clip },
                             Lp(pad).to_px(s).0,
                         )?;
+                        if let Some(key) = &n.mods.cap {
+                            self.cap(b2, name, key, fg, Placed { r, clip }, Lp(pad).to_px(s).0)?;
+                        }
                     }
                 }
             }
@@ -931,6 +940,63 @@ impl Emit<'_> {
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
+    }
+
+    /// The cap of the key KEY at the right end of button NAME, which is at R with ROOM px at its sides: the button's own
+    /// colour FG at 70 % (the look's `.btn .k`).
+    fn cap(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        key: &str,
+        fg: Token,
+        Placed { r, clip }: Placed,
+        room: i32,
+    ) -> villa::Result<()> {
+        let s = self.scale;
+        let role = TextRole::Caption;
+        let mut ink = self.theme.colour(fg);
+        ink.a = CAP_ALPHA;
+        let ink = ink.to_argb();
+        let pad = Lp(crate::kit::size::KEY_PAD).to_px(s).0;
+        let wide = self.cache.get(b, self.fonts, role, key, None, s).width() + 2 * pad;
+        let high = Lp(crate::kit::size::KEY).to_px(s).0;
+        let rect = Rect::new(
+            Px(r.x + r.w - room - wide),
+            Px(r.y + (r.h - high) / 2),
+            Px(wide),
+            Px(high),
+        );
+        let radius = self.theme.metric(Token::RChip).to_px_f32(s);
+        self.push(Prim::Ring {
+            id: name.item(16),
+            rect,
+            radius,
+            width: hairline(s),
+            argb: ink,
+        });
+        // the lower hairline, a px above the ring's own
+        let line = hairline(s) as i32;
+        let corner = radius.round() as i32;
+        self.push(Prim::Quad {
+            id: name.item(17),
+            rect: Rect::new(
+                Px(rect.x + corner),
+                Px(rect.y + rect.h - 2 * line),
+                Px((rect.w - 2 * corner).max(0)),
+                Px(line),
+            ),
+            radius: 0.0,
+            fill: ink,
+        });
+        let at = Placed { r: rect, clip };
+        if let Some(Prim::Text { id, mut run }) =
+            self.text_prim(b, name.item(18), (role, fg), key, at, pad)?
+        {
+            run.color = ink;
+            self.push(Prim::Text { id, run });
+        }
+        Ok(())
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.

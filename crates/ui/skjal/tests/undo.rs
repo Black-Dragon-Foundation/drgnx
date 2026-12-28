@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
-use skjal::{DocState, Document, Grow, How, NewStep, Undone};
+use skjal::{DocState, Document, Found, Grow, How, NewStep, OnDisk, Undone};
 use skra::{
     Caret, Event, EventId, Journal, JournalPos, Made, Op, Record, Segment, Version, WriterId,
 };
@@ -39,7 +39,8 @@ fn root(sb: &raun::Sandbox) -> PathBuf {
 /// The document after a crash: what is on the disk now.
 fn restart(b: &saman::Blocking, sb: &raun::Sandbox, path: &Path) -> Document {
     let now = eitri::fs::read(b, path).expect("the file");
-    Document::restore_text(b, &root(sb), path, Some(&now), None).expect("the restart")
+    let now = OnDisk::of(Found::of(&now));
+    Document::restore_text(b, &root(sb), path, &now, None).expect("the restart")
 }
 
 /// The user types `s` at each of `places` (of the text before), as one key press.
@@ -516,9 +517,12 @@ enum Do {
     Save,
     /// A save that is cut off: before the file is written, or after it with no end.
     SaveAndCrash(bool),
-    /// Another program writes the file.
-    Outside,
-    Crash,
+    /// Another program writes the file. True: the editor hears of it, false: it starts again after it.
+    Outside(bool),
+    /// git goes to the other branch.
+    Switch(bool),
+    /// The editor starts again, or only looks at the file.
+    Crash(bool),
 }
 
 fn any_do() -> impl Strategy<Value = Do> {
@@ -531,8 +535,9 @@ fn any_do() -> impl Strategy<Value = Do> {
         2 => Just(Do::Redo),
         2 => Just(Do::Save),
         1 => any::<bool>().prop_map(Do::SaveAndCrash),
-        1 => Just(Do::Outside),
-        2 => Just(Do::Crash),
+        2 => any::<bool>().prop_map(Do::Outside),
+        2 => any::<bool>().prop_map(Do::Switch),
+        2 => any::<bool>().prop_map(Do::Crash),
     ]
 }
 
@@ -546,7 +551,11 @@ proptest! {
     ) {
         saman::entry(|b| -> Result<(), TestCaseError> {
             let sb = raun::Sandbox::new();
-            let (mut d, path) = open(b, &sb, "a.txt", "start\n");
+            crate::disk::head(b, &sb, "main");
+            let (_, path) = open(b, &sb, "a.txt", "start\n");
+            let mut d = restart(b, &sb, &path);
+            // what the file has on the branch that git is not on
+            let (mut branch, mut other) = ("main", b"start of fix\n".to_vec());
             let mut seq = 0;
             // the text that the steps since the last save stand on
             let mut base = text(&d);
@@ -609,23 +618,35 @@ proptest! {
                             prop_assert_eq!(text(&d), before);
                         }
                     }
-                    Do::Outside | Do::Crash => {
+                    Do::Outside(live) | Do::Switch(live) | Do::Crash(live) => {
                         // a clean document takes the file's text, one with unsaved text keeps its own
                         let clean = matches!(d.state(), DocState::Clean { .. });
-                        let outside = matches!(s, Do::Outside);
-                        if outside {
+                        if matches!(s, Do::Outside(_)) {
                             let now = format!("outside {n}\n");
                             eitri::replace_file(b, &path, now.as_bytes()).expect("another program");
                         }
+                        if matches!(s, Do::Switch(_)) {
+                            let here = eitri::fs::read(b, &path).expect("the file");
+                            let there = std::mem::replace(&mut other, here);
+                            eitri::replace_file(b, &path, &there).expect("git writes");
+                            branch = if branch == "main" { "fix" } else { "main" };
+                            crate::disk::head(b, &sb, branch);
+                        }
                         let file = eitri::fs::read_to_string(b, &path).expect("the file");
-                        d.sync_journal(b).expect("sync");
-                        d = restart(b, &sb, &path);
+                        if live {
+                            d = crate::disk::look(b, d, &path);
+                        } else {
+                            d.sync_journal(b).expect("sync");
+                            d = restart(b, &sb, &path);
+                        }
                         // in a conflict, and every step taken back: nothing is the user's, and the file's text shows
-                        let nothing = !clean && before == base && text(&d) == file;
+                        let nothing = !clean && text(&d) == file;
                         if !nothing {
                             let want = if clean { &file } else { &before };
                             prop_assert_eq!(&text(&d), want);
                             prop_assert_eq!(matches!(d.state(), DocState::Clean { .. }), clean);
+                        } else {
+                            prop_assert!(before == base || before == file, "a text is lost");
                         }
                         if clean || nothing {
                             base = file;

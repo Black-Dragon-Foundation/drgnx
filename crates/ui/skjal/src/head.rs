@@ -1,9 +1,84 @@
-//! What git has as `HEAD` for a file, read from git's own files: a record of the journal says on which branch its text was
-//! made (`skra::Head`). No git runs, and nothing here is on the UI thread. A hint: it decides nothing that needs a proof.
+//! What git has for a file, read from git's own files: a record of the journal says on which branch its text was made
+//! (`skra::Head`), and a text that changed on the disk may be another branch's ([`Git`]). No git runs, and nothing here is
+//! on the UI thread.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use skra::Head;
+
+/// How often a file is read again when `HEAD` moved under the read. Each move is an event too, so a later look follows.
+const READS: usize = 3;
+
+/// Where HEAD is: the branch, or the commit when it is on none.
+pub fn place(head: &Head) -> Option<&str> {
+    head.branch.as_deref().or(head.commit.as_deref())
+}
+
+/// What git had when a file was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Git {
+    /// None: git's `HEAD` could not be read.
+    pub head: Option<Head>,
+    /// The length and the time of git's index: another one when git wrote the files of another branch.
+    index: Option<(u64, SystemTime)>,
+    /// git was at work (it held the lock of its index).
+    works: bool,
+    /// The file is not newer than the index: git may have written it last.
+    by_git: bool,
+}
+
+impl Git {
+    /// A `HEAD` that a record says, with nothing known of the index.
+    pub fn at(head: Head) -> Git {
+        Git {
+            head: Some(head),
+            index: None,
+            works: false,
+            by_git: false,
+        }
+    }
+
+    fn now(b: &saman::Blocking, git: &Path, file: &Path) -> Git {
+        let index = eitri::fs::metadata(b, git.join("index")).ok();
+        let time = |m: &std::fs::Metadata| m.modified().ok();
+        let written = index.as_ref().and_then(time);
+        let of_file = eitri::fs::metadata(b, file).ok().as_ref().and_then(time);
+        Git {
+            head: head_in(b, git),
+            index: index.map(|m| m.len()).zip(written),
+            works: eitri::fs::present(b, git.join("index.lock")),
+            by_git: of_file.zip(written).is_some_and(|(f, i)| f <= i),
+        }
+    }
+
+    /// Whether the file that was read at this moment had the text of the branch that git is on at the moment `later`: git
+    /// writes the files first, then its index, and `HEAD` last.
+    pub fn wrote(&self, later: &Git) -> bool {
+        self.works || self.by_git && self.index.is_some() && self.index == later.index
+    }
+}
+
+/// What `read` gives of the file `file`, and what git had at that moment; none when no git has the file.
+pub fn with_git<T>(
+    b: &saman::Blocking,
+    file: &Path,
+    mut read: impl FnMut() -> T,
+) -> (T, Option<Git>) {
+    let Some(git) = git_dir(b, file) else {
+        return (read(), None);
+    };
+    let mut left = READS;
+    loop {
+        let before = head_in(b, &git);
+        let got = read();
+        let now = Git::now(b, &git, file);
+        left -= 1;
+        if now.head == before || left == 0 {
+            return (got, Some(now));
+        }
+    }
+}
 
 /// A file of git larger than this is no `HEAD` and no ref; `packed-refs` may have many lines.
 const MOST: u64 = 16 << 20;

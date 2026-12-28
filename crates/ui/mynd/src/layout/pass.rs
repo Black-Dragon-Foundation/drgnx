@@ -77,6 +77,8 @@ struct Sizing {
     spacer: bool,
     /// A text the row may make narrower than its words.
     cut: bool,
+    /// The most of a row that is too narrow that such a text has.
+    share: Option<f32>,
 }
 
 /// The text role and colour of a text in STYLE (HEADING: a heading's text).
@@ -93,6 +95,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
         Style::Display => (TextRole::Display, mot::Token::Fg),
         Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
+        Style::LabelMedium => (TextRole::Button, mot::Token::Fg),
         Style::Label => (TextRole::Label, mot::Token::Fg),
         Style::LabelStrong => (TextRole::LabelStrong, mot::Token::Fg),
         Style::Small => (TextRole::Small, mot::Token::Muted),
@@ -258,6 +261,7 @@ impl<'a> Pass<'a> {
             drop: n.and_then(|n| n.mods.drop_order),
             spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
             cut: n.is_some_and(|n| n.mods.cut),
+            share: n.and_then(|n| n.mods.share),
         };
         // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
         if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
@@ -414,6 +418,7 @@ impl<'a> Pass<'a> {
             | Kind::View(_)
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
+            Kind::Track(Axis::Row) if n.mods.strip => self.strip(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
             Kind::Branch { .. }
             | Kind::Show { .. }
@@ -486,7 +491,15 @@ impl<'a> Pass<'a> {
                 } else {
                     crate::kit::size::BUTTON
                 };
-                let w = self.measure(b2, role, &text) + 2.0 * pad;
+                let cap = match tree.get(b).and_then(|n| n.mods.cap.as_deref()) {
+                    Some(key) => {
+                        crate::kit::size::CAP_GAP
+                            + self.measure(b2, TextRole::Caption, key)
+                            + 2.0 * crate::kit::size::KEY_PAD
+                    }
+                    None => 0.0,
+                };
+                let w = self.measure(b2, role, &text) + cap + 2.0 * pad;
                 Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {
@@ -545,6 +558,16 @@ impl<'a> Pass<'a> {
             shown.iter().map(|i| size[*i].0).sum::<f32>()
                 + gap * shown.len().saturating_sub(1) as f32
         };
+        // too narrow: a text that may have only a share of the row is cut to it first
+        if let Some(room) = c.w.filter(|room| used(&hidden, &size) > *room) {
+            for (i, k) in kids.iter().enumerate() {
+                let most = sizings[i].share.map(|share| room * share);
+                if let Some(w) = most.filter(|w| *w < size[i].0) {
+                    let h = cross(&sizings[i]);
+                    size[i] = self.lay(b2, *k, Cons { w: Some(w), h });
+                }
+            }
+        }
         if let Some(room) = c.w {
             let mut ranks: Vec<u32> = sizings.iter().filter_map(|s| s.drop).collect();
             ranks.sort_unstable();
@@ -560,10 +583,13 @@ impl<'a> Pass<'a> {
                 }
             }
         }
-        // still too wide: the texts that may be cut give up what is over, first first
+        // still too wide: the texts that may be cut give up what is over, first first, and last those that have only a
+        // share already
         if let Some(room) = c.w {
             let mut over = used(&hidden, &size) - room;
-            for (i, k) in kids.iter().enumerate() {
+            let mut order: Vec<(usize, &BlockId)> = kids.iter().enumerate().collect();
+            order.sort_by_key(|(i, _)| sizings[*i].share.is_some());
+            for (i, k) in order {
                 if over <= 0.0 || hidden[i] || fill[i].is_some() || !sizings[i].cut {
                     continue;
                 }
@@ -626,6 +652,70 @@ impl<'a> Pass<'a> {
                 outer.h.unwrap_or(tall + p.top + p.bottom),
             ),
             kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A strip: an icon, words and buttons. All on one line, the buttons at the right, when they fit; else the buttons go
+    /// below the words, at the left, on as many lines as they need, and the words have what the icon leaves. A button is
+    /// never cut.
+    fn strip(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        use crate::kit::size;
+        let p = pad_of(self.tree, b);
+        let room = inner(outer, p).w;
+        let gap = pad_gap(self.tree, b).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let given = |s: Sizing| match s.width {
+            Some(Size::Fixed(l)) => Some(l.0),
+            _ => None,
+        };
+        let mut sizes = Vec::with_capacity(kids.len());
+        for k in &kids {
+            let w = given(self.sizing(*k));
+            sizes.push(self.lay(b2, *k, Cons { w, h: None }));
+        }
+        let wide = |s: &[(f32, f32)]| {
+            s.iter().map(|s| s.0).sum::<f32>() + gap * s.len().saturating_sub(1) as f32
+        };
+        let head = kids.len().min(2);
+        let whole = wide(&sizes);
+        let mut at = Vec::with_capacity(kids.len());
+        let high = if room.is_none_or(|room| whole <= room) {
+            let tall = sizes.iter().map(|s| s.1).fold(size::HEAD, f32::max);
+            let mut x = 0.0;
+            for (i, s) in sizes.iter().enumerate() {
+                if i == head {
+                    x += room.map_or(0.0, |room| room - whole);
+                }
+                at.push((p.left + x, (tall - s.1) / 2.0));
+                x += s.0 + gap;
+            }
+            tall
+        } else {
+            let room = room.unwrap_or(whole);
+            // the words, in what is before them on their line
+            if let Some(words) = head.checked_sub(1) {
+                let before: f32 = sizes[..words].iter().map(|s| s.0 + gap).sum();
+                let w = Some((room - before).max(0.0));
+                sizes[words] = self.lay(b2, kids[words], Cons { w, h: None });
+            }
+            let tall = |s: &[(f32, f32)]| s.iter().map(|s| s.1).fold(0.0f32, f32::max);
+            let (mut x, mut y, mut line) = (0.0, size::STRIP_PAD, tall(&sizes[..head]));
+            for (i, s) in sizes.iter().enumerate() {
+                if i == head || (i > head && x + s.0 > room) {
+                    x = 0.0;
+                    y += line + size::S1;
+                    line = tall(&sizes[i..]);
+                }
+                at.push((p.left + x, y + (line - s.1) / 2.0));
+                x += s.0 + gap;
+            }
+            y + line + size::STRIP_PAD
+        };
+        Out {
+            size: (outer.w.unwrap_or(whole + p.left + p.right), high),
+            kids: kids.into_iter().zip(at.into_iter().map(Some)).collect(),
             baseline: None,
             list: None,
         }

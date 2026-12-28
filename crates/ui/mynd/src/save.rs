@@ -2,8 +2,9 @@
 //! documents apply it, because a handler does not see them. The save goes through the document store
 //! (docs/develop/documents.md, "The document store"): the UI thread takes the job under the store's lock
 //! (`DocStore::save_job`), the work pool writes the file off it (`SaveJob::run`, on a file thread) and lands the
-//! receipt under it (`DocStore::saved`, the journal's save point). A refusal (a read-only document, one with no file) or
-//! a failed write is a notice, never an error. A save that is asked while one runs is made when that one ends.
+//! receipt under it (`DocStore::saved`, the journal's save point). A refusal (a read-only document, one with no file) is a
+//! notice, never an error; a failed write is the state of the document, which the app shows above the text. A save that is
+//! asked while one runs is made when that one ends.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ const SAVE: &str = "save";
 bod::command! {
     id: "file.save",
     title: "Save the file",
-    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document, a document with no file and a failed write each show a notice.",
+    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document and a document with no file each show a notice. A write that failed shows above the text.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
@@ -86,8 +87,9 @@ pub fn run(
     Ok(())
 }
 
-/// What a finished save has to say, posted on NOTICES. Whether the save came to its end.
-fn post(res: Ended, notices: &Notices) -> bool {
+/// What a finished save has to say, posted on NOTICES. A failure that the state of the document SAYS is no notice: the view
+/// of the text shows it. Whether the save came to its end.
+fn post(res: Ended, says: bool, notices: &Notices) -> bool {
     match res {
         Ok(None) => true,
         Ok(Some(kept)) => {
@@ -101,7 +103,9 @@ fn post(res: Ended, notices: &Notices) -> bool {
             true
         }
         Err(failed) => {
-            notices.post(notice(&failed.error, failed.written));
+            if failed.written || !says {
+                notices.post(notice(&failed.error, failed.written));
+            }
             false
         }
     }
@@ -141,7 +145,7 @@ impl Documents {
                     let landed = store.saved(doc, receipt);
                     landed.map(|()| kept).map_err(SaveFailed::from)
                 }
-                // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
+                // the state ends the save (`Conflicted`, with the kind and the words)
                 Err(failed) => match store.save_failed(doc, &failed) {
                     Ok(()) => Err(failed),
                     Err(why) => Err(why.into()),
@@ -174,11 +178,13 @@ impl Documents {
         });
     }
 
-    /// The save of P ended with RES: a failure is on NOTICES, and a save that was asked meanwhile is made when there is
-    /// something to save. Whether the save came to its end.
+    /// The save of P ended with RES: what the state of the document does not say is on NOTICES, and a save that was asked
+    /// meanwhile is made when there is something to save. Whether the save came to its end.
     fn save_ended(&mut self, p: Pending, res: Ended, notices: &Notices) -> bool {
-        let written = post(res, notices);
-        let more = matches!(self.text.store.doc_state(p.doc), Ok(DocState::Dirty { .. }));
+        let state = self.text.store.doc_state(p.doc);
+        let says = matches!(state, Ok(DocState::Conflicted { .. }));
+        let written = post(res, says, notices);
+        let more = matches!(state, Ok(DocState::Dirty { .. }));
         if written && p.again && more {
             self.start_save(p.pool, p.doc, notices);
         }
@@ -195,10 +201,10 @@ impl Documents {
         self.text.save_wake = Some(Arc::new(wake));
     }
 
-    /// Take the saves that finished, posting each failure on NOTICES. Never waits (the app's loop calls it). Whether each
-    /// of them wrote its file.
-    pub fn land_saves(&mut self, notices: &Notices) -> bool {
-        let mut written = true;
+    /// Take the saves that finished, posting what the state of the document does not say on NOTICES. Never waits (the
+    /// app's loop calls it). The document of each of them, and whether it wrote its file.
+    pub fn land_saves(&mut self, notices: &Notices) -> Vec<(DocId, bool)> {
+        let mut ended = Vec::new();
         for mut p in std::mem::take(&mut self.text.saves) {
             let mut res = saman::lock(&p.done).take();
             if res.is_none()
@@ -212,11 +218,11 @@ impl Documents {
                 res = Some(Err(err.into()));
             }
             match res {
-                Some(res) => written &= self.save_ended(p, res, notices),
+                Some(res) => ended.push((p.doc, self.save_ended(p, res, notices))),
                 None => self.text.saves.push(p),
             }
         }
-        written
+        ended
     }
 
     /// Wait for every save on the pool, posting each failure on NOTICES (tests and tools; never on the UI thread).

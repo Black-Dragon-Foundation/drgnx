@@ -33,10 +33,10 @@ use std::process::ExitCode;
 /// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
 /// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
 /// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
-/// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone`, `file-changed` and `file-refused` each show a
-/// notice of typing and saving, and `file-pasting` a paste that waits for its text. A `kit` scene is every part of the kit
-/// in every state, with its name.
-pub const SCENES: [(&str, &str); 142] = [
+/// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone` and `file-refused` each show a notice of typing
+/// and saving, and `file-pasting` a paste that waits for its text. A `kit` scene is every part of the kit in every state,
+/// with its name.
+pub const SCENES: [(&str, &str); 139] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -166,9 +166,6 @@ pub const SCENES: [(&str, &str); 142] = [
     ("file-undone-dark", "dark"),
     ("file-undone-light", "light"),
     ("file-undone-hc", "high-contrast"),
-    ("file-changed-dark", "dark"),
-    ("file-changed-light", "light"),
-    ("file-changed-hc", "high-contrast"),
     ("file-refused-dark", "dark"),
     ("file-refused-light", "light"),
     ("file-refused-hc", "high-contrast"),

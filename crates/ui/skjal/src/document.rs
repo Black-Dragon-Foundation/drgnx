@@ -22,10 +22,15 @@ use crate::delta::Delta;
 use crate::history::{Grow, History, Way, Whose};
 use crate::port::StreamPort;
 use crate::seq::SeqSpace;
-use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
+use crate::state::{DocEvent, DocState, ReadOnlyWhy};
 
+mod disk;
 mod replay;
 
+pub use disk::{
+    CameLines, FileText, Found, Given, Giving, Keeping, Merge, Merged, OnDisk, StagedDisk, Took,
+    give_back_in, keep_mine_in, take_in, waiting,
+};
 pub use replay::{Kept, Unread, WhyUnread, forget_saved, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).
@@ -131,9 +136,17 @@ pub struct Document {
     /// The text the journal's next events stand on, and its hash, when the journal does not say it yet: written as `Base`
     /// and `Text` records before the next step.
     base: Option<([u8; 32], Rope)>,
-    /// What the file held as this document last saw another text in it (none inside: no file): a refused save, or
-    /// `DiskChanged`. `KeepMine` takes it as `disk`.
-    seen: Option<Option<[u8; 32]>>,
+    /// What the file held as this document last saw another text in it: a refused save, or a look ([`Document::look`]).
+    /// `KeepMine` takes it as `disk`.
+    seen: Option<disk::Seen>,
+    /// The text with the hash `disk`: what a merge starts from. None when only the hash is known.
+    file: Option<Rope>,
+    /// The text that a save is writing.
+    saving: Option<Rope>,
+    /// What the file's text was before the last change of it came in.
+    before: Option<disk::Before>,
+    /// The lines that came in from the disk beside unsaved text, until the user has been there.
+    came: Vec<disk::Came>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
     /// The events the document has, by number: what the hub sends back is not applied again.
@@ -497,6 +510,11 @@ pub trait Slot {
     fn commit(&self, staged: Staged) -> villa::Result<()> {
         self.with(|d| d.commit(staged))
     }
+
+    /// The commit of a text of the file, as [`Slot::commit`].
+    fn commit_disk(&self, staged: StagedDisk) -> villa::Result<()> {
+        self.with(|d| d.commit_disk(staged))
+    }
 }
 
 /// The edit `e` by `by` in the document `slot` holds, piece by piece: each is checked and built, queued in the journal
@@ -608,6 +626,12 @@ impl Document {
         Document::of_file(path, Buffer::from_bytes(bytes), ro, base)
     }
 
+    /// [`Document::open_bytes`] for a text that the caller has already.
+    pub fn open_text(path: &Path, file: &FileText, ro: Option<ReadOnlyWhy>) -> Document {
+        let base = ro.is_none().then_some(file.hash);
+        Document::of_file(path, Buffer::from_rope(file.text.clone()), ro, base)
+    }
+
     /// The document of the file `path`, read only and mapped from `real` (`path` with its links followed): for a file
     /// that is too large to read into memory.
     pub fn view_file(
@@ -667,9 +691,14 @@ impl Document {
         read_only: Option<ReadOnlyWhy>,
         base: Option<[u8; 32]>,
     ) -> Document {
+        let disk = base.filter(|_| binding.is_some());
         Document {
             id,
             seen: None,
+            file: disk.map(|_| buffer.rope().clone()),
+            saving: None,
+            before: None,
+            came: Vec::new(),
             stream: None,
             stream_name: None,
             binding: binding.map(Path::to_path_buf),
@@ -677,7 +706,7 @@ impl Document {
             language: LanguageId("text".to_string()),
             state: DocState::loaded(read_only),
             base: base.map(|hash| (hash, buffer.rope().clone())),
-            disk: base.filter(|_| binding.is_some()),
+            disk,
             buffer,
             journal: None,
             journal_root: None,
@@ -716,13 +745,9 @@ impl Document {
                 upto: self.last_journaled,
             })
             .map_err(|e| match &self.state {
-                DocState::Conflicted {
-                    why: Conflict::OutsideChange { hash },
-                    ..
-                } => villa::Error::refused(match hash {
-                    Some(_) => "The file changed on disk. Your text is kept.",
-                    None => "The file was deleted. Your text is kept.",
-                }),
+                DocState::Conflicted { why, .. } if why.is_outside() => {
+                    villa::Error::refused(why.words())
+                }
                 _ => e,
             })?;
         let Some(path) = self.binding.clone() else {
@@ -732,6 +757,7 @@ impl Document {
         };
         let rope = self.buffer.rope();
         let bytes = rope.bytes_in(0..rope.len())?;
+        self.saving = Some(rope.clone());
         // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
         // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
@@ -757,12 +783,24 @@ impl Document {
     /// in the journal), and it holds what the save saw at the path.
     pub fn save_failed(&mut self, failed: &SaveFailed) -> villa::Result<()> {
         self.saving_node = None;
-        let kind = failed.error.kind();
-        self.transition(DocEvent::SaveFailed { kind })?;
+        let wrote = self.saving.take();
+        self.transition(DocEvent::SaveFailed {
+            kind: failed.error.kind(),
+            why: failed.error.message().to_owned(),
+        })?;
         match failed.found {
             // the new text is at the path: the file holds it
-            Some(found) if failed.written => self.disk = found,
-            Some(found) => self.seen = Some(found),
+            Some(found) if failed.written => {
+                self.disk = found;
+                self.file = wrote.filter(|_| found.is_some());
+            }
+            Some(hash) => {
+                self.seen = Some(disk::Seen {
+                    hash,
+                    text: None,
+                    git: None,
+                });
+            }
             None => {}
         }
         Ok(())
@@ -783,11 +821,16 @@ impl Document {
         }
         self.transition(DocEvent::Saved { hash: receipt.hash })?;
         self.disk = Some(receipt.hash);
+        self.file = self.saving.take();
         self.head = receipt.head;
-        self.seen = None;
+        if !matches!(self.state, DocState::Conflicted { .. }) {
+            self.seen = None;
+        }
+        self.before = None;
+        self.came.clear();
         self.point = receipt.upto;
         self.saved_node = self.saving_node.take();
-        self.settle()
+        self.settle(false)
     }
 
     /// The hash of the text that the file had when the document last read or wrote it: a file with this hash is no change
@@ -796,11 +839,15 @@ impl Document {
         self.disk
     }
 
-    /// A text that the user brought back to the file's, by undo or redo, is not unsaved.
-    fn settle(&mut self) -> villa::Result<()> {
-        if matches!(self.state, DocState::Dirty { .. })
-            && self.saved_node == Some(self.history.node())
-        {
+    /// A text that the user brought back to the file's, by undo or redo (BACK: the last step is one), is not unsaved. After
+    /// lines came in from the disk no number of the history says it: the text itself does.
+    fn settle(&mut self, back: bool) -> villa::Result<()> {
+        let node = self.history.node();
+        let same = |d: &Document| {
+            d.saved_node == Some(node) || back && d.saved_node.is_none() && d.has_file_text()
+        };
+        if matches!(self.state, DocState::Dirty { .. }) && same(self) {
+            self.saved_node = Some(node);
             self.transition(DocEvent::BackToSaved {
                 v: self.last_journaled,
             })?;
@@ -1164,7 +1211,7 @@ impl Document {
         self.version = Version(vec![last]);
         self.last_journaled = Some(last);
         self.transition(DocEvent::Edited { id: step.first })?;
-        self.settle()
+        self.settle(!matches!(step.kind, StepKind::Typed { .. }))
     }
 
     /// The edit `e` is inside the text: the buffer would take it.
@@ -1294,12 +1341,18 @@ impl Document {
     pub fn transition(&mut self, ev: DocEvent) -> villa::Result<&DocState> {
         self.state = self.state.next(&ev)?;
         match ev {
-            DocEvent::DiskChanged { hash } => self.seen = Some(hash),
             // the user keeps the buffer over that text: the next save replaces it and no other one
             DocEvent::KeepMine => {
                 if let Some(seen) = self.seen.take() {
-                    self.disk = seen;
+                    self.disk = seen.hash;
+                    self.file = seen.text.filter(|_| seen.hash.is_some());
+                    self.head = seen.git.and_then(|g| g.head).or(self.head.take());
+                    self.saved_node = None;
+                    self.before = None;
                 }
+            }
+            DocEvent::DiskSame if !matches!(self.state, DocState::Conflicted { .. }) => {
+                self.seen = None;
             }
             _ => {}
         }

@@ -7,8 +7,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use skjal::{
-    Conflict, DocEvent, DocState, Docs, Document, Sel, StreamPort, View, Wrap, restore,
-    scratch_stream,
+    Conflict, DocEvent, DocState, Docs, Document, Found, OnDisk, Sel, StreamPort, View, Wrap,
+    restore, scratch_stream,
 };
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Version, WriterId};
 use vefr::Edit;
@@ -345,7 +345,7 @@ fn assert_conflicted(doc: &Document, file: &str) {
         matches!(
             doc.state(),
             DocState::Conflicted {
-                why: Conflict::OutsideChange { hash: Some(h) },
+                why: Conflict::DiskChanged { hash: h },
                 since: Some(_),
             } if *h == now
         ),
@@ -474,18 +474,18 @@ fn a_deleted_file_makes_the_document_conflicted_not_closed() {
         let path = file(b, &sb, "a.txt", "hello");
         let mut d = Document::open_bytes(&path, b"hello", None).with_journal_root(root.clone());
         d.edit(b, ME, ins(5, "!")).expect("typing");
-        d.transition(DocEvent::DiskChanged { hash: None })
-            .expect("the file is gone");
+        let gone = OnDisk::of(Found::Gone);
+        assert!(d.look(&gone).expect("the file is gone").is_none());
         d.sync_journal(b).expect("sync");
         eitri::fs::remove_file(b, &path).expect("deleted");
-        let back = Document::restore_text(b, &root, &path, None, None).expect("the text is there");
+        let back = Document::restore_text(b, &root, &path, &gone, None).expect("the text is there");
         for doc in [&d, &back] {
             assert_eq!(text(doc), "hello!");
             assert!(
                 matches!(
                     doc.state(),
                     DocState::Conflicted {
-                        why: Conflict::OutsideChange { hash: None },
+                        why: Conflict::Gone,
                         ..
                     }
                 ),
@@ -496,7 +496,7 @@ fn a_deleted_file_makes_the_document_conflicted_not_closed() {
         // a file with nothing unsaved that is gone is not found
         let other = sb.home().join("b.txt");
         assert_eq!(
-            Document::restore_text(b, &root, &other, None, None)
+            Document::restore_text(b, &root, &other, &gone, None)
                 .err()
                 .map(|e| e.kind()),
             Some(villa::Kind::NotFound)

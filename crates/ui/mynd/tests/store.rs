@@ -563,7 +563,8 @@ proptest! {
                                         "a good save settles clean, not {:?}", store.doc_state(id)
                                     );
                                 } else {
-                                    store.transition(id, DocEvent::SaveFailed { kind: villa::Kind::Io }).expect("a failure ends the save");
+                                    let failed = DocEvent::SaveFailed { kind: villa::Kind::Io, why: "no".into() };
+                                    store.transition(id, failed).expect("a failure ends the save");
                                     prop_assert!(
                                         matches!(store.doc_state(id).unwrap(), DocState::Conflicted { why: skjal::Conflict::SaveFailed { .. }, .. }),
                                         "a failed save is conflicted"
@@ -576,7 +577,8 @@ proptest! {
                     Op::DiskChange => {
                         // as the watcher tells it: with the hash of what the file holds
                         let hash = skra::content_hash(&eitri::fs::read(b, &p).expect("the file"));
-                        if let Err(e) = store.transition(id, DocEvent::DiskChanged { hash: Some(hash) }) {
+                        let why = skjal::Conflict::DiskChanged { hash };
+                        if let Err(e) = store.transition(id, DocEvent::Outside { why }) {
                             prop_assert_eq!(e.kind(), villa::Kind::Refused);
                         }
                     }

@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::mpsc;
 
 /// The scenes of this file, by the word after `file-`.
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 13] = [
     "cursors", "folds", "columns", "replaced", "limit", "composed", "one", "unkept", "closing",
-    "damaged", "undone", "changed", "refused", "pasting",
+    "damaged", "undone", "refused", "pasting",
 ];
 
 /// The scene of this file that NAME is.
@@ -116,7 +116,6 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
             app.notices.post(said);
         }
         "undone" => app.say_undo(false, false),
-        "changed" => app.say_changed(&main),
         "refused" => app.say_not_typed(&main, &villa::Error::not_found("")),
         _ => {}
     }

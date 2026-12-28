@@ -34,6 +34,12 @@ fn says(word: &str) -> Value {
     json!({ "files": [word] })
 }
 
+/// WORD goes in at the cursor as one step, so its bytes stand together in the journal.
+fn put(b: &saman::Blocking, app: &mut App, word: &str) {
+    common::set_clipboard(word);
+    keys(app, b, &["ctrl+v"]);
+}
+
 /// The app takes what the hub said, until the journal of FILE has no WORD.
 fn until_gone(
     b: &saman::Blocking,
@@ -77,7 +83,7 @@ run!(
     |b, rt, dir, stub, app, file| {
         for word in ["ignored", "denied"] {
             stub.answer(ASKS, says(word));
-            common::type_keys(&mut app, b, 1, word);
+            put(b, &mut app, word);
             app.keep_unsaved(b).unwrap();
             assert!(has(b, dir, &file, word), "it is not saved");
             save(b, &rt, &mut app);
@@ -97,7 +103,7 @@ run!(
     with_no_word_nothing_is_removed_and_the_next_connection_asks_again,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("not-known"));
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
@@ -112,7 +118,7 @@ run!(
     a_normal_file_keeps_what_the_hub_has_not_read,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("normal"));
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
@@ -128,8 +134,9 @@ run!(
     a_text_that_is_the_files_again_with_no_save_leaves_the_journal,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("denied"));
-        common::type_keys(&mut app, b, 1, "typed");
+        put(b, &mut app, "typed");
         app.keep_unsaved(b).unwrap();
+        assert!(has(b, dir, &file, "typed"));
         keys(&mut app, b, &["ctrl+z"]);
         until_gone(b, &rt, &mut app, (dir, &file), "typed");
     }
@@ -139,7 +146,7 @@ run!(
     a_file_that_closes_before_the_word_comes_leaves_no_text,
     |b, rt, dir, stub, app, file| {
         stub.hold(ASKS);
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         let ask = rt.block_on(until(stub, ASKS));
         app.close_file_tab(1, &file).unwrap();
@@ -157,7 +164,7 @@ run!(
     |b, rt, dir, stub, app, file| {
         // the editor ends before the hub says anything
         stub.hold(ASKS);
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
         drop(app);
@@ -173,7 +180,7 @@ run!(
         app.poll_hub(b).unwrap();
         let view = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(view, 0));
-        common::type_keys(&mut app, b, 1, "new ");
+        put(b, &mut app, "new ");
         app.keep_unsaved(b).unwrap();
         assert!(has(b, dir, &file, "new "));
         assert!(notices(&app).is_empty(), "{:?}", notices(&app));

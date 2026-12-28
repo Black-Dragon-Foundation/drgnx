@@ -5,6 +5,7 @@
 //! - `segment`: one file of framed records; `append` never waits on the disk (one syncer thread per process batches the
 //!   writes). `journal`: the editor's per-document journal, the editor its one writer; the hub only reads it.
 //! - `step`: what one key press does at every cursor, as one record of the journal.
+//! - `kept`: the texts that left their window, one file for each, beside the journals.
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
@@ -13,6 +14,7 @@ mod checkpoint;
 mod event;
 mod frame;
 mod journal;
+mod kept;
 mod open;
 mod segment;
 mod step;
@@ -31,6 +33,7 @@ pub use journal::{
     BadRecord, BadWhy, Begin, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over, Probe,
     SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
+pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, WhyKept};
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
 pub use step::{Caret, Made, Step, StepEdit, StepKind};

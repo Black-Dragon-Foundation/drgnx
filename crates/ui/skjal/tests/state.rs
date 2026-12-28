@@ -114,15 +114,13 @@ fn a_failed_save_is_conflicted_with_its_kind() {
         let first = last(&d);
         d.transition(DocEvent::SaveStarted { upto: Some(first) })
             .expect("the save starts");
-        d.transition(DocEvent::SaveFailed {
-            kind: villa::Kind::Io,
-        })
-        .expect("the failure is taken");
+        d.transition(failed()).expect("the failure is taken");
         assert_eq!(
             d.state(),
             &DocState::Conflicted {
                 why: Conflict::SaveFailed {
-                    kind: villa::Kind::Io
+                    kind: villa::Kind::Io,
+                    why: "the disk is full".into(),
                 },
                 since: Some(first)
             }
@@ -147,31 +145,39 @@ fn save() -> DocEvent {
     DocEvent::SaveStarted { upto: Some(id(0)) }
 }
 
-fn seen(hash: Option<[u8; 32]>) -> DocEvent {
-    DocEvent::DiskChanged { hash }
+fn failed() -> DocEvent {
+    DocEvent::SaveFailed {
+        kind: villa::Kind::Io,
+        why: "the disk is full".into(),
+    }
+}
+
+fn outside(why: Conflict) -> DocEvent {
+    DocEvent::Outside { why }
+}
+
+fn seen(hash: [u8; 32]) -> DocEvent {
+    outside(Conflict::DiskChanged { hash })
 }
 
 #[test]
 fn a_disk_change_during_a_save_is_never_ignored() {
     let saved = DocEvent::Saved { hash: OURS };
-    let failed = DocEvent::SaveFailed {
-        kind: villa::Kind::Io,
-    };
-    for (what, end) in [("written", &saved), ("failed", &failed)] {
-        for hash in [Some(THEIRS), None] {
+    for (what, end) in [("written", &saved), ("failed", &failed())] {
+        for why in [Conflict::DiskChanged { hash: THEIRS }, Conflict::Gone] {
             assert_eq!(
-                after(&[save(), seen(hash), end.clone()]).expect("the save ends"),
+                after(&[save(), outside(why.clone()), end.clone()]).expect("the save ends"),
                 DocState::Conflicted {
-                    why: Conflict::OutsideChange { hash },
+                    why: why.clone(),
                     since: Some(id(0))
                 },
-                "a save that was {what}, and the file seen as {hash:?}"
+                "a save that was {what}, and the file seen as {why:?}"
             );
         }
     }
     // the last look counts: the file was changed, and the save wrote over it after that
     assert_eq!(
-        after(&[save(), seen(Some(THEIRS)), seen(Some(OURS)), saved]).expect("the save ends"),
+        after(&[save(), seen(THEIRS), seen(OURS), saved]).expect("the save ends"),
         DocState::Clean { v: Some(id(0)) }
     );
 }
@@ -180,7 +186,7 @@ fn a_disk_change_during_a_save_is_never_ignored() {
 fn the_editors_own_save_is_not_an_outside_change() {
     let saved = DocEvent::Saved { hash: OURS };
     assert_eq!(
-        after(&[save(), seen(Some(OURS)), saved.clone()]).expect("the save ends"),
+        after(&[save(), seen(OURS), saved.clone()]).expect("the save ends"),
         DocState::Clean { v: Some(id(0)) },
         "the file event came before the end of the save"
     );
@@ -193,26 +199,25 @@ fn the_editors_own_save_is_not_an_outside_change() {
 
 #[test]
 fn no_save_starts_from_a_conflict_without_a_choice() {
-    let conflict = after(&[seen(Some(THEIRS))]).expect("a conflict");
+    let conflict = after(&[seen(THEIRS)]).expect("a conflict");
     let e = conflict
         .next(&save())
         .expect_err("the file has a text that the user did not see");
     assert_eq!(e.kind(), villa::Kind::Refused);
     assert!(matches!(
-        after(&[seen(Some(THEIRS)), DocEvent::KeepMine, save()]),
+        after(&[seen(THEIRS), DocEvent::KeepMine, save()]),
         Ok(DocState::Saving { .. })
     ));
-    // the file has its old text again: there is nothing to choose
-    assert_eq!(
-        after(&[seen(Some(THEIRS)), DocEvent::DiskSame]).expect("no conflict"),
-        DocState::Dirty { since: id(0) }
-    );
+    // the file has its old text again, or its changes came in: there is nothing to choose
+    for end in [DocEvent::DiskSame, DocEvent::TookIn] {
+        assert_eq!(
+            after(&[seen(THEIRS), end]).expect("no conflict"),
+            DocState::Dirty { since: id(0) }
+        );
+    }
     // a save that failed changed nothing: it may be tried again
-    let failed = DocEvent::SaveFailed {
-        kind: villa::Kind::Io,
-    };
     assert!(matches!(
-        after(&[save(), failed, save()]),
+        after(&[save(), failed(), save()]),
         Ok(DocState::Saving { .. })
     ));
 }
@@ -260,7 +265,7 @@ fn close_is_allowed_from_every_state_but_closed() {
             changed: None,
         },
         DocState::Conflicted {
-            why: Conflict::OutsideChange { hash: None },
+            why: Conflict::Gone,
             since: None,
         },
         DocState::ReadOnly {
@@ -302,10 +307,9 @@ fn closed_takes_no_event() {
         DocEvent::Saved { hash: [0; 32] },
         DocEvent::BackToSaved { v: None },
         DocEvent::DiskSame,
-        DocEvent::SaveFailed {
-            kind: villa::Kind::Io,
-        },
-        DocEvent::DiskChanged { hash: None },
+        failed(),
+        outside(Conflict::Gone),
+        DocEvent::TookIn,
         DocEvent::Reloaded { v: None },
         DocEvent::KeepMine,
         DocEvent::Close(CloseWhy::User),

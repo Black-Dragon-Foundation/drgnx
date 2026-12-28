@@ -7427,6 +7427,7 @@ version = "0.1.0"
 dependencies = [
  "draugr",
  "eitri",
+ "hlidskjalf",
  "lykill",
  "proptest",
  "raun",

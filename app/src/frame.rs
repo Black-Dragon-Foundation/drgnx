@@ -391,6 +391,8 @@ impl App {
         // this run's own writer: its edits' numbers are no other process's
         docs.documents()
             .set_user_writer(skra::WriterId::new_run(b)?);
+        docs.documents()
+            .set_disk_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()

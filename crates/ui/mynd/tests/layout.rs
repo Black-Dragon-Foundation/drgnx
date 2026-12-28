@@ -277,6 +277,101 @@ fn a_cut_text_gives_up_width_so_the_row_holds_it() {
     .unwrap();
 }
 
+/// The strip of the pictures in a pane WIDE wide: where its icon, its words and its buttons are, and its height.
+fn strip_at(b: &saman::Blocking, wide: f32, name: &'static str) -> (Vec<(String, LpRect)>, f32) {
+    let (_sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    let strip = slot();
+    let out = strip.clone();
+    docs.register("strip", move |ui, _| {
+        let it = ui.strip(|ui| {
+            ui.label("!").width(Lp(14.0));
+            ui.row(|ui| {
+                ui.label(name).share(0.45);
+                ui.label("is different on");
+                ui.label("feature/of-the-new-branch.").cut();
+                ui.label("The unsaved text is from main.").drop_order(1);
+            })
+            .gap(Lp(4.0));
+            for words in ["Compare", "Keep my text", "Show the file"] {
+                ui.command_button("test.none").small().words(words);
+            }
+        });
+        out.set(Some(it.id()));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "strip", Args::new(), at(wide, 300.0))
+        .expect("open");
+    frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+    let boxes = docs.boxes(docs.root(i).expect("a root"));
+    let all = boxes.iter().map(|x| (x.text.clone(), x.rect));
+    let high = docs.placed(strip.get().expect("a strip")).expect("placed");
+    (all.filter(|x| !x.0.is_empty()).collect(), high.rect.h.0)
+}
+
+/// The box of the text that starts with WORDS.
+fn box_of(all: &[(String, LpRect)], words: &str) -> Option<LpRect> {
+    all.iter().find(|x| x.0.starts_with(words)).map(|x| x.1)
+}
+
+#[test]
+fn a_strip_is_one_line_while_all_of_it_fits_and_never_cuts_a_button() {
+    saman::entry(|b| {
+        let name = "gateway.rs";
+        let right = |r: LpRect| r.x.0 + r.w.0;
+        let (all, high) = strip_at(b, 1000.0, name);
+        assert_eq!(high, 34.0);
+        assert_eq!(box_of(&all, "!").map(|r| r.x), Some(Lp(12.0)));
+        assert_eq!(box_of(&all, name).map(|r| r.x), Some(Lp(34.0)));
+        let last = box_of(&all, "Show the file").expect("the last button");
+        assert!((right(last) - 988.0).abs() < 0.01, "at the right: {last:?}");
+        assert_eq!((last.y, last.h), (Lp(6.0), Lp(22.0)));
+        assert!(box_of(&all, "The unsaved").is_some());
+
+        // the buttons go below the words, which are whole
+        let (all, high) = strip_at(b, 620.0, name);
+        let words = box_of(&all, name).expect("the name");
+        let first = box_of(&all, "Compare").expect("the first button");
+        assert_eq!((first.x, words.y), (Lp(12.0), Lp(6.0)));
+        assert_eq!(first.y.0, 6.0 + words.h.0 + 4.0);
+        assert_eq!(high, first.y.0 + 22.0 + 6.0);
+        assert!(box_of(&all, "The unsaved").is_some());
+
+        // then the second sentence goes, and then the branch gives up width, not the short name
+        let (all, _) = strip_at(b, 300.0, name);
+        assert!(box_of(&all, "The unsaved").is_none());
+        assert_eq!(box_of(&all, name).map(|r| r.w), Some(words.w));
+        let branch = box_of(&all, "feature/").expect("the branch");
+        assert!(right(branch) <= 288.01, "{branch:?}");
+        let whole = ["Compare", "Keep my text", "Show the file"].map(|w| box_of(&all, w).expect(w));
+        assert!(whole.iter().all(|r| right(*r) <= 288.0), "{whole:?}");
+
+        // a button that has no room on the second line gets a third
+        let (all, high) = strip_at(b, 180.0, name);
+        let ys =
+            ["Compare", "Keep my text", "Show the file"].map(|w| box_of(&all, w).expect(w).y.0);
+        assert!(ys[2] > ys[0] && high == ys[2] + 28.0, "{ys:?} in {high}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_long_name_has_at_most_its_share_of_a_strip_that_is_too_narrow() {
+    saman::entry(|b| {
+        let name = "companion-window-header-and-footer-layout-for-split-groups.rs";
+        let (all, _) = strip_at(b, 500.0, name);
+        // 500 less the room at the ends, the icon and its gap
+        let share = (500.0 - 24.0 - 22.0) * 0.45;
+        let has = box_of(&all, "companion").expect("the name");
+        assert!((has.w.0 - share).abs() < 0.01, "{has:?} of {share}");
+        let (all, high) = strip_at(b, 1600.0, name);
+        assert_eq!(high, 34.0);
+        assert!(box_of(&all, "companion").expect("the name").w.0 > share);
+    })
+    .unwrap();
+}
 #[test]
 fn a_change_inside_a_fixed_pane_lays_out_nothing_outside() {
     saman::entry(|b2| {

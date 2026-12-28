@@ -137,6 +137,17 @@ impl BlockRef<'_> {
         self.mods(|m| m.small = true)
     }
 
+    /// A button beside the first one: no surface and no ring until the pointer is on it, and muted words.
+    pub fn quiet(&mut self) -> &mut Self {
+        self.mods(|m| m.quiet = true)
+    }
+
+    /// A button with the cap of KEY after its words: the key that presses it when it has the focus.
+    pub fn cap(&mut self, key: &str) -> &mut Self {
+        let key = key.to_owned();
+        self.mods(|m| m.cap = Some(key))
+    }
+
     /// A button that says WORDS in place of its command's title.
     pub fn words(&mut self, words: &str) -> &mut Self {
         if let Some(n) = self.tree.get_mut(self.id)
@@ -190,6 +201,18 @@ impl BlockRef<'_> {
             m.cut = true;
             m.cut_middle = true;
         })
+    }
+    /// As [`Self::cut`]; in a row that is too narrow the text has at most SHARE (0 to 1) of the row, before a block goes
+    /// and before another text is cut.
+    pub fn share(&mut self, share: f32) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.share = Some(share);
+        })
+    }
+    /// The row is a strip ([`Ui::strip`]).
+    pub(crate) fn as_strip(&mut self) -> &mut Self {
+        self.mods(|m| m.strip = true)
     }
     /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
     pub fn stale(&mut self) -> &mut Self {

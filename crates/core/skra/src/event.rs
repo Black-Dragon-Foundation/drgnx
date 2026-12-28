@@ -289,7 +289,7 @@ pub(crate) fn put_var(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+pub(crate) fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     put_var(out, b.len() as u64);
     out.extend_from_slice(b);
 }
@@ -299,7 +299,7 @@ pub(crate) fn put_text(out: &mut Vec<u8>, s: &str) {
     put_bytes(out, s.as_bytes());
 }
 
-fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
+pub(crate) fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt;
     put_bytes(out, p.as_os_str().as_bytes());
 }
@@ -320,7 +320,7 @@ fn put_name(out: &mut Vec<u8>, name: Option<&str>) {
     }
 }
 
-fn put_git(out: &mut Vec<u8>, head: Option<&Head>) {
+pub(crate) fn put_git(out: &mut Vec<u8>, head: Option<&Head>) {
     out.push(u8::from(head.is_some()));
     if let Some(head) = head {
         put_name(out, head.branch.as_deref());
@@ -581,7 +581,10 @@ pub(crate) struct Reader<'a> {
     i: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Reader<'a> {
+        Reader { b, i: 0 }
+    }
     pub(crate) fn u8(&mut self) -> Option<u8> {
         let v = *self.b.get(self.i)?;
         self.i += 1;
@@ -649,7 +652,7 @@ impl Reader<'_> {
         Some(v)
     }
 
-    fn bytes(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn bytes(&mut self) -> Option<Vec<u8>> {
         let n = self.var()? as usize;
         Some(self.take(n)?.to_vec())
     }
@@ -669,7 +672,7 @@ impl Reader<'_> {
         }
     }
 
-    fn path(&mut self) -> Option<PathBuf> {
+    pub(crate) fn path(&mut self) -> Option<PathBuf> {
         use std::os::unix::ffi::OsStringExt;
         Some(PathBuf::from(std::ffi::OsString::from_vec(self.bytes()?)))
     }
@@ -683,7 +686,7 @@ impl Reader<'_> {
     }
 
     /// The git head ([`put_git`]).
-    fn git(&mut self) -> Option<Option<Head>> {
+    pub(crate) fn git(&mut self) -> Option<Option<Head>> {
         match self.u8()? {
             0 => Some(None),
             1 => Some(Some(Head {
