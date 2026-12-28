@@ -9,6 +9,7 @@
 - [Projects and files](guide/projects.md)
 - [The Explorer](guide/explorer.md)
 - [Read a file](guide/reading-files.md)
+- [Type in a file](guide/typing.md)
 - [Large files](guide/large-files.md)
 - [The palette and quick open](guide/palette.md)
 - [Settings](guide/settings.md)

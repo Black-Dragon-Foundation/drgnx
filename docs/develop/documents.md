@@ -10,13 +10,13 @@ state held by the editor's document set; its restart story is the journal. It is
 
 - `Document::open_file(path, read_only)` maps the file (a huge file costs no copy). Its id is a hash of the path, so
   the same file has the same id and the same journal after a restart. It has no stream yet.
-- `edit(by, Edit)` changes the buffer and appends events to the journal. It never calls the hub. A replacement is two
+- `edit(by, Edit)` is a step with one edit. `step(NewStep)` makes all the edits of one step or none: one record of the
+  journal, one version. It never calls the hub. A replacement is two
   events (the delete, then the insert). The journal opens at the first edit, under the root the port gave at start
   (`with_journal_root`). A read-only document refuses `edit` with `Kind::Refused` and has no journal.
 - `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now. An event that the document has (typed here, applied before, or set aside at a restart) is skipped, so the hub may send an event again. The document's version is the frontier of its events: the next typed event names each head.
   They are not journaled: the hub has them.
-- `undo(by, port)` sends the request through `StreamPort` and returns a `ReqId` at once. The inverse events come back
-  later through `apply_remote`, and undo only that writer's changes.
+- `undo` takes back the last step of one writer, with no hub ("Undo", below).
 - A document knows no language of its own. Whoever opens a file asks the packs' manifests (`skald::builtin::language_of`,
   by the file's name and extension, with a small table for Markdown and Luau, which no pack claims) and sets it; a choice
   of the user is saved as the document-level setting `language`.
@@ -158,10 +158,10 @@ lock). A constructor gives the first state; nothing else assigns it. An event th
 |---|---|---|
 | `Opening` | the path | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
 | `Clean` | `v`: the last event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a gone file gives `Conflicted` |
-| `Dirty` | `since`: the first unsaved event | `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
-| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile) | `Saved` gives `Clean`, or `Dirty` since `edited`; `SaveFailed` gives `Conflicted` |
-| `Conflicted` | `why` (`OutsideChange` or `SaveFailed{kind}`), `since` | `Reloaded` gives `Clean`; `KeepMine` gives `Dirty`; `SaveStarted` retries |
-| `ReadOnly` | `why` (`Mapped`, `Perm`, `Large`) | refuses `Edited` and `SaveStarted` |
+| `Dirty` | `since`: the first unsaved event | `BackToSaved` (an undo to the text of the file) gives `Clean`; `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
+| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile), `changed` (the content that the file was seen with) | `Saved` gives `Clean`, `Dirty` since `edited`, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
+| `Conflicted` | `why` (`OutsideChange` or `SaveFailed{kind}`), `since` | `Reloaded` gives `Clean`; `KeepMine` gives `Dirty`; `SaveStarted` retries a failed save, and is refused after a change from outside |
+| `ReadOnly` | `why` (`Mapped`, `Perm`, `Large`, `NotText`, `Elsewhere`) | refuses `Edited` and `SaveStarted` |
 | `Closed` | `why` (`User`, `OpenFailed`, `Deleted`) | ends: it takes no event |
 
 `Close` works from every state but `Closed`. Every edit path (`edit`, `stage` and `commit`, `apply_remote`) goes through
@@ -172,9 +172,19 @@ the state, so an edit and its state change are one step. `Document::save_job` is
 **Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
 when nothing is unsaved. It gives `Conflicted` for typed text that is set aside (above). A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
 `Conflicted` with unsaved events is `Dirty`, and one with none is `Clean`. A property test (`doc_state_rules_hold_over_random_events_and_restarts`)
-runs random edits, saves, failures, outside changes, restarts and closes. `Document::undo` with no stream is
-`Unavailable`, with a reason, not a silent nothing.
+runs random edits, saves, failures, outside changes, restarts and closes.
 
+## Undo
+
+`skjal::History` holds the undo steps of a document: those of the person at this editor, and those of each other writer. It
+is worked out from the steps in the journal alone, live and at a restart by the same call (`History::record`).
+
+- An undo writes the inverse of a step as a new step (`StepKind`), so the journal only grows, and a restart keeps the undo.
+  A redo is the undo of that step. A new edit of the writer ends the redo.
+- What others wrote after a step stays: the inverse goes through their changes (`Delta::cross`). When they took away all
+  that the step did, the undo answers `Undone::Gone` and the text stays.
+- `NewStep` says whether the step goes on with the run before it (`Grow`). `Document::seal` ends the run.
+- Each step has the cursors before and after it, so an undo puts the cursor back.
 ## Event numbers
 
 The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same

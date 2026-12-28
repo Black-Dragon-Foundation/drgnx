@@ -1,7 +1,7 @@
 # The text pane
 
-A file's tab shows the file's text with line numbers and syntax colour. The user can only read it: open a file, scroll it,
-go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing and saving come later.
+A file's tab shows the file's text with line numbers and syntax colour ([read a file](../guide/reading-files.md)), and
+the user types in it ([type in a file](../guide/typing.md)).
 
 ## Who owns what
 
@@ -11,6 +11,9 @@ go to a line, and see why a file has no text ([read a file](../guide/reading-fil
 | a file's text, its views, their scroll and cursors | `mynd::DocStore` | `DocStore` |
 | a file's colours | one `skuggsja::Highlighter` for each document, in `mynd` | the draw of a view |
 | the grammars | loaded once, on a thread (`App::load_grammars`) | nothing: read only |
+| the text that is not saved, and its undo steps | the document's journal and `skjal::History` | `DocStore` |
+| the text that an input method composes | the view's `Editing` (`crates/ui/mynd/src/view/edit.rs`) | the UI thread |
+| the files whose text came back and that no tab shows yet | `Unsaved` (`app/src/unsaved.rs`) | the UI thread |
 
 `App::sync_panes` makes the table match the tabs after each change of the workbench. A tab's place is the document
 `source:<tab>`; `app/chrome/window.luau` embeds the place of the group's active tab.
@@ -28,8 +31,9 @@ is read into memory (`skjal::Document::view_bytes`), so no file stays open for i
 
 ## Keys and the pointer
 
-`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands. They act on the
-view that has the focus, else on the file that shows in the focused group.
+`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands, and
+`app/src/edit.rs` the commands that change the text. They act on the view that has the focus, else on the file that shows
+in the focused group.
 
 | Command | VS Code | Emacs |
 |---|---|---|
@@ -47,12 +51,19 @@ view that has the focus, else on the file that shows in the focused group.
 | `view.page-up`, `view.page-down`, `view.top`, `view.bottom` | no key | no key |
 | `view.goto-line` | `ctrl+g` | `M-g g` |
 | `view.keep` | `ctrl+k enter` | no key |
+| `edit.newline` | `enter`, `shift+enter` | `RET` |
+| `edit.delete-backward`, `edit.delete-forward` | `backspace`, `delete` | `backspace`; `delete`, `C-d` |
+| `edit.cut`, `edit.paste` | `ctrl+x`, `ctrl+v` | `C-w`, `C-y` |
+| `edit.undo`, `edit.redo` | `ctrl+z`; `ctrl+y`, `ctrl+shift+z` | `C-/`, `C-x u`; `C-?` |
+| `file.save` | `ctrl+s` | `C-x C-s` |
 
-The editor takes one key at a time now, so a chord of two keys does not work yet: use the palette.
+A chord of two keys waits for its second key in `App::chord` (a `lykill::Session` for the window that has the keys). The
+next key looks at the time: after 2 seconds the first key counts for nothing. No timer runs.
 
 The editor uses the `vscode` profile; nothing in it chooses the other one yet.
 
-The key rows have `when = "fileView"`: they work when no field takes the keys. A focused list takes its own keys first.
+The rows of the view and the cursor have `when = "fileView"`: they work when no field takes the keys. The rows that change
+text have `when = "fileText"`: the focus is in the text. A focused list takes its own keys first.
 
 `view.goto-line` with no number opens quick open with `:` typed; `:42` shows one row, "Go to line 42"
 (`app/src/quick.rs`, `quick_sync`).
@@ -60,8 +71,8 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
 clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
 
-A file that fits its view has no scroll bar. A key that would change the text says that the file is read only, one
-time for each tab.
+A file that fits its view has no scroll bar. A key that would change a text that takes no edit says why, one time for each
+tab (`App::refuse_edit`).
 
 ## The cursor and the selection
 
@@ -86,6 +97,27 @@ The pointer acts at the press, not at the release. A press puts the cursor, a se
 edge scrolls one line for each frame callback (`App::drag_tick`), so it takes no timer, and it stops at the ends of the
 text; beyond a side edge the view follows the selection along a long line. The release, a leave of the pointer and the
 close of the window or view end the drag. A move changes its own window only.
+
+## Typing
+
+The path of a key: `App::key` gives a typed character to `App::view_input`, which calls `Documents::type_text`. That makes
+one `skjal::NewStep`, and `DocStore` writes it to the journal and then changes the text. The hub is not asked. The next
+frame draws the rows that changed.
+
+- One press is one step, and one step is one record of the journal: after a crash it is there whole or not at all.
+- A run of typing is one undo step (`skjal::Grow`). `Documents::end_step` ends it; `App::run_id` calls that for each command
+  that is not a delete.
+- An undo writes the inverse as a new step ([documents](documents.md), "Undo").
+- A paste is read from the clipboard between two keys (`App::turn`): the keys after it wait for its text, so they stay in
+  their order.
+- The first edit of a file copies the text that was opened to the journal's folder, so that a restart has the text that the
+  steps stand on.
+- The composed text of an input method is an inlay of the view (`set_inlay`). It is in no document, no journal and no other
+  pane.
+
+What is not saved is told by the document's state. `App::mark_file_tabs` reads it for the tabs, the Explorer and the status
+bar. A text that is not saved outlives its tab and its window: `App::release` keeps such a document. At a start
+`skjal::unsaved_files` finds them in the journals, on a thread of the pool (`App::scan_unsaved`).
 
 ## The scroll bar
 
@@ -170,7 +202,7 @@ lines until the next change that differs there.
 
 | What happens | What the user sees |
 |---|---|
-| The file changes | the new text |
+| The file changes | the new text; with text that is not saved, that text stays, one notice says so, and a save is refused |
 | The file is cut short | the new text and one notice |
 | The file is deleted | the last text stays, one warning, and the tab's name crossed out; it is read again when the file comes back |
 | A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |

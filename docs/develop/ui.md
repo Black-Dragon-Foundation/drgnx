@@ -245,7 +245,7 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   `shared { field = first value }` (one state for every instance of the document), `split(f)`, `stack(f)`, `view(v)`
   (with `read_only` and `decorate = { kind, set }` options), `excerpts(x)` and `minimap(v)`. A function where a value is expected is a formula; a string or a number is a
   static value; a table is the options (`hint`, `label`, `role`, `style`, `width`, `height`, `gap`, `focused`,
-  `max_rows`, `drop`, `group`, a card's `level`). Each build has its own `ui`: the outer one used inside a nested build
+  `max_rows`, `drop`, `group`, a card's `level`; a button's `small`, `words` and `rest_dot`; a ring's `ring_width`). Each build has its own `ui`: the outer one used inside a nested build
   raises.
 - **Proxies.** An object, a collection and a state table are empty tables with a locked metatable. A read (`f.name`,
   `#list`, `s.q`) goes through the reader of the formula being run, so the engine records it per field; a read outside
@@ -472,7 +472,8 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 ### Key dispatch
 
 `ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
-does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: Esc (closes the palette), the documents
+does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the second key of a chord that waits; Esc
+(closes the palette); a file's view that has the focus (its keys of the keymap, then a typed character); the documents
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
 (`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
 Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
@@ -613,7 +614,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
   of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
-  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value.
+  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value. A file's view that has the focus takes the
+  same three through `App::view_input`; the text that the input method gets is a part around its cursor.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
   older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
