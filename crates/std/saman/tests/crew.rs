@@ -1,0 +1,165 @@
+//! [`saman::crew::Crew`]: the threads that help a caller with work in parts. Each part goes to one thread, a call ends when
+//! every thread is out of it, also after a panic, and callers share the threads.
+//!
+//! test-pattern: thread (T): the parts wait for each other on a condition that the test controls (never a sleep), and every
+//! wait has a bound that fails the test.
+
+use saman::crew::Crew;
+use saman::tree::End;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+/// How long a part waits for another one before the test fails.
+const BOUND: Duration = Duration::from_secs(20);
+
+/// A count that parts wait for.
+#[derive(Default)]
+struct Count {
+    n: Mutex<usize>,
+    more: Condvar,
+}
+
+impl Count {
+    /// One more.
+    fn add(&self) {
+        *saman::lock(&self.n) += 1;
+        self.more.notify_all();
+    }
+
+    /// Wait until there are N.
+    #[track_caller]
+    fn wait(&self, n: usize) {
+        let (count, waited) = self
+            .more
+            .wait_timeout_while(saman::lock(&self.n), BOUND, |c| *c < n)
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = *count;
+        assert!(!waited.timed_out(), "only {count} of {n} came");
+    }
+}
+
+/// CREW's threads end, each when it is asked.
+fn end(crew: Crew, n: usize) {
+    assert_eq!(crew.threads(), n);
+    let ends = crew.end(BOUND);
+    assert_eq!(ends, vec![End::Stopped; n]);
+}
+
+#[test]
+fn each_part_goes_to_one_thread() {
+    let crew = Crew::default();
+    // the parts are the caller's, and are written in place
+    let mut rows = vec![0u32; 1000];
+    let come = Count::default();
+    for round in 1..=20 {
+        let parts: Vec<(usize, &mut [u32])> = rows.chunks_mut(7).enumerate().collect();
+        let count = parts.len();
+        let mut done = crew
+            .each(4, parts, |(n, part)| {
+                for v in part {
+                    *v += 1;
+                }
+                if round == 1 && n < 4 {
+                    // four threads are in the work at the same time
+                    come.add();
+                    come.wait(4);
+                }
+                n
+            })
+            .unwrap();
+        done.sort_unstable();
+        assert_eq!(done, (0..count).collect::<Vec<_>>());
+        assert!(rows.iter().all(|v| *v == round), "round {round}");
+    }
+    end(crew, 3);
+}
+
+/// Work for one thread stays on the caller's, and makes no other.
+#[test]
+fn work_for_one_thread_makes_none() {
+    let crew = Crew::default();
+    let here = std::thread::current().id();
+    for (threads, parts) in [(1, 9), (0, 9), (8, 1), (8, 0)] {
+        let on = crew
+            .each(threads, vec![(); parts], |()| std::thread::current().id())
+            .unwrap();
+        assert_eq!(on, vec![here; parts]);
+    }
+    end(crew, 0);
+}
+
+/// The threads are made once.
+#[test]
+fn the_threads_stay_for_the_next_call() {
+    let crew = Crew::default();
+    let mut ids = HashSet::new();
+    for _ in 0..50 {
+        let come = Count::default();
+        let on = crew.each(3, vec![(); 3], |()| {
+            come.add();
+            come.wait(3);
+            std::thread::current().id()
+        });
+        ids.extend(on.unwrap());
+    }
+    assert_eq!(ids.len(), 3);
+    end(crew, 2);
+}
+
+/// A part panics on a helper or on the caller's thread, while another part runs: the call ends when that one is through, the
+/// parts that are left are dropped, and the crew works on.
+#[test]
+fn a_panic_ends_the_call_and_not_the_crew() {
+    let crew = Crew::default();
+    let here = std::thread::current().id();
+    for on_a_helper in [true, false] {
+        let (come, broken) = (Count::default(), Count::default());
+        let ran = AtomicUsize::new(0);
+        let through = AtomicUsize::new(0);
+        let e = crew
+            .each(2, (0..100).collect(), |_: i32| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                come.add();
+                // both threads are in a part
+                come.wait(2);
+                if (std::thread::current().id() != here) == on_a_helper {
+                    broken.add();
+                    panic!("a part is broken");
+                }
+                broken.wait(1);
+                through.fetch_add(1, Ordering::SeqCst);
+            })
+            .expect_err("a part panicked");
+        assert_eq!(e.to_string(), "a part is broken");
+        // the other thread can take parts until the panic is caught, and all that it took are through
+        let (ran, through) = (ran.into_inner(), through.into_inner());
+        assert!(through >= 1);
+        assert_eq!(ran, through + 1);
+        let ok = crew.each(2, vec![1, 2, 3], |n| n * 2).unwrap();
+        assert_eq!(ok.iter().sum::<i32>(), 12);
+    }
+    end(crew, 1);
+}
+
+/// Several callers at the same time, and a part that calls the crew itself: a call waits for no helper, so none waits for
+/// another.
+#[test]
+fn callers_share_the_threads() {
+    let crew = Crew::default();
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for _ in 0..50 {
+                    let sums = crew.each(3, (0..10u64).collect(), |n| {
+                        let inner = crew.each(3, (0..n).collect(), |i| i).unwrap();
+                        inner.iter().sum::<u64>()
+                    });
+                    assert_eq!(sums.unwrap().iter().sum::<u64>(), 120);
+                }
+            });
+        }
+    });
+    end(crew, 2);
+}
