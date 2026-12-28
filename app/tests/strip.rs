@@ -216,7 +216,9 @@ run!(
         common::acts();
         keys(&mut app, b, &["ctrl+c"]);
         let copied = std::cell::RefCell::new(Vec::new());
-        until_app(b, &rt, &mut app, |_| {
+        until_app(b, &rt, &mut app, |app| {
+            // the turn gives the text to the desktop, as the run loop does after each message
+            common::turn(app, b, 1);
             copied.borrow_mut().extend(common::acts());
             !copied.borrow().is_empty()
         });
@@ -268,9 +270,6 @@ run!(
         eitri::fs::remove_file(b, &file).unwrap();
         says(b, &rt, &mut app, "is not on disk any more.");
         assert!(app.window_text(1).contains("Deleted on disk"));
-        // the Explorer keeps its row while the tab has the text, crossed out as the tab is
-        assert_eq!(app.gone_rows(), ["long.txt"]);
-        assert_eq!(app.unsaved_rows(), ["long.txt"]);
         keys(&mut app, b, &["ctrl+f6", "enter"]);
         quiet(b, &rt, &mut app);
         assert!(
@@ -279,7 +278,6 @@ run!(
         );
         save(b, &rt, &mut app);
         assert_eq!(on_disk(b, &file), "my one");
-        assert!(app.gone_rows().is_empty());
         // and once more, with the other choice
         common::type_keys(&mut app, b, 1, "new ");
         eitri::fs::remove_file(b, &file).unwrap();

@@ -163,21 +163,22 @@ run!(
 fn a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows() {
     saman::entry(|b| {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
+        let (first, dir) = (&temp.path().join("first"), &temp.path().join("next"));
         let rt = pool();
-        let (stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
-        // the editor ends before the hub says anything, with all that runs in it
+        let (stub, mut app, file) = in_file(b, &rt, first, "TOKEN=abc");
+        // the editor ends before the hub says anything: what is on the disk now is all that is left of it
         stub.hold(ASKS);
         put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
-        assert!(has(b, dir, &file, "typed "));
-        drop(app);
-        drop(stub);
-        drop(rt);
-        let root = runstav::paths::file_journals_in(&dir.join("streams"));
-        let free = skra::Journal::probe(b, &root, skra::doc_id_of(&file)).unwrap();
-        assert!(free.is_some(), "the editor that ended has the journal");
-        let rt = pool();
+        assert!(has(b, first, &file, "typed "));
+        let (from, to) = (journal(first, &file), journal(dir, &file));
+        eitri::fs::create_dir_all(b, &to).unwrap();
+        for e in eitri::fs::read_dir(b, &from).unwrap() {
+            let name = e.unwrap().file_name();
+            let bytes = eitri::fs::read(b, from.join(&name)).unwrap();
+            eitri::fs::write(b, to.join(&name), bytes).unwrap();
+        }
+        drop((app, stub));
         let stub = Wire::start(&rt);
         stub.answer(ASKS, says("ignored"));
         let mut app = app_at(b, &rt, dir, stub.socket());

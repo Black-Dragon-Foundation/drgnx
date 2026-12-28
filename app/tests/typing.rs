@@ -83,6 +83,37 @@ fn typed_text_goes_in_and_the_tab_the_explorer_and_the_status_bar_say_not_saved(
     .unwrap();
 }
 
+#[test]
+fn the_explorer_keeps_the_row_of_a_deleted_file_while_a_tab_has_its_text() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        // b.txt is made after the listing, which has it no more when it is deleted again
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.txt", "c.txt"]));
+        for name in ["a.txt", "b.txt"] {
+            let file = root.join(name);
+            eitri::fs::write(b, &file, "one").unwrap();
+            app.pin_file_tab(1, &file).unwrap();
+            read_done(b, &rt, &mut app, &file);
+            let view = views(&mut app)[0];
+            common::click(&mut app, b, 1, start_of(view, 0));
+            common::type_keys(&mut app, b, 1, "my ");
+        }
+        assert!(app.gone_rows().is_empty());
+        for name in ["a.txt", "b.txt"] {
+            eitri::fs::remove_file(b, root.join(name)).unwrap();
+        }
+        until_app(b, &rt, &mut app, |app| app.gone_rows().len() == 2);
+        assert_eq!(app.gone_rows(), ["a.txt", "b.txt"]);
+        assert_eq!(app.unsaved_rows(), ["a.txt", "b.txt"]);
+        // the file is there again
+        eitri::fs::write(b, root.join("a.txt"), "one").unwrap();
+        until_app(b, &rt, &mut app, |app| app.gone_rows() == ["b.txt"]);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 run!(
     ctrl_s_saves_and_the_marks_go,
     "one\ntwo",

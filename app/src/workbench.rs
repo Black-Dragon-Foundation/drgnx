@@ -670,8 +670,6 @@ impl App {
         // the click sets the focus and the selection, then gives its command
         let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
         if moved {
-            // the status bar says where the cursor is, and nothing of the last key
-            self.said.remove(&os);
             self.sync_chrome();
         }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {

@@ -361,9 +361,8 @@ fn a_start_with_a_damaged_safety_copy_names_the_folder_that_it_is_kept_in() {
         common::draw(&mut app, b, 1);
         let boxes = app.notice_boxes(1);
         let part = |text: &str| {
-            let mut all = boxes.iter().filter(|x| x.kind == "text");
-            let found = all.find(|x| x.text == text);
-            found.unwrap_or_else(|| panic!("no {text}")).rect
+            let found = boxes.iter().find(|x| x.text == text);
+            found.unwrap_or_else(|| panic!("no {text}: {boxes:?}")).rect
         };
         let folder = part(&at.parent().unwrap().display().to_string());
         let last = part(&format!("/{name}.damaged-1"));

@@ -1147,11 +1147,19 @@ impl App {
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends what the status bar said of the last key
+                    let scaled = if self.hush(ev.window) {
+                        self.dirty(ev.window)
+                    } else {
+                        scaled
+                    };
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
-                    if let Some(got) = self.view_press(ev.window, at, ev.time_ns) {
-                        return Ok(if got == Changed::Nothing { scaled } else { got });
-                    }
+                    let got = self.view_press(ev.window, at, ev.time_ns);
+                    return Ok(match got {
+                        Some(got) if got != Changed::Nothing => got,
+                        _ => scaled,
+                    });
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
