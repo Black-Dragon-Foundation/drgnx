@@ -317,10 +317,11 @@ fn backups_held_after_a_no_are_offered_again() {
             };
             race.allow(&[]).await;
             let held = json!([backup.to_string_lossy()]);
-            assert_eq!(ask(Value::Null).await["backups_holding"], held);
+            let first = ask(Value::Null).await;
+            assert_eq!(first["backups_holding"], held);
             // The user said no: the next answer, with nothing new revoked, lists the copy again.
             assert_eq!(ask(Value::Null).await["backups_holding"], held);
-            let a = ask(held.clone()).await;
+            let a = ask(first["backups_listed"].clone()).await;
             assert_eq!(a["backups_removed"], held, "{a}");
             assert_eq!(a["backups_holding"], json!([]), "{a}");
             assert_eq!(ask(Value::Null).await["backups_holding"], json!([]));
@@ -381,7 +382,7 @@ fn a_revoke_names_the_older_store_folders_until_they_are_gone() {
                     .is_some_and(|t| t.contains("older store folders still hold removed text")),
                 "{a}"
             );
-            let a = ask(named.clone()).await;
+            let a = ask(json!([{"path": older.to_string_lossy(), "mark": "1.1.1.1"}])).await;
             assert_eq!(a["older_holding"], named, "{a}");
             assert_eq!(a["backups_removed"], json!([]), "{a}");
             assert!(eitri::fs::present_async(&older).await);

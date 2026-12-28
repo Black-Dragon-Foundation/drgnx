@@ -627,19 +627,24 @@ fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
 /// [`delete_copies_in`] the folder of WORK_DB.
 #[cfg(test)]
 fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
-    delete_copies_in(b, work_db.parent().unwrap(), work_db, wanted)
+    let listed: Vec<(PathBuf, String)> = wanted
+        .iter()
+        .map(|p| (p.clone(), mark(b, p).unwrap_or_default()))
+        .collect();
+    delete_copies_in(b, work_db.parent().unwrap(), work_db, &listed)
 }
 
 /// Delete the copies of WANTED that are [`deletable_copies_in`] the data folder DATA (anything else is left alone); those
 /// deleted. Only for the user's own confirmed request (`graph/privacy {delete_copies}`); [`apply`] and [`tick`]
 /// never delete: a change of the opt-in file by anything else must not cost a backup.
 /// A name counts only when it is absolute with no `.` or `..`, is itself a regular file (not a link), resolves
-/// (`canonicalize`) inside the resolved data folder, and is one of the copies as listed.
+/// (`canonicalize`) inside the resolved data folder, is one of the copies as listed, and still has the [`mark`] that
+/// came with it: a file that was written or made again since it was listed is kept.
 pub fn delete_copies_in(
     b: &saman::Blocking,
     data: &Path,
     live: &Path,
-    wanted: &[PathBuf],
+    wanted: &[(PathBuf, String)],
 ) -> Vec<PathBuf> {
     use std::path::Component;
     let Ok(real_data) = eitri::fs::canonicalize(b, data) else {
@@ -652,10 +657,14 @@ pub fn delete_copies_in(
             && eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file())
             && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&real_data))
     };
-    let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
+    let wanted: Vec<&(PathBuf, String)> = wanted.iter().filter(|(p, _)| safe(p)).collect();
     let mut gone = Vec::new();
     for f in deletable_copies_in(b, data, live) {
-        if !wanted.contains(&&f) {
+        let Some((_, listed)) = wanted.iter().copied().find(|(p, _)| *p == f) else {
+            continue;
+        };
+        if mark(b, &f).as_ref() != Some(listed) {
+            tracing::warn!("{} stays: it is not the file that was listed", f.display());
             continue;
         }
         match eitri::fs::remove_file(b, &f) {
@@ -664,6 +673,12 @@ pub fn delete_copies_in(
         }
     }
     gone
+}
+
+/// FILE's size and change time, as one mark for a list; none when the file cannot be read.
+pub fn mark(b: &saman::Blocking, file: &Path) -> Option<String> {
+    let (_, len, (ino, secs, nanos)) = stamp(b, file).ok()?;
+    Some(format!("{len}.{ino}.{secs}.{nanos}"))
 }
 
 /// A file's mtime, its size, and its inode with the change time of that: a repair by its permissions alone moves only the

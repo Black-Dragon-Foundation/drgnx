@@ -1008,7 +1008,7 @@ async fn excise_of(
     }
     let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
     let kept_needles = rep.needles.clone();
-    let (holding, exports, only, note) = crate::clock::blocking(move |b| {
+    let (holding, listed, exports, only, note) = crate::clock::blocking(move |b| {
         let found = excise::holding(
             b,
             &norn::privacy::kept_copies(b, &data, &live),
@@ -1023,7 +1023,8 @@ async fn excise_of(
             found.into_iter().partition(|f| deletable.contains(f));
         // what a deletion costs, said before the user is asked for it
         let note = norn::privacy::way_back_note(b, &data, &holding);
-        (holding, exports, only, note)
+        let listed = as_listed(b, &holding);
+        (holding, listed, exports, only, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
@@ -1047,6 +1048,7 @@ async fn excise_of(
         .await
         .map_err(|e| internal(e.to_string()))?;
     a.backups_holding = holding.iter().map(|f| show(f)).collect();
+    a.backups_listed = listed;
     a.exports_holding = exports.iter().map(|f| show(f)).collect();
     a.older_holding = older.iter().map(|f| show(f)).collect();
     a.older_goes = older_goes(writer.data(), &older, &a.backups_holding, note);
@@ -2225,8 +2227,8 @@ async fn settings(
 
 /// `graph/privacy {reload}`: the opt-ins read again, in force at once (so no door lets back in what goes), then
 /// applied (`norn::privacy`, Task 9b): its notice is an `event` row, and a delivery may be due. With `delete_copies`
-/// (the user's revoke command, after asking), those of the named copies that are backups or set-aside copies are
-/// deleted; exports never are.
+/// (the user's own command, after asking), those of the named copies that are backups or set-aside copies and are
+/// still the files that were listed are deleted; exports never are.
 async fn privacy(
     w: &Writer,
     tools: &Coord,
@@ -2248,9 +2250,12 @@ async fn privacy(
         w.signals.wrote();
         w.signals.notify_soon();
     }
-    let wanted: Vec<PathBuf> = p
+    let wanted: Vec<(PathBuf, String)> = p
         .delete_copies
-        .map(|v| v.into_inner().into_iter().map(PathBuf::from).collect())
+        .map(|v| {
+            let listed = v.into_inner().into_iter();
+            listed.map(|c| (PathBuf::from(c.path), c.mark)).collect()
+        })
         .unwrap_or_default();
     let removed = if wanted.is_empty() {
         Vec::new()
@@ -2275,10 +2280,11 @@ async fn privacy(
         g.writer.data().to_path_buf(),
         w.db.hub_folder().map(Path::to_path_buf),
     );
-    let (older, holding, note) = crate::clock::blocking(move |b| {
+    let (older, holding, listed, note) = crate::clock::blocking(move |b| {
         let (older, holding) = norn::privacy::split_held(b, &data, hub.as_deref(), held);
         let note = norn::privacy::way_back_note(b, &data, &holding);
-        (older, holding, note)
+        let listed = as_listed(b, &holding);
+        (older, holding, listed, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
@@ -2294,10 +2300,23 @@ async fn privacy(
         older_goes: older_goes(g.writer.data(), &older, &backups_holding, note),
         older_holding: paths(&older),
         backups_holding,
+        backups_listed: listed,
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
         notice: r.notice,
     }))
+}
+
+/// FILES as an answer lists them for a deletion; a file that cannot be read has no mark and cannot be asked for.
+fn as_listed(b: &saman::Blocking, files: &[PathBuf]) -> Vec<api::ListedCopy> {
+    let listed = files.iter().filter_map(|f| {
+        let mark = norn::privacy::mark(b, f)?;
+        Some(api::ListedCopy {
+            path: show(f),
+            mark,
+        })
+    });
+    listed.collect()
 }
 
 // ------------------------------------------------------------------------------------------- tools of a session

@@ -508,6 +508,9 @@ pub struct ExciseAnswer {
     /// {delete_copies}` removes those that the user names.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_holding: Vec<String>,
+    /// The files of `backups_holding` with their marks, for `delete_copies`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub backups_listed: Vec<ListedCopy>,
     /// The exports that still hold it: the user's files, listed only.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub exports_holding: Vec<String>,
@@ -521,6 +524,16 @@ pub struct ExciseAnswer {
     pub older_goes: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transcripts_redacted: Vec<String>,
+}
+
+/// A backup that an answer lists, as it was at that time.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListedCopy {
+    pub path: String,
+    /// Its size and change time then, as one mark. A request to delete the file sends the mark back: a file that has
+    /// another mark is kept.
+    pub mark: String,
 }
 
 /// `project:N` (or `project:SLUG`), `profile:NAME`, `session:SID`, or for a `task-write` grant `agent:ID`, `kind:KIND`
@@ -821,10 +834,10 @@ pub struct Settings {
 pub struct PrivacyParams {
     /// Read `personal-notes-allow.json` and `personal-notes-deny.json` again now and apply the change.
     pub reload: bool,
-    /// Delete these copies, as an earlier answer's `backups_holding` named them (of `graph/excise` or `graph/privacy`),
+    /// Delete these copies, as an earlier answer's `backups_listed` had them (of `graph/excise` or `graph/privacy`),
     /// after the user confirmed: only the backups count; exports are never deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delete_copies: Option<Bounded<Vec<String>, 1000>>,
+    pub delete_copies: Option<Bounded<Vec<ListedCopy>, 1000>>,
 }
 
 /// What applying a change of the opt-ins did (`norn::privacy::PrivacyReport`), and the copies deleted.
@@ -842,6 +855,9 @@ pub struct PrivacyAnswer {
     /// The backups and set-aside copies that still hold an excised value (`delete_copies` may name them).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_holding: Vec<String>,
+    /// The files of `backups_holding` with their marks, for `delete_copies`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub backups_listed: Vec<ListedCopy>,
     /// The exports that still hold one: the user's files, listed only.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub exports_holding: Vec<String>,

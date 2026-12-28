@@ -8,7 +8,7 @@
 //!
 //! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`. With `--rotate-backups` it
 //! then names each backup that holds the text and asks before it deletes them; without a terminal that needs
-//! `--delete-copies`.
+//! `--delete-copies`, which also deletes without `--rotate-backups`, with no question.
 
 use spurn::terminal::{Confirm, ask, confirm};
 use std::ffi::OsString;
@@ -40,7 +40,7 @@ pub const USAGE: &str = "usage: drgnx graph export [--project P --out DIR] [--si
     \x20      drgnx graph import DIR [--json]\n\
     \x20      drgnx graph backup [now] [--json]\n\
     \x20      drgnx graph revert --tx N | --entity ID --to-ver V [--cascade] [--json]\n\
-\x20      drgnx graph excise ID|TX [--field F]... --reason R [--rotate-backups [--delete-copies]] [--transcripts]\n\
+\x20      drgnx graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--delete-copies] [--transcripts]\n\
 \x20            [--yes] [--json]\n\
     \x20      drgnx graph scrub [--json]\n\
     \x20      drgnx graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
@@ -1244,7 +1244,6 @@ const ROTATE_COSTS: &str = "--rotate-backups deletes the backups that hold the t
      you are asked. When the work.db of the version before is one and you delete it, `drgnx update --back` is then not \
      possible.";
 
-/// `graph …`: the exit code.
 /// Whether the erase of the backups may go on.
 fn erase_consent(delete_copies: bool, terminal: bool) -> Confirm {
     // its own flag: `--yes` says yes to the excise, not to files that nobody saw
@@ -1311,25 +1310,57 @@ fn copies_to_erase(
 }
 
 /// Deletes those of the copies in ANSWER that the user agrees to, through `graph/privacy`, which removes named backups
-/// only; ANSWER then says which went.
+/// only, each one while it is still the file that was listed; ANSWER then says which went.
 fn erase_copies(
     b: &saman::Blocking,
     env: &Env,
     answer: &mut Value,
     consent: Confirm,
-) -> villa::Result<()> {
+) -> Result<(), String> {
     let stdin = std::io::stdin();
     let names = copies_to_erase(answer, consent, &mut stdin.lock(), &mut annall::raw_err());
-    let mut removed: Vec<String> = Vec::new();
-    // the most names that one answer lists
-    for some in names.chunks(256) {
-        let got = Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| {
+    erase_listed(answer, &names, |some| {
+        Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| {
             c.call(
                 "graph/privacy",
                 json!({"reload": true, "delete_copies": some}),
                 LONG,
             )
-        })?;
+        })
+    })
+}
+
+/// Deletes the files NAMES of ANSWER through CALL, in groups of the most names that one answer lists; ANSWER then says
+/// which went. When one of NAMES stays, the error says which files are gone, which stay and why.
+fn erase_listed(
+    answer: &mut Value,
+    names: &[String],
+    mut call: impl FnMut(&[Value]) -> villa::Result<Value>,
+) -> Result<(), String> {
+    let listed = answer["backups_listed"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // a name that has no mark is sent with an empty one, which no file has
+    let wanted: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let found = listed.iter().find(|c| c["path"] == name.as_str());
+            found
+                .cloned()
+                .unwrap_or_else(|| json!({"path": name, "mark": ""}))
+        })
+        .collect();
+    let mut removed: Vec<String> = Vec::new();
+    let mut failed = None;
+    for some in wanted.chunks(256) {
+        let got = match call(some) {
+            Ok(got) => got,
+            Err(e) => {
+                failed = Some(e.to_string());
+                break;
+            }
+        };
         removed.extend(
             got["backups_removed"]
                 .as_array()
@@ -1342,7 +1373,26 @@ fn erase_copies(
         held.retain(|v| !removed.iter().any(|r| v.as_str() == Some(r)));
     }
     answer["backups_removed"] = json!(removed);
-    Ok(())
+    let stay: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !removed.iter().any(|r| r == name))
+        .collect();
+    if stay.is_empty() {
+        return Ok(());
+    }
+    let gone = if removed.is_empty() {
+        "none".into()
+    } else {
+        removed.join(", ")
+    };
+    let why = failed.unwrap_or_else(|| {
+        "they changed after they were listed, or drgnx may not delete them".into()
+    });
+    Err(format!(
+        "these backup files are gone: {gone}\nthese stay: {}\n{why}",
+        stay.join(", ")
+    ))
 }
 
 /// `graph …`: the exit code.
@@ -1422,7 +1472,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
             {
                 let consent = erase_consent(*delete_copies, std::io::stdin().is_terminal());
                 if let Err(e) = erase_copies(b, env, &mut a, consent) {
-                    annall::err_line(&format!("drgnx graph excise: the backups stay: {e}"));
+                    annall::err_line(&format!("drgnx graph excise: {e}"));
                     erased = 1;
                 }
             }
@@ -1485,6 +1535,49 @@ mod tests {
 
         let no = copies_to_erase(&a, Confirm::Ask, &mut &b"n\n"[..], &mut Vec::new());
         assert!(no.is_empty(), "{no:?}");
+    }
+
+    #[test]
+    fn the_usage_shows_that_delete_copies_stands_alone() {
+        assert!(
+            USAGE.contains("[--rotate-backups] [--delete-copies]"),
+            "{USAGE}"
+        );
+    }
+
+    #[test]
+    fn a_second_group_that_fails_says_which_files_are_gone_and_which_stay() {
+        let names: Vec<String> = (0..300)
+            .map(|n| format!("/d/backup/work-{n:03}.db"))
+            .collect();
+        let mut a = json!({"backups_holding": names});
+        let mut calls = 0;
+        let said = erase_listed(&mut a, &names, |some| {
+            calls += 1;
+            if calls > 1 {
+                return Err(villa::Error::internal("the hub went away"));
+            }
+            let paths: Vec<&Value> = some.iter().map(|c| &c["path"]).collect();
+            Ok(json!({"backups_removed": paths}))
+        })
+        .unwrap_err();
+        let line = |word: &str| {
+            said.lines()
+                .find(|l| l.contains(word))
+                .unwrap_or_else(|| panic!("{word}: {said}"))
+        };
+        let (gone, stay) = (line("are gone"), line("these stay"));
+        assert!(
+            gone.contains("work-000") && !gone.contains("work-299"),
+            "{said}"
+        );
+        assert!(
+            stay.contains("work-299") && !stay.contains("work-000"),
+            "{said}"
+        );
+        assert!(said.contains("the hub went away"), "{said}");
+        assert_eq!(a["backups_holding"].as_array().map(Vec::len), Some(44));
+        assert_eq!(a["backups_removed"].as_array().map(Vec::len), Some(256));
     }
 
     #[test]

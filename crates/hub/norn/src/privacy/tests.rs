@@ -572,6 +572,29 @@ fn delete_copies_refuses_names_that_leave_the_data_folder() {
 }
 
 #[test]
+fn delete_copies_keeps_a_file_made_again_under_the_same_name() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let (backup, _) = f.plant_copies(b);
+            let data = f.dir.path();
+            let listed = |b: &saman::Blocking| [(backup.clone(), mark(b, &backup).unwrap())];
+            let before = listed(b);
+            // between the list and the yes, a new backup takes the name
+            eitri::fs::remove_file(b, &backup).unwrap();
+            put_file(b, &backup, "another day's rows");
+            let gone = delete_copies_in(b, data, f.writer.path(), &before);
+            assert!(gone.is_empty(), "{gone:?}");
+            assert!(eitri::fs::present_async(&backup).await);
+            // the list of the file as it is now deletes it
+            let gone = delete_copies_in(b, data, f.writer.path(), &listed(b));
+            assert_eq!(gone, std::slice::from_ref(&backup));
+        })
+    })
+    .unwrap();
+}
+
+#[test]
 fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
     saman::entry(|b| {
         saman::block_on_current(async {

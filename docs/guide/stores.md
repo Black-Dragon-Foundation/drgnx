@@ -46,6 +46,10 @@ and asks before it deletes them. A file under `<data>/backup/replaced/` is marke
 copy of a file that drgnx replaced. An export is your own file: it is named and never deleted. With no terminal,
 `--rotate-backups` is refused unless you also give `--delete-copies`; `--yes` is not enough.
 
+`--delete-copies` also works without `--rotate-backups`: it deletes the backups that the command names, and asks no
+question. A backup that was written or made again after the command named it is kept. When a named backup stays, the
+command says which files are gone and which stay.
+
 ## A file the hub refuses
 
 Your records (`work.db`) and your edit histories are never made again by the hub's own start. If the hub refuses one,

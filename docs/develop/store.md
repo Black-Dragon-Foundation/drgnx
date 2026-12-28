@@ -562,9 +562,10 @@ the store; the user's commands write them (call 8; question 5).
   deletion ends `update --back` (`way_back_note`). **`apply` and `tick` never delete a file:** a
   change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
-  {delete_copies}` (user only) calls it, which the revoke and deny commands send after
-  asking, with the copies the first answer named. It must be the same command run: once excised, the values are
-  gone, so nothing could find those copies again. This covers a revoked opt-in, a new deny entry
+  {delete_copies}` (user only) calls it. Each entry of WANTED is a `ListedCopy` of an answer's `backups_listed`:
+  the path and a mark of the file's size and change time at that time (`norn::privacy::mark`). A file that has
+  another mark now (written again, or made again under the same name) is kept. An answer lists the held copies
+  again, with their marks of that time. This covers a revoked opt-in, a new deny entry
   and a change made while the hub was down alike. An entity already retired and excised since is skipped; relative
   paths are not looked at. Added opt-ins need nothing: the next scan reads them. Link `data` is not excised (as for
   every excise).
@@ -1066,8 +1067,9 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `backups_holding`, `exports_holding`, `older_holding` and `transcripts_holding` (or `transcripts_redacted`:
   the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). The excise deletes no copy: it keeps
   `backups_holding` and `older_holding` in `held_copy`, and `graph/privacy {delete_copies}` deletes the backups that
-  the user names. `drgnx graph excise --rotate-backups` prints each one, asks, then sends the names. Exports are
-  listed, not made again and not deleted.
+  the user names, each one with its mark of `backups_listed`. `drgnx graph excise --rotate-backups` prints each one,
+  asks, then sends them. It names the files that stay, also when a later request of the same command fails. Exports
+  are listed, not made again and not deleted.
 - **`graph/grants {list: {who?, active?, effective_for?}} | {grant: {who, what, access, expires?, names?, ops?}} |
   {edit: {id, ops?, expires?, clear_expires?}} | {revoke: id}`**: `who` is
   `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` `agent:ID`, `kind:KIND`, `any-outside`;

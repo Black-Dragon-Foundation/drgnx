@@ -126,6 +126,25 @@ fn plan_stops_when_the_backups_do_not_fit() {
     .unwrap();
 }
 
+/// A rebuild by `store apply` keeps the file that it replaces: the plan counts that room, and only that room.
+#[test]
+fn a_rebuild_needs_room_for_the_file_that_it_keeps() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        made_at(b, &env, &LOSES_OLD);
+        let with = |free: u64| plan::plan_with(b, &env, &[&LOSES], &|_| free, 0).unwrap();
+        let plan = with(u64::MAX);
+        assert_eq!(plan.rows[0].act, Act::RebuildLosesData);
+        let bytes = plan.rows[0].bytes;
+        assert!(bytes > 0);
+        assert_eq!(plan.backup_bytes, bytes);
+        assert!(with(bytes).enough_space);
+        assert_eq!(plan::exit_code(&with(bytes - 1)), 5);
+    })
+    .unwrap();
+}
+
 /// [D] pure (a file): the update's store step compacts a file it migrated (the hub is down), keeps its rows, and does
 /// not compact a file it only keeps.
 #[test]
