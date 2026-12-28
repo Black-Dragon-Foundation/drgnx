@@ -276,7 +276,7 @@ impl Screen {
             .map(|(_, work)| work)
     }
 
-    pub(crate) fn close(self) {
+    pub(crate) fn close(mut self) {
         self.shell.backend().close();
     }
 }
