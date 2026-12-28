@@ -119,6 +119,7 @@ A platform whose shell does not send this event must send it when its clipboard 
 a secret file makes no piece. In the pause only a paste reads.
 
 **A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
+
 ## The view (`app/src/clipboard/`)
 
 The Clipboard is a page of the workbench (`Ref::Page`, kind `clipboard`). A window has at most one; another window has its
@@ -139,7 +140,9 @@ than 256 KiB of text, and the text of a large piece, are made on a thread of the
 ready, and an Enter waits for it.
 
 **Deletions** are read from the undo steps of the open texts (`Document::deletions`). They are not pieces: a delete never
-touches the clipboard.
+touches the clipboard. When the last tab of a file closes, its undo steps go, so `App::release` gives its deletions to
+`Pieces` (`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a
+private word of the hub leaves nothing, and when that word comes later, what the file left goes.
 
 **The selection is an id, not a row number,** so a new piece does not move it.
 

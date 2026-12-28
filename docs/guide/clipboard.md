@@ -32,8 +32,9 @@ what is from the project of this window.
 
 ## Deleted text
 
-Text that you deleted from an open file is in the list too, when it was a selection, a whole line, or 20 characters or more.
-A delete does not change the clipboard of your desktop. Deleted text stays here until drgnx closes.
+Text that you deleted from a file is in the list too, when it was a selection, a whole line, or 20 characters or more. A
+delete does not change the clipboard of your desktop. Deleted text stays here until drgnx closes, also when you close the
+file. A closed file with a secret name, on your private list or ignored by git leaves nothing here.
 
 With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the list too, and
 `C-y` puts it in again.
@@ -41,8 +42,9 @@ With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and
 ## Delete a piece
 
 `Shift+Delete` takes the piece out of the list and out of the files of drgnx. When its text is on the clipboard and drgnx put
-it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard. A deleted text of a
-file is in the undo steps of that file, so it cannot be deleted here.
+it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard. While a file is open,
+its deleted texts are in its undo steps, so they cannot be deleted here. When it is closed, they can, and they do not come
+back.
 
 ## What is not kept
 

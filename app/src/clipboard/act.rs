@@ -333,6 +333,10 @@ impl App {
                     self.docs.documents().want_list(os, &page::tag(tab));
                 }
             }
+            RowId::Deletion(..) if self.pieces.left().iter().any(|r| r.id == row.id) => {
+                v.say("Deleted.".to_owned());
+                self.pieces.take(Act::DeleteLeft(row.id));
+            }
             RowId::Deletion(..) => {
                 let name = row.place().1.map(name_of).unwrap_or_default();
                 self.tell(tab, format!("This text is in the undo steps of {name}."));

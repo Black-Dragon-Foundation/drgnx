@@ -21,9 +21,11 @@ use std::sync::{Arc, OnceLock, mpsc};
 use mynd::view::ViewModel;
 use mynd::{Erase, Obj, Taken};
 use runstav::methods::files::Privacy;
+use skra::DocId;
 use skra::pieces::{How, Origin, PieceId};
 
 use super::owner::{Act, Private};
+use super::rows::Row;
 use super::view::OUTSIDE;
 use crate::frame::{App, Changed, WindowAct};
 use crate::link::Msg;
@@ -62,12 +64,21 @@ struct Look {
     _stop: Box<dyn Any>,
 }
 
+/// What the hub's word on a file is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// The mark of the next copy only.
+    Mark,
+    Piece(PieceId),
+    /// The deletions that the file left when it closed.
+    Deletions,
+}
 #[derive(Default)]
 pub(crate) struct Copies {
     /// The hub's last word for each open file, for the mark of the next copy. What the disk may have never goes by it.
     said: BTreeMap<PathBuf, Privacy>,
-    /// The copies whose file the hub has not judged. The first `asked` ones are in the question that is on its way.
-    waits: Vec<(PathBuf, Option<PieceId>)>,
+    /// The files that the hub has not judged. The first `asked` ones are in the question that is on its way.
+    waits: Vec<(PathBuf, Asker)>,
     asked: usize,
     /// Something asks for another question after that one.
     again: bool,
@@ -182,7 +193,7 @@ impl App {
         self.own_copy();
         let (piece, secret) = self.new_piece(how, origin.clone(), taken);
         if let Origin::File { path, .. } = origin {
-            self.ask_copy(path, piece);
+            self.ask_copy(path, piece.map_or(Asker::Mark, Asker::Piece));
         }
         let text = Arc::from(taken.text.as_str());
         self.shell_act(os, WindowAct::CopyText { text, secret })
@@ -249,10 +260,11 @@ impl App {
         (piece, secret)
     }
 
-    /// The hub is asked about the file PATH of the copy that made PIECE. With no piece the word is for the next copy.
-    fn ask_copy(&mut self, path: PathBuf, piece: Option<PieceId>) {
-        let ask = (path, piece);
-        if piece.is_some() || !self.copies.waits.contains(&ask) {
+    /// The hub is asked about the file PATH for ASKER.
+    fn ask_copy(&mut self, path: PathBuf, asker: Asker) {
+        let ask = (path, asker);
+        // one that is on its way was asked before this
+        if !self.copies.waits[self.copies.asked..].contains(&ask) {
             self.copies.waits.push(ask);
         }
         self.ask_copies();
@@ -288,19 +300,27 @@ impl App {
         let asked: Vec<_> = self.copies.waits.drain(..asked).collect();
         self.hub_said(told);
         let mut left = Vec::new();
-        for (path, piece) in asked {
+        for (path, asker) in asked {
             let word = told.files.iter().find(|(p, _)| *p == path);
             let private = match word.and_then(|(_, word)| *word) {
                 Some(Privacy::Normal) => Private::Normal,
                 Some(Privacy::Ignored) => Private::Ignored,
                 Some(Privacy::Denied) => Private::Denied,
                 Some(Privacy::NotKnown) | None => {
-                    left.extend(piece.map(|p| (path, Some(p))));
+                    if asker != Asker::Mark {
+                        left.push((path, asker));
+                    }
                     continue;
                 }
             };
-            if let Some(piece) = piece {
-                self.pieces.take(Act::Answered(piece, private));
+            match asker {
+                Asker::Piece(piece) => {
+                    self.pieces.take(Act::Answered(piece, private));
+                }
+                Asker::Deletions if private != Private::Normal => {
+                    self.pieces.take(Act::NoneLeftOf(path));
+                }
+                Asker::Deletions | Asker::Mark => {}
             }
         }
         left.append(&mut self.copies.waits);
@@ -398,11 +418,36 @@ impl App {
         })
     }
 
+    /// The text DOC of the file PATH closes, and its undo steps go: the pieces take what the user deleted there, in memory
+    /// only. A private file leaves nothing.
+    pub(crate) fn leave_deletions(&mut self, path: &Path, doc: DocId) {
+        let ignored = self.copies.said.get(path) == Some(&Privacy::Ignored);
+        if ignored || self.copies.is_secret(path) || self.pieces.paused() {
+            return;
+        }
+        let project = self.project_of(path);
+        let largest = self.pieces.limits().largest as usize;
+        let rows = self.docs.docs().text_doc(doc, |d| {
+            // a text above the limit is not even joined
+            let fits = |x: &skjal::Deletion<'_>| {
+                x.parts.iter().map(|p| p.len() + 1).sum::<usize>() <= largest + 1
+            };
+            let made = d.deletions().filter(fits);
+            made.map(|x| Row::deletion(doc, &x, &project, path))
+                .collect::<Vec<_>>()
+        });
+        let rows = rows.unwrap_or_default();
+        if !rows.is_empty() {
+            self.pieces.take(Act::Left(rows));
+            self.ask_copy(path.to_path_buf(), Asker::Deletions);
+        }
+    }
+
     /// The run of kills ends: its text is whole, and the hub is asked if the disk may have it.
     fn end_run(&mut self) {
         let run = self.copies.kill.as_mut().and_then(|k| k.run.take());
         if let Some((piece, Some(path))) = run.and_then(|r| r.piece) {
-            self.ask_copy(path, Some(piece));
+            self.ask_copy(path, Asker::Piece(piece));
         }
     }
 

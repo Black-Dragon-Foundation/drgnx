@@ -1206,6 +1206,9 @@ impl App {
             }
             self.clear_place(model);
         }
+        if let Shows::Text(doc) = &file.shows {
+            self.leave_deletions(&path, *doc);
+        }
         let doc = match file.shows {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,

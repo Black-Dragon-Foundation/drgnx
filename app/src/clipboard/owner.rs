@@ -14,6 +14,7 @@ use skra::pieces::{
     Taken, Use,
 };
 
+use super::rows::{Row, RowId};
 use crate::inbox::Post;
 use crate::link::Msg;
 
@@ -71,6 +72,12 @@ pub enum Act {
     ViewClosed(u64),
     Pause(bool),
     Limits(Limits),
+    /// A text closed, and these are what the user deleted there.
+    Left(Vec<Row>),
+    /// The file is private: what it left goes.
+    NoneLeftOf(PathBuf),
+    /// The user deletes one of those.
+    DeleteLeft(RowId),
 }
 
 /// What the thread does, in the order of the acts.
@@ -149,6 +156,8 @@ pub struct Pieces {
     failed: BTreeMap<PieceId, String>,
     /// The pieces of files that are perhaps private: the answer is still to come.
     asked: BTreeSet<PieceId>,
+    /// What the user deleted in texts that are closed, the newest first. Only the memory has it.
+    left: Vec<Row>,
     revision: u64,
 }
 
@@ -210,6 +219,7 @@ impl Pieces {
             back: Vec::new(),
             failed: BTreeMap::new(),
             asked: BTreeSet::new(),
+            left: Vec::new(),
             revision: 0,
         })
     }
@@ -280,8 +290,20 @@ impl Pieces {
             Act::Pause(on) => self.paused = on,
             Act::Limits(limits) => {
                 self.limits = limits;
+                self.limit_left();
                 self.send(Job::Limits(limits), None);
             }
+            Act::Left(rows) => {
+                if !self.paused {
+                    self.left.retain(|l| rows.iter().all(|r| r.id != l.id));
+                    self.left.extend(rows);
+                    self.limit_left();
+                }
+            }
+            Act::NoneLeftOf(path) => {
+                self.left.retain(|r| r.place().1 != Some(path.as_path()));
+            }
+            Act::DeleteLeft(id) => self.left.retain(|r| r.id != id),
         }
         None
     }
@@ -404,6 +426,30 @@ impl Pieces {
         }
         rows.reverse();
         rows
+    }
+
+    /// What the user deleted in texts that are closed, the newest first.
+    pub fn left(&self) -> &[Row] {
+        &self.left
+    }
+
+    /// The limits take what is too much of `left`: they are the ones of the pieces, for the deletions alone.
+    fn limit_left(&mut self) {
+        let limits = self.limits;
+        let oldest = limits.age_ms.map_or(0, |age| now_ms().saturating_sub(age));
+        self.left.sort_by_key(|r| std::cmp::Reverse(r.time_ms));
+        self.left.truncate(limits.pieces);
+        let mut bytes = 0;
+        self.left.retain(|r| {
+            let size = r.text.len() as u64;
+            let fits = size <= limits.largest && r.time_ms >= oldest;
+            bytes += if fits { size } else { 0 };
+            fits && bytes <= limits.bytes
+        });
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// The pieces that the view of window OS deleted and can bring back.
