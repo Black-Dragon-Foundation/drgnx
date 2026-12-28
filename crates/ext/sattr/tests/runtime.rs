@@ -1037,7 +1037,7 @@ fn a_list_of_records_round_trips_may_be_empty_and_is_refused_over_the_limit_in_b
     assert!(e.to_string().contains("longer than"), "{e}");
     assert!(
         saman::lock(&api)
-            .registry
+            .registry()
             .get("ext/wasm-lists/huge")
             .is_none()
     );
@@ -1089,7 +1089,7 @@ fn a_real_guest_sends_a_list_of_records_up_to_the_limit_and_no_further() {
     ok.init(user())
         .expect("the guest's own call registered the command");
     let n = saman::lock(&api)
-        .registry
+        .registry()
         .get("ext/list-ok/x")
         .map(|c| c.args.args.len());
     assert_eq!(n, Some(at as usize));
@@ -1198,7 +1198,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
     .expect("the override survives the reload");
     assert!(
         saman::lock(&api)
-            .keymap
+            .keys()
             .bindings()
             .iter()
             .all(|b| !matches!(&b.by, Some(Origin::Extension(e)) if e == "bb")),
