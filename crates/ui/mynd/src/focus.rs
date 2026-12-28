@@ -350,9 +350,14 @@ impl Documents {
             Some(Control::Choice) => return true,
             Some(Control::Switch(_)) | None => {}
         }
-        // the row of an item is its list's: Tab stops at the list, and Enter there runs what the selected item does
-        if self.tree.get(b).is_some_and(|n| n.mods.item_row.is_some()) {
-            return false;
+        // the row of an item is its list's, and what stands in it too: Tab stops at the list, and Enter there runs what the
+        // selected item does
+        let mut at = self.tree.get(b);
+        while let Some(n) = at {
+            if n.mods.item_row.is_some() {
+                return false;
+            }
+            at = n.parent.and_then(|up| self.tree.get(up));
         }
         // a block that says what a click on it runs (a row with a `press`) takes the focus too: Enter runs it
         if self.tree.get(b).is_some_and(|n| n.mods.press.is_some()) {

@@ -33,6 +33,8 @@ impl App {
         loop {
             let mut did = vec![
                 self.run_held(b),
+                // a click came before the keys of this turn
+                self.run_clipboard(b),
                 self.run_keys(b)?,
                 self.run_palette(b),
                 self.run_start()?,
@@ -77,6 +79,14 @@ impl App {
         }
         while let Some(request) = self.take_chooser() {
             desk.choose(request);
+        }
+        // the Clipboard shows what all of this left, and where a paste of it goes in
+        self.note_targets();
+        if self.sync_clipboard(b) {
+            let drawn = self.all_dirty();
+            if out == Changed::Nothing {
+                out = drawn;
+            }
         }
         // last: the turn may have moved the focus
         self.sync_text_input(desk);

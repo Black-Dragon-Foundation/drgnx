@@ -140,6 +140,9 @@ impl App {
     /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
+        if self.is_piece(view) {
+            return Ok(Changed::Nothing);
+        }
         match self.hold_command(os, view, "file.save")? {
             Some(done) => Ok(done),
             None => self.save_in(os, view),

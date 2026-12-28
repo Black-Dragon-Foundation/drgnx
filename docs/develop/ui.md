@@ -361,6 +361,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
   focus's object.
+- **The row of an item** (`ui.item_row`) and what stands in it take no focus: Tab stops at the list, and a press in the row
+  is for the pointer. What it does needs a key at the list too.
 - **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
   `.group()` share one. An item that left the list is selected no more.
 - **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the input
@@ -501,8 +503,9 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 
 `ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
 does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the second key of a chord that waits; Esc
-(closes the palette); a file's view that has the focus (its keys of the keymap, then a typed character); Left and Right
-in a choice that has the focus (`Documents::choice_step`); the documents
+(closes the palette); a Clipboard view that has the keys (`App::clip_key`, [clipboard.md](clipboard.md)); a file's view that
+has the focus (its keys of the keymap, then a typed character); Left and Right in a choice that has the focus
+(`Documents::choice_step`); the documents
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
 (`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
 Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the

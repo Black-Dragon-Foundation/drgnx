@@ -61,6 +61,7 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);
+[the Clipboard](guide/clipboard.md) (what you copied, cut and deleted: find it, paste it, delete it, pause it);
 [large files](guide/large-files.md) (what opens at once, what reads again);
 [the text pane](develop/text-pane.md) (what a file's tab shows: who reads the file, who owns what, colours);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));

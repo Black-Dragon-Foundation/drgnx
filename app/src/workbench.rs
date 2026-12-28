@@ -56,6 +56,15 @@ pub fn declarations() -> Vec<Decl> {
             inspector: false,
             urgent: true,
         }),
+        // each window has its own, in a tab ([`crate::clipboard`])
+        Decl::PageKind {
+            kind: crate::clipboard::act::PAGE.into(),
+            title: "Clipboard".into(),
+            icon: "clipboard".into(),
+            place: None,
+            selects: None,
+            view: None,
+        },
     ]
 }
 
@@ -146,6 +155,7 @@ pub(crate) fn install_documents(
     welcome.install(docs);
     palette.install(docs);
     crate::views::install_agents(docs);
+    docs.present::<crate::clipboard::PieceRow>();
 }
 
 impl App {
@@ -301,6 +311,9 @@ impl App {
         {
             return Some((tab, true));
         }
+        if let Some(tab) = self.clip_at(os) {
+            return Some((TabId(tab), true));
+        }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
         let strip = arg
@@ -320,6 +333,9 @@ impl App {
     /// A command says where window OS's keys go: the text of tab TAB (when it is built). With no tab the window has no
     /// focus, and an `autofocus` block (the start page's) takes it. No other window changes.
     pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
+        if let Some(tab) = tab.filter(|t| self.is_clipboard(*t)) {
+            return self.keys_to_clipboard(os, tab);
+        }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
             None => self.docs.documents().clear_focus(os),
@@ -569,6 +585,11 @@ impl App {
                     .and_then(|t| self.doc_of_tab(t))
                     .filter(|doc| self.paste_waits(*doc))
                     .map_or_else(String::new, |_| "Waiting for the clipboard".to_owned()),
+                paused: if self.pieces.paused() {
+                    "Nothing is kept".to_owned()
+                } else {
+                    String::new()
+                },
                 hold,
                 empty,
                 ..StatusBar::default()
@@ -758,6 +779,7 @@ impl App {
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
+            i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

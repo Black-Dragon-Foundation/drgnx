@@ -654,7 +654,12 @@ fn an_item_with_a_heading_has_its_selection_on_its_row_and_a_click_on_the_headin
             let parts = out.clone();
             let rows = ui.list(l, move |ui, f| {
                 parts.borrow_mut().push(ui.label("Today").id());
-                let mut row = ui.item_row(move |r| f.name(r).to_string(), |_| {});
+                let mut row = ui.item_row(
+                    move |r| f.name(r).to_string(),
+                    move |ui| {
+                        ui.label("Rename").press("file.rename", Some(f.erase()));
+                    },
+                );
                 let row = row.width(mynd::Size::Fill(1.0));
                 let row = row.press("file.open", Some(f.erase())).id();
                 parts.borrow_mut().push(row);
@@ -687,7 +692,7 @@ fn an_item_with_a_heading_has_its_selection_on_its_row_and_a_click_on_the_headin
             "the selection is not on the row"
         );
         docs.walk_focus(1, false);
-        assert_eq!(docs.focused(1), Some(list), "Tab stops at a row");
+        assert_eq!(docs.focused(1), Some(list), "Tab stops at a row or in one");
     })
     .unwrap();
 }

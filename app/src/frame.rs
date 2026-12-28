@@ -251,6 +251,8 @@ pub struct App {
     pub(crate) matches: crate::matches::Matches,
     /// The clipboard's pieces (`app::clipboard`).
     pub(crate) pieces: Pieces,
+    /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
+    pub(crate) clip: crate::clipboard::view::Views,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -488,6 +490,7 @@ impl App {
             later: Default::default(),
             matches: Default::default(),
             pieces,
+            clip: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -784,6 +787,7 @@ impl App {
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
                 Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
                 Msg::Pieces => self.pieces.answers(),
+                Msg::Clipboard => shown |= self.take_clip_finds(),
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }
@@ -929,14 +933,24 @@ impl App {
         if a.level == Level::App {
             let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            return match self.settings.change(b, SETTING, serde_json::json!(new))? {
-                // the hub writes it and announces it: it shows when the bus says so
-                Applied::Sent => Ok(Changed::Nothing),
-                Applied::InMemory => self.poll_settings(),
-            };
+            return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
         Ok(self.scaled(&changes))
+    }
+
+    /// The setting KEY gets VALUE.
+    pub(crate) fn change_setting(
+        &mut self,
+        b: &saman::Blocking,
+        key: &str,
+        value: serde_json::Value,
+    ) -> villa::Result<Changed> {
+        match self.settings.change(b, key, value)? {
+            // the hub writes it and announces it: it shows when the bus says so
+            Applied::Sent => Ok(Changed::Nothing),
+            Applied::InMemory => self.poll_settings(),
+        }
     }
 
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
@@ -1032,6 +1046,7 @@ impl App {
         self.end_chooser(id);
         self.end_open(id);
         self.end_composition(id);
+        self.close_clipboards(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {

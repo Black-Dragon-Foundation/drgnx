@@ -4,7 +4,7 @@
 //! the answer has the whole list after that act. [`Pieces::rows`] is the list of the last answer with the acts on top
 //! that have none yet, so a copy shows at once and nothing here can drift from the log.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -144,6 +144,9 @@ pub struct Pieces {
     back: Vec<Back>,
     /// Why the last delete of a piece did not work.
     failed: BTreeMap<PieceId, String>,
+    /// The pieces of files that are perhaps private: the answer is still to come.
+    asked: BTreeSet<PieceId>,
+    revision: u64,
 }
 
 /// The limits that SETTINGS say.
@@ -161,7 +164,8 @@ pub fn limits(settings: &skipan::Settings) -> villa::Result<Limits> {
     })
 }
 
-fn now_ms() -> u64 {
+/// The time now, as the pieces have it.
+pub(super) fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -202,11 +206,14 @@ impl Pieces {
             deleting: Vec::new(),
             back: Vec::new(),
             failed: BTreeMap::new(),
+            asked: BTreeSet::new(),
+            revision: 0,
         })
     }
 
     /// ACT happened. The piece that it made, if it made one.
     pub fn take(&mut self, act: Act) -> Option<PieceId> {
+        self.revision += 1;
         match act {
             Act::New {
                 how,
@@ -226,6 +233,7 @@ impl Pieces {
                 return self.new_piece(new, private).then_some(id);
             }
             Act::Answered(id, private) => {
+                self.asked.remove(&id);
                 let denied = private == Private::Denied;
                 if denied && self.on_clipboard == Some(id) {
                     self.on_clipboard = None;
@@ -312,6 +320,9 @@ impl Pieces {
             keep,
         });
         let asked = private.is_none();
+        if asked {
+            self.asked.insert(new.id);
+        }
         self.send(Job::New { new, keep, asked }, Some(ahead));
         true
     }
@@ -358,6 +369,7 @@ impl Pieces {
         }
         let kept = &self.kept;
         self.failed.retain(|id, _| kept.iter().any(|p| p.id == *id));
+        self.revision += 1;
     }
 
     /// The pieces, the newest use first.
@@ -406,6 +418,16 @@ impl Pieces {
 
     pub fn paused(&self) -> bool {
         self.paused
+    }
+
+    /// Whether it is not known yet if the file of the piece is private.
+    pub fn asked(&self, id: PieceId) -> bool {
+        self.asked.contains(&id)
+    }
+
+    /// A number that is another one after each change of the pieces.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether an act has no answer yet.

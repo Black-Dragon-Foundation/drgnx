@@ -39,6 +39,8 @@ pub enum Msg {
     Matched(u64),
     /// The log of the clipboard's pieces answered (`app::clipboard`): the list has what it says now.
     Pieces,
+    /// A thread of a Clipboard view has its rows or its text (`app::clipboard::view`).
+    Clipboard,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.

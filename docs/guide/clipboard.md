@@ -1,0 +1,68 @@
+# The Clipboard
+
+The Clipboard has what you copied and cut, in all windows and projects, and what you deleted. Open it with `Ctrl+Alt+V`
+(Emacs keys: `C-c v`), or with **Open the Clipboard** in the palette. It opens in a tab of the window.
+
+## Paste a piece
+
+The keys go to the list, and the newest piece is selected. Move with the arrows. The text that you worked in last shows what
+a paste would put in, before it is there. `Enter` pastes the piece at the cursors and goes back to your text; `Shift+Enter`
+pastes and stays in the Clipboard. A double click pastes too.
+
+| Key | Emacs key | What it does |
+|---|---|---|
+| `Enter` | `RET` | paste, and go to the text |
+| `Shift+Enter` | `S-RET` | paste, and stay |
+| `Ctrl+C` | `M-w` | copy the piece, or the part of its text that you selected |
+| `F12` | `M-.` | show the file and the line that it is from |
+| `Shift+Delete` | `S-delete` | delete the piece |
+| `Esc` | `C-g` | clear the search, then go back to your text |
+| `Tab` | `TAB` | go on to the next part: list, text, buttons, search, filters |
+
+When no text can take a paste, `Enter` copies the piece.
+
+If your text changed at the place of the preview, the Clipboard says `The text changed here. Look again.` and pastes
+nothing. Press `Enter` again to paste.
+
+## Find a piece
+
+Type a letter in the list: it goes to the search. All words that you type must be in the text, the name or the place of the
+piece. `Down` goes back to the list. The filters show only what was copied, deleted, or copied in another program, and only
+what is from the project of this window.
+
+## Deleted text
+
+Text that you deleted from an open file is in the list too, when it was a selection, a whole line, or 20 characters or more.
+A delete does not change the clipboard of your desktop. Deleted text stays here until drgnx closes.
+
+## Delete a piece
+
+`Shift+Delete` takes the piece out of the list and out of the files of drgnx. `Enter` on its row brings it back, until you
+close the Clipboard. A deleted text of a file is in the undo steps of that file, so it cannot be deleted here.
+
+## What is not kept
+
+- A text of a file with a secret name or on your private list (`.env`, for example) is never kept. While it is on the
+  clipboard, the first row says `Secret text · not kept`, and you can still paste it.
+- A text of a file that git ignores stays until drgnx closes, and is on no disk.
+- A text above 16 MB is not kept.
+- A picture is not kept.
+
+The command **Keep nothing new, or keep again** pauses the Clipboard in all windows. The status bar says
+`Nothing is kept`; click it to go on. The end of drgnx ends the pause too.
+
+No agent and no extension can read the Clipboard.
+
+## Other programs
+
+drgnx keeps what you paste from another program. With the setting `clipboard.outside` (off at first; an empty Clipboard has a
+switch for it) it also keeps their newest copy when you come back to a window of drgnx. Programs that manage the clipboard
+go on to work: drgnx tells them which copies are secret.
+
+## Limits
+
+| Setting | Default | What it limits |
+|---|---|---|
+| `clipboard.pieces` | 1000 | how many pieces are kept |
+| `clipboard.days` | 30 | the days after the last use of a piece |
+| `clipboard.limit-mib` | 64 | the text of all pieces, in MiB |

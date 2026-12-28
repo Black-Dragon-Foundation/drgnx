@@ -91,3 +91,35 @@ piece stays, and `Pieces::could_not_delete` says why.
 
 The settings `clipboard.pieces`, `clipboard.days` and `clipboard.limit-mib` are the limits; a change counts at once. At the
 end of the editor the run loop waits for the acts that are left (`App::end_pieces`).
+
+## The view (`app/src/clipboard/`)
+
+The Clipboard is a page of the workbench (`Ref::Page`, kind `clipboard`). A window has at most one; another window has its
+own, with its own search and filter, over the one list of pieces. Its parts:
+
+| File | What it has |
+|---|---|
+| `rows.rs` | What a row is, made of a piece or of a deletion; the filters and the search. No UI. |
+| `page.rs` | The models of the page and its document (Rust, never Luau: a chrome part cannot read a piece). |
+| `view.rs` | `Views`: what the user chose in each view. `App::sync_clipboard` brings what is drawn to the pieces of now. |
+| `target.rs` | Where a paste goes: the text that had the keys last, one for each window. |
+| `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
+
+`App::sync_clipboard` runs at the end of each turn, and before each command of the view. It compares numbers (the revision
+of the pieces, of the deletions, of the words) and does nothing when none changed. There is no timer. A search through more
+than 256 KiB of text, and the text of a large piece, are made on a thread of their own; `Msg::Clipboard` says that one is
+ready, and an Enter waits for it.
+
+**Deletions** are read from the undo steps of the open texts (`Document::deletions`). They are not pieces: a delete never
+touches the clipboard.
+
+**The selection is an id, not a row number,** so a new piece does not move it.
+
+**The preview** in the target is no change of its text (`mynd::Documents::show_preview`). When the text at its place changed
+since, Enter pastes nothing and the view says so.
+
+**A click** waits in `Views::presses` until the turn, because a paste needs the token of a thread that may wait. A click that
+came before a key is done before it.
+
+**Privacy.** No type of the page is exposed to Luau, no command of the view is one for agents, and the rows and the text of
+a piece are `user_only` in the agent API.

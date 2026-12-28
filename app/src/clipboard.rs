@@ -1,10 +1,18 @@
 //! The clipboard manager of the editor (docs/develop/clipboard.md): the pieces that the user copied, cut, killed or pasted
-//! from another program. The user is their only reader: no wire method, no tool of an agent and no Luau type gives one.
+//! from another program, and the view that shows them. The user is their only reader: no wire method, no tool of an agent
+//! and no Luau type gives one.
 
+pub(crate) mod act;
 pub mod owner;
+mod page;
+pub mod rows;
+mod target;
+pub(crate) mod view;
 
 use crate::frame::App;
 use owner::Pieces;
+
+pub(crate) use page::PieceRow;
 
 impl App {
     /// The pieces, to read.

@@ -46,6 +46,13 @@ pub(crate) struct Pastes {
     last: u64,
 }
 
+impl Pastes {
+    /// The places of the pastes that wait, which a text that comes in moves.
+    pub(crate) fn places(&mut self) -> Vec<&mut PastePlace> {
+        self.waiting.iter_mut().map(|w| &mut w.place).collect()
+    }
+}
+
 impl App {
     /// GOT from the clipboard goes in at the cursors of view VIEW in window OS, as one step, or its place waits for it; a
     /// clipboard with no text changes nothing.

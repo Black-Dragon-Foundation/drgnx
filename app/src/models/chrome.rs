@@ -61,6 +61,8 @@ tafl::model! {
         pub not_kept: String,
         /// `Waiting for the clipboard`, while a paste in the file that shows has no text yet.
         pub pasting: String,
+        /// `Nothing is kept`, while the user paused the Clipboard and the history.
+        pub paused: String,
     }
 }
 

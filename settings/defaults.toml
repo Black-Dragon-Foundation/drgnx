@@ -454,6 +454,13 @@ default = 64
 min = 1
 max = 1024
 doc = "How much text the Clipboard keeps in all, in MiB. One piece has at most 16 MiB."
+
+[[setting]]
+name = "clipboard.outside"
+kind = "bool"
+default = false
+doc = "Also keep the newest copy of other programs when you come back to drgnx. Without this drgnx reads their copies only when you paste, and when the Clipboard opens."
+
 [[setting]]
 name = "font.ui.family"
 kind = "str"
