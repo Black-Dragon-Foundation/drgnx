@@ -18,7 +18,6 @@ stig.workspace = true
 stofn = { path = "../stofn", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }  # the store thread's answer waits on the clock (`urdr::wait`)
 stund = { path = "../stund", version = "0.1.0" }  # the other crates' timers wait on the installed clock
-gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the secret files a snapshot leaves out
 eitri = { path = "../eitri", version = "0.1.0" }  # a restore writes through it
 villa.workspace = true
 annall.workspace = true

@@ -3992,8 +3992,11 @@ The editor's journal keeps nothing of the text of a private file once it is save
 editor asks which files are private. `files/private {paths}` (at most 1000 absolute paths, as path text) answers
 `{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
 
-- `denied`: the user's deny list keeps the file out, or its name is one of a secret (`.env`, `*.pem`, a private key; the
-  names that the search never reads).
+- `denied`: the user's deny list keeps the file out, or its name is one of a secret file: the one list, `stig::secret`,
+  that the search, the step snapshots, the chat's file gate and the sandbox read too. A link also has the name of the
+  file, or of the folder, that it leads to. `auth.json` and `credentials.json` are secret at the top of the file's
+  checkout and below a folder whose name begins with a dot (the place where tools keep their settings; the checkout's
+  own folder counts); outside any checkout the name alone counts.
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
@@ -4003,7 +4006,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 
 No file is read, and a file does not have to exist. Nothing is kept between two calls: both lists change. No event says
 that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
-again only for a folder that an Explorer watches.
+again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
+keeps any text ([the streams](streams.md), "Files that the hub keeps no text of").
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
@@ -7287,7 +7291,7 @@ session has its own persistent index file in the shadow repository, so a snapsho
 shadow repository is made by `git init` in a folder of its own beside it, then renamed into place: a session's first
 two snapshots (its turn's and its base's) are taken at once, and two inits in one folder failed on each other's
 template files, which left the turn without its checkpoint (a revert to its first step then went back to a later
-tree). The sandbox's secret file names (`.env`, `.npmrc`, `credentials*`, keys, …) are never in a tree. Over
+tree). The secret files (the one list of names, `stig::secret`, and the settings' secret paths) are never in a tree. Over
 `agents.checkpoint-cap` (summed over the shadow repositories), the refs of finished sessions go oldest first and
 the repositories are collected (`git gc --prune=now`); with nothing finished left, snapshots stop and the editors get
 one `notice` (a running task's refs are never removed). Restore and fork are part 4's.

@@ -23,10 +23,11 @@ use std::path::{Path, PathBuf};
 use skra::{DocId, Event, EventId, Mark, MarkWhat, Op, StreamId, Version, content_hash};
 use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store};
 
-use super::RefusalsFn;
 use super::door::tool_writer;
 use super::edit::{By, Onto, take_at};
 use super::sessions::{DISK_BASE, is_disk_base};
+use super::{PrivateFn, RefusalsFn};
+use runstav::methods::files::Privacy;
 
 /// A file above this size is not read for an anchor.
 pub(super) const ANCHOR_LIMIT: u64 = 64 << 20;
@@ -45,12 +46,16 @@ pub(super) enum Read {
 /// How a `why` starts when it is the deny list's problem: such a row is not final, and the record is read again.
 pub(super) use spor::NO_LIST;
 
-/// The files of one intake. The store's job asks for a file; what it has not got it notes, and it leaves that journal
-/// where it is. The files are then read ([`Files::fetch`]), and the job runs again.
+/// The files of one intake. The store's job asks for a file, or for what a file is; what it has not got it notes, and
+/// it leaves that journal where it is. The answers are then fetched ([`Files::fetch`], [`Files::ask`]), and the job
+/// runs again. Nothing is kept for another intake.
 #[derive(Debug, Default)]
 pub(super) struct Files {
     read: BTreeMap<PathBuf, Read>,
     wanted: RefCell<BTreeSet<PathBuf>>,
+    /// What each file is; none: there was nobody to ask.
+    words: BTreeMap<PathBuf, Option<Privacy>>,
+    unasked: RefCell<BTreeSet<PathBuf>>,
 }
 
 impl Files {
@@ -62,14 +67,47 @@ impl Files {
         read
     }
 
-    /// Whether a job asked for a file that is not read yet.
+    /// What the file at `path` is; none: it is not asked yet. `Some(None)`: there is nobody to ask.
+    pub(super) fn private(&self, path: &Path) -> Option<Option<Privacy>> {
+        let word = self.words.get(path).copied();
+        if word.is_none() {
+            self.unasked.borrow_mut().insert(path.to_path_buf());
+        }
+        word
+    }
+
+    /// Whether a job asked for something that is not fetched yet.
     pub(super) fn asks(&self) -> bool {
-        !self.wanted.borrow().is_empty()
+        !self.wanted.borrow().is_empty() || !self.unasked.borrow().is_empty()
+    }
+
+    /// Asks `private` what each file is that a job asked about. A file with no answer in the list is not known.
+    pub(super) fn ask(&mut self, private: &PrivateFn) {
+        let paths: Vec<PathBuf> = std::mem::take(self.unasked.get_mut()).into_iter().collect();
+        if paths.is_empty() {
+            return;
+        }
+        match private(paths.clone()) {
+            Ok(words) => {
+                let mut words = words.into_iter();
+                for path in paths {
+                    let word = words.next().unwrap_or(Privacy::NotKnown);
+                    self.words.insert(path, Some(word));
+                }
+            }
+            Err(e) => {
+                tracing::warn!("streams: the journals wait: {}", e.message());
+                self.words.extend(paths.into_iter().map(|p| (p, None)));
+            }
+        }
     }
 
     /// Reads each file that was asked for, but none that `refusals` keeps out and none above `limit` bytes.
     pub(super) fn fetch(&mut self, b: &saman::Blocking, limit: u64, refusals: &RefusalsFn) {
         let paths: Vec<PathBuf> = std::mem::take(self.wanted.get_mut()).into_iter().collect();
+        if paths.is_empty() {
+            return;
+        }
         match refusals(paths.clone()) {
             Ok(whys) => {
                 for (path, why) in paths.into_iter().zip(whys) {
@@ -172,6 +210,7 @@ fn disk_take(
     let by = By(w, None);
     let (version, _) = take_at(b, st, s, rel, Some(text), by, onto, &Cause::default())?;
     let version = version.ok_or_else(|| villa::Error::internal("a taken file has no version"))?;
+    st.disk_taken(s, rel)?;
     st.crash_point(Crash::AfterDiskTake)?;
     Ok(version)
 }

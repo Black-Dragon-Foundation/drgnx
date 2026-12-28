@@ -18,6 +18,7 @@ stund.workspace = true  # clocks
 stig.workspace = true  # the name of the home variable a push's ssh needs
 gix.workspace = true
 similar = { workspace = true }  # the line diff of an ingest
+tracing.workspace = true  # the line of a file that a walk leaves out
 
 [dev-dependencies]
 hulda.workspace = true

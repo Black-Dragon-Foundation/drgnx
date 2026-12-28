@@ -4,6 +4,8 @@
 //! test-pattern: world (a hub front over temp folders).
 
 use super::*;
+use laekr::host::Host as _;
+use runstav::methods::files::Privacy;
 
 /// The streams service as the hub starts it: with the hub's own deny list, and the intake again when that list changes.
 async fn streams_as_the_hub_has_them(w: &World) -> Arc<laekr::streams::Service> {
@@ -21,6 +23,11 @@ async fn streams_as_the_hub_has_them(w: &World) -> Arc<laekr::streams::Service> 
 
 /// The journal of an editor that opened `path`, which holds `v0\n`, and typed at its end.
 async fn typed_in(svc: &laekr::streams::Service, path: PathBuf) {
+    typed_by(svc, path, 7, "1").await;
+}
+
+/// [`typed_in`] by the run with writer number `run`, typing `text`.
+async fn typed_by(svc: &laekr::streams::Service, path: PathBuf, run: u8, text: &'static str) {
     let journals = svc.journals();
     crate::clock::blocking(move |b| {
         eitri::fs::write(b, &path, "v0\n").unwrap();
@@ -32,7 +39,7 @@ async fn typed_in(svc: &laekr::streams::Service, path: PathBuf) {
             b,
             &skra::Event {
                 id: skra::EventId {
-                    writer: skra::WriterId([7; 16]),
+                    writer: skra::WriterId([run; 16]),
                     seq: 0,
                 },
                 parents: skra::Version::default(),
@@ -41,7 +48,7 @@ async fn typed_in(svc: &laekr::streams::Service, path: PathBuf) {
                 op: skra::Op::Insert {
                     doc,
                     pos: 3,
-                    text: "1".into(),
+                    text: text.into(),
                 },
             },
         )
@@ -128,6 +135,166 @@ fn intake_reads_again_when_the_deny_list_is_right() {
         while mine(&svc, trunk).await != Ok(b"v0\n1".to_vec()) {
             heard.next().await;
         }
+        w.f.end_now().await;
+    });
+}
+
+/// The intake and `files/private` ask one question: the user's list, the names of secret files and git's ignored files
+/// make a file private, and so does a list that cannot be read. The hub keeps no text of the typing in a private file.
+#[test]
+fn one_question_gives_one_answer_for_the_editor_and_the_hub() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[&w.root.join("mine.rs")]).await;
+        let ignore = w.root.join(".gitignore");
+        crate::clock::blocking(move |b| eitri::fs::write(b, ignore, "out.log\n").unwrap())
+            .await
+            .unwrap();
+        let svc = streams_as_the_hub_has_them(&w).await;
+        let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+        let paths: Vec<PathBuf> = ["mine.rs", ".env", "out.log", "free.rs"]
+            .iter()
+            .map(|n| w.root.join(n))
+            .collect();
+        for (n, path) in paths.iter().enumerate() {
+            typed_by(&svc, path.clone(), n as u8 + 1, "SECRETWORD").await;
+        }
+        assert_eq!(
+            w.f.private(paths.clone()).await.unwrap(),
+            [
+                Privacy::Denied,
+                Privacy::Denied,
+                Privacy::Ignored,
+                Privacy::Normal
+            ]
+        );
+        svc.intake_once().await.unwrap();
+        let events = svc
+            .call(move |b, st| st.events(b, trunk, None, &skra::Version::default()))
+            .await
+            .unwrap()
+            .unwrap();
+        let typed: Vec<skra::WriterId> = events
+            .iter()
+            .filter(|e| matches!(&e.op, skra::Op::Insert { text, .. } if text.contains("SECRET")))
+            .map(|e| e.id.writer)
+            .collect();
+        assert_eq!(typed, [skra::WriterId([4; 16])], "of the normal file alone");
+        for path in &paths[..3] {
+            let (journals, doc) = (svc.journals(), skra::doc_id_of(path));
+            let rows = svc
+                .call(move |_b, st| st.quarantined(&journals, doc))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(&rows[..], [r] if matches!(r.why, skra::BadWhy::Private { .. })),
+                "{path:?}: {rows:?}"
+            );
+        }
+        // nobody can tell what the list keeps out now: not known, which counts as secret
+        let list = runstav::paths::config_dir(&runstav::paths::Env::new(
+            &[(stig::HOME_VAR, w.dir.path().join("home").to_str().unwrap())],
+            rustix::process::geteuid().as_raw(),
+        ))
+        .join(norn::deny::DENY_FILE);
+        crate::clock::blocking(move |b| eitri::fs::write(b, list, "{ broken").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            w.f.private(vec![paths[3].clone()]).await.unwrap(),
+            [Privacy::NotKnown]
+        );
+        w.f.end_now().await;
+    });
+}
+
+/// A link to a secret file, or into a folder of secrets, is secret; a project's own `auth.json` below a folder is not.
+#[test]
+fn a_link_has_the_secret_name_of_the_file_that_it_leads_to() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[]).await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, root.join(".ssh")).unwrap();
+            eitri::fs::create_dir_all(b, root.join("locales/en")).unwrap();
+            for file in [
+                ".env",
+                ".ssh/known_hosts",
+                "locales/en/auth.json",
+                "auth.json",
+            ] {
+                eitri::fs::write(b, root.join(file), "made up\n").unwrap();
+            }
+            eitri::fs::symlink(b, ".env", root.join("settings")).unwrap();
+            eitri::fs::symlink(b, ".ssh", root.join("keys")).unwrap();
+        })
+        .await
+        .unwrap();
+        let paths = [
+            "settings",
+            "keys/known_hosts",
+            "auth.json",
+            "locales/en/auth.json",
+        ]
+        .map(|n| w.root.join(n));
+        assert_eq!(
+            w.f.private(paths.to_vec()).await.unwrap(),
+            [
+                Privacy::Denied,
+                Privacy::Denied,
+                Privacy::Denied,
+                Privacy::Normal
+            ]
+        );
+        w.f.end_now().await;
+    });
+}
+
+/// The folder of a checkout counts in the names of its files: a tool's own `auth.json` in a repository that is such a
+/// tool's settings folder is secret.
+#[test]
+fn a_checkout_folder_that_begins_with_a_dot_counts() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, root.join(".tool/.git")).unwrap();
+            eitri::fs::create_dir_all(b, root.join(".tool/composer")).unwrap();
+            eitri::fs::write(b, root.join(".tool/composer/auth.json"), "made up\n").unwrap();
+        })
+        .await
+        .unwrap();
+        let path = w.root.join(".tool/composer/auth.json");
+        assert_eq!(w.f.private(vec![path]).await.unwrap(), [Privacy::Denied]);
+        w.f.end_now().await;
+    });
+}
+
+/// A git that gives no answer makes a file not known, never normal.
+#[test]
+fn a_git_that_gives_no_answer_keeps_the_typing_out() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[]).await;
+        let svc = streams_as_the_hub_has_them(&w).await;
+        let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+        let config = w.root.join(".git/config");
+        crate::clock::blocking(move |b| eitri::fs::write(b, config, "[broken\n").unwrap())
+            .await
+            .unwrap();
+        typed_in(&svc, w.root.join("mine.rs")).await;
+        assert_eq!(
+            w.f.private(vec![w.root.join("mine.rs")]).await.unwrap(),
+            [Privacy::NotKnown]
+        );
+        svc.intake_once().await.unwrap();
+        let got = mine(&svc, trunk).await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("cannot tell")),
+            "{got:?}"
+        );
         w.f.end_now().await;
     });
 }

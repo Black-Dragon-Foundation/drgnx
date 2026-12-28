@@ -1,7 +1,8 @@
 //! A stream's worktree: its files on disk under `<service folder>/worktrees/<stream id>`, made from the stream's text on need,
 //! with one state (`spor::WorktreeState`, a row of the store) and one owner of that state: the store's `transition`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 
 use skra::{StreamId, WriterId};
@@ -69,17 +70,32 @@ fn wrote(
 /// The files of a stream's text, as its worktree holds them.
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
-fn files_of(b: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Files> {
-    let mut files = Files::new();
-    for path in st.paths(b, s)?.into_keys() {
+/// What a walk of a stream gives its worktree.
+#[derive(Default)]
+struct Walked {
+    files: Files,
+    /// Files with no text in the store. The worktree keeps what it has at these paths.
+    left_out: BTreeSet<PathBuf>,
+}
+
+fn files_of(b: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Walked> {
+    let walk = st.walk(b, s)?;
+    for (path, why) in &walk.left_out {
+        tracing::info!(path = %path.display(), "streams: a worktree leaves a file out: {why}");
+    }
+    let mut walked = Walked {
+        left_out: walk.left_out.into_keys().collect(),
+        ..Walked::default()
+    };
+    for path in walk.files.into_keys() {
         if !plain(&path) {
             continue;
         }
         if let Some(bytes) = st.text(b, s, &path)? {
-            files.insert(path, bytes);
+            walked.files.insert(path, bytes);
         }
     }
-    Ok(files)
+    Ok(walked)
 }
 
 /// Whether stream `s` has no worktree, by its state.
@@ -103,7 +119,7 @@ enum Placed {
     /// The worktree is there; the value holds what it replaced, to drop off this thread.
     Done(eitri::fs::Staged),
     /// The stream has other texts now: the folder, those texts, and what to write.
-    Changed(eitri::fs::Staged, Files, Vec<(PathBuf, Option<Vec<u8>>)>),
+    Changed(eitri::fs::Staged, Walked, Vec<(PathBuf, Option<Vec<u8>>)>),
 }
 
 /// The folder MADE, a staged folder and what it holds, put at `dir` as the worktree of stream `s`, held by `w`.
@@ -113,7 +129,7 @@ fn place(
     s: StreamId,
     w: WriterId,
     dir: &Path,
-    made: (eitri::fs::Staged, Files),
+    made: (eitri::fs::Staged, Walked),
     again: bool,
 ) -> villa::Result<Placed> {
     let (mut staged, written) = made;
@@ -124,11 +140,15 @@ fn place(
         return Ok(Placed::Done(staged));
     }
     let now = files_of(b, st, s)?;
-    let gone = written.keys().filter(|p| !now.contains_key(*p));
+    let gone = written
+        .files
+        .keys()
+        .filter(|p| !now.files.contains_key(*p) && !now.left_out.contains(*p));
     let mut changes: Vec<_> = gone.map(|p| (p.clone(), None)).collect();
     let other = now
+        .files
         .iter()
-        .filter(|(p, text)| written.get(*p) != Some(*text));
+        .filter(|(p, text)| written.files.get(*p) != Some(*text));
     changes.extend(other.map(|(p, text)| (p.clone(), Some(text.clone()))));
     if !changes.is_empty() {
         if again {
@@ -139,8 +159,30 @@ fn place(
         }
         staged.sync(b)?;
     }
+    // a left-out file that the folder has already keeps its bytes in the one that takes its place. No link is followed:
+    // one could lead to a file that nobody may copy, so the folder stays as it is then
+    for path in now.left_out.iter().filter(|p| plain(p)) {
+        match eitri::fs::symlink_metadata(b, dir.join(path)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                st.note_kept(s, path, None);
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let folder = eitri::fs::open(b, dir)?;
+        let bytes = eitri::read_regular(b, folder.as_fd(), path, 64 << 20).map_err(|e| {
+            villa::Error::refused(format!(
+                "{}: the worktree cannot be made again with this file: {e}",
+                path.display()
+            ))
+        })?;
+        staged.put(b, path, Some(&bytes))?;
+        st.note_kept(s, path, Some(&bytes));
+        staged.sync(b)?;
+    }
     staged.publish(b)?;
-    for (path, bytes) in &now {
+    for (path, bytes) in &now.files {
         wrote(b, st, s, dir, path, bytes)?;
     }
     if new {
@@ -285,6 +327,25 @@ pub(super) fn check_inner(
         if !plain(rel) || einherjar::pair::disk::is_temporary(rel) {
             continue;
         }
+        // a file that a walk leaves out is never taken and never put back: the store has no text to put
+        if st.left_out(b2, s, rel)? {
+            // the hub's own write of the file that it kept is no change
+            let ours = eitri::fs::open(b2, dir)
+                .ok()
+                .and_then(|f| eitri::read_regular(b2, f.as_fd(), rel, 64 << 20).ok())
+                .is_some_and(|bytes| st.is_kept(s, rel, &bytes));
+            if !ours {
+                st.notice(
+                    s,
+                    &format!("not-taken:{}", rel.display()),
+                    &format!(
+                        "A change of {} in a worktree was not taken: the hub keeps no text of this file.",
+                        rel.display()
+                    ),
+                )?;
+            }
+            continue;
+        }
         let abs = dir.join(rel);
         let disk = match eitri::fs::read(b2, &abs) {
             Ok(b) => Some(b),
@@ -341,7 +402,7 @@ impl Service {
         let dir = self.worktree_path(s);
         let at = dir.clone();
         let (w, files) = self
-            .call(move |b, st| -> villa::Result<(WriterId, Option<Files>)> {
+            .call(move |b, st| -> villa::Result<(WriterId, Option<Walked>)> {
                 let w = st.writer(WriterSpec {
                     kind: WriterKind::Hub,
                     name: why.word().into(),
@@ -370,19 +431,18 @@ impl Service {
         s: StreamId,
         w: WriterId,
         dir: &Path,
-        mut files: Files,
+        files: Walked,
     ) -> villa::Result<()> {
         let at = dir.to_path_buf();
-        let (mut staged, written) = crate::clock::blocking(move |b| -> villa::Result<_> {
+        let (mut staged, mut files) = crate::clock::blocking(move |b| -> villa::Result<_> {
             let staged = eitri::fs::Staged::start(b, &at)?;
-            for (path, bytes) in &files {
+            for (path, bytes) in &files.files {
                 staged.put(b, path, Some(bytes))?;
             }
             staged.sync(b)?;
             Ok((staged, files))
         })
         .await??;
-        files = written;
         // a text that changed while its file was written is written again; after three rounds, on the store's thread
         let mut round = 1;
         loop {

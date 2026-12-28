@@ -66,6 +66,7 @@ pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
         BadWhy::Clash { event } => kept("clash", event),
         BadWhy::Unanchored { event } => kept("unanchored", event),
         BadWhy::Diverged => (DIVERGED.to_owned(), None),
+        BadWhy::Private { why } => (format!("private:{why}"), None),
     }
 }
 
@@ -88,6 +89,9 @@ pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
             event: kept(),
         }),
         ("diverged", _) => Some(BadWhy::Diverged),
+        ("private", why) => Some(BadWhy::Private {
+            why: why.to_owned(),
+        }),
         ("clash", _) => kept().map(|event| BadWhy::Clash { event }),
         ("unanchored", _) => kept().map(|event| BadWhy::Unanchored { event }),
         _ => None,

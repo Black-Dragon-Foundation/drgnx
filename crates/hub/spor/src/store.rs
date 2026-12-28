@@ -148,6 +148,9 @@ pub struct Store {
     pub(crate) prefixes: HashMap<StreamId, Arc<Prefix>>,
     pub(crate) engines: HashMap<(StreamId, DocId), DocEngine>,
     pub(crate) pathidx: HashMap<StreamId, PathIndex>,
+    /// The hash of the bytes that the hub put in a worktree at a file that a walk leaves out. In memory only: a hash on
+    /// the disk would be a lasting mark of a private file.
+    pub(crate) kept: HashMap<(StreamId, std::path::PathBuf), [u8; 32]>,
     pub(crate) settings: Option<Arc<skipan::SettingsSnapshot>>,
     pub(crate) budget: MergeBudget,
     /// The `(actor, req)` of the command that [`Store::request`] found new: the next change is done under it.
@@ -432,6 +435,7 @@ impl Store {
             prefixes: HashMap::new(),
             engines: HashMap::new(),
             pathidx: HashMap::new(),
+            kept: HashMap::new(),
             settings: None,
             budget: MergeBudget::default(),
             armed: None,
@@ -1050,8 +1054,12 @@ impl Store {
             } => (Some((root.to_string_lossy().into_owned(), doc, upto)), bad),
             _ => (None, Vec::new()),
         };
-        // one notice for the document, however many records: the user's text that did not land
-        let lost = bad.iter().filter(|b| b.why != BadWhy::Diverged).count();
+        // one notice for the document, however many records: the user's text that did not land. The typing that the hub
+        // keeps no text of on purpose is no loss
+        let lost = bad
+            .iter()
+            .filter(|b| !matches!(b.why, BadWhy::Diverged | BadWhy::Private { .. }))
+            .count();
         let mut notices: Vec<(String, String)> = Vec::new();
         if let Some((root, doc, _)) = &journal {
             if lost > 0 {
@@ -1063,7 +1071,7 @@ impl Store {
                     ),
                 ));
             }
-            if lost < bad.len() {
+            if bad.iter().any(|b| b.why == BadWhy::Diverged) {
                 notices.push((
                     format!("diverged:{root}:{}", doc.0),
                     format!(

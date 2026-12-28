@@ -162,8 +162,62 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the [`crate::UNASKED`] row of the journal of `doc` in `root`.
+    pub fn drop_unasked(&mut self, root: &Path, doc: DocId) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from journal_base where root = ?1 and doc = ?2 and why like ?3",
+                (
+                    root.to_string_lossy().as_ref(),
+                    doc.0 as i64,
+                    format!("{}%", crate::UNASKED),
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Drops the rows at or after `from` in the journal of `doc` in `root`: the row that is put at `from` next is the
+    /// newest one. A journal that was made again starts at a lower place than the rows of the one before it.
+    pub fn drop_journal_bases_from(
+        &mut self,
+        root: &Path,
+        doc: DocId,
+        from: JournalPos,
+    ) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from journal_base where root = ?1 and doc = ?2 and (segment, offset) >= (?3, ?4)",
+                (
+                    root.to_string_lossy().as_ref(),
+                    doc.0 as i64,
+                    from.segment,
+                    from.offset as i64,
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+    /// The stream `s` took the file at `rel` from the disk: the text that a withheld row of it stood for is there now.
+    /// The row stays as the place in the journal, with no version, so typing on it stays out of the stream.
+    pub fn disk_taken(&mut self, s: StreamId, rel: &Path) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "update journal_base set why = null where stream = ?1 and rel = ?2 and why like ?3",
+                (
+                    s.0 as i64,
+                    rel.to_string_lossy().into_owned(),
+                    format!("{}%", crate::WITHHELD),
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
     /// Removes the rows of records before `pos` (the journal is taken past them), but the newest row, which the events
-    /// after it stand on.
+    /// after it stand on, and a withheld row with no version of the file after it: the reads hang on that one.
     pub fn prune_journal_bases(
         &mut self,
         root: &Path,
@@ -172,7 +226,21 @@ impl Store {
     ) -> villa::Result<()> {
         let rows = self.journal_bases(root, doc)?;
         let newest = rows.len().saturating_sub(1);
-        for row in &rows[..newest] {
+        // of the withheld rows with no version after them, the newest alone stays. Its `unsaved` is what the journal said
+        // at its pass, over all the typing so far, so the older ones carry nothing that it does not.
+        let version = |r: &JournalBase| r.why.is_none() && r.anchor.is_some();
+        let kept = rows
+            .iter()
+            .rposition(|r| {
+                r.why
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with(crate::WITHHELD))
+            })
+            .filter(|&i| !rows[i..].iter().any(version));
+        for (i, row) in rows[..newest].iter().enumerate() {
+            if Some(i) == kept {
+                continue;
+            }
             if (row.segment, row.offset) < (pos.segment, pos.offset) {
                 self.owned
                     .conn()

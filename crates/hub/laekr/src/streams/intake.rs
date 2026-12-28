@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use runstav::methods::files::Privacy;
 use skra::{
-    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, Op, StreamId, TaskId,
-    content_hash,
+    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, JournalPos, MarkWhat, Op, StreamId,
+    TaskId, content_hash,
 };
-use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
+use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken, UNASKED, WITHHELD};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
 use super::journals::{files_in, is_of};
@@ -217,6 +218,7 @@ fn set_aside(
 }
 
 /// One project of the intake: the journals' folder ROOT, the top DIR of its checkout and its BRANCH.
+#[derive(Clone, Copy)]
 struct Project<'a> {
     root: &'a Path,
     dir: &'a Path,
@@ -235,31 +237,183 @@ fn doc_of(op: &mut Op) -> Option<&mut DocId> {
     }
 }
 
+/// What one pass read of the journal of the document `doc`, whose file is `file`.
+struct News<'a> {
+    doc: DocId,
+    file: &'a Path,
+    events: &'a [Event],
+}
+
+/// The row, at `place` of the journal, that says why the hub does not have what the editor holds of a file. The stream
+/// of the row and its document are those that the typing would go to.
+fn kept_out(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    news: &News<'_>,
+    (segment, offset): (u32, u64),
+    why: String,
+    unsaved: bool,
+) -> villa::Result<StreamId> {
+    let s = st.stream_for(b, news.events.first().and_then(|e| e.task), p.branch)?;
+    let rel = news.file.strip_prefix(p.dir).ok().map(Path::to_path_buf);
+    let stream_doc = match &rel {
+        Some(rel) => st.paths(b, s)?.get(rel).copied().unwrap_or(news.doc),
+        None => news.doc,
+    };
+    let row = JournalBase {
+        segment,
+        offset,
+        hash: [0; 32],
+        stream: s,
+        stream_doc,
+        anchor: None,
+        why: Some(why),
+        unsaved,
+        rel,
+        replaces: None,
+    };
+    st.put_journal_base(p.root, news.doc, &row)?;
+    Ok(s)
+}
+
+/// Why the hub gives nobody the text of a file that is WORD; none: it is a normal file.
+fn why_private(word: Privacy) -> Option<String> {
+    let (begins, reason) = match word {
+        Privacy::Normal => return None,
+        Privacy::NotKnown => (UNASKED, "the deny list or git gives no answer"),
+        Privacy::Ignored => (WITHHELD, "git ignores it"),
+        Privacy::Denied => (
+            WITHHELD,
+            "it is on the deny list or has the name of a secret file",
+        ),
+    };
+    Some(format!("{begins}: {reason}"))
+}
+
+/// Nobody can tell now whether the file is private: no text is kept and the position stays, so the next event (typing,
+/// a change of the deny list, a new connection) asks again. Its unsaved text is not known until then.
+fn hold(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    news: &News<'_>,
+    why: String,
+) -> villa::Result<()> {
+    if !news.events.iter().any(|e| is_text(&e.op)) {
+        return Ok(());
+    }
+    // the last place there is: the row is the newest one, and it is no record's
+    kept_out(b, st, p, news, (u32::MAX, 0), why, true)?;
+    Ok(())
+}
+
+/// What a journal has since the position of the store, of a file that is secret or ignored: the position moves past it
+/// and no text of it is kept. It is in the journal until the save, and then in the file. A row of `journal_base` says
+/// that the text is not known while some of the typing is in no file; one row in the quarantine says why.
+#[allow(clippy::too_many_arguments)]
+fn withhold(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    news: &News<'_>,
+    cause: &Cause,
+    (from, pos): (JournalPos, JournalPos),
+    why: String,
+    told: &(dyn Fn(&Quarantined) + Send + Sync),
+) -> villa::Result<Taken> {
+    let doc = news.doc;
+    let unsaved = match Journal::read_unsaved(b, p.root, doc, &|_| Ok(false)) {
+        Ok(read) => !read.events.is_empty() || !read.aside.is_empty() || read.over.is_some(),
+        Err(_) => true,
+    };
+    let place = (from.segment, from.offset);
+    // no row stands after the new one, or the reads would not see it
+    st.drop_journal_bases_from(p.root, doc, from)?;
+    let s = kept_out(b, st, p, news, place, why.clone(), unsaved)?;
+    let mut bad = Vec::new();
+    if news.events.iter().any(|e| is_text(&e.op)) {
+        let known = st.quarantined(p.root, doc)?;
+        if !known
+            .iter()
+            .any(|k| matches!(&k.why, BadWhy::Private { why: of } if *of == why))
+        {
+            bad.push(BadRecord {
+                segment: from.segment,
+                offset: from.offset,
+                why: BadWhy::Private { why },
+            });
+        }
+    }
+    for record in &bad {
+        told(&Quarantined {
+            root: p.root.to_path_buf(),
+            doc,
+            record: record.clone(),
+        });
+    }
+    let from_journal = TakeFrom::JournalChecked {
+        root: p.root.to_path_buf(),
+        doc,
+        upto: pos,
+        bad,
+    };
+    let taken = st.take(b, s, &[], cause, from_journal)?;
+    st.prune_journal_bases(p.root, doc, pos)?;
+    Ok(taken)
+}
+
 /// One document's journal (of project P) into the store.
 #[allow(clippy::too_many_arguments)]
 fn intake_doc(
     b2: &saman::Blocking,
     st: &mut Store,
     p: Project<'_>,
-    doc: DocId,
+    (doc, file): (DocId, &Path),
     cause: &Cause,
     waits: &Waits,
     files: &Files,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
-    let Project { root, dir, branch } = p;
-    let from = st.journal_pos(root, doc)?.unwrap_or_default();
+    let from = st.journal_pos(p.root, doc)?.unwrap_or_default();
     let Intake {
         events,
         at,
         pos,
         mut bad,
         marks,
-    } = Journal::read_checked(b2, root, doc, from)?;
+    } = Journal::read_checked(b2, p.root, doc, from)?;
     let mut sum = Taken::default();
-    if events.is_empty() && marks.is_empty() && pos == from {
+    let nothing_new = events.is_empty() && marks.is_empty() && pos == from;
+    if nothing_new {
+        // an older hub moves the position and leaves the row of an unanswered question behind
+        st.drop_unasked(p.root, doc)?;
         return Ok(sum);
     }
+    // asked at each intake, before anything of the news is written anywhere
+    let word = match files.private(file) {
+        None => return Ok(sum),
+        // nobody to ask is not known, too
+        Some(word) => word.unwrap_or(Privacy::NotKnown),
+    };
+    let news = News {
+        doc,
+        file,
+        events: &events,
+    };
+    match why_private(word) {
+        Some(why) if word == Privacy::NotKnown => {
+            hold(b2, st, p, &news, why)?;
+            return Ok(sum);
+        }
+        why => {
+            st.drop_unasked(p.root, doc)?;
+            if let Some(why) = why {
+                return withhold(b2, st, p, &news, cause, (from, pos), why, told);
+            }
+        }
+    }
+    let Project { root, dir, branch } = p;
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
     // and an event that was quarantined is not taken when a later pass reads it again
     let known: Vec<BadRecord> = st.quarantined(root, doc)?;
@@ -316,6 +470,15 @@ fn intake_doc(
             None => None,
         };
         let here = typed_on.as_ref().unwrap_or(branch);
+        // typing on a withheld row: from now on the file is not the full truth of the text
+        if let Some(row) = &mut base
+            && !row.unsaved
+            && row.why.as_deref().is_some_and(|w| w.starts_with(WITHHELD))
+            && part.iter().any(|e| is_text(&e.op))
+        {
+            row.unsaved = true;
+            st.put_journal_base(root, doc, row)?;
+        }
         if !part.is_empty() || last {
             let (anchored, out) = match &base {
                 Some(row) => anchor::stand(row, &mut part),
@@ -616,6 +779,9 @@ fn intake_doc(
 /// A document whose journal was not taken: its id and why.
 pub(super) type NotTaken = (DocId, String);
 
+/// One checkout of a round: its top, the project's name, and each journal in it with its file.
+type Checkout<'a> = (Top, &'a str, Vec<(DocId, PathBuf)>);
+
 /// What one round of an intake did.
 pub(super) struct Round {
     pub taken: Taken,
@@ -644,7 +810,7 @@ pub(super) fn intake_round(
         files,
     };
     // a stream's paths are from the top of the checkout, so two folders of one checkout are one project here
-    let mut tops: Vec<(Top, &str, Vec<DocId>)> = Vec::new();
+    let mut tops: Vec<Checkout> = Vec::new();
     for (name, dir) in projects {
         let top = Top::of(b, dir);
         if !tops.iter().any(|(t, ..)| *t == top) {
@@ -668,7 +834,7 @@ pub(super) fn intake_round(
             .filter(|(top, ..)| is_of(b, &file, top.dir()))
             .max_by_key(|(top, ..)| top.dir().components().count());
         if let Some((_, _, docs)) = of {
-            docs.push(doc);
+            docs.push((doc, file));
         }
     }
     for (top, name, docs) in &tops {
@@ -681,12 +847,13 @@ pub(super) fn intake_round(
         let branch = &repo_branch(b, dir, &name);
         let noted = causes.iter().find(|(at, _)| Top::of(b, at) == *top);
         let cause = noted.map(|(_, cause)| cause.clone()).unwrap_or_default();
-        for &doc in docs {
+        for (doc, file) in docs {
+            let doc = *doc;
             match intake_doc(
                 b,
                 st,
                 Project { root, dir, branch },
-                doc,
+                (doc, file),
                 &cause,
                 waits,
                 &round.files,
@@ -763,6 +930,7 @@ impl Service {
             let Some(mut asked) = done.add(round) else {
                 break;
             };
+            asked.ask(&*self.hooks().private);
             asked.fetch(b, self.waits.limit(), &*self.hooks().refusals);
             files = asked;
         }
@@ -786,9 +954,11 @@ impl Service {
             let Some(mut asked) = done.add(round) else {
                 break;
             };
-            let (limit, refusals) = (self.waits.limit(), self.hooks().refusals);
+            let limit = self.waits.limit();
+            let hooks = self.hooks();
             files = crate::clock::blocking(move |b| {
-                asked.fetch(b, limit, &*refusals);
+                asked.ask(&*hooks.private);
+                asked.fetch(b, limit, &*hooks.refusals);
                 asked
             })
             .await?;
@@ -808,21 +978,24 @@ impl Service {
     /// The texts of the checkout at ROOT that an editor holds and has not saved, each with its path below ROOT, in path
     /// order. A text is what its journal says that the editor shows ([`skra::Unsaved::draft`]), so a reader gets the file
     /// or the whole draft, never a mixture: the store and its streams have no part in it. A journal that cannot be read,
-    /// or that does not say the text, leaves its file in `unknown` with why, since the file would else count as saved.
+    /// or that does not say the text, leaves its file in `unknown` with why, since the file would else count as saved. So
+    /// does a file that is not a normal one now ([`Hooks::private`], asked at each call): nobody gets its text here.
     pub async fn unsaved_texts(&self, root: &Path) -> villa::Result<muninn::host::EditorTexts> {
         let (journals, checkout) = (self.journals(), root.to_path_buf());
-        crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout)).await?
+        let private = self.hooks().private;
+        crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout, &*private)).await?
     }
 }
 
 /// Why the text of a document is not known: its journal does not say it.
 const NOT_SAID: &str = "the file changed under text that was not saved, and the editor's journal does not say what the text is now";
 
-/// The unsaved texts of the checkout at ROOT, from the journals in the folder JOURNALS.
+/// The unsaved texts of the checkout at ROOT, from the journals in the folder JOURNALS. PRIVATE says what each file is.
 fn unsaved_in(
     b: &saman::Blocking,
     journals: &Path,
     root: &Path,
+    private: &super::PrivateFn,
 ) -> villa::Result<muninn::host::EditorTexts> {
     let (mut texts, mut unknown) = (BTreeMap::new(), BTreeMap::new());
     let mut unplaced = Vec::new();
@@ -863,6 +1036,19 @@ fn unsaved_in(
                 unknown.insert(below, e.to_string());
             }
         }
+    }
+    // asked after the read: a list that changed until now counts
+    if !texts.is_empty() {
+        let files: Vec<PathBuf> = texts.keys().map(|below| root.join(below)).collect();
+        let words = private(files).unwrap_or_default();
+        let mut words = words.into_iter();
+        // a file with no answer is not known
+        texts.retain(|below: &mut String, _| {
+            let why = why_private(words.next().unwrap_or(Privacy::NotKnown));
+            let normal = why.is_none();
+            unknown.extend(why.map(|why| (below.clone(), why)));
+            normal
+        });
     }
     Ok(muninn::host::EditorTexts {
         texts: texts.into_iter().collect(),

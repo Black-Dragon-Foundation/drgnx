@@ -984,6 +984,135 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
     })
 }
 
+/// The row that the intake writes for a file that the hub keeps no text of: by its document, or by its path.
+async fn keep_out(svc: &Service, s: StreamId, doc: DocId, rel: Option<&'static str>) {
+    let root = svc.dir().to_path_buf();
+    svc.call(move |_b, st| {
+        let row = spor::JournalBase {
+            segment: 0,
+            offset: 0,
+            hash: [0; 32],
+            stream: s,
+            stream_doc: doc,
+            anchor: None,
+            why: Some(spor::WITHHELD.to_owned()),
+            unsaved: false,
+            rel: rel.map(PathBuf::from),
+            replaces: None,
+        };
+        st.put_journal_base(&root, doc, &row)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// A worktree of a stream with a private file is made, checked and counted, and the file in it keeps its bytes.
+#[test]
+fn a_worktree_leaves_a_private_file_as_it_is() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, src, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        // a private file that the stream never had, outside the paths of the task
+        keep_out(&svc, s, DocId(9), Some("docs/key.md")).await;
+        let events = events_of(&svc, s).await.len();
+        // the folder is there already, with the file in it
+        let dir = svc.worktree_path(s);
+        eitri::fs::create_dir_all_async(dir.join("src"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(dir.join("src/key.rs"), "on disk\n")
+            .await
+            .unwrap();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        assert_eq!(wt, dir);
+        // the check of the hub's own write of the kept file says nothing
+        let kept = [PathBuf::from("src/key.rs")];
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        assert!(told.iter().all(|e| e.kind != "notice"), "{told:?}");
+        eitri::fs::create_dir_all_async(wt.join("docs"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(wt.join("docs/key.md"), "mine\n")
+            .await
+            .unwrap();
+        let changed = [PathBuf::from("src/key.rs"), PathBuf::from("docs/key.md")];
+        let v = svc.check_worktree(s, &ext(), &changed).await.unwrap();
+        assert!(v.is_empty(), "{v:?}");
+        for (path, text) in [("src/key.rs", "on disk\n"), ("docs/key.md", "mine\n")] {
+            let got = eitri::fs::read_to_string_async(wt.join(path)).await;
+            assert_eq!(got.unwrap(), text, "{path}");
+        }
+        assert_eq!(events_of(&svc, s).await.len(), events, "no text is taken");
+        // an agent's change of the kept file is told
+        eitri::fs::write_async(wt.join("src/key.rs"), "agent\n")
+            .await
+            .unwrap();
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
+        // a private file that is not in the folder is not a deleted one
+        for file in ["src/key.rs", "docs/key.md"] {
+            eitri::fs::remove_file_async(wt.join(file)).await.unwrap();
+        }
+        items_of(&src, forseti::disk::ItemKind::StreamWorktree).await;
+        let state = svc
+            .call(move |_b, st| st.worktree_state(s))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(state, spor::WorktreeState::Materialised { .. }),
+            "{state:?}"
+        );
+        // the user is told that the change was not taken
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        let not_taken = told
+            .iter()
+            .any(|e| e.kind == "notice" && e.payload.contains("not-taken:src/key.rs"));
+        assert!(not_taken, "{told:?}");
+    })
+}
+
+/// A link in the worktree at a private file is not followed into the folder that takes its place.
+#[test]
+fn a_worktree_does_not_copy_what_a_link_at_a_private_file_leads_to() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, _, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        let at = svc.worktree_path(s).join("src");
+        eitri::fs::create_dir_all_async(&at).await.unwrap();
+        let other = d.path().join("other");
+        eitri::fs::write_async(&other, "other\n").await.unwrap();
+        eitri::fs::symlink_async(&other, at.join("key.rs"))
+            .await
+            .unwrap();
+        let got = svc.worktree(s, Need::Agent).await;
+        assert!(got.is_err(), "{got:?}");
+        let md = eitri::fs::symlink_metadata_async(at.join("key.rs"))
+            .await
+            .unwrap();
+        assert!(md.file_type().is_symlink(), "the folder stays as it is");
+    })
+}
+
 /// The store's thread answers while a worktree of many files is made: the files are written off it.
 #[test]
 fn the_store_answers_while_a_worktree_is_made() {
@@ -1334,6 +1463,52 @@ fn a_journal_that_cannot_be_read_names_its_file_and_the_others_answer() {
             let unknown: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(unknown, ["b.txt"]);
             assert_eq!(got.unplaced, [3]);
+        })
+    })
+    .unwrap();
+}
+
+/// The unsaved text of a private file goes to nobody, and each file has its own word: a file beside it is given as always.
+/// The lists are asked at each call, with no intake between.
+#[test]
+fn the_unsaved_text_of_a_private_file_goes_to_no_reader() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let journals = [(1, "a.txt"), (2, "b.key"), (3, "c.log"), (4, "d.txt")];
+            for (n, name) in journals {
+                let w = WriterId([n as u8; 16]);
+                Editor::new(b, &root, w, n, name, None).type_text(b, "SECRETWORD");
+            }
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            assert_eq!(got.texts.len(), 4, "all are normal: {:?}", got.unknown);
+            svc.set_hooks(Hooks {
+                private: Arc::new(|paths: Vec<PathBuf>| {
+                    let word = |p: &PathBuf| match p.extension().and_then(|e| e.to_str()) {
+                        Some("key") => Privacy::Denied,
+                        Some("log") => Privacy::Ignored,
+                        _ => Privacy::Normal,
+                    };
+                    Ok(paths.iter().map(word).collect())
+                }),
+                ..Hooks::default()
+            });
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["a.txt", "d.txt"]);
+            let unknown: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(unknown, ["b.key", "c.log"]);
+            assert!(!format!("{:?}", got.unknown).contains("SECRET"));
+            // an answer that is too short says nothing of the files after it
+            svc.set_hooks(Hooks {
+                private: Arc::new(|_: Vec<PathBuf>| Ok(vec![Privacy::Normal])),
+                ..Hooks::default()
+            });
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            assert_eq!((got.texts.len(), got.unknown.len()), (1, 3));
         })
     })
     .unwrap();

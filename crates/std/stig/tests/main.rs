@@ -8,4 +8,5 @@ mod env;
 mod places;
 mod profile;
 mod program;
+mod secret;
 mod var;
