@@ -286,6 +286,28 @@ impl State {
         self.present_at(now);
     }
 
+    /// One frame of the manual clock that answers only the N oldest frame callbacks of each surface, and no feedback:
+    /// the compositor showed it before it read the commits that asked for the others.
+    fn present_oldest(&mut self, advance_ns: u64, n: usize) {
+        self.manual_ns += advance_ns;
+        if self.pacing.occluded {
+            return;
+        }
+        let now = self.mono_base + Duration::from_nanos(self.manual_ns);
+        self.surfaces.retain(|s| s.is_alive());
+        for surface in &self.surfaces {
+            let oldest: Vec<_> = with_states(surface, |states| {
+                let mut cached = states.cached_state.get::<SurfaceAttributes>();
+                let waiting = &mut cached.current().frame_callbacks;
+                let n = n.min(waiting.len());
+                waiting.drain(..n).collect()
+            });
+            for cb in oldest {
+                cb.done(now.as_millis() as u32);
+            }
+        }
+    }
+
     /// [`Self::present`] with the time the callbacks and feedback report.
     fn present_at(&mut self, now: Duration) {
         if self.pacing.occluded {
@@ -361,13 +383,17 @@ impl State {
     }
 }
 
-/// `{"cmd":"present","advance_ns":N}`
+/// `{"cmd":"present","advance_ns":N}`; with `"callbacks":C`, only the C oldest frame callbacks of each surface are
+/// answered (`State::present_oldest`).
 pub fn present(state: &mut State, req: &Value) -> Value {
     if state.clock != Clock::Manual {
         return err("present needs --clock manual");
     }
     let advance = req.get("advance_ns").and_then(Value::as_u64).unwrap_or(0);
-    state.present(advance);
+    match req.get("callbacks").and_then(Value::as_u64) {
+        Some(n) => state.present_oldest(advance, n as usize),
+        None => state.present(advance),
+    }
     json!({"ok": true})
 }
 
