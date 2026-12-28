@@ -510,9 +510,10 @@ fn scrolls_that_wait_for_the_raster_lose_nothing() {
         };
         submit(&mut app, &mut last);
         took.read_exact(&mut [0u8; 1]).unwrap();
+        // no page: its damage is most of the pane, and would hide a move that is lost
         for command in [
             "view.scroll-down",
-            "view.page-down",
+            "view.scroll-down",
             "view.scroll-up",
             "view.scroll-down",
             "view.scroll-down",
