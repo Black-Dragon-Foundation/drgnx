@@ -968,6 +968,8 @@ mod tests {
                 ("r2".to_string(), own),
             ]
             .into(),
+            waited: Default::default(),
+            limits: Default::default(),
         };
         let lines = disk_report(&runs, 600, 0, &[0]);
         let second = lines.iter().position(|l| l.starts_with("r2")).unwrap();
@@ -1005,6 +1007,8 @@ mod tests {
                 of,
                 failed,
                 targets,
+                waited: Default::default(),
+                limits: Default::default(),
             };
             disk_report(&runs, now, 30, &day_of)
         };
