@@ -22,7 +22,7 @@ or the undo of your editor.
 
 drgnx replaces a file only when it holds the text that drgnx last read. When another program changed or removed the
 file, the save is refused and says so. Your text stays in the window, and drgnx keeps it over a restart. A file of
-an agent's commit, or of Replace in Search, is refused the same way: read the file again, then make the change again.
+an agent's commit is refused the same way: read the file again, then make the change again.
 
 ## The install
 
