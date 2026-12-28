@@ -148,7 +148,7 @@ fn two_windows(
     (stub, app, [file, other])
 }
 
-/// One to three random changes for each picture, at fractional scales.
+/// One to three random changes for each picture, at fractional scales; the first one is a scroll in most steps.
 #[test]
 fn changes_that_join_in_one_picture_equal_a_full_one() {
     saman::entry(|b| {
@@ -162,10 +162,16 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
             let mut dice = Dice(seed);
             for step in 0..18 {
                 let id = 1 + u64::from(dice.roll(3) > 0);
-                let n = 1 + dice.roll(3);
-                let what: Vec<_> = (0..n)
-                    .map(|_| change(&mut app, b, &mut dice, id, &files))
-                    .collect();
+                let mut what = Vec::new();
+                if dice.roll(4) > 0 {
+                    let scroll = ["view.scroll-down", "view.scroll-up"][dice.roll(5) as usize / 3];
+                    run(&mut app, b, id, scroll);
+                    what.push(scroll);
+                }
+                for _ in 0..1 + dice.roll(2) {
+                    what.push(change(&mut app, b, &mut dice, id, &files));
+                }
+                let n = what.len();
                 let what = format!("scale {scale120}, step {step}, window {id}, {what:?}");
                 for got in p.settle(&mut app, b, &what) {
                     moves += got.moves.len();
@@ -177,7 +183,7 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
             }
             drop((stub, app, rt));
         }
-        assert!(moves > 5 && mixed > 2, "{moves} moves, {mixed} joined");
+        assert!(moves > 10 && mixed > 5, "{moves} moves, {mixed} joined");
     })
     .unwrap();
 }
