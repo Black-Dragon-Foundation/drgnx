@@ -12,6 +12,7 @@ use crate::streams::edit::{By, agent_writer, take_disk, whole_text_events};
 use einherjar::history::{EditHistory, Landing, Start, StepClaim};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use runstav::methods::files::Privacy;
 use skra::BadWhy;
 use spor::{Cause, TakeFrom, WriterKind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1456,6 +1457,95 @@ case!(
         assert!(held(old), "the old event is kept: {events:?} {rows:?}");
     }
 );
+
+// ---- files that the hub keeps no text of ----
+
+impl Proj {
+    /// The hub answers `word` for every file from now on.
+    fn answers(&self, word: &Arc<std::sync::Mutex<Privacy>>) {
+        let word = Arc::clone(word);
+        self.svc.set_hooks(Hooks {
+            private: Arc::new(move |paths: Vec<PathBuf>| {
+                Ok(vec![*saman::lock(&word); paths.len()])
+            }),
+            ..Hooks::default()
+        });
+    }
+
+    /// Every text that the hub holds of the file: the events of the stream and the rows of the quarantine.
+    async fn held(&self) -> String {
+        format!("{:?} {:?}", self.events().await, self.rows().await)
+    }
+}
+
+case!(
+    the_intake_keeps_no_text_of_a_secret_file_in_a_stream_or_in_the_quarantine,
+    b,
+    {
+        for word in [Privacy::Denied, Privacy::Ignored, Privacy::NotKnown] {
+            let mut p = proj("v0\n", b).await;
+            // the hub has the file's text from before it was private
+            p.takes_the_file(b).await;
+            let before = p.events().await;
+            p.answers(&Arc::new(std::sync::Mutex::new(word)));
+            let mut r = p.open(b, 7);
+            p.type_text(b, &mut r, "SECRETWORD");
+            p.intake().await;
+            assert_eq!(p.events().await, before, "{word:?}");
+            let rows = p.rows().await;
+            assert!(
+                matches!(&rows[..], [k] if matches!(k.why, BadWhy::Private { .. })),
+                "{word:?}: {rows:?}"
+            );
+            assert!(!p.held().await.contains("SECRET"), "{word:?}");
+            // a new file that the hub does not have: no document is made for it either
+            let mut p = proj("", b).await;
+            p.answers(&Arc::new(std::sync::Mutex::new(word)));
+            typed_in_a_new_file(b, &mut p);
+            p.intake().await;
+            assert_eq!(p.events().await, Vec::new(), "{word:?}");
+        }
+    }
+);
+
+case!(a_file_that_becomes_secret_gives_the_hub_no_more_text, b, {
+    let mut p = proj("v0\n", b).await;
+    let word = Arc::new(std::sync::Mutex::new(Privacy::Normal));
+    p.answers(&word);
+    let mut r = p.open(b, 7);
+    let first = p.type_text(b, &mut r, "a");
+    p.intake().await;
+    // the stream has it, on the version that the `Base` gave
+    assert_eq!(p.event(first.id).await.op, first.op);
+    let before = p.events().await;
+
+    *saman::lock(&word) = Privacy::Denied;
+    p.type_text(b, &mut r, "SECRET");
+    p.intake().await;
+    p.type_text(b, &mut r, "WORD");
+    p.intake().await;
+    assert_eq!(p.events().await, before);
+    assert!(!p.held().await.contains("SECRET"));
+    let rows = p.rows().await;
+    assert_eq!(rows.len(), 1, "one row, not one for each pass: {rows:?}");
+    // the hub's text is behind what the editor holds: no reader gets it as the truth
+    let unsaved = p.svc.unsaved_texts(&p.dir).await.unwrap();
+    assert!(unsaved.texts.is_empty(), "{unsaved:?}");
+    assert!(
+        matches!(&unsaved.unknown[..], [(at, _)] if at == "a.txt"),
+        "{unsaved:?}"
+    );
+
+    // normal again: the typing has no version to stand on until the save, which brings the file's text
+    *saman::lock(&word) = Privacy::Normal;
+    p.type_text(b, &mut r, "b");
+    p.intake().await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\naSECRETWORDb".to_owned())));
+    let unsaved = p.svc.unsaved_texts(&p.dir).await.unwrap();
+    assert_eq!(unsaved.unknown, Vec::new(), "{unsaved:?}");
+});
 
 // ---- the model ----
 //

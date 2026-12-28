@@ -549,6 +549,16 @@ impl laekr::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
+    fn private<'a>(
+        &'a self,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words(self, paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.search.deny_changes()
     }

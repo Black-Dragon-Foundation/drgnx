@@ -99,6 +99,16 @@ on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quaranti
 position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
 the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
 
+**Files that the hub keeps no text of.** Before the intake takes anything of a journal, it asks what the file is
+(`Hooks::private`, the same function as `files/private`, [hub.md](hub.md), "Private files"), anew at each pass. For
+`denied`, `ignored` and `not-known` it moves the position past the events and puts no event into a stream: the typing is
+in the editor's journal until the save, and then in the file. One quarantine row (`BadWhy::Private`) says why, with no
+text; it is no loss and raises no notice. A `journal_base` row with the same reason stands for the text: `unsaved_texts`
+answers `unknown` for the file, and later typing has no version to stand on until a save brings the file's text in. A
+file that becomes private later keeps what the stream had; nothing of it is removed.
+
+The warning for a skipped record names the reason, the event and its length, never the text
+(`BadWhy::without_text`): a log is a copy that nobody removes. The typing of agents' tools does not ask this yet.
 **One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It
 first compares the content. Another event under an id that the stream holds is an error that names the writer and the
 number: nothing of that batch is taken. The intake of a journal does not stop at it: the event goes to the quarantine

@@ -1020,8 +1020,12 @@ impl Store {
             } => (Some((root.to_string_lossy().into_owned(), doc, upto)), bad),
             _ => (None, Vec::new()),
         };
-        // one notice for the document, however many records: the user's text that did not land
-        let lost = bad.iter().filter(|b| b.why != BadWhy::Diverged).count();
+        // one notice for the document, however many records: the user's text that did not land. The typing that the hub
+        // keeps no text of on purpose is no loss
+        let lost = bad
+            .iter()
+            .filter(|b| !matches!(b.why, BadWhy::Diverged | BadWhy::Private { .. }))
+            .count();
         let mut notices: Vec<(String, String)> = Vec::new();
         if let Some((root, doc, _)) = &journal {
             if lost > 0 {

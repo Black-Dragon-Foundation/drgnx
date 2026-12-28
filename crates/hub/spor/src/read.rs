@@ -17,6 +17,9 @@ use crate::types::Cause;
 /// The start of the reason of a `Base` that waits for a deny list that reads: no mark, the next pass looks at it again.
 pub const NO_LIST: &str = "the deny list has a problem, so no file is read";
 
+/// The start of the reason of a `Base` and of a row of typing that the hub keeps no text of.
+pub const WITHHELD: &str = "no text of it is kept";
+
 /// Why a text is not known, when the file changed outside the editor.
 pub const CHANGED_OUTSIDE: &str =
     "it changed outside the editor, and the hub has no record of that change yet";

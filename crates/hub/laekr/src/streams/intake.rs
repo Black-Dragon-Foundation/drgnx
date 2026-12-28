@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use runstav::methods::files::Privacy;
 use skra::{
-    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, Op, StreamId, TaskId,
-    content_hash,
+    BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, JournalPos, MarkWhat, Op, StreamId,
+    TaskId, content_hash,
 };
-use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
+use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken, WITHHELD};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
 use super::journals::{files_in, is_of};
@@ -235,31 +236,112 @@ fn doc_of(op: &mut Op) -> Option<&mut DocId> {
     }
 }
 
+/// What a journal has since the position of the store, of a file that is secret, ignored or not known: the position
+/// moves past it and no text of it is kept. It is in the journal until the save, and then in the file. One row in the
+/// quarantine says why, and the typing that follows has no version to stand on until a save brings the file's text.
+#[allow(clippy::too_many_arguments)]
+fn withhold(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    (doc, file): (DocId, &Path),
+    cause: &Cause,
+    (from, pos): (JournalPos, JournalPos),
+    events: &[Event],
+    word: Privacy,
+    told: &(dyn Fn(&Quarantined) + Send + Sync),
+) -> villa::Result<Taken> {
+    let reason = match word {
+        Privacy::Denied => "it is on the deny list or has the name of a secret file",
+        Privacy::Ignored => "git ignores it",
+        Privacy::NotKnown | Privacy::Normal => "the hub cannot tell whether it is private",
+    };
+    let why = format!("{WITHHELD}: {reason}");
+    let s = st.stream_for(b, events.first().and_then(|e| e.task), p.branch)?;
+    let mut bad = Vec::new();
+    if events.iter().any(|e| is_text(&e.op)) {
+        let rel = file.strip_prefix(p.dir).ok().map(Path::to_path_buf);
+        let stream_doc = match &rel {
+            Some(rel) => st.paths(b, s)?.get(rel).copied().unwrap_or(doc),
+            None => doc,
+        };
+        let row = JournalBase {
+            segment: from.segment,
+            offset: from.offset,
+            hash: [0; 32],
+            stream: s,
+            stream_doc,
+            anchor: None,
+            why: Some(why.clone()),
+            unsaved: true,
+            rel,
+            replaces: None,
+        };
+        st.put_journal_base(p.root, doc, &row)?;
+        let known = st.quarantined(p.root, doc)?;
+        if !known
+            .iter()
+            .any(|k| matches!(&k.why, BadWhy::Private { why: of } if *of == why))
+        {
+            bad.push(BadRecord {
+                segment: from.segment,
+                offset: from.offset,
+                why: BadWhy::Private { why },
+            });
+        }
+    }
+    for record in &bad {
+        told(&Quarantined {
+            root: p.root.to_path_buf(),
+            doc,
+            record: record.clone(),
+        });
+    }
+    let from_journal = TakeFrom::JournalChecked {
+        root: p.root.to_path_buf(),
+        doc,
+        upto: pos,
+        bad,
+    };
+    let taken = st.take(b, s, &[], cause, from_journal)?;
+    st.prune_journal_bases(p.root, doc, pos)?;
+    Ok(taken)
+}
+
 /// One document's journal (of project P) into the store.
 #[allow(clippy::too_many_arguments)]
 fn intake_doc(
     b2: &saman::Blocking,
     st: &mut Store,
     p: Project<'_>,
-    doc: DocId,
+    (doc, file): (DocId, &Path),
     cause: &Cause,
     waits: &Waits,
     files: &Files,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
-    let Project { root, dir, branch } = p;
-    let from = st.journal_pos(root, doc)?.unwrap_or_default();
+    let from = st.journal_pos(p.root, doc)?.unwrap_or_default();
     let Intake {
         events,
         at,
         pos,
         mut bad,
         marks,
-    } = Journal::read_checked(b2, root, doc, from)?;
+    } = Journal::read_checked(b2, p.root, doc, from)?;
     let mut sum = Taken::default();
     if events.is_empty() && marks.is_empty() && pos == from {
         return Ok(sum);
     }
+    // asked at each intake, before anything of the news is written anywhere
+    match files.private(file) {
+        None | Some(None) => return Ok(sum),
+        Some(Some(Privacy::Normal)) => {}
+        Some(Some(word)) => {
+            let span = (from, pos);
+            return withhold(b2, st, p, (doc, file), cause, span, &events, word, told);
+        }
+    }
+    let Project { root, dir, branch } = p;
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
     // and an event that was quarantined is not taken when a later pass reads it again
     let known: Vec<BadRecord> = st.quarantined(root, doc)?;
@@ -616,6 +698,9 @@ fn intake_doc(
 /// A document whose journal was not taken: its id and why.
 pub(super) type NotTaken = (DocId, String);
 
+/// One checkout of a round: its top, the project's name, and each journal in it with its file.
+type Checkout<'a> = (Top, &'a str, Vec<(DocId, PathBuf)>);
+
 /// What one round of an intake did.
 pub(super) struct Round {
     pub taken: Taken,
@@ -644,7 +729,7 @@ pub(super) fn intake_round(
         files,
     };
     // a stream's paths are from the top of the checkout, so two folders of one checkout are one project here
-    let mut tops: Vec<(Top, &str, Vec<DocId>)> = Vec::new();
+    let mut tops: Vec<Checkout> = Vec::new();
     for (name, dir) in projects {
         let top = Top::of(b, dir);
         if !tops.iter().any(|(t, ..)| *t == top) {
@@ -668,7 +753,7 @@ pub(super) fn intake_round(
             .filter(|(top, ..)| is_of(b, &file, top.dir()))
             .max_by_key(|(top, ..)| top.dir().components().count());
         if let Some((_, _, docs)) = of {
-            docs.push(doc);
+            docs.push((doc, file));
         }
     }
     for (top, name, docs) in &tops {
@@ -681,12 +766,13 @@ pub(super) fn intake_round(
         let branch = &repo_branch(b, dir, &name);
         let noted = causes.iter().find(|(at, _)| Top::of(b, at) == *top);
         let cause = noted.map(|(_, cause)| cause.clone()).unwrap_or_default();
-        for &doc in docs {
+        for (doc, file) in docs {
+            let doc = *doc;
             match intake_doc(
                 b,
                 st,
                 Project { root, dir, branch },
-                doc,
+                (doc, file),
                 &cause,
                 waits,
                 &round.files,
@@ -763,6 +849,7 @@ impl Service {
             let Some(mut asked) = done.add(round) else {
                 break;
             };
+            asked.ask(&*self.hooks().private);
             asked.fetch(b, self.waits.limit(), &*self.hooks().refusals);
             files = asked;
         }
@@ -789,9 +876,11 @@ impl Service {
             let Some(mut asked) = done.add(round) else {
                 break;
             };
-            let (limit, refusals) = (self.waits.limit(), self.hooks().refusals);
+            let limit = self.waits.limit();
+            let hooks = self.hooks();
             files = crate::clock::blocking(move |b| {
-                asked.fetch(b, limit, &*refusals);
+                asked.ask(&*hooks.private);
+                asked.fetch(b, limit, &*hooks.refusals);
                 asked
             })
             .await?;
@@ -844,6 +933,14 @@ impl Service {
                 // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
                 // the document that the intake placed the journal's typing on
                 let row = st.journal_bases(&journals, doc)?.pop();
+                // typing of a file that the hub keeps no text of: its text in the stream is behind the editor's
+                if let Some(row) = &row
+                    && let Some(why) = row.why.as_deref().filter(|w| w.starts_with(WITHHELD))
+                    && let Some(below) = row.rel.as_deref().and_then(&below)
+                {
+                    unknown.insert(below, why.to_owned());
+                    continue;
+                }
                 let of = row.as_ref().map(|r| r.stream_doc);
                 let placed: Vec<_> = known
                     .iter()
@@ -880,7 +977,7 @@ impl Service {
                     Some(why.clone())
                 } else if records
                     .iter()
-                    .any(|r| !matches!(r.why, BadWhy::Unanchored { .. }))
+                    .any(|r| !matches!(r.why, BadWhy::Unanchored { .. } | BadWhy::Private { .. }))
                 {
                     Some("a record of its journal is set aside".to_owned())
                 } else if saman::lock(&waits.seen)

@@ -1003,6 +1003,7 @@ fn change(
         Change::ReviveKeys { fp, now } => Ok(Outcome::Revived(tier1::revive_keys(c, fp, *now)?)),
         Change::BeginPass(pass) => {
             tier1::begin_pass(c, pass)?;
+            drop_secret_content(c)?;
             Ok(Outcome::Done)
         }
         Change::EndPass(pass) => {
@@ -1165,6 +1166,31 @@ fn sweep(c: &Connection, parse: &str) -> urdr::Result<bool> {
     c.prepare("delete from ref where parse = ?1")?
         .execute([parse])?;
     Ok(true)
+}
+
+/// A file whose name is one of a secret file ([`stig::secret`]) has its row and no content, in every tree. A store
+/// that was made before its name was on the list holds its chunks and symbols: each pass takes them out as it begins.
+fn drop_secret_content(c: &Connection) -> urdr::Result<()> {
+    let held: Vec<(i64, String, String)> = c
+        .prepare("select tree, path, parse from file where parse is not null")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut paths = Vec::new();
+    for (tree, path, parse) in held {
+        if !stig::secret::named(&path) {
+            continue;
+        }
+        // as the listing now gives it: unparsed, and no vectors wanted
+        c.prepare(
+            "update file set parsed = 0, generated = 1, parse = null where tree = ?1 and path = ?2",
+        )?
+        .execute(params![tree, path])?;
+        sweep(c, &parse)?;
+        if tree == 0 {
+            paths.push(path);
+        }
+    }
+    sync_keys_of(c, &paths)
 }
 
 /// Every parse key no `file` row names, swept at once (after a bulk delete of rows).

@@ -111,7 +111,11 @@ a grep):
   `.pfx`, `.kdbx`, `.keystore`, `.jks`); a private key's name such as `id_rsa`, without `.pub`; anything under `.ssh/`;
   `.netrc`, `netrc` and `authinfo` as a word of the name (not `netrc.py`); `.npmrc`, `etc/npmrc`, `.yarnrc`,
   `.yarnrc.yml`, `.pypirc`, `.git-credentials`; and a file named `credentials`, `credentials.toml`, `credentials.json`
-  or `auth.json`.
+  or `auth.json`. These four match a file of that name only: a folder `credentials/`, the source `credentials.rs` and
+  an `auth.json.example` are searched. `*.asc` and `*.gpg` count in every case, so a signature (`release.tar.gz.asc`)
+  or a public key with such a name is hidden too. `code op=why` names this list and the pattern that matched. When a
+  name comes onto the list, the next pass takes the content of such a file out of the index; the row with its name
+  stays.
 - **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
   `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
 

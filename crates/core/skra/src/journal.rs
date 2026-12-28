@@ -1422,6 +1422,38 @@ pub enum BadWhy {
     /// An event whose `Base` has no version in the store, or one that names such an event. It does not go into the stream;
     /// the row keeps the whole event.
     Unanchored { event: Event },
+    /// The typing of a file that the hub keeps no text of (secret, ignored by git, or not known): the reason, and no
+    /// text. The typing is in the editor's journal until the save, and then in the file.
+    Private { why: String },
+}
+
+impl BadWhy {
+    /// The reason, the event and how long the text is, for a log. Never the text: a log is a copy that nobody removes.
+    pub fn without_text(&self) -> String {
+        let of = |e: &Event| {
+            let chars = match &e.op {
+                Op::Insert { text, .. } | Op::Delete { text, .. } => text.chars().count(),
+                _ => 0,
+            };
+            format!("event {:?}, {chars} characters", e.id)
+        };
+        match self {
+            BadWhy::Undecodable { why, bytes } => {
+                format!(
+                    "no record that the hub can take ({why}), {} bytes",
+                    bytes.len()
+                )
+            }
+            BadWhy::MissingParent { parent, event } => match event {
+                Some(e) => format!("the parent {parent:?} is missing: {}", of(e)),
+                None => format!("the parent {parent:?} is missing"),
+            },
+            BadWhy::Diverged => "the file changed under the editor".to_owned(),
+            BadWhy::Clash { event } => format!("an id that another event has: {}", of(event)),
+            BadWhy::Unanchored { event } => format!("no version to stand on: {}", of(event)),
+            BadWhy::Private { why } => why.clone(),
+        }
+    }
 }
 
 /// What a restart finds: the events the file does not hold, and each writer's next event number.

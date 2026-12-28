@@ -56,19 +56,48 @@ const CODE_EXTS: &[&str] = &[
 
 /// Whether PATH (`/`-separated) names a secret file. Capital letters do not count.
 pub fn named(path: &str) -> bool {
+    pattern(path).is_some()
+}
+
+/// The pattern of the list that PATH matches, to say why a file is kept out (`*.pem`, `auth.json`, `.ssh/`, the word
+/// `netrc`); none when its name is not one of a secret file.
+pub fn pattern(path: &str) -> Option<String> {
     let lower = path.to_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
-    NAMES.contains(&name)
-        || PLACES.iter().any(|p| {
-            lower
-                .strip_suffix(p)
-                .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    let placed = |p: &str| {
+        lower
+            .strip_suffix(p)
+            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    };
+    let key = |k: &&&str| name.starts_with(**k) && !name.ends_with(PUBLIC);
+    let own = |p: &&&str| name == **p;
+    NAMES
+        .iter()
+        .find(own)
+        .map(|n| n.to_string())
+        .or_else(|| PLACES.iter().find(|p| placed(p)).map(|p| p.to_string()))
+        .or_else(|| {
+            SUFFIXES
+                .iter()
+                .find(|s| name.ends_with(**s))
+                .map(|s| format!("*{s}"))
         })
-        || SUFFIXES.iter().any(|s| name.ends_with(s))
-        || name.starts_with(ENV_PREFIX)
-        || (PRIVATE_KEYS.iter().any(|k| name.starts_with(k)) && !name.ends_with(PUBLIC))
-        || lower.split('/').any(|c| DIRS.contains(&c))
-        || WORDS.iter().any(|w| has_word(name, w))
+        .or_else(|| {
+            name.starts_with(ENV_PREFIX)
+                .then(|| format!("{ENV_PREFIX}*"))
+        })
+        .or_else(|| PRIVATE_KEYS.iter().find(key).map(|k| format!("{k}*")))
+        .or_else(|| {
+            DIRS.iter()
+                .find(|d| lower.split('/').any(|c| c == **d))
+                .map(|d| format!("{d}/"))
+        })
+        .or_else(|| {
+            WORDS
+                .iter()
+                .find(|w| has_word(name, w))
+                .map(|w| w.to_string())
+        })
 }
 
 fn has_word(name: &str, word: &str) -> bool {

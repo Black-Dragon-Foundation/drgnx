@@ -73,3 +73,23 @@ fn a_word_in_a_name_and_a_public_key_are_not_secret() {
         assert!(!stig::secret::named(path), "{path} is not a secret name");
     }
 }
+
+/// The names that stand for a whole file name match a file of that name, not a folder of it and not the source or the
+/// example beside it. The key suffixes are taken as they were: a signature (`*.asc`, `*.gpg`) is one of them.
+#[test]
+fn a_folder_and_a_source_file_of_a_secret_name_stay_open() {
+    for path in [
+        "src/credentials/mod.rs",
+        "credentials/readme.txt",
+        "auth.json/schema.ts",
+        "src/credentials.rs",
+        "auth.json.example",
+        "credentials.json.in",
+        "keys/id.pub",
+    ] {
+        assert!(!stig::secret::named(path), "{path} is not a secret name");
+    }
+    for path in ["dist/drgnx.tar.gz.asc", "dist/drgnx.tar.gz.gpg", "pub.asc"] {
+        assert!(stig::secret::named(path), "{path} is taken as a secret");
+    }
+}

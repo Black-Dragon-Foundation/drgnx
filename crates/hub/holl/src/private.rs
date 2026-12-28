@@ -26,8 +26,14 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
         .iter()
         .map(|p| PathBuf::from(runstav::path_text::decode(p.as_str())))
         .collect();
+    let files = words(f, paths).await?;
+    Ok(PrivateAnswer { files })
+}
+
+/// The one question: what each of PATHS is. `files/private` and the intake of the editors' journals both ask it.
+pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>, Error> {
     if paths.is_empty() {
-        return Ok(PrivateAnswer { files: Vec::new() });
+        return Ok(Vec::new());
     }
     // none: nobody knows now what the user keeps out
     let denied = f.search.refusals(paths.clone()).await.ok();
@@ -54,7 +60,7 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
             }
         })
         .collect();
-    Ok(PrivateAnswer { files })
+    Ok(files)
 }
 
 /// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
