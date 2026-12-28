@@ -230,6 +230,32 @@ mod selection {
     }).unwrap();
     }
 
+    /// A copy of a secret has the mark that clipboard managers look for, and the text all the same; the mark of another
+    /// program's offer is seen from its types, with no read.
+    #[test]
+    fn a_secret_copy_has_the_mark_and_a_marked_offer_is_seen() {
+        saman::entry(|b| {
+        use skel::pasteboard::{SECRET_TYPE, is_secret, text_items};
+        let rec = Recorder::start(b);
+        let (mut shell, _) = focused(b, &rec);
+        let clipboard = NHSHELL_SEL_CLIPBOARD;
+        shell.selection_own(clipboard, &text_items("plain", false)).expect("own");
+        assert!(!is_secret(&shell.selection_types(clipboard).unwrap()));
+        shell.selection_own(clipboard, &text_items("hunter2", true)).expect("own");
+        for (mime, want) in [(SECRET_TYPE, "secret"), ("text/plain;charset=utf-8", "hunter2")] {
+            let ask = format!(r#"{{"cmd":"read","kind":"clipboard","type":"{mime}"}}"#);
+            let reply = rec.control_ok(b, &ask);
+            assert_eq!(data_of(&reply), Some(want), "{mime}: {reply}");
+        }
+        let reply = rec.control(b,
+            r#"{"cmd":"offer","kind":"clipboard","types":{"text/plain":"theirs","x-kde-passwordManagerHint":"secret"}}"#,
+        );
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        wait_types(&mut shell, clipboard, &["text/plain", SECRET_TYPE]);
+        assert!(is_secret(&shell.selection_types(clipboard).unwrap()));
+    }).unwrap();
+    }
+
     /// Own, then read our own bytes while the compositor is stopped (SIGSTOP), which a `receive` round trip could
     /// not survive.  (The recorder keeps no log of `receive` requests; a stopped compositor shows the same thing.)
     #[test]

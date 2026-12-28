@@ -6,12 +6,14 @@
 //! ([`crate::delta::Delta::cross`]). A run of typing or of deletes ([`Grow`]) is one undo step for each word: the first
 //! character after a blank starts the next one. [`History::seal`] ends a run.
 
+mod deleted;
+
 use std::collections::BTreeMap;
 
 use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
 
+pub use self::deleted::Deletion;
 use crate::delta::Delta;
-
 /// Whose undo steps: those of the person at this editor (over restarts, where the person has another writer id), or those
 /// of another writer.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]

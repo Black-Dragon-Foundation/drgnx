@@ -388,17 +388,10 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Close => backend.window_destroy(window),
             WindowAct::Minimise => backend.minimize(window),
             WindowAct::Maximise(on) => backend.set_maximized(window, *on),
-            WindowAct::Copy(text) | WindowAct::CopyText(text) => {
-                let bytes = text.as_bytes();
-                backend.selection_own(
-                    skel::api::NHSHELL_SEL_CLIPBOARD,
-                    &[
-                        ("text/plain;charset=utf-8", bytes),
-                        ("text/plain", bytes),
-                        ("UTF8_STRING", bytes),
-                    ],
-                )
-            }
+            WindowAct::Copy(text) | WindowAct::CopyText(text) => backend.selection_own(
+                skel::api::NHSHELL_SEL_CLIPBOARD,
+                &skel::pasteboard::text_items(text, false),
+            ),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }

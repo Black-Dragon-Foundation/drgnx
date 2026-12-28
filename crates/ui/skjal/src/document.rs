@@ -1373,6 +1373,13 @@ impl Document {
     pub fn seal(&mut self, by: WriterId, user: bool) {
         self.history.seal(Whose::of(by, user));
     }
+
+    /// What the person at this editor deleted in this text and did not take back, the newest first: selections, whole lines
+    /// and 20 characters or more, also those that a paste replaced. Secret texts are not in it. After a restart it has the
+    /// deletions that were not saved.
+    pub fn deletions(&self) -> impl Iterator<Item = crate::history::Deletion<'_>> {
+        self.history.deletions()
+    }
 }
 
 #[cfg(test)]
