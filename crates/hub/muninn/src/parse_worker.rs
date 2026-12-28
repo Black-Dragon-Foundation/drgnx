@@ -1070,11 +1070,14 @@ mod tests {
             &[],
         );
         let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["PATH", "LANG", stig::HOME_VAR, "HTTPS_PROXY"]);
-        assert!(
-            spec.env
-                .contains(&(stig::HOME_VAR.to_owned(), "/w".to_owned()))
+        assert_eq!(
+            names,
+            ["PATH", "LANG", "TMPDIR", stig::HOME_VAR, "HTTPS_PROXY"]
         );
+        // both folders are the fetch's own, not the user's
+        for name in ["TMPDIR", stig::HOME_VAR] {
+            assert!(spec.env.contains(&(name.to_owned(), "/w".to_owned())));
+        }
         assert_eq!(spec.home, None);
         assert_eq!(spec.sockets, [PathBuf::from("/r").join(FETCH_SOCKET)]);
     }

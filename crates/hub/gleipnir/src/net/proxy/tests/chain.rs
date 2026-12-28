@@ -184,7 +184,8 @@ fn no_proxy_reads_ports_ranges_and_spaces() {
 async fn refused_by(answer: &'static str) -> (u16, Option<UpstreamFailure>) {
     let (at, _got) = users_proxy(answer, Vec::new()).await;
     let cfg = ProxyConfig {
-        upstream_timeout: Duration::from_millis(500),
+        // no answer here is late: a slow machine must not turn one into `TimedOut`
+        upstream_timeout: Duration::from_secs(30),
         max_head: 64,
         ..through_users(at, "", &["out.test:443"])
     };
