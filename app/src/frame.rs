@@ -1428,8 +1428,7 @@ impl App {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
         let rows = self.rows.toast_rows(&mut self.engine);
-        let buttons = rows.iter().filter(|r| !r.action.is_empty()).count();
-        let toasts = (rows.len(), buttons);
+        let toasts = crate::chrome::toasts_height(b, &self.fonts, &scale, &rows);
         let right = self.views.right_of_editor(id);
         self.docs.place(
             id,

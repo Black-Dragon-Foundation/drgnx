@@ -98,6 +98,22 @@ fn a_notice_wraps_its_text_and_grows() {
 }
 
 #[test]
+fn a_word_wider_than_its_notice_goes_on_in_the_next_line() {
+    let high = |words: &'static str| {
+        let all = boxes(move |ui| {
+            ui.notice("info", Tone::Info, move |_| words.to_owned());
+        });
+        text(&all, words).rect.h.0
+    };
+    let path =
+        "/people/dev/.local/state/drgnx/hub/streams/journals/files/5d0e61c2a94b7f38.damaged-1";
+    assert!(high(path) > high("short"), "a long path has one line");
+    let no_slash =
+        "a_name_with_no_place_to_break_it_that_is_a_good_deal_wider_than_the_notice_that_shows_it";
+    assert!(high(no_slash) > high("short"), "a long name has one line");
+}
+
+#[test]
 fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
     saman::entry(|b| {
         let (_sb, mut e) = engine();

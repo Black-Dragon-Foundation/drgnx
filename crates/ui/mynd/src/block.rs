@@ -67,6 +67,8 @@ pub enum Style {
     Muted,
     Subtle,
     Code,
+    /// Code in the small size (12 px): a compare view.
+    SmallCode,
     Heading,
     /// A page's title (the look's page `h1`).
     Display,

@@ -148,8 +148,9 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         _ => MAIN_BRANCH,
     };
     match scene {
-        // two panes of one file, each with a cursor of its own
+        // the one tab in two panes, each with a cursor of its own
         "changed" => {
+            app.close_file_tab(WINDOW, &at("src/main.rs"))?;
             app.split_file_tab(WINDOW, &at(name))?;
             if let Some((_, view)) = app.shown_view(WINDOW) {
                 let docs = app.docs.documents();
@@ -197,9 +198,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         "kept" => app.say_text_kept(&at(name)),
         "beside" => {
             let beside = [at("src/.gateway.rs.mirror-save-1")];
-            if let Some(note) = eitri::safe::kept_note(&beside) {
-                app.notices.post(mynd::save::kept_beside(note));
-            }
+            app.notices.post(mynd::save::kept_beside(&beside));
         }
         _ => {}
     }

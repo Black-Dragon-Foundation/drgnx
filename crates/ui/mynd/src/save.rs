@@ -6,6 +6,7 @@
 //! notice, never an error; a failed write is the state of the document, which the app shows above the text. A save that is
 //! asked while one runs is made when that one ends.
 
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -32,8 +33,8 @@ bod::command! {
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
-/// How a save ended: what to tell of a text that it set aside, or why it did not come to its end.
-type Ended = Result<Option<String>, SaveFailed>;
+/// How a save ended: the files with a text that it set aside, or why it did not come to its end.
+type Ended = Result<Vec<PathBuf>, SaveFailed>;
 
 /// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
 /// the result is kept) and then calls the wake.
@@ -87,13 +88,17 @@ pub fn run(
     Ok(())
 }
 
-/// The notice of a save that found another text at its path and set it aside: KEPT says where.
-pub fn kept_beside(kept: String) -> tidindi::Notice {
+/// The notice of a save that found another text at its path and set it aside: KEPT are the files that have it now.
+pub fn kept_beside(kept: &[PathBuf]) -> tidindi::Notice {
+    let kept: Vec<String> = kept.iter().map(|k| k.display().to_string()).collect();
     tidindi::Notice {
         source: "editor".into(),
         level: tidindi::Level::Warning,
-        title: "The file was saved, and a text is kept beside it.".into(),
-        text: kept,
+        title: "Another text of the file is kept".into(),
+        text: format!(
+            "The file is saved. A text that came to its place at the same time is in {}",
+            kept.join(" and ")
+        ),
         ..tidindi::Notice::default()
     }
 }
@@ -102,9 +107,10 @@ pub fn kept_beside(kept: String) -> tidindi::Notice {
 /// of the text shows it. Whether the save came to its end.
 fn post(res: Ended, says: bool, notices: &Notices) -> bool {
     match res {
-        Ok(None) => true,
-        Ok(Some(kept)) => {
-            notices.post(kept_beside(kept));
+        Ok(kept) => {
+            if !kept.is_empty() {
+                notices.post(kept_beside(&kept));
+            }
             true
         }
         Err(failed) => {
@@ -119,7 +125,7 @@ fn post(res: Ended, says: bool, notices: &Notices) -> bool {
 /// How the save of P ended, whose task JOINED: a task that ended with no result (it panicked) says why itself.
 fn ended(p: &Pending, joined: villa::Result<()>) -> Ended {
     let done = saman::lock(&p.done).take();
-    done.unwrap_or_else(|| joined.map(|()| None).map_err(SaveFailed::from))
+    done.unwrap_or_else(|| joined.map(|()| Vec::new()).map_err(SaveFailed::from))
 }
 
 impl Documents {
@@ -146,7 +152,7 @@ impl Documents {
                     if let Some(why) = receipt.unkept() {
                         tracing::warn!("the file is saved, and its journal does not say so: {why}");
                     }
-                    let kept = eitri::safe::kept_note(receipt.kept());
+                    let kept = receipt.kept().to_vec();
                     let landed = store.saved(doc, receipt);
                     landed.map(|()| kept).map_err(SaveFailed::from)
                 }

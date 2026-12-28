@@ -94,7 +94,7 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
         ui.row(move |ui| {
             ui.spacer();
             ui.text(move |r| it.number(r).to_string())
-                .style(mynd::Style::Code)
+                .style(mynd::Style::SmallCode)
                 .colour(Token::Subtle);
         })
         .width(Lp(NUMBER))
@@ -106,11 +106,13 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
         });
         ui.row(move |ui| {
             if let Some((sign, colour, ..)) = side {
-                ui.label(sign).style(mynd::Style::Code).colour(colour);
+                ui.label(sign).style(mynd::Style::SmallCode).colour(colour);
             }
         })
         .width(Lp(SIGN));
-        ui.text(move |r| it.text(r)).style(mynd::Style::Code).cut();
+        ui.text(move |r| it.text(r))
+            .style(mynd::Style::SmallCode)
+            .cut();
     });
     row.centre()
         .height(Lp(ROW))

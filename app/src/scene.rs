@@ -583,8 +583,8 @@ pub fn render(
     Ok(Rendered { size, px, facts })
 }
 
-/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of the text, and the parse is
-/// waited for (5 s at most). With no grammars the text stays plain.
+/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of each text that shows, and the
+/// parses are waited for (5 s at most). With no grammars the text stays plain.
 fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
     let env = stig::Env::process().with_profile(stig::profile());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -593,9 +593,16 @@ fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()
     });
     if app.load_grammars_now(b, &env, wake)? {
         app.scene_frame(b, WINDOW, theme)?;
+        let snap = app.workbench.snapshot(&mut app.engine);
+        let groups = snap.parts().groups.values();
+        let shown = groups.filter_map(|g| app.path_of_tab(g.active?));
+        let mut parses = shown.collect::<std::collections::BTreeSet<_>>().len();
         let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-        while rx.try_recv().is_err() && stund::Instant::now() < deadline {
-            stund::sleep_blocking(std::time::Duration::from_millis(10));
+        while parses > 0 && stund::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(()) => parses -= 1,
+                Err(_) => stund::sleep_blocking(std::time::Duration::from_millis(10)),
+            }
         }
     }
     Ok(())

@@ -45,10 +45,12 @@ pub const PARTS: [(&str, &str); 11] = [
     ("palette", include_str!("../chrome/palette.luau")),
 ];
 
-/// The width of the notices' stack (logical px), the room each toast takes, and what a button adds to it.
+/// The width of the notices' stack (logical px), the room each toast takes with two lines of words, what a button adds to
+/// it, and the width that the words have in it.
 const TOAST_W: f32 = 340.0;
 const TOAST_H: f32 = 84.0;
 const TOAST_BUTTON: f32 = 30.0;
+const TOAST_WORDS: f32 = 256.0;
 /// How far the stack stands from the lower and the right edge of the editor (the look's notice).
 const TOAST_EDGE: f32 = 16.0;
 /// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,
@@ -588,7 +590,7 @@ impl ChromeDocs {
             Args::new().with_list(toasts),
             Placement {
                 window: w,
-                rect: stack(size, (0, 0), 0.0),
+                rect: stack(size, 0.0, 0.0),
             },
         )?;
         self.open.insert(
@@ -671,9 +673,9 @@ impl ChromeDocs {
         self.open.get(&w).map(|o| o.notices)
     }
 
-    /// Window W is SIZE now, with TOASTS toasts showing (and how many of them have a button) and RIGHT px of docks at the
-    /// right of its editor.
-    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: (usize, usize), right: f32) {
+    /// Window W is SIZE now, with toasts that are TOASTS px high ([`toasts_height`]) and RIGHT px of docks at the right of
+    /// its editor.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
         let (win, not, pal) = (o.window, o.notices, o.palette);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
@@ -758,15 +760,37 @@ fn palette_rect(size: (f32, f32)) -> LpRect {
     )
 }
 
-/// The notices' stack at the lower right of the editor, as tall as its N toasts, BUTTONS of them with a button (no toast:
-/// no area, so it takes no click). RIGHT is the width of what stands at the right of the editor's card.
-fn stack(size: (f32, f32), (n, buttons): (usize, usize), right: f32) -> LpRect {
+/// The height that the toasts ROWS need, all their words shown.
+pub(crate) fn toasts_height(
+    b: &saman::Blocking,
+    fonts: &stafr::Fonts,
+    scale: &kvardi::Scale,
+    rows: &[NoticeRow],
+) -> f32 {
+    let role = stafr::Role::Small;
+    let line = fonts.metrics(b, role, scale).line_height.0 as f32 / scale.effective();
+    let room = Lp(TOAST_WORDS).to_px(scale).0;
+    let high = rows.iter().map(|row| {
+        let lines = mynd::layout::text::wrap_lines(b, fonts, role, &row.text, room, scale).len();
+        let button = if row.action.is_empty() {
+            0.0
+        } else {
+            TOAST_BUTTON
+        };
+        TOAST_H + button + line * lines.saturating_sub(2) as f32
+    });
+    high.sum()
+}
+
+/// The notices' stack at the lower right of the editor, HIGH px high (0: no toast, so no area, and it takes no click).
+/// RIGHT is the width of what stands at the right of the editor's card.
+fn stack(size: (f32, f32), high: f32, right: f32) -> LpRect {
     let bottom = size.1 - STATUS_H - TOAST_EDGE;
-    let h = (TOAST_H * n as f32 + TOAST_BUTTON * buttons as f32).min(bottom.max(0.0));
+    let h = high.min(bottom.max(0.0));
     LpRect::new(
         Lp((size.0 - right - CARD_GAP - TOAST_EDGE - TOAST_W).max(0.0)),
         Lp(bottom - h),
-        Lp(if n == 0 { 0.0 } else { TOAST_W }),
+        Lp(if high > 0.0 { TOAST_W } else { 0.0 }),
         Lp(h),
     )
 }
