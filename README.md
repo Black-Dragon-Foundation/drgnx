@@ -5,6 +5,7 @@
 **A native code editor, written in Rust, with agents at the centre of the work.** No Electron was harmed, because none
 was used. By the Black Dragon Foundation.
 
+<p align="center"><a href="https://github.com/sponsors/Black-Dragon-Foundation"><b>♥ Sponsor drgnx on GitHub</b></a></p>
 <p align="center"><a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a></p>
 
 > **Status: early. drgnx is not an editor you can use yet.** The hub that runs agents, jobs and code search works
@@ -524,7 +525,10 @@ code. Code and data adapted from other projects are listed in [THIRD_PARTY.md](T
 ## Support drgnx
 
 drgnx is built in the open, and your support pays for the test machines, the GPUs and the time to ship it. If drgnx
-is useful to you, buy the author a beer with the button at the top of this page.
+is useful to you:
+
+- [Sponsor the Black Dragon Foundation](https://github.com/sponsors/Black-Dragon-Foundation) on GitHub Sponsors.
+- Or [buy the author a beer](https://buymeacoffee.com/upmanyu).
 
 ## Contributing
 
