@@ -756,7 +756,8 @@ fn over_start_at_a_shortage(r: &Running, f: &Facts, s: &SizingSettings) -> bool 
     held_free(f, s) < s.cache_margin_mib as i64 && r.need_mib + r.swap_mib > need
 }
 
-/// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5).
+/// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5). A cooldown takes
+/// none out: it only says who goes first.
 fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
     let margin = s.cache_margin_mib as i64;
     let lack = (margin + margin / 4 - held_free(f, s)).max(1) as u64;
@@ -769,7 +770,7 @@ fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
         .filter(runs)
         .filter(|r| r.need_mib > 0 && !r.est.protected)
         .filter(|r| !near_end(r) || over_start_at_a_shortage(r, f, s))
-        .filter(|r| r.may_swap && !r.shares_lock && r.cool_until_ms <= f.now_ms)
+        .filter(|r| r.may_swap && !r.shares_lock)
         .filter(|r| f.swap_free_mib >= r.need_mib.min(lack))
         .collect()
 }
@@ -964,7 +965,9 @@ fn check(
         match a {
             Action::Shed { .. } if !critical => {
                 prop_assert!(
-                    helped(f, s).iter().all(|r| c.unended.contains(&r.job)),
+                    helped(f, s)
+                        .iter()
+                        .all(|r| c.unended.contains(&r.job) || c.refused.contains(&r.job)),
                     "invariant 16: a job is shed only when no freeze can help"
                 );
                 prop_assert!(
@@ -1327,8 +1330,8 @@ fn check(
             prop_assert!(f.avail_mib > ask, "invariant 12: a thaw needs memory");
         }
     }
-    // the cooldown is the job's record's: each thaw (and each refused freeze) gives one, for `serve` to write, and no
-    // freeze takes a job whose record is in its cooldown
+    // the cooldown is the job's record's: each thaw (and each refused freeze) gives one, for `serve` to write. A job in its
+    // cooldown is frozen only for a shortage of memory, and only when no job of its priority or a lower one is out of it
     for a in acts {
         if let Action::Thaw { job } = a {
             prop_assert!(
@@ -1337,12 +1340,24 @@ fn check(
                 "invariant 12: a thaw starts the job's cooldown"
             );
         }
-        if let Action::Freeze { job, .. } = a {
+        if let Action::Freeze {
+            job,
+            reclaim_mib,
+            for_prio,
+            ..
+        } = a
+        {
+            let r = f.running.iter().find(|r| r.job == *job).unwrap();
+            let for_memory = mode == Mode::Away && for_prio.is_none() && *reclaim_mib > 0;
+            let other = |o: &&Running| {
+                o.priority <= r.priority
+                    && o.cool_until_ms <= f.now_ms
+                    && !c.unended.contains(&o.job)
+                    && !c.refused.contains(&o.job)
+            };
             prop_assert!(
-                !f.running
-                    .iter()
-                    .any(|r| r.job == *job && r.cool_until_ms > f.now_ms),
-                "invariant 12: no freeze in a cooldown"
+                r.cool_until_ms <= f.now_ms || (for_memory && !helped(f, s).iter().any(other)),
+                "invariant 12: the cooldown chooses between jobs of one priority"
             );
         }
     }
@@ -1485,6 +1500,101 @@ fn two_builds(
     Ok(w)
 }
 
+/// [D] (the ruling of 2026-12-29: a job in its cooldown is paused before any job is ended) Three large builds that do not fit
+/// together, each in its cooldown for the whole run: in each window one of them goes on, none is ended, and each ends within
+/// the time that they need one after the other. So no two of them change places with no work done.
+#[test]
+fn three_jobs_that_are_always_in_their_cooldown_all_end_in_the_time_of_their_work() {
+    let cases = (
+        10_800u64..12_000,
+        proptest::array::uniform3(100u64..900),
+        proptest::array::uniform3(0u8..3),
+        proptest::array::uniform3(3u8..=5),
+    );
+    let paused = std::cell::Cell::new(0u32);
+    let mut runner = TestRunner::new(ProptestConfig {
+        source_file: Some(file!()),
+        ..ProptestConfig::with_cases(1000)
+    });
+    let held = runner.run(&cases, |(p95, walls, curves, prios)| {
+        paused.set(paused.get() + always_cooling(p95, walls, curves, prios)?);
+        Ok(())
+    });
+    if let Err(e) = held {
+        panic!("{e}\n{runner}");
+    }
+    assert!(paused.get() > 0, "no job was paused in its cooldown");
+}
+
+/// The run of three builds of P95 MiB with their WALLS, CURVES and PRIOS, each in its cooldown at each step: the number of
+/// pauses.
+fn always_cooling(
+    p95: u64,
+    walls: [u64; 3],
+    curves: [u8; 3],
+    prios: [u8; 3],
+) -> Result<u32, TestCaseError> {
+    let mut w = World::new(true, false, true, true, 1024);
+    for ((wall_s, curve), prio) in walls.into_iter().zip(curves).zip(prios) {
+        let plan = Plan {
+            prio,
+            p95,
+            rows: true,
+            protected: false,
+            wall_s,
+            curve,
+            par: 4,
+            keyed: false,
+            test: false,
+            lock: false,
+            usual: true,
+            tall: true,
+            warm: false,
+        };
+        let id = w.id();
+        w.running.push(Live::new(id, plan));
+    }
+    // the windows of the work of all three, one after the other, and one for each end
+    let bound: u64 = walls
+        .iter()
+        .map(|s| (s * 1000).div_ceil(WINDOW_MS))
+        .sum::<u64>()
+        + 3;
+    let (mut windows, mut pauses) = (0, 0);
+    while !w.running.is_empty() {
+        prop_assert!(
+            windows < bound,
+            "a job waits longer than all the work: {bound}"
+        );
+        for l in &mut w.running {
+            l.cool_until = w.now + FREEZE_MAX_MS;
+        }
+        let before: BTreeMap<JobId, (u64, u64, u32)> = w
+            .running
+            .iter()
+            .map(|l| (l.id.clone(), (l.run_ms, l.plan.wall_s * 1000, l.freezes)))
+            .collect();
+        let short = held_free(&w.facts(), &w.settings) < w.settings.cache_margin_mib as i64;
+        let level = if short { 9 } else { 0 };
+        w.apply(&Op::Window([level, level, 0, 0, 0, 0, 0], 0))?;
+        windows += 1;
+        let mut went_on = false;
+        for (id, (ran, wall, freezes)) in before {
+            match w.running.iter().find(|l| l.id == id) {
+                Some(l) => {
+                    went_on |= l.run_ms > ran;
+                    pauses += l.freezes - freezes;
+                }
+                None => {
+                    prop_assert!(ran + WINDOW_MS >= wall, "{id:?} was ended");
+                    went_on = true;
+                }
+            }
+        }
+        prop_assert!(went_on, "window {windows}: no job goes on");
+    }
+    Ok(pauses)
+}
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 

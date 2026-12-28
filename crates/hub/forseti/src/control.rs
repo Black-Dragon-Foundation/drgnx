@@ -154,6 +154,9 @@ pub struct Ctl {
     pub tokens: u32,
     /// The jobs that were asked to end for critical memory and did not: none of them is asked again.
     pub unended: Vec<JobId>,
+    /// The jobs whose last freeze the platform refused and whose cooldown for it still runs: a pause of one gives no memory
+    /// now, so a shortage does not ask for it again. Not stored: a controller that starts again asks once more.
+    pub refused: Vec<JobId>,
     /// The last frame sent: a frame goes out only when it differs.
     pub sent: Option<StateFrame>,
     /// The head that waits for room here, from the hub's last `job waiting` (`Event::Head`); not stored: after a restart
@@ -869,6 +872,7 @@ impl Ctl {
             slowed,
             tokens: f.cores,
             unended: vec![],
+            refused: vec![],
             sent: None,
             room_head: None,
             room: None,

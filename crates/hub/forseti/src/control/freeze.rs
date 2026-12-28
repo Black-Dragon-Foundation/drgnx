@@ -14,8 +14,9 @@ pub(super) fn cooldown_until(freezes: u32, now_ms: u64) -> u64 {
     now_ms + cooldown_windows(freezes) * WINDOW_MS
 }
 
-/// The jobs of F that may not be frozen now: their record's cooldown has not ended (the one store of it), or this step
-/// already gave them one in ACTS (`serve` writes it after the step).
+/// The jobs of F in their cooldown: their record's has not ended (the one store of it), or this step already gave them one in
+/// ACTS (`serve` writes it after the step). None of them is frozen for a waiting head or for the disk now; for a shortage of
+/// memory another job of their priority goes first.
 pub(super) fn cooling(f: &Facts, acts: &[Action]) -> Vec<JobId> {
     f.running
         .iter()

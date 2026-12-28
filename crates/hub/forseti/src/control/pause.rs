@@ -182,6 +182,9 @@ impl Cx<'_> {
     /// The shortage of a machine with no user at it: freeze the first job of the rank that a freeze can help, and look at
     /// its effect in the next window; while free for jobs rises, or a paused job has memory whose reclaim did not begin at
     /// this shortage, no other job is acted on. False: no freeze can help, so a job must end.
+    ///
+    /// The cooldown only chooses between jobs of one priority: a job that is not in its cooldown goes before one that is. It
+    /// puts the shortage on no more important job, and it ends no job: a pause wastes no work, and an end wastes all of it.
     pub(super) fn pause_one(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
         let f = self.f;
         let free = self.held_free();
@@ -197,13 +200,19 @@ impl Cx<'_> {
             return false;
         }
         let lack = (self.band() - free).max(1).unsigned_abs();
-        let skip = self.no_freeze(n, acts);
-        let list = rank::to_pause(f, &self.k, &skip, self.short());
-        let Some(r) = list.iter().find(|r| {
+        let skip = [&n.unended[..], &n.refused[..]].concat();
+        let mut list = rank::to_pause(f, &self.k, &skip, self.short());
+        list.retain(|r| {
             r.may_swap && !r.held && !r.shares_lock && f.swap_free_mib >= r.need_mib.min(lack)
-        }) else {
+        });
+        let Some(first) = list.first().copied() else {
             return false;
         };
+        let cooling = freeze::cooling(f, acts);
+        let r = list
+            .into_iter()
+            .find(|r| r.priority == first.priority && !cooling.contains(&r.job))
+            .unwrap_or(first);
         acts.push(Action::Freeze {
             job: r.job.clone(),
             reclaim_mib: lack.min(STEP_MIB).min(r.need_mib),
@@ -222,7 +231,7 @@ impl Cx<'_> {
         true
     }
 
-    /// The jobs that get no freeze now: in their cooldown, or asked to end already.
+    /// The jobs that get no freeze for the disk now: in their cooldown, or asked to end already.
     fn no_freeze(&self, n: &Ctl, acts: &[Action]) -> Vec<JobId> {
         let mut skip = freeze::cooling(self.f, acts);
         skip.extend(n.unended.iter().cloned());

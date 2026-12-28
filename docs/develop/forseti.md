@@ -443,7 +443,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   priority room leave it alone; a protected job is never shed, frozen or killed; a job that
   holds no memory, because its inputs are still on their way, is never named):
   slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
-  only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing); present
+  only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing). The
+  cooldown is not a reason to shed: it only chooses between jobs of one priority (user, 2026-12-24: pause the lowest job
+  before one is stopped; ruling of 2026-12-29), so a less important job in its cooldown is paused before a more important one
+  that runs. A job whose freeze the platform refused is left out for the cooldown of that refusal (`Ctl::refused`); present
   freezes one job (with swap, not in its cooldown) or, with no swap, kills one when the freeze target is reached. `Slow`
   goes on to shed or freeze only after four windows and only on the others (the user session's signals, the memory row).
   **The machine's memory pressure acts on a job only at a real shortage** (5.3.5): `MemSomeSystem` and `MemFullWork`
@@ -473,13 +476,14 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   4. The last pause does not help: free for jobs did not rise by 64 MiB since the last look, and each job paused for memory
      was asked for its memory already, or has none left to give.
   5. Two or more jobs run.
-  6. The job holds memory, and it is not frozen, not protected, not in its cooldown and not asked to end.
+  6. The job holds memory, and it is not frozen, not protected, not asked to end, and the platform did not just refuse its
+     freeze.
   7. The job is not near its end, or it holds more (with its swap) than the need that a start of it is admitted with
      (`start_need`: the figure that counts and its cache margin, the one that the room formula reads). The declared minimum
      of a job is not in this figure (`Running` does not carry it), so a job whose minimum is over its estimate can be paused
      near its end inside the room that it was given.
   8. The job may use swap, the user did not pause it, it shares no lock, and the free swap holds what is missing.
-  9. It is the first such job of the rank.
+  9. It is the first such job of the rank, or the first one of the same priority that is not in its cooldown.
 
   When 5 to 8 leave no job, the first job of the shed list ends.
 - **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`

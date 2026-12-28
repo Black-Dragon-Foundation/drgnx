@@ -2489,8 +2489,9 @@ memory free it holds starts and nothing more.
   `pct`, `since_ms`, `box_left_s`), then the push to swap (below). On a dedicated or away machine it comes before the
   shed: a job is shed only when no freeze can help. The rank here is the priority, then builds and checks before test
   jobs (`Running::test_job`: the stage's parser reads test rows, `jobs::parse::Parser::reads_rows`, so no stage name is
-  known), then the youngest. A keyed job (its memory never goes to swap), a job in its cooldown and one whose lock other
-  jobs share are no candidates. A present machine thaws when every pressure is under its hold target and the memory
+  known), then the youngest. A keyed job (its memory never goes to swap) and one whose lock other
+  jobs share are no candidates; a job in its cooldown waits only for the others of its priority, and it is paused before any
+  job is shed. A present machine thaws when every pressure is under its hold target and the memory
   available is over what the thaw needs; a dedicated or away one thaws the most important paused job when free for jobs
   is over it. The thaw needs what went to swap, the growth that the job may still have, and the cache margin
   (`cache-margin-mib`). The cooldown before a
