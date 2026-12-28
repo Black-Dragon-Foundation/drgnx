@@ -76,7 +76,6 @@ tafl::model! {
         pub bar: u32,
         /// The hub is away: what the row says of git may be out of date, so its marks are weaker.
         pub stale: bool,
-        pub stale: bool,
     }
 }
 

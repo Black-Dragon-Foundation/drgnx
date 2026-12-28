@@ -546,10 +546,10 @@ fn every_registered_command_is_one_the_app_handles(b) {
         }
         let id = command.id.0.as_str();
         app.run_id(b, W, id, serde_json::Value::Null);
-        let key = format!("command:{id}");
+        let of_command = format!("command:{id}");
         let said = app.notices().window(0, 200).entries;
         if said.iter().any(|n| {
-            n.notice.key.as_ref().is_some_and(|k| k.0 == key)
+            n.notice.key.as_ref().is_some_and(|k| k.0 == of_command)
                 && n.notice.text.contains("cannot do this yet")
         }) {
             unhandled.push(id.to_owned());
