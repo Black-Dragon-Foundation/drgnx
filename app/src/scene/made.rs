@@ -55,6 +55,10 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     Ok(())
 }
 
+/// The made-up home folder of the start page's scenes, so that a row shows it as `~`, and the first recent project.
+const HOME: &str = "/people/dev";
+const AURORA: &str = "/people/dev/src/aurora";
+
 /// What the window of the scene NAME opens now: another project from a project's window (`file-opening-*`) or a recent
 /// project from the start page (`start-opening-*`). A folder that is no recent one is asked by the action
 /// ([`press_open_folder`], `start-opening-folder-*`).
@@ -65,7 +69,7 @@ fn opening(name: &str) -> Option<&'static str> {
         None
     } else if name.starts_with("start-opening") {
         // the first row, as the approved picture has it: the waiting row has the focus
-        Some("/projects/aurora")
+        Some(AURORA)
     } else {
         None
     }
@@ -226,13 +230,12 @@ pub struct Gateway {
 /// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
 /// path does not fit.
 fn start(app: &mut App, name: &str) {
-    // a made-up home folder, so that the rows show it as `~`
-    let home = PathBuf::from("/people/dev");
+    let home = PathBuf::from(HOME);
     let long = "src/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
     let first = if name == "start-long" {
         home.join(long)
     } else {
-        home.join("src").join("aurora")
+        PathBuf::from(AURORA)
     };
     let roots = [
         first,

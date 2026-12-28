@@ -54,7 +54,7 @@ doc = "the soft mark of a closed folder that holds the active file: weaker than 
 [[token]]
 name = "faded"
 kind = "colour"
-doc = "the text and icons of a dimmed row (a folder that is gone, an ignored file): weaker than a normal row, at least 4.5:1 on every surface and selection; high contrast does not dim and does not use it"
+doc = "the text and icons of a dimmed row (a folder that is gone, an ignored file): weaker than a normal row, at least 4.5:1 on every surface and selection; in high contrast at least 7:1 on every ground, and a selected row keeps the selection's ink"
 
 [[token]]
 name = "stale"

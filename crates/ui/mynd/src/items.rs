@@ -340,10 +340,11 @@ impl Emit<'_> {
         };
         let off = self.disabled(b);
         let selected = self.selected_under(b);
-        self.dim = self.dimmed(b);
-        self.stale = self.staled(b);
-        // on a selection, high contrast has one ink (the selection's own); a key hint is muted, not subtle
         let hc = t.current_rings();
+        // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
+        self.dim = self.dimmed(b) && !(hc && selected);
+        self.stale = self.staled(b);
+        // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
             _ if selected && hc => Token::Fg,
@@ -928,14 +929,10 @@ impl Emit<'_> {
     }
 
     /// COLOUR as the block being emitted draws it: a dimmed block's ink is the theme's faded colour (the look's
-    /// `.dim`), except in high contrast, where every text keeps its own. A stale block's ink is as strong as the
-    /// alpha of the `stale` token says.
+    /// `.dim`); on a selection high contrast keeps the selection's ink, so no block is dimmed there. A stale block's
+    /// ink is as strong as the alpha of the `stale` token says.
     fn ink(&self, colour: Token) -> u32 {
-        let colour = if self.dim && !self.theme.current_rings() {
-            Token::Faded
-        } else {
-            colour
-        };
+        let colour = if self.dim { Token::Faded } else { colour };
         let ink = self.theme.colour(colour).to_argb();
         if !self.stale {
             return ink;
