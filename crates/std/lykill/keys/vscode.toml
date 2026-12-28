@@ -192,3 +192,58 @@ when = "fileView"
 command = "view.goto-line"
 keys = "ctrl+g"
 when = "fileView"
+
+[[bind]]
+command = "edit.undo"
+keys = "ctrl+z"
+when = "fileView"
+
+[[bind]]
+command = "edit.redo"
+keys = "ctrl+shift+z"
+when = "fileView"
+
+[[bind]]
+command = "edit.redo"
+keys = "ctrl+y"
+when = "fileView"
+
+[[bind]]
+command = "file.save"
+keys = "ctrl+s"
+
+# The keys that change the text. They work when the text of a file has the focus (`fileText`).
+[[bind]]
+command = "edit.newline"
+keys = "enter"
+when = "fileText"
+
+[[bind]]
+command = "edit.newline"
+keys = "shift+enter"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-backward"
+keys = "backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-backward"
+keys = "shift+backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-forward"
+keys = "delete"
+when = "fileText"
+
+[[bind]]
+command = "edit.cut"
+keys = "ctrl+x"
+when = "fileText"
+
+[[bind]]
+command = "edit.paste"
+keys = "ctrl+v"
+when = "fileText"
