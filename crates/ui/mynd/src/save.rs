@@ -31,27 +31,35 @@ bod::command! {
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
+/// How a save ended: what to tell of a text that it set aside, or why it did not come to its end.
+type Ended = Result<Option<String>, SaveFailed>;
+
 /// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
 /// the result is kept) and then calls the wake.
 pub(crate) struct Pending {
     doc: DocId,
     pool: Arc<saman::Executor>,
     task: saman::Task<()>,
-    done: Arc<Mutex<Option<villa::Result<()>>>>,
+    done: Arc<Mutex<Option<Ended>>>,
     /// The user asked for a save of the document while this one ran.
     again: bool,
 }
 
-/// The notice of a save that did not happen: ERR's message.
-fn notice(err: &villa::Error) -> tidindi::Notice {
+/// The notice of a save that did not come to its end: ERR's message. WRITTEN: the new text is in the file all the same.
+fn notice(err: &villa::Error, written: bool) -> tidindi::Notice {
     let level = match err.kind() {
         villa::Kind::Refused | villa::Kind::Invalid => tidindi::Level::Warning,
         _ => tidindi::Level::Error,
     };
+    let title = if written {
+        "The file was written, but the save did not end."
+    } else {
+        "The file was not saved."
+    };
     tidindi::Notice {
         source: "editor".into(),
         level,
-        title: "The file was not saved.".into(),
+        title: title.into(),
         text: err.to_string(),
         ..tidindi::Notice::default()
     }
@@ -78,15 +86,31 @@ pub fn run(
     Ok(())
 }
 
-/// The result of a finished save, its failure posted on NOTICES. Whether the file was written.
-fn post(res: villa::Result<()>, notices: &Notices) -> bool {
+/// What a finished save has to say, posted on NOTICES. Whether the save came to its end.
+fn post(res: Ended, notices: &Notices) -> bool {
     match res {
-        Ok(()) => true,
-        Err(err) => {
-            notices.post(notice(&err));
+        Ok(None) => true,
+        Ok(Some(kept)) => {
+            notices.post(tidindi::Notice {
+                source: "editor".into(),
+                level: tidindi::Level::Warning,
+                title: "The file was saved, and a text is kept beside it.".into(),
+                text: kept,
+                ..tidindi::Notice::default()
+            });
+            true
+        }
+        Err(failed) => {
+            notices.post(notice(&failed.error, failed.written));
             false
         }
     }
+}
+
+/// How the save of P ended, whose task JOINED: a task that ended with no result (it panicked) says why itself.
+fn ended(p: &Pending, joined: villa::Result<()>) -> Ended {
+    let done = saman::lock(&p.done).take();
+    done.unwrap_or_else(|| joined.map(|()| None).map_err(SaveFailed::from))
 }
 
 impl Documents {
@@ -96,11 +120,11 @@ impl Documents {
         let job = match store.save_job(doc) {
             Ok(job) => job,
             Err(err) => {
-                notices.post(notice(&err));
+                notices.post(notice(&err, false));
                 return;
             }
         };
-        let done: Arc<Mutex<Option<villa::Result<()>>>> = Arc::default();
+        let done: Arc<Mutex<Option<Ended>>> = Arc::default();
         let (slot, wake) = (done.clone(), self.text.save_wake.clone());
         let task = pool.spawn("mynd-file-save", async move {
             let written = saman::blocking::FS
@@ -108,15 +132,20 @@ impl Documents {
                 .await
                 .map_err(SaveFailed::from)
                 .and_then(|r| r);
-            let res = match written {
+            let res: Ended = match written {
                 Ok(receipt) => {
                     if let Some(why) = receipt.unkept() {
                         tracing::warn!("the file is saved, and its journal does not say so: {why}");
                     }
-                    store.saved(doc, receipt)
+                    let kept = eitri::safe::kept_note(receipt.kept());
+                    let landed = store.saved(doc, receipt);
+                    landed.map(|()| kept).map_err(SaveFailed::from)
                 }
                 // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
-                Err(failed) => store.save_failed(doc, &failed).and(Err(failed.error)),
+                Err(failed) => match store.save_failed(doc, &failed) {
+                    Ok(()) => Err(failed),
+                    Err(why) => Err(why.into()),
+                },
             };
             // the result is in place before the wake, so a loop that wakes finds it
             *saman::lock(&slot) = Some(res);
@@ -146,8 +175,8 @@ impl Documents {
     }
 
     /// The save of P ended with RES: a failure is on NOTICES, and a save that was asked meanwhile is made when there is
-    /// something to save. Whether the file was written.
-    fn save_ended(&mut self, p: Pending, res: villa::Result<()>, notices: &Notices) -> bool {
+    /// something to save. Whether the save came to its end.
+    fn save_ended(&mut self, p: Pending, res: Ended, notices: &Notices) -> bool {
         let written = post(res, notices);
         let more = matches!(self.text.store.doc_state(p.doc), Ok(DocState::Dirty { .. }));
         if written && p.again && more {
@@ -180,7 +209,7 @@ impl Documents {
                 )
             {
                 // the task ended without a result (it panicked or was cancelled): the join says why
-                res = Some(Err(err));
+                res = Some(Err(err.into()));
             }
             match res {
                 Some(res) => written &= self.save_ended(p, res, notices),
@@ -195,7 +224,7 @@ impl Documents {
         while !self.text.saves.is_empty() {
             let mut p = self.text.saves.remove(0);
             let joined = p.pool.block_on(&mut p.task);
-            let res = saman::lock(&p.done).take().unwrap_or(joined);
+            let res = ended(&p, joined);
             self.save_ended(p, res, notices);
         }
     }
@@ -215,7 +244,7 @@ impl Documents {
                 left.push(p);
                 continue;
             };
-            let res = saman::lock(&p.done).take().unwrap_or(joined);
+            let res = ended(&p, joined);
             self.save_ended(p, res, notices);
         }
         self.text.saves = left;

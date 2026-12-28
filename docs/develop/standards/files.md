@@ -130,9 +130,13 @@ record (operation, branch, the two ids, path); one look for a program that write
 exchange of the two names; one look at the displaced file; then the side file and the record go, and the folders are
 synced. A displaced file with another text, or with a writer, is exchanged back. No step waits for another program. A
 write that a crash cut short is brought to its end by the next write of the same path, or when the project is opened
-(`eitri::safe::recover_checkout`, from a subfolder of the checkout or with no git too): it ends done or refused. A
-recovery that refuses the write puts the other text back and keeps the new text in `kept/`: the write may have
-answered that the new text is in the file.
+(`eitri::safe::recover_checkout`, from a subfolder of the checkout or with no git too): it ends done or refused. Where
+no git folder holds the records, the folders are searched after the open is answered, on the same file system only.
+
+**What a recovery removes.** It does not guess what the dead write did. It removes a side file only when its text is
+the text that the path holds now, or when it is the text that the write expected and the path holds the new text.
+Every other text goes to `kept/` and is named. A crash before the exchange so leaves one kept text: the new text,
+which no file holds.
 
 **Delete.** One function answers "may this file be deleted?" for each file that can hold a text of the user (the side
 file, the displaced file, a mirror's swap file): `eitri::safe::dispose`. It looks for a writer, then reads. It removes
@@ -157,12 +161,25 @@ them.
 **Refused.** `Refused` holds the path, the reason (`ChangedBefore`, `ChangedAtTheWrite`, `OpenForWriting`, `Gone`,
 `Io`), the id that the caller expected, the id that the file holds now, the files where another text is kept, and
 whether the new text is at the path (`written`). The caller keeps its own text. To try again, it reads the file again
-and writes against that text. A write that was done can still have set a text aside: `Done::into_parts` gives those
-files, and each caller passes `eitri::safe::kept_note` on to the person or the agent.
+and writes against that text. A write with `written` set is a write: a caller counts the file and gives its undo. A
+write that was done can still have set a text aside: `Done::into_parts` gives those files, and each caller passes
+`eitri::safe::kept_note` on to the person or the agent: the editor as a notice, an agent in its step, Replace and
+revert in their lists, a notebook in its kernel log, `drgnx agents setup` in its output, a recovery as a notice of the
+project.
 
-**Limits.** A link is followed only when its target is inside `root` (else the checkout). The written file is a new
-file: a hard link to the old one keeps the old text, and extended attributes that cannot be copied are named in
-`Done::into_parts`.
+A kill between the move of a text to `kept/` and the answer leaves the text there with no notice.
+
+**Limits.** A link is followed only when its target is inside `root` (else the checkout). A refusal of a link out of
+the project names the link and the file, and says to open that file. The written file is a new file: a hard link to
+the old one keeps the old text, and extended attributes that cannot be copied are named in `Done::into_parts`.
+
+**Enforced by:** the scanner rule `project-write-past-safe-write`: in the modules of `[project_writes] files`
+(`standards.toml`) a write that does not compare (`apis`) is a finding, in every crate; in the files of
+`[project_writes.removal]` a removal is a finding outside `fns`, and a rename, an exchange or a write (`moves`)
+outside `movers`. A finding is a call or the function as a value, also by `crate::` or by an `as` name; a test's is
+not. A module that begins to write files of a project is added to `files` in the same change. Tests:
+`crates/hub/eitri/src/safe/tests.rs` (crashes at each step, random writers, and two older forms that must lose a
+text) and `safe/tests/orders.rs` (each order of one write or removal, another program, and two recoveries).
 
 **Enforced by:** the scanner rule `project-write-past-safe-write`: in the modules of `[project_writes] files`
 (`standards.toml`) a call of a write that does not compare (`apis`) is a finding, in every crate; in the files of

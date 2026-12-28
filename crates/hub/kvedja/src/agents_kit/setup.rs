@@ -928,8 +928,9 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
     Ok(by_hand(out, &jsonc))
 }
 
-/// Writes CHANGES, each by the safe write over the text that the plan was made from (a file with no text is removed).
-pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
+/// Writes CHANGES, each by the safe write over the text that the plan was made from (a file with no text is removed):
+/// what to tell of the texts that the writes set aside.
+pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<Vec<String>> {
     // a JSONC file is never rewritten: nothing is written at all, so a setup is never half done
     if let Some(c) = changes.iter().find(|c| c.by_hand) {
         return Err(villa::Error::invalid(format!(
@@ -943,11 +944,13 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
                 .join(", ")
         )));
     }
+    let mut kept = Vec::new();
     for c in changes {
         if let (Some(_), Some(dir)) = (&c.text, c.path.parent()) {
             eitri::fs::create_dir_all(b, dir)?;
         }
-        write_over(b, c)?;
+        let note = write_over(b, c)?;
+        kept.extend(note.map(|note| format!("{}: {note}", c.path.display())));
         // drgnx's own folder (a skill's, `.opencode/drgnx`) goes when it is left empty
         if c.text.is_none()
             && let Some(dir) = c.path.parent()
@@ -958,11 +961,11 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
             annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
-/// The file of change C written, when it still holds what the plan was made from.
-fn write_over(b: &saman::Blocking, c: &Change) -> villa::Result<()> {
+/// The file of change C written, when it still holds what the plan was made from: what to tell of a text set aside.
+fn write_over(b: &saman::Blocking, c: &Change) -> villa::Result<Option<String>> {
     let new = c.text.as_deref().map(str::as_bytes);
     let request = eitri::safe::Request {
         path: &c.path,
@@ -974,14 +977,9 @@ fn write_over(b: &saman::Blocking, c: &Change) -> villa::Result<()> {
         root: Some(Path::new("/")),
     };
     match eitri::safe::write(b, &request) {
-        Ok(done) => {
-            if let Some(note) = eitri::safe::kept_note(&done.into_parts().1) {
-                tracing::warn!(file = %c.path.display(), "{note}");
-            }
-            Ok(())
-        }
-        Err(r) if new.is_some_and(|n| r.is_saved_already(eitri::safe::id(n))) => Ok(()),
-        Err(r) if new.is_none() && r.why == eitri::safe::Why::Gone && r.kept.is_empty() => Ok(()),
+        Ok(done) => Ok(eitri::safe::kept_note(&done.into_parts().1)),
+        Err(r) if new.is_some_and(|n| r.is_saved_already(eitri::safe::id(n))) => Ok(None),
+        Err(r) if new.is_none() && r.why == eitri::safe::Why::Gone && r.kept.is_empty() => Ok(None),
         Err(r) => Err((*r).into()),
     }
 }

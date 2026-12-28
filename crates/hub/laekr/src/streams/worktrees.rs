@@ -476,4 +476,23 @@ mod put_back_tests {
         })
         .unwrap();
     }
+
+    /// A side file that an earlier write left beside the file holds a text of its own: the put-back says where it is.
+    #[test]
+    fn a_put_back_tells_of_a_text_that_its_write_set_aside() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::write(b, d.path().join("a.txt"), "old\n").unwrap();
+            eitri::fs::write(b, d.path().join(".a.txt.drgnx-save"), "unseen\n").unwrap();
+            let back = PutBack {
+                rel: PathBuf::from("a.txt"),
+                found: Some(eitri::safe::id(b"old\n")),
+                current: Some(b"new\n".to_vec()),
+            };
+            let done = write_back(b, d.path(), vec![back]);
+            assert_eq!(done[0].1, None);
+            assert!(done[0].2.is_some(), "the text set aside is told");
+        })
+        .unwrap();
+    }
 }

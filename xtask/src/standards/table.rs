@@ -128,7 +128,8 @@ pub struct ProjectWrites {
     pub removal: Removal,
 }
 
-/// `[project_writes.removal]`: in FILES, a call of one of APIS is a finding outside the functions FNS.
+/// `[project_writes.removal]`: in FILES, a call of one of APIS is a finding outside the functions FNS, and a call of
+/// one of MOVES (a rename, an exchange or a write, each of which can end a text) outside the functions MOVERS.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Removal {
@@ -138,6 +139,10 @@ pub struct Removal {
     pub apis: Vec<String>,
     #[serde(default)]
     pub fns: Vec<String>,
+    #[serde(default)]
+    pub moves: Vec<String>,
+    #[serde(default)]
+    pub movers: Vec<String>,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.

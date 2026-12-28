@@ -206,5 +206,7 @@ apis = ["eitri::replace_file", "eitri::fs::write", "std::fs::write", "rustix::fs
 
 [project_writes.removal]
 files = ["crates/bad/src/removal.rs"]
-apis = ["std::fs::remove_file"]
+apis = ["std::fs::remove_file", "bad::fs::remove_file"]
 fns = ["dispose_at"]
+moves = ["std::fs::rename"]
+movers = ["keep"]

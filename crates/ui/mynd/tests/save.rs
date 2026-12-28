@@ -79,6 +79,28 @@ fn file_save_writes_through_document_save_and_a_refusal_is_a_notice() {
     .unwrap();
 }
 
+/// A save that finds a side file of an earlier write with a text of its own tells the user where that text is.
+#[test]
+fn a_save_that_sets_a_text_aside_says_where_it_is() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let registry = bod::Registry::linked().expect("the registry");
+        let notices = tidindi::Notices::new();
+        let mut docs = Documents::new();
+        let p = sb.home().join("a.txt");
+        eitri::replace_file(b, &p, b"hello\n").expect("write the file");
+        let d = Document::open_file(b, &p, false).expect("open the file");
+        let id = docs.open_text(d);
+        let v = docs.open_view(&mut e, id).expect("the view");
+        eitri::replace_file(b, &sb.home().join(".a.txt.drgnx-save"), b"unseen\n")
+            .expect("write the side file");
+        mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
+        docs.settle_saves(&notices);
+        assert_eq!(notices.len(), 1, "the text set aside is not told");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_save_runs_saving_then_clean() {
     saman::entry(|b| {

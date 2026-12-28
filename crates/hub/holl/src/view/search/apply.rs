@@ -262,8 +262,20 @@ pub(super) fn write_disk(
         },
         None,
         CHANGED_SINCE_PREVIEW,
-    )
-    .map_err(|r| r.0)?;
+    );
+    let done = match done {
+        Ok(done) => done,
+        // a write that landed and then failed is a write: it has an inverse, and its words are told
+        Err(r) => {
+            let landed = out
+                .as_ref()
+                .is_some_and(|(after, _)| digest_of(&real) == Some(*after));
+            let (true, Some((after, inverse))) = (landed, out) else {
+                return Err(r.0);
+            };
+            return Ok((after, inverse, (Vec::new(), Some(r.0))));
+        }
+    };
     let (lost, kept) = done.into_parts();
     let told = (lost, eitri::safe::kept_note(&kept));
     out.map(|(after, inverse)| (after, inverse, told))
@@ -578,7 +590,6 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
         assert_eq!(left.len(), 1, "no temporary file left behind");
     }
-
     /// [D] Change sets: one per number, written once, another connection's not reachable, the last KEEP kept; an
     /// editor's answer that comes after its time is still recorded, so Undo reaches what it wrote.
     #[test]
