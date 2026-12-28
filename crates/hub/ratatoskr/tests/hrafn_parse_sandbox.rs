@@ -439,3 +439,86 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     })
     .unwrap();
 }
+
+/// git in DIR with a fixed identity and no user or system config.
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let off = std::ffi::OsStr::new("/dev/null");
+    let fixed = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let spec = draugr::Spec {
+        program: "git".into(),
+        args: fixed
+            .iter()
+            .chain(args)
+            .map(std::ffi::OsString::from)
+            .collect(),
+        env: draugr::env::build(
+            &["PATH"],
+            &[],
+            &[("GIT_CONFIG_GLOBAL", off), ("GIT_CONFIG_SYSTEM", off)],
+        ),
+        cwd: Some(dir.to_path_buf()),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let out = draugr::run(b, spec, Duration::from_secs(60)).unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_include_a_file_of_the_user() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let secret = fx.p("home/secret.h");
+        eitri::fs::write(b, &secret, "static const int drgnx_secret = 1;\n").unwrap();
+        let repo = fx.p("repo");
+        let src = repo.join("src");
+        eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
+        eitri::fs::copy(b, fixture.join("parser.c"), src.join("parser.c")).unwrap();
+        for header in eitri::fs::read_dir(b, fixture.join("tree_sitter")).unwrap() {
+            let header = header.unwrap();
+            eitri::fs::copy(
+                b,
+                header.path(),
+                src.join("tree_sitter").join(header.file_name()),
+            )
+            .unwrap();
+        }
+        let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
+        c.push_str(&format!("\n#include \"{}\"\n", secret.display()));
+        eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
+        git(b, &repo, &["init", "-q"]);
+        git(b, &repo, &["add", "."]);
+        git(b, &repo, &["commit", "-q", "-m", "json"]);
+        let unit = skald::job::Unit {
+            name: "json".into(),
+            repo: repo.display().to_string(),
+            commit: git(b, &repo, &["rev-parse", "HEAD"]),
+            tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
+            src: "src".into(),
+        };
+        let opts = skald::job::Options::new(
+            fx.p("t/staging"),
+            14,
+            holl::parse_worker::check_launch_on(launcher(b, &fx)),
+        );
+        let got = skald::job::run(b, &[unit], &[], &opts);
+        assert!(
+            matches!(got, Err(skald::job::JobError::Build(_))),
+            "the compiler read a file of the user: {got:?}"
+        );
+    })
+    .unwrap();
+}

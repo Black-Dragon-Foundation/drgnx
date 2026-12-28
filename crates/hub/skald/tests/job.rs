@@ -459,3 +459,58 @@ fn a_source_whose_tree_differs_is_refused() {
     })
     .unwrap();
 }
+
+/// The launcher of a machine with no sandbox.
+fn no_sandbox(root: &Path) -> Options {
+    let mut o = opts(root, 14);
+    o.check_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o
+}
+
+/// The compiler reads any file that the source names: it runs in the caller's sandbox, and where there is none it does
+/// not run. The source here cannot compile, so a compiler that ran would say so instead of the launcher. The source is
+/// read from a sources folder, so no git runs.
+#[test]
+fn with_no_sandbox_the_compiler_never_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        copy_dir(
+            b,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json-grammar"),
+            &repo.join("src"),
+        );
+        eitri::replace_file(b, &repo.join("src/parser.c"), b"#error compiled\n").unwrap();
+        git(b, &repo, &["init", "-q"]);
+        git(b, &repo, &["add", "."]);
+        git(b, &repo, &["commit", "-q", "-m", "broken"]);
+        let commit = git(b, &repo, &["rev-parse", "HEAD"]);
+        let tree = tree_hash(b, &repo).unwrap();
+        let at = d.path().join("sources/json").join(&commit);
+        copy_dir(b, &repo.join("src"), &at.join("src"));
+        let mut o = no_sandbox(d.path());
+        o.sources = Some(d.path().join("sources"));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(e.to_string().contains("no sandbox here"), "{e}");
+    })
+    .unwrap();
+}
+
+/// git takes a repository of somebody else: it runs in the caller's sandbox, and where there is none it does not run.
+/// The repository here is not there, so a git that ran would say so instead of the launcher.
+#[test]
+fn with_no_sandbox_git_never_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let commit = "0".repeat(40);
+        let e = run(
+            b,
+            &[unit(&d.path().join("nowhere"), &commit, "none")],
+            &[],
+            &no_sandbox(d.path()),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("no sandbox here"), "{e}");
+    })
+    .unwrap();
+}
