@@ -60,7 +60,7 @@ fn a_fourth_disk_job_waits_for_the_limit() {
             running: 3,
             limit: 3,
         };
-        assert_eq!(waits(&q, "x1"), [why.clone()]);
+        assert_eq!(waits(&q, "x1"), std::slice::from_ref(&why));
         let text = wait_text(&why);
         assert!(
             text.contains("3 disk jobs run") && text.contains("takes 3"),
