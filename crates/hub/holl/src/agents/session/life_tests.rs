@@ -456,6 +456,54 @@ fn two_wakes_after_a_restart_launch_one_agent() {
     })
 }
 
+/// A job's end that is delivered twice is the agent's once: with a process (which holds it), and after that process
+/// has gone (its transcript on disk holds it): the closed session stays closed.
+#[test]
+fn the_same_wake_twice_reaches_the_agent_once() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        let deliver = || {
+            agents.wake(
+                &fx.front,
+                &sid,
+                fylgja::queue::Out::relayed("[job x1 done]".into()),
+                "wake:x1".into(),
+            )
+        };
+        deliver().await.expect("the wake is taken");
+        let path = fx.dir.path().join("a.log");
+        let said = move |b: &saman::Blocking| {
+            eitri::fs::read_to_string(b, &path)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("[job x1 done]"))
+                .count()
+        };
+        let first = said.clone();
+        crate::clock::blocking(move |b| {
+            skuld::wait_until("the agent is prompted", 30, || (first(b) > 0).then_some(()))
+        })
+        .await
+        .unwrap();
+        until_status(&fx, &sid, SessionStatus::Idle).await;
+        let again = deliver().await.expect("with a process");
+        assert_eq!(format!("{again:?}"), "HeldAlready");
+        agents.find_process(&sid).unwrap().close_now().await;
+        let after = deliver().await.expect("with no process");
+        let cell = agents.find_cell(&sid).unwrap();
+        assert!(
+            format!("{after:?}") == "HeldAlready"
+                && matches!(cell.life(), life::Life::Closed { .. }),
+            "{after:?}, {:?}",
+            cell.life()
+        );
+        assert_eq!(crate::clock::blocking(move |b| said(b)).await.unwrap(), 1);
+        fx.front.end_now().await;
+    })
+}
+
 /// The cell design (T7): an exited session stays down at a restart; a send to it after the restart is delivered by
 /// one relaunch.
 #[test]

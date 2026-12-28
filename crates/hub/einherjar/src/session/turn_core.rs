@@ -686,8 +686,13 @@ impl TurnCore {
     /// on), and what belonged to the process before it (the turn running, the requests it held, a kill under way, a swap,
     /// the event pair's timer) is reset.  The session is idle.
     pub fn launched(&mut self) {
+        let mut queue = std::mem::take(&mut self.queue);
+        // a turn's prompt that reached no agent is the queue's again
+        if let Some(item) = self.unsent.take() {
+            queue.push_front(item);
+        }
         *self = TurnCore {
-            queue: std::mem::take(&mut self.queue),
+            queue,
             holds: std::mem::take(&mut self.holds),
             turn: self.turn,
             told: self.told,
@@ -810,7 +815,11 @@ impl TurnCore {
             return fx;
         }
         if self.stopped {
-            // stopped already: the turn ends once, at the agent's answer or the first deadline
+            // stopped already: the turn ends once, at the agent's answer or the first deadline.  The user's Stop after
+            // the hub's own still holds the queue for the user
+            if source == Source::Stop && self.holds.insert(Hold::Pausing { source }) {
+                return vec![E::Persist, E::Announce];
+            }
             return Vec::new();
         }
         // the Stop pauses the turn now; its end holds the queue, whatever the user does meanwhile
@@ -884,6 +893,15 @@ impl TurnCore {
     /// (the hub's end, a kill, an exit, a swap) has taken the prompt back since.
     pub fn writes(&self, turn: u64) -> bool {
         self.unwritten.as_ref().is_some_and(|(t, _)| *t == turn)
+    }
+
+    /// Whether the prompt keyed KEY is the running turn's and has not reached the agent yet.
+    pub fn carries(&self, key: &str) -> bool {
+        let unwritten = self.unwritten.as_ref().map(|(_, item)| item);
+        self.unsent
+            .iter()
+            .chain(unwritten)
+            .any(|item| item.key.as_deref() == Some(key))
     }
 
     pub fn queue(&self) -> &Queue {

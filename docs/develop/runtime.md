@@ -842,6 +842,9 @@ wait with no deadline of its own) is caught by the run's watchdog: it prints `FA
 … in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
 under the shortest window of a stage's progress guard (3 min).
 
+**What a failure shows of the sessions**: each live hub's answer to `agents/list` on a new connection (no answer within
+3 s, or half of what is left of the row's bound, is said).
+
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block
 diagnostics left out), each request is sent on its connection (default `c`, captures substituted) and its answer, the

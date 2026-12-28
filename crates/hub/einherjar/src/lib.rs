@@ -342,15 +342,15 @@ impl Hub {
         id: &str,
         out: Out,
         key: String,
-    ) -> Result<(), Error> {
+    ) -> Result<session::Woke, Error> {
         let cell = self.cell(front, id).await?;
         let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
-        let item = queue::Queued::new(out, Origin::Hub).keyed(Some(key));
+        let item = queue::Queued::new(out, Origin::Hub).keyed(Some(key.clone()));
         let ev = session::life::Event::Wake {
             job: job.clone(),
             item,
         };
-        cell.door(front, ev, Some(&job)).await.map(drop)
+        cell.woken(front, ev, &job, &key).await
     }
 
     /// Pause: cancel the turn once the tool call running now completes, and hold the queue.

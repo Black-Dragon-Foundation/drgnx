@@ -199,6 +199,7 @@ impl Runner<'_> {
                     why.push_str(&r.failure_notes(b, &timing));
                     // the row's own questions first: those of the evidence take what is left of the time
                     why.push_str(&r.failure_answers(b, &s.on_failure));
+                    why.push_str(&r.failure_state(b));
                     why.push_str(&r.failure_evidence(b, &s.name));
                 }
                 return Err(why);
@@ -406,6 +407,30 @@ impl Runner<'_> {
         notes
     }
 
+    /// Each live hub's answer to `agents/list` at a failure, on a new connection (no answer is said, and is evidence too).
+    /// The question, its connect too, takes at most half of what is left of the row's bound, so that the dump and the
+    /// evidence are still taken.
+    fn failure_state(&mut self, b: &saman::Blocking) -> String {
+        // a hub that ended has nothing to say
+        let live: Vec<usize> = (0..self.hubs.len())
+            .filter(|&i| self.hubs[i].exited().is_none())
+            .collect();
+        let mut out = String::new();
+        for i in live {
+            let within = self.failure_wait(Duration::from_millis(FAILURE_ASK_MS));
+            hub::row_waits_until(stund::real::instant() + within);
+            let answer = ask_sessions(b, &self.hubs[i], within)
+                .unwrap_or_else(|e| format!("no answer: {e}"));
+            hub::row_waits_until(self.bound_end);
+            let cut: String = answer.chars().take(FAILURE_ANSWER_CHARS).collect();
+            out.push_str(&format!(
+                "\nhub {}: agents/list at the failure: {cut}",
+                self.hubs[i].name
+            ));
+        }
+        out
+    }
+
     /// The hub's answers to the row's `on_failure` ASKS, each sent on its connection (default `c`) and waited for
     /// [`FAILURE_ASK_MS`] by its id; an ask that cannot be sent or is not answered says so.
     fn failure_answers(&mut self, b: &saman::Blocking, asks: &[Map<String, Value>]) -> String {
@@ -442,6 +467,20 @@ impl Runner<'_> {
         }
         out
     }
+}
+
+/// H's answer to `agents/list`, asked on a connection of its own; the connect and the answer wait WITHIN each.
+fn ask_sessions(b: &saman::Blocking, h: &Hub, within: Duration) -> Result<String, String> {
+    let mut conn = Conn::open(b, &h.socket, within)?;
+    let mut caps = Captures::default();
+    Runner::do_hello(b, &mut conn, &h.cap(), &HelloSpec::user(), &mut caps, None)?;
+    let id = conn.next_id;
+    conn.send_line(
+        &json!({"id": id, "method": "agents/list"}).to_string(),
+        true,
+    )?;
+    let reply = conn.expect(b, &json!({"id": id}), within, &mut caps)?;
+    Ok(reply.to_string())
 }
 
 /// How long a failure waits for each `on_failure` answer.

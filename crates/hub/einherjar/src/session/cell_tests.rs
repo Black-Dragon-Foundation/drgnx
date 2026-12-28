@@ -4,7 +4,7 @@
 //! and not installed): the turn the core decides for a wake is kept for the install, never dropped.
 
 use super::cell::SessionCell;
-use super::life::{Event, Row};
+use super::life::{CloseWhy, Event, Life, Row};
 use super::turn_core::TurnEffect;
 use crate::host::HubCell;
 use crate::queue::{Origin, Out, Queued};
@@ -41,6 +41,34 @@ fn a_wake_between_the_landing_and_the_install_keeps_its_turn_for_the_install() {
         // a second wake while the first's turn waits queues behind it: no second start
         cell.apply(wake("j2"));
         assert_eq!(starts(&cell.take_unstarted()), 0);
+    });
+}
+
+/// A job's end that waits in the queue of a closed session with no process (a restart after a swap leaves one so) and is
+/// delivered again launches the session, and is not queued twice.
+#[test]
+fn a_queued_wake_delivered_again_launches_a_closed_session() {
+    saman::block_on_current(async {
+        let mut row = Row::new();
+        row.life = Life::Closed {
+            why: CloseWhy::Detached,
+        };
+        let text = Out::user("[job j1 done]".into());
+        let key = Some("wake:j1".to_string());
+        row.queue
+            .push_keyed(text.clone(), Origin::Hub, false, key.clone());
+        let item = Queued::new(text, Origin::Hub).keyed(key);
+        let cell = SessionCell::new("s1", row, Arc::new(HubCell::default()));
+        cell.apply(Event::Wake {
+            job: "j1".into(),
+            item,
+        });
+        assert!(
+            matches!(cell.life(), Life::Resuming { .. }),
+            "{:?}",
+            cell.life()
+        );
+        assert_eq!(cell.row().queue.texts(), ["[job j1 done]"]);
     });
 }
 

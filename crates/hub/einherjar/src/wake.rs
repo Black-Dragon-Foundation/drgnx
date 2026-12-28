@@ -65,7 +65,10 @@ pub async fn deliver(front: &dyn Host, done: &ExecDone) {
         )
         .await
     {
-        Ok(()) => tracing::info!(sid, job = done.id, "wake: delivered to the session's cell"),
+        Ok(woke @ crate::session::Woke::Ignored { .. }) => {
+            tracing::warn!(sid, job = done.id, ?woke, "wake: no core took it")
+        }
+        Ok(woke) => tracing::info!(sid, job = done.id, ?woke, "wake: at the session's cell"),
         Err(e) => tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message),
     }
 }
@@ -105,16 +108,6 @@ pub async fn recover(front: &dyn Host) -> bool {
                 continue;
             }
         };
-        // a session with no process has no transcript read in: one that took this wake before the restart has it
-        // on disk (the hub went down between its transcript and the row's write)
-        if let Some(sid) = &done.session
-            && let Ok(cell) = front.agent_hub().find_cell(sid)
-            && cell.process().is_none()
-            && transcript_holds(front, sid, &job).await
-        {
-            drop_row(job).await;
-            continue;
-        }
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
@@ -137,10 +130,17 @@ pub async fn recover(front: &dyn Host) -> bool {
                 continue;
             }
             let held = match front.agent_hub().find_cell(&sid) {
-                Ok(cell) => {
-                    cell.holds_key(&wake_key(&id))
-                        || (cell.process().is_none() && transcript_holds(front, &sid, &id).await)
-                }
+                Ok(cell) if cell.holds_key(&wake_key(&id)) => true,
+                Ok(cell) if cell.process().is_some() => false,
+                Ok(_) => match transcript_holds(front, &sid, &id).await {
+                    Ok(held) => held,
+                    // nothing is known: the next sweep asks again
+                    Err(e) => {
+                        tracing::warn!(sid, job = id, "the transcript cannot be read: {e}");
+                        complete = false;
+                        continue;
+                    }
+                },
                 Err(_) => true,
             };
             if held {
@@ -165,24 +165,27 @@ pub async fn recover(front: &dyn Host) -> bool {
     complete
 }
 
-/// Does the transcript on disk of session SID hold JOB's wake?  (A session with no process since the hub started has
-/// none read in: one woken before the restart has the wake there, its row on file gone with it.)
-async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
+/// Does the transcript on disk of session SID hold JOB's wake?  (A session with no process has none read in: one woken
+/// before its process went, or before the hub started again, has the wake there.)
+/// An error when the transcript cannot be read: the caller then knows nothing, and keeps the wake's row.
+pub(crate) async fn transcript_holds(
+    front: &dyn Host,
+    sid: &str,
+    job: &str,
+) -> villa::Result<bool> {
     let Some(store) = front
         .dirs()
         .get()
         .map(|d| crate::transcript::Store::new(&d.hub))
     else {
-        return false;
+        return Ok(false);
     };
     let (id, key) = (sid.to_owned(), wake_key(job));
-    let entries = crate::clock::blocking(move |b| store.load(b, &id))
-        .await
-        .unwrap_or_default();
-    entries.iter().any(|e| {
+    let entries = crate::clock::blocking(move |b| store.try_load(b, &id)).await??;
+    Ok(entries.iter().any(|e| {
         e.kind == runstav::methods::agents::EntryType::User
             && e.rest.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str())
-    })
+    }))
 }
 
 /// Until the hub ends: every change of the live jobs that the service says (CHANGES), and each loss of its link, looks at

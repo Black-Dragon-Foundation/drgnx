@@ -2564,6 +2564,17 @@ The choices about a session's turn are a pure core, `einherjar/src/session/turn_
 or threads, and lives in the session's state under the same lock. The shell (`einherjar/src/session.rs`) feeds it every
 event and performs what it answers; the entries, steps and transcript stay with `State::apply` and the shell.
 
+A job's result says what became of it in the hub's log (`wake: at the session's cell`, `woke`): the turn that it
+started, or the holds, the turn or the missing process that it waits behind, or that the session had it already. When
+no core took it, the line is a warning (`wake: no core took it`), and the job's `wake` row stays, unless the session
+has ended: it is delivered again only at a gap in the job events or when the hub starts again. At the debug level, a turn logs each step before and
+at its send (`turn: taken`, `the history mark done`, `the tree done`, `sending`, `the transcript handed to its
+writer`, `the transcript on disk`, `the row kept`, `the prompt written`), so that a turn that never reached its agent
+shows the step that did not end.
+
+A user's Stop after the hub's own Stop of the same turn holds the queue for the user too, with no second cancel. A
+prompt that reached no agent when a new process launches waits at the front of the queue.
+
 - Events: `Send` (a prompt, with the profile's steer mode and `if_free`), `PromptDone` (cancelled or not),
   `PromptFailed` (closed or not), `Stop` (or the pause after a tool call), `Kill` (`agents/kill`, the hub ending, or
   a Stop's deadline for its turn), `PermissionAsked` (with the turn it came in), `PermissionAnswered`,
