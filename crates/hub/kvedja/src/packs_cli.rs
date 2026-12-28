@@ -388,31 +388,13 @@ fn lay_out(
 /// job does. A running hub is then told to read the packs again (`search/packs-reload`); one not running reads the lock
 /// when it starts. Either way the code index parses its files again (its language stamp moved).
 fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) -> i32 {
-    let run = || -> villa::Result<(usize, PathBuf)> {
-        let grammars = runstav::paths::data_dir(env).join("grammars");
-        let config = runstav::paths::config_dir(env);
-        let lock_file = config.join(skald::lock::FILE);
-        // a lock this cannot keep is refused before anything is built
-        let old = old_lock(b2, &lock_file)?;
-        let names: Vec<String> = if packs.is_empty() {
-            HUB_PACKS
-                .iter()
-                .filter(|p| !old.removed_packs.iter().any(|r| r == *p))
-                .map(|s| (*s).to_owned())
-                .collect()
-        } else {
-            packs.to_vec()
-        };
+    let grammars = runstav::paths::data_dir(env).join("grammars");
+    let config = runstav::paths::config_dir(env);
+    let installed = install_into(b2, &config, packs, |names| {
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
-        let rows = build_builtin(b2, &grammars, &staging, &names, None)?;
-        let n = rows.len();
-        let lock = merged_lock(old, rows, packs);
-        eitri::fs::create_dir_all(b2, &config)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
-        skald::lock::write(b2, &lock_file, &lock)?;
-        Ok((n, lock_file))
-    };
-    match run() {
+        build_builtin(b2, &grammars, &staging, names, None)
+    });
+    match installed {
         Ok((n, lock)) => {
             annall::out_line(&format!("installed {n} grammars ({})", lock.display()));
             annall::out_line(&reload_line(b2, env));
@@ -423,6 +405,35 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
             1
         }
     }
+}
+
+/// The lock of the folder CONFIG with the grammar rows that BUILD gives for the packs PACKS. BUILD gets the pack names.
+/// The answer is the number of grammars and the lock file.
+fn install_into(
+    b: &saman::Blocking,
+    config: &Path,
+    packs: &[String],
+    build: impl FnOnce(&[String]) -> villa::Result<Vec<skald::lock::LockGrammar>>,
+) -> villa::Result<(usize, PathBuf)> {
+    let lock_file = config.join(skald::lock::FILE);
+    // a lock this cannot keep is refused before anything is built
+    let old = old_lock(b, &lock_file)?;
+    let names: Vec<String> = if packs.is_empty() {
+        HUB_PACKS
+            .iter()
+            .filter(|p| !old.removed_packs.iter().any(|r| r == *p))
+            .map(|s| (*s).to_owned())
+            .collect()
+    } else {
+        packs.to_vec()
+    };
+    let rows = build(&names)?;
+    let n = rows.len();
+    let lock = merged_lock(old, rows, packs);
+    eitri::fs::create_dir_all(b, config)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
+    skald::lock::write(b, &lock_file, &lock)?;
+    Ok((n, lock_file))
 }
 
 /// Tells a running hub to read the packs again (`search/packs-reload`, explicit: nothing watches the lock) and says what
@@ -549,6 +560,67 @@ mod tests {
 
     fn lock_of(text: &str) -> Lock {
         skald::lock::read(text.as_bytes()).unwrap()
+    }
+
+    /// An empty folder of this test process for the test NAME.
+    fn temp(b: &saman::Blocking, name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("packs-{name}-{}", std::process::id()));
+        eitri::fs::create_dir_all(b, &d).unwrap();
+        d
+    }
+
+    /// The lock is read again after the build: a row that another install wrote during it stays.
+    #[test]
+    fn an_install_keeps_the_rows_another_one_wrote_while_it_built() {
+        saman::entry(|b| {
+            let config = temp(b, "two-installs");
+            let file = config.join(skald::lock::FILE);
+            install_into(b, &config, &["rust".into()], |_| {
+                let other = merged_lock(lock_of("schema = 1\n"), vec![row("go", "g0", "gs")], &[]);
+                skald::lock::write(b, &file, &other).unwrap();
+                Ok(vec![row("rust", "c1", "s1")])
+            })
+            .unwrap();
+            let lock = skald::lock::read(&eitri::fs::read(b, &file).unwrap()).unwrap();
+            assert_eq!(
+                lock.grammars,
+                vec![row("go", "g0", "gs"), row("rust", "c1", "s1")]
+            );
+            annall::done(eitri::fs::remove_dir_all(b, &config), "remove_dir_all");
+        });
+    }
+
+    /// A library that a running drgnx has mapped is not written over: the new one is another file under its name.
+    #[test]
+    fn a_library_is_replaced_by_another_file_and_never_written_over() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b| {
+            let d = temp(b, "lay-out");
+            let dir = d.join("grammars/x/c1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let last = dir.join("libtree-sitter-x.so");
+            eitri::replace_file(b, &last, b"the old library").unwrap();
+            let built = d.join("libtree-sitter-x.so");
+            eitri::replace_file(b, &built, b"the new library").unwrap();
+            let before = eitri::fs::symlink_metadata(b, &last).unwrap().ino();
+            let staged = skald::job::Staged {
+                name: "x".into(),
+                commit: "c1".into(),
+                tree_sha256: "t".into(),
+                lib: built,
+                lib_sha256: "s".into(),
+                abi: 15,
+            };
+            lay_out(b, &d.join("grammars"), &[staged]).unwrap();
+            assert_ne!(
+                eitri::fs::symlink_metadata(b, &last).unwrap().ino(),
+                before,
+                "the library was written over in place"
+            );
+            assert_eq!(eitri::fs::read(b, &last).unwrap(), b"the new library");
+            assert_eq!(eitri::fs::read_dir(b, &dir).unwrap().count(), 1);
+            annall::done(eitri::fs::remove_dir_all(b, &d), "remove_dir_all");
+        });
     }
 
     #[test]
