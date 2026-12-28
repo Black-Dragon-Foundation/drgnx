@@ -149,12 +149,14 @@ pub struct Pieces {
 /// The limits that SETTINGS say.
 pub fn limits(settings: &skipan::Settings) -> villa::Result<Limits> {
     let ships = Limits::default();
-    let bytes = settings.get::<u64>("clipboard.limit-mib")? << 20;
+    // each of them is 1 or more, by its definition
+    let read = |key: &str| settings.get::<i64>(key).map(i64::unsigned_abs);
+    let bytes = read("clipboard.limit-mib")? << 20;
     Ok(Limits {
-        pieces: settings.get("clipboard.pieces")?,
+        pieces: read("clipboard.pieces")? as usize,
         bytes,
         largest: ships.largest.min(bytes),
-        age_ms: Some(settings.get::<u64>("clipboard.days")? * DAY_MS),
+        age_ms: Some(read("clipboard.days")? * DAY_MS),
         part: ships.part,
     })
 }
@@ -415,7 +417,7 @@ impl Pieces {
     pub fn end(&mut self, b: &saman::Blocking) {
         if let Some((jobs, thread)) = self.work.take() {
             drop(jobs);
-            if saman::block::join(b, thread).is_err() {
+            if saman::join(b, thread).is_err() {
                 tracing::error!("the thread of the clipboard's pieces ended with a panic");
             }
         }
@@ -446,7 +448,7 @@ impl Thread {
                 log
             }
         };
-        while let Ok(sent) = saman::block::recv(b, todo) {
+        while let Ok(sent) = saman::recv(b, todo) {
             let deleted = self.job(b, &mut log, sent.job, sent.now_ms);
             self.tell(sent.number, &log, deleted);
         }
