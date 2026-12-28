@@ -523,20 +523,23 @@ fn the_journals_name_the_files_with_unsaved_text() {
             (d, path)
         };
         let (typed, typed_path) = open("typed.txt");
-        let (mut saved, _) = open("saved.txt");
+        let (mut saved, saved_path) = open("saved.txt");
         saved.save(b).expect("saves");
-        let (mut undone, _) = open("undone.txt");
+        let (mut undone, undone_path) = open("undone.txt");
         undone
             .undo(b, ME, false, false, Vec::new())
             .expect("taken back");
         for d in [&typed, &saved, &undone] {
             d.sync_journal(b).expect("sync");
         }
+        let mut kept = skjal::unsaved_files(b, &root).expect("the journals read");
+        kept.saved.sort();
         assert_eq!(
-            skjal::unsaved_files(b, &root).expect("the journals read"),
+            kept,
             skjal::Kept {
                 files: vec![typed_path],
-                damaged: Vec::new(),
+                saved: vec![saved_path, undone_path],
+                unread: Vec::new(),
             }
         );
     })

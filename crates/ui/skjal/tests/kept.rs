@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use skjal::{DocState, Docs, Document};
-use skra::{Trouble, WriterId, refuse_writes_under};
+use skra::{Keep, Trouble, WriterId, refuse_writes_under};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
@@ -244,39 +244,137 @@ fn many_saves_do_not_make_the_journal_grow() {
     .unwrap();
 }
 
+/// The last record of the journal of `d` under `root` is the payload `bytes`, in a whole frame.
+fn put_record(b: &saman::Blocking, root: &Path, d: &Document, bytes: &[u8]) {
+    let mut frame = Vec::new();
+    skra::frame(bytes, &mut frame);
+    let at = skra::Journal::folder(root, d.id).join("0000.seg");
+    eitri::open_append(b, &at, None)
+        .expect("the segment")
+        .write_all(&frame)
+        .expect("write");
+}
+
 #[test]
-fn a_damaged_journal_is_named_and_kept_and_hides_no_other_one() {
+fn a_journal_that_cannot_be_read_is_named_and_kept_and_hides_no_other_one() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let (root, bad, mut first) = open(b, &sb, "bad.txt", "hello");
-        first.edit(b, ME, ins(5, "!")).expect("typing");
-        first.sync_journal(b).expect("on the disk");
-        let (_, good, mut other) = open(b, &sb, "good.txt", "hello");
-        other.edit(b, ME, ins(5, "!")).expect("typing");
-        other.sync_journal(b).expect("on the disk");
-        let id = first.id;
-        drop((first, other));
-        // a whole frame that is no record
-        let dir = root.join(format!("{:016x}", id.0));
-        let mut frame = Vec::new();
-        skra::frame(&[0xff; 9], &mut frame);
-        eitri::open_append(b, &dir.join("0000.seg"), None)
-            .expect("the segment")
-            .write_all(&frame)
-            .expect("write");
-        let kept = skjal::unsaved_files(b, &root).expect("the others read");
+        let typed = |name| {
+            let (root, path, mut d) = open(b, &sb, name, "hello");
+            d.edit(b, ME, ins(5, "!")).expect("typing");
+            d.sync_journal(b).expect("on the disk");
+            (root, path, d)
+        };
+        let (root, bad, first) = typed("bad.txt");
+        let (_, newer, second) = typed("newer.txt");
+        let (_, good, other) = typed("good.txt");
+        let ids = (first.id, second.id);
+        put_record(b, &root, &first, &[0xff; 9]);
+        put_record(b, &root, &second, &[skra::FORMAT_VERSION as u8 + 1, 1, 0]);
+        drop((first, second, other));
+        let mut kept = skjal::unsaved_files(b, &root).expect("the others read");
         assert_eq!(kept.files, [good]);
-        assert_eq!(kept.damaged, std::slice::from_ref(&bad));
-        let e = Document::restore(b, &root, id, Some(&bad)).err();
+        kept.unread.sort_by_key(|u| u.path.clone());
+        let unread = |path: &Path, id, why| skjal::Unread {
+            path: Some(path.to_path_buf()),
+            folder: skra::Journal::folder(&root, id),
+            why,
+        };
+        assert_eq!(
+            kept.unread,
+            [
+                unread(&bad, ids.0, skjal::WhyUnread::Damaged),
+                unread(&newer, ids.1, skjal::WhyUnread::OtherVersion),
+            ]
+        );
+        let e = Document::restore(b, &root, ids.0, Some(&bad)).err();
         assert_eq!(e.map(|e| e.kind()), Some(villa::Kind::Invalid));
         // it makes room for a new one, and stays
-        let aside = skra::Journal::set_aside(b, &root, id).expect("no one writes it");
+        let aside = skra::Journal::set_aside(b, &root, ids.0).expect("no one writes it");
         assert!(eitri::fs::present(b, aside.join("0000.seg")));
-        let mut d = Document::restore(b, &root, id, Some(&bad)).expect("opens");
+        let mut d = Document::restore(b, &root, ids.0, Some(&bad)).expect("opens");
         assert_eq!(text(&d), "hello");
         d.edit(b, ME, ins(0, ">")).expect("typing");
         d.sync_journal(b).expect("on the disk");
         after_a_crash(b, &root, &bad, ">hello");
+    })
+    .unwrap();
+}
+
+/// Whether some file of the journal of `path` has WORD.
+fn journal_has(b: &saman::Blocking, root: &Path, path: &Path, word: &str) -> bool {
+    let dir = skra::Journal::folder(root, skra::doc_id_of(path));
+    let word = word.as_bytes();
+    eitri::fs::read_dir(b, dir)
+        .expect("the folder")
+        .map(|e| eitri::fs::read(b, e.expect("an entry").path()).expect("reads"))
+        .any(|bytes| bytes.windows(word.len()).any(|w| w == word))
+}
+
+/// A save as the editor makes it: what the journal keeps is not said yet.
+fn save_only(b: &saman::Blocking, d: &mut Document) {
+    let receipt = d.save_job().expect("a job").run(b).expect("the file");
+    d.saved(receipt).expect("lands");
+}
+
+#[test]
+fn a_private_document_has_its_text_in_the_journal_only_while_it_is_not_saved() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (root, path, mut d) = open(b, &sb, "a.txt", "TOKEN=abc");
+        d.edit(b, ME, ins(0, "typed ")).expect("typing");
+        assert!(d.after_save().is_none(), "it is not saved");
+        save_only(b, &mut d);
+        assert!(journal_has(b, &root, &path, "TOKEN"), "nobody has said it");
+        let settle = |d: &Document, keep| {
+            let after = d.after_save().expect("it is saved");
+            after.run(b, keep, None).expect("the journal settles")
+        };
+        assert!(!settle(&d, Keep::NotKnown));
+        assert!(journal_has(b, &root, &path, "TOKEN"));
+        assert!(settle(&d, Keep::Nothing));
+        assert!(!journal_has(b, &root, &path, "TOKEN"));
+        assert!(!journal_has(b, &root, &path, "typed"));
+        // the undo steps of this run are there, and a crash after one loses nothing
+        d.undo(b, ME, false, false, Vec::new()).expect("an undo");
+        d.sync_journal(b).expect("on the disk");
+        after_a_crash(b, &root, &path, "TOKEN=abc");
+        // brought back to the file's text with no save
+        d.undo(b, ME, false, true, Vec::new()).expect("a redo");
+        assert!(settle(&d, Keep::Nothing));
+        assert!(!journal_has(b, &root, &path, "TOKEN"));
+        let kept = skjal::unsaved_files(b, &root).expect("reads");
+        assert_eq!(kept, skjal::Kept::default());
+    })
+    .unwrap();
+}
+
+/// A crash after the save and before the answer who may keep the text: the next start asks again.
+#[test]
+fn a_start_removes_the_text_of_a_private_file_that_is_saved_and_of_no_other() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (root, path, mut d) = open(b, &sb, "a.txt", "TOKEN=abc");
+        d.edit(b, ME, ins(0, "typed ")).expect("typing");
+        save_only(b, &mut d);
+        assert!(
+            !skjal::forget_saved(b, &root, &path).expect("a look"),
+            "it is open"
+        );
+        drop(d);
+        let (_, other, mut e) = open(b, &sb, "b.txt", "TOKEN=def");
+        e.edit(b, ME, ins(0, "typed ")).expect("typing");
+        e.sync_journal(b).expect("on the disk");
+        drop(e);
+        let kept = skjal::unsaved_files(b, &root).expect("reads");
+        assert_eq!(
+            (&kept.saved, &kept.files),
+            (&vec![path.clone()], &vec![other.clone()])
+        );
+        assert!(skjal::forget_saved(b, &root, &path).expect("the text goes"));
+        assert!(!journal_has(b, &root, &path, "TOKEN"));
+        assert!(!skjal::forget_saved(b, &root, &other).expect("a look"));
+        after_a_crash(b, &root, &other, "typed TOKEN=def");
     })
     .unwrap();
 }

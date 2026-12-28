@@ -13,6 +13,20 @@ use vefr::{Anchor, Bias, Buffer};
 /// The most cursors of one writer in one view. A command that would make more changes nothing, and says so.
 pub const CURSORS_MOST: usize = 10_000;
 
+thread_local! {
+    /// How many cursors this thread has looked at (the tests' measure of the work of a key press).
+    static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many cursors the walks of this thread over lists of cursors have looked at so far.
+pub fn walked() -> u64 {
+    WALKED.with(std::cell::Cell::get)
+}
+
+fn walk(cursors: usize) {
+    WALKED.with(|n| n.set(n.get() + cursors as u64));
+}
+
 /// One selection: where it started and where the cursor is, in chars.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Sel {
@@ -44,6 +58,7 @@ impl Sel {
 /// where the newer selection of them has it, and is as new as the newer one. Each comes with the number in SELS of its
 /// newest part.
 pub fn join(sels: &[Sel]) -> Vec<(usize, Sel)> {
+    walk(sels.len());
     let mut order: Vec<usize> = (0..sels.len()).collect();
     order.sort_by_key(|i| (sels[*i].range().start, sels[*i].range().end));
     // each joined one: its range, its newest part, and its newest part that selects
@@ -138,6 +153,7 @@ impl Cursors {
         let Some(held) = self.by_writer.get(&writer) else {
             return Ok(Vec::new());
         };
+        walk(held.len());
         held.iter()
             .map(|h| {
                 Ok(Sel {

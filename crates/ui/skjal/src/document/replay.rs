@@ -38,14 +38,36 @@ fn journal_text(unsaved: &Unsaved) -> villa::Result<Option<Text>> {
     Ok(is_base.then_some((buffer, base)))
 }
 
-/// Whether the unsaved steps take each other back.
+/// Whether the unsaved steps take each other back, also when the file got another text between them.
 fn nothing(unsaved: &Unsaved) -> bool {
     let mut history = History::default();
     each(unsaved, |step| match step {
-        Ok(step) => history.record(step, None),
+        Ok(step) => take(&mut history, step),
         Err(ev) => history.others(&Delta::of_op(&ev.op)),
     });
-    unsaved.aside.is_empty() && unsaved.over.is_none() && history.node() == 0
+    unsaved.aside.is_empty()
+        && unsaved.over.is_none()
+        && (history.node() == 0 || is_disk_text(unsaved))
+}
+
+/// Whether the unsaved steps make the last text that the document took from the file.
+fn is_disk_text(unsaved: &Unsaved) -> bool {
+    let (Some(disk), Ok(Some((mut buffer, _)))) = (unsaved.disk.last(), journal_text(unsaved))
+    else {
+        return false;
+    };
+    let mut edits = unsaved.events.iter().filter_map(super::edit_of);
+    edits.all(|(edit, stamp)| buffer.apply(edit, stamp).is_ok())
+        && skra::content_hash_of(buffer.rope().chunks()) == disk.file
+}
+
+/// A step of the journal goes into `history`: one that the disk made is nobody's to take back.
+fn take(history: &mut History, step: &skra::Step) {
+    if step.made == skra::Made::Disk {
+        history.others(&Delta::of_step(&step.edits));
+    } else {
+        history.record(step, None);
+    }
 }
 
 /// Calls `f` with each unsaved step, and with each event that is of no step, in order.
@@ -70,8 +92,43 @@ fn each(unsaved: &Unsaved, mut f: impl FnMut(Result<&skra::Step, &skra::Event>))
 pub struct Kept {
     /// The files that have text that is not saved.
     pub files: Vec<PathBuf>,
-    /// The journals that cannot be read: each one's file, or its folder when it does not say the file. They stay.
-    pub damaged: Vec<PathBuf>,
+    /// The files whose journal has some of their text although all of it is saved: [`forget_saved`] is for those that are
+    /// private.
+    pub saved: Vec<PathBuf>,
+    /// The journals that cannot be read. They stay.
+    pub unread: Vec<Unread>,
+}
+
+/// A journal that cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The file that it names; none when no record of it that can be read does.
+    pub path: Option<PathBuf>,
+    /// The folder of the journal.
+    pub folder: PathBuf,
+    pub why: WhyUnread,
+}
+
+/// Why a journal cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyUnread {
+    /// A record in it is no record.
+    Damaged,
+    /// Another version of the program wrote it.
+    OtherVersion,
+    /// The read failed, in the system's words: it may work later.
+    Failed(String),
+}
+
+impl WhyUnread {
+    /// What the error E of a read of a journal says.
+    pub fn of(e: &villa::Error) -> WhyUnread {
+        match e.kind() {
+            villa::Kind::Invalid => WhyUnread::Damaged,
+            villa::Kind::Unavailable => WhyUnread::OtherVersion,
+            _ => WhyUnread::Failed(e.message().to_owned()),
+        }
+    }
 }
 
 /// The files that have text that is not saved, by the journals under `root`: for the marks of a start, before any of
@@ -81,33 +138,56 @@ pub fn unsaved_files(b: &saman::Blocking, root: &Path) -> villa::Result<Kept> {
     let mut out = Kept::default();
     for id in Journal::documents(b, root)? {
         match unsaved_file(b, root, id) {
-            Ok(path) => out.files.extend(path),
-            Err(_) => out.damaged.push(Journal::named(b, root, id)),
+            Ok(Some((path, true))) => out.files.push(path),
+            Ok(Some((path, false))) => out.saved.push(path),
+            Ok(None) => {}
+            Err(e) => out.unread.push(Unread {
+                path: Journal::file_of(b, root, id),
+                folder: Journal::folder(root, id),
+                why: WhyUnread::of(&e),
+            }),
         }
     }
     Ok(out)
 }
 
-/// The file of the journal `id`, when it has text that is not saved.
-fn unsaved_file(b: &saman::Blocking, root: &Path, id: DocId) -> villa::Result<Option<PathBuf>> {
+/// Whether the file `path` has the text with the hash `hash`.
+fn has(b: &saman::Blocking, path: &Path, hash: &[u8; 32]) -> bool {
+    eitri::fs::read(b, path).is_ok_and(|now| skra::content_hash(&now) == *hash)
+}
+
+/// The file of the journal `id`, when the journal has some text of it, and whether that is text that is not saved.
+fn unsaved_file(
+    b: &saman::Blocking,
+    root: &Path,
+    id: DocId,
+) -> villa::Result<Option<(PathBuf, bool)>> {
     if Journal::held_elsewhere(b, root, id)? {
         return Ok(None);
     }
     let first = Journal::read_unsaved(b, root, id, &|_| Ok(false))?;
     let some = !first.events.is_empty() || first.over.is_some();
-    let Some(path) = first.path.filter(|_| some) else {
+    let Some(path) = first.path.filter(|_| first.has_text) else {
         return Ok(None);
     };
+    if !some {
+        return Ok(first.aside.is_empty().then_some((path, false)));
+    }
     // a save that reached the file with no save point after it: the file says so
-    let has = |hash: &[u8; 32]| {
-        eitri::fs::read(b, &path).is_ok_and(|now| skra::content_hash(&now) == *hash)
-    };
-    let mut unsaved = Journal::read_unsaved(b, root, id, &|hash| Ok(has(hash)))?;
-    if unsaved.over.is_some() && unsaved.base.is_some_and(|base| has(&base)) {
+    let mut unsaved = Journal::read_unsaved(b, root, id, &|hash| Ok(has(b, &path, hash)))?;
+    if unsaved.over.is_some() && unsaved.base.is_some_and(|base| has(b, &path, &base)) {
         unsaved.over = None;
     }
     let some = !unsaved.events.is_empty() || unsaved.over.is_some();
-    Ok((some && !nothing(&unsaved)).then_some(path))
+    let some = some && !nothing(&unsaved);
+    Ok(Some((path, some)))
+}
+
+/// The journal of the file `path`, which nobody has open, keeps none of its text when all of it is saved. False when some
+/// of it is not, or when the journal is open: then a later save asks again ([`Document::after_save`]).
+pub fn forget_saved(b: &saman::Blocking, root: &Path, path: &Path) -> villa::Result<bool> {
+    let id = skra::doc_id_of(path);
+    Journal::forget_left(b, root, id, &|hash| Ok(has(b, path, hash)), &nothing)
 }
 
 impl Document {
@@ -155,7 +235,7 @@ impl Document {
             }
             done = match step {
                 Ok(step) => self.apply_step(step).map(|()| {
-                    self.history.record(step, None);
+                    take(&mut self.history, step);
                     self.version = Version(vec![step.last()]);
                     self.carets.clone_from(&step.after);
                 }),
@@ -226,16 +306,26 @@ fn restored(
         });
         drop(point);
     }
+    let clean = unsaved.events.is_empty() && unsaved.aside.is_empty() && unsaved.over.is_none();
+    let head = binding.and_then(|p| crate::head::head_of(b, p));
     let fresh = |(buffer, hash): Text, ro: Option<ReadOnlyWhy>| {
         let mut d = Document::over(id, binding, buffer, ro, Some(hash));
         d.journal_root = Some(root.to_path_buf());
+        d.head.clone_from(&head);
         d.knows(&unsaved);
         d
     };
-    if unsaved.events.is_empty() && unsaved.aside.is_empty() && unsaved.over.is_none() {
-        return Ok(fresh(now.ok_or_else(gone)?, ro));
+    if clean {
+        let mut d = fresh(now.ok_or_else(gone)?, ro);
+        if !d.read_only() {
+            // a folder that cannot be looked at now is looked at when the journal opens
+            d.probe = Journal::probe(b, root, id).unwrap_or_default();
+        }
+        return Ok(d);
     }
-    let proved = loaded.is_some() && unsaved.base == loaded;
+    // what the file had when the document last read or wrote it, when that is not the text that the steps stand on
+    let taken = unsaved.disk.last().map(|t| t.file);
+    let proved = loaded.is_some() && unsaved.base == loaded && taken.is_none();
     let stands = if proved {
         now.take()
     } else {
@@ -252,22 +342,29 @@ fn restored(
     let base = stands.1;
     let mut d = fresh(stands, None);
     d.base = None;
+    d.head.clone_from(&unsaved.head);
     if let Some(over) = unsaved.over {
         // the text itself is not saved: undo does not bring the file's back
         d.disk = over.file.filter(|_| binding.is_some());
         d.saved_node = None;
     }
+    if taken.is_some() {
+        d.disk = taken;
+    }
     d.replay(&unsaved)?;
-    if d.history.node() == 0 && unsaved.aside.is_empty() && !proved && unsaved.over.is_none() {
-        // every step was taken back: the text is the file's, whatever that is now
+    // every step was taken back, also when the file got another text meanwhile
+    let back = d.history.node() == 0
+        || taken.is_some_and(|file| skra::content_hash_of(d.buffer.rope().chunks()) == file);
+    if back && unsaved.aside.is_empty() && !proved && unsaved.over.is_none() {
+        // the text is the file's, whatever that is now
         let mut d = fresh(now.ok_or_else(gone)?, ro);
-        d.owed = d.last_journaled.map(|upto| (upto, base));
+        d.owed = d.last_journaled.map(|upto| (upto, taken.unwrap_or(base)));
         return Ok(d);
     }
     if d.history.node() != 0 || !unsaved.aside.is_empty() || unsaved.over.is_some() {
         let same = match unsaved.over {
             Some(over) => binding.is_none() || over.file == loaded,
-            None => proved,
+            None => proved || taken.is_some() && taken == loaded,
         };
         let conflict = !same || !unsaved.aside.is_empty();
         d.found(&unsaved, conflict.then_some(loaded))?;

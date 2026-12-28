@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use skjal::{Document, Grow, How, Sel, Undone};
+use skra::Made;
 use tafl::{Engine, Obj, Origin};
 use vefr::{Buffer, Edit};
 
@@ -53,7 +54,12 @@ pub(super) fn at_each(
             edits.push(Edit { at, del, ins });
         }
     }
-    (!edits.is_empty()).then_some(Typed { edits, after, how })
+    (!edits.is_empty()).then_some(Typed {
+        edits,
+        after,
+        how,
+        made: Made::Other,
+    })
 }
 
 /// The line ending of BUF: that of its first line.
@@ -134,7 +140,7 @@ impl Documents {
             } else {
                 How::Grow(Grow::Type)
             };
-            at_each(sels, how, |_, s| (s.range(), text.clone()))
+            Some(at_each(sels, how, |_, s| (s.range(), text.clone()))?.made_as(Made::Typed))
         })
     }
 
@@ -146,7 +152,9 @@ impl Documents {
         e: &mut Engine,
         v: Obj<ViewModel>,
     ) -> villa::Result<()> {
-        self.step_view(b, e, v, super::lines::new_line)
+        self.step_view(b, e, v, |d, sels| {
+            Some(super::lines::new_line(d, sels)?.made_as(Made::Typed))
+        })
     }
 
     /// The selections of view V go; with none, what WHAT says of each cursor. A run of deletes of characters to one side is
@@ -166,19 +174,20 @@ impl Documents {
                 Erase::Forward => How::Grow(Grow::DeleteForward),
                 _ => How::Make,
             };
-            at_each(sels, how, |_, s| {
+            let typed = at_each(sels, how, |_, s| {
                 let range = if s.is_empty() {
                     body.erased(s.head, what)
                 } else {
                     s.range()
                 };
                 (range, String::new())
-            })
+            });
+            Some(typed?.made_as(Made::Deleted))
         })
     }
 
     /// BEFORE and AFTER chars round the cursor of view V go: an input method takes back what it put in.
-    pub(super) fn erase_around(
+    pub fn erase_around(
         &mut self,
         b: &saman::Blocking,
         e: &mut Engine,
@@ -206,7 +215,8 @@ impl Documents {
         let text = self.copy_selection(v)?;
         if text.is_some() {
             self.step_view(b, e, v, |_, sels| {
-                at_each(sels, How::Make, |_, s| (s.range(), String::new()))
+                let cut = at_each(sels, How::Make, |_, s| (s.range(), String::new()));
+                Some(cut?.made_as(Made::Cut))
             })?;
         }
         Ok(text)

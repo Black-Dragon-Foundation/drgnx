@@ -73,6 +73,8 @@ pub(crate) enum Way {
         of: EventId,
         change: Delta,
         carets: Vec<Caret>,
+        /// Whether what goes, and what comes, is a secret.
+        secret: (bool, bool),
     },
 }
 
@@ -89,6 +91,8 @@ struct Group {
     /// The numbers of the text before it, and after it.
     from: u64,
     to: u64,
+    /// Whether a text that it took away, and one that it put in, was a secret.
+    secret: (bool, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -292,6 +296,10 @@ impl History {
         let whose = Whose::of(step.first.writer, step.user);
         self.others_than(Some(whose), &Delta::of_step(&step.edits));
         let back = Delta::back_of_step(&step.edits);
+        let secret = (
+            step.edits.iter().any(|e| e.secret.0),
+            step.edits.iter().any(|e| e.secret.1),
+        );
         let was = self.node;
         let mut stack = self.stacks.remove(&whose).unwrap_or_default();
         match step.kind {
@@ -303,6 +311,7 @@ impl History {
                         g.back = back.compose(&g.back);
                         g.after.clone_from(&step.after);
                         g.to = to;
+                        g.secret = (g.secret.0 | secret.0, g.secret.1 | secret.1);
                         stack.undo.push(Item::Own(g));
                     }
                     top => {
@@ -316,6 +325,7 @@ impl History {
                             after: step.after.clone(),
                             from: was,
                             to,
+                            secret,
                         }));
                     }
                 }
@@ -355,6 +365,7 @@ impl History {
                     after,
                     from: was,
                     to,
+                    secret,
                 }));
                 stack.open = None;
             }
@@ -406,6 +417,7 @@ impl History {
             of: g.id,
             change,
             carets,
+            secret: (g.secret.1, g.secret.0),
         }
     }
 
@@ -431,7 +443,7 @@ impl History {
 mod tests {
     //! test-pattern: pure (memory).
 
-    use skra::{DocId, StepEdit, Version};
+    use skra::{DocId, Made, StepEdit, Version};
 
     use super::*;
 
@@ -447,12 +459,16 @@ mod tests {
             time_ms: 0,
             kind: StepKind::Typed { continues: false },
             user: by == 1,
+            made: Made::Typed,
+            group: None,
+            line: 0,
             before: caret(at),
             after: caret(at + text.chars().count()),
             edits: vec![StepEdit {
                 at,
                 del: text,
                 ins: String::new(),
+                secret: (false, false),
             }],
         }
     }

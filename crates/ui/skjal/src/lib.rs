@@ -6,7 +6,7 @@
 //! - `view`, `cursors`: one pane's look at a document, with per-writer cursors held as anchors.
 //! - `excerpt`, `projection`: live ranges of documents shown together, and one text projection for every view kind.
 //! - `scope`, `context`, `features`: settings scopes, key contexts and feature switches from documents, views and panes.
-//! - `port`: how a document reaches the hub (`StreamPort`).
+//! - `port`: how a document reaches the hub (`StreamPort`); `head`: the branch that a file's text is of.
 //!
 //! Depends on no store and no blocking client (`ui-never-waits`). Docs: `docs/develop/documents.md`.
 
@@ -16,6 +16,7 @@ mod delta;
 mod document;
 mod excerpt;
 mod features;
+pub mod head;
 mod history;
 mod port;
 mod projection;
@@ -27,11 +28,11 @@ pub mod surface;
 mod view;
 
 pub use context::{ViewKind, context_of};
-pub use cursors::{CURSORS_MOST, Cursors, Sel, join};
+pub use cursors::{CURSORS_MOST, Cursors, Sel, join, walked};
 pub use document::{
-    Docs, Document, How, JournalPlan, JournalSync, Kept, LANGUAGE_KEY, LanguageId, NewStep,
-    SaveFailed, SaveJob, SaveReceipt, Slot, Staged, Undone, edit_in, keep_in, scratch_stream,
-    step_in, undo_in, unsaved_files,
+    AfterSave, Docs, Document, How, JournalPlan, JournalSync, Kept, LANGUAGE_KEY, LanguageId,
+    NewStep, SaveFailed, SaveJob, SaveReceipt, Slot, Staged, Undone, Unread, WhyUnread, edit_in,
+    forget_saved, keep_in, scratch_stream, step_in, undo_in, unsaved_files,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

@@ -22,16 +22,16 @@ pub use checkpoint::{
     CHECKPOINT_EVERY, Checkpoint, DocIndex, IndexSource, file_stamp, write_checkpoint,
 };
 pub use event::{
-    DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Op, REDACTED, Record, Seal, Snapshot,
-    StreamId, TaskId, Version, Whole, WriterId, content_hash, content_hash_of, decode, encode,
-    redact_payload, text_span,
+    Disk, DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Head, Op, REDACTED, Record, Seal,
+    Snapshot, StreamId, TaskId, Version, Whole, WriterId, content_hash, content_hash_of, decode,
+    encode, redact_payload, text_span,
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Intake, Journal, JournalPos, Mark, MarkWhat, Over, SEGMENT_BYTES, Start,
-    Unsaved, doc_id_of,
+    BadRecord, BadWhy, Begin, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over, Probe,
+    SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
-pub use step::{Caret, Step, StepEdit, StepKind};
+pub use step::{Caret, Made, Step, StepEdit, StepKind};
 pub use syncer::{BATCH, BATCH_WAIT};

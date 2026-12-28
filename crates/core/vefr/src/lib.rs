@@ -17,7 +17,7 @@ mod stamp;
 mod summary;
 mod text_tree;
 
-pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved};
+pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved, carries};
 pub use buffer::Buffer;
 pub use original::Original;
 pub use rope::Rope;

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use skjal::{DocState, Document, Grow, How, NewStep, Undone};
-use skra::{Caret, Event, EventId, Journal, JournalPos, Op, Record, Segment, Version, WriterId};
+use skra::{
+    Caret, Event, EventId, Journal, JournalPos, Made, Op, Record, Segment, Version, WriterId,
+};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
@@ -43,17 +45,13 @@ fn restart(b: &saman::Blocking, sb: &raun::Sandbox, path: &Path) -> Document {
 /// The user types `s` at each of `places` (of the text before), as one key press.
 fn type_at(d: &mut Document, b: &saman::Blocking, places: &[usize], s: &str) {
     let n = s.chars().count();
+    let edits = places.iter().map(|p| Edit {
+        at: *p,
+        del: 0,
+        ins: s.into(),
+    });
     let step = NewStep {
-        by: ME,
         user: true,
-        edits: places
-            .iter()
-            .map(|p| Edit {
-                at: *p,
-                del: 0,
-                ins: s.into(),
-            })
-            .collect(),
         before: places.iter().map(|p| at(*p)).collect(),
         after: places
             .iter()
@@ -61,23 +59,24 @@ fn type_at(d: &mut Document, b: &saman::Blocking, places: &[usize], s: &str) {
             .map(|(i, p)| at(p + (i + 1) * n))
             .collect(),
         how: How::Grow(Grow::Type),
+        ..NewStep::by(ME, edits.collect())
     };
     d.step(b, step).expect("typing");
 }
 
 /// The user deletes the char before `p`.
 fn back_at(d: &mut Document, b: &saman::Blocking, p: usize) {
+    let gone = Edit {
+        at: p - 1,
+        del: 1,
+        ins: String::new(),
+    };
     let step = NewStep {
-        by: ME,
         user: true,
-        edits: vec![Edit {
-            at: p - 1,
-            del: 1,
-            ins: String::new(),
-        }],
         before: vec![at(p)],
         after: vec![at(p - 1)],
         how: How::Grow(Grow::DeleteBack),
+        ..NewStep::by(ME, vec![gone])
     };
     d.step(b, step).expect("a delete");
 }
@@ -127,6 +126,54 @@ fn a_multi_cursor_insert_is_one_transaction() {
             .expect("the hub reads")
             .0;
         assert_eq!(events.len(), 3);
+    })
+    .unwrap();
+}
+
+/// What a password manager gives goes over a selected text: that text is no secret, and an undo has the two the other way.
+#[test]
+fn a_secret_paste_over_a_text_marks_only_the_new_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, _) = open(b, &sb, "a.txt", "one\nkey = none\n");
+        let paste = Edit {
+            at: 10,
+            del: 4,
+            ins: "hunter2".into(),
+        };
+        let step = NewStep {
+            user: true,
+            before: vec![Caret {
+                anchor: 10,
+                head: 14,
+            }],
+            after: vec![at(17)],
+            made: Made::Pasted,
+            secret: (false, true),
+            ..NewStep::by(ME, vec![paste])
+        };
+        d.step(b, step).expect("the paste");
+        undo(&mut d, b);
+        redo(&mut d, b);
+        let said: Vec<_> = records(b, &sb, &d)
+            .into_iter()
+            .filter_map(|r| match r {
+                Record::Step(s) => {
+                    let e = s.edits[0].clone();
+                    Some((s.made, s.line, e.del, e.ins, e.secret))
+                }
+                _ => None,
+            })
+            .collect();
+        let (old, new) = ("none".to_owned(), "hunter2".to_owned());
+        assert_eq!(
+            said,
+            [
+                (Made::Pasted, 1, old.clone(), new.clone(), (false, true)),
+                (Made::Other, 1, new.clone(), old.clone(), (true, false)),
+                (Made::Other, 1, old, new, (false, true)),
+            ]
+        );
     })
     .unwrap();
 }

@@ -8,6 +8,7 @@ mod atomic;
 mod format;
 mod log;
 mod open;
+mod private;
 mod restart_model;
 mod step;
 mod timing;

@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use skjal::{Document, Grow, How, Sel};
+use skra::Made;
 use tafl::{Engine, Obj};
 use vefr::{Buffer, Edit};
 
@@ -49,21 +50,43 @@ impl Indent {
     }
 }
 
-/// How the lines of BUF are indented: with tabs, or with the smallest number of spaces (2 or more) a line starts with.
-/// None when no line of the first [`LOOK`] is indented.
+/// How the lines of BUF are indented: with tabs when more lines start with one than with spaces, else with the step that
+/// most lines are in or out from the line before (2 to 8 spaces), so that a few aligned lines do not count. A text whose
+/// lines are all as deep has the smallest depth. None when no line of the first [`LOOK`] is indented.
 pub fn indent_of(buf: &Buffer) -> Option<Indent> {
-    let mut spaces: Option<usize> = None;
+    const MOST: usize = 8;
+    let (mut tabs, mut spaces, mut least) = (0, 0, usize::MAX);
+    let mut steps = [0; MOST + 1];
+    let mut before = 0;
     for line in (0..buf.lines().min(LOOK)).filter_map(|n| buf.line_chars(n)) {
-        let start = buf.slice(line.start..line.end.min(line.start + 16));
-        if start.starts_with('\t') {
-            return Some(Indent::Tabs);
+        let start = buf.slice(line.start..line.end.min(line.start + PIECE));
+        let text = start.trim_start_matches(' ');
+        // an empty line says nothing of the ones around it
+        if text.trim().is_empty() {
+            continue;
         }
-        let n = start.len() - start.trim_start_matches(' ').len();
-        if n >= 2 {
-            spaces = Some(spaces.map_or(n, |s| s.min(n)));
+        let deep = start.len() - text.len();
+        if text.starts_with('\t') {
+            tabs += 1;
+            continue;
         }
+        if deep >= 2 {
+            spaces += 1;
+            least = least.min(deep);
+        }
+        let step = deep.abs_diff(before);
+        if (2..=MOST).contains(&step) {
+            steps[step] += 1;
+        }
+        before = deep;
     }
-    spaces.map(Indent::Spaces)
+    if tabs > spaces {
+        return Some(Indent::Tabs);
+    }
+    // of two steps that are as many, the smaller one
+    let step = (2..=MOST).rev().max_by_key(|n| steps[*n]);
+    let step = step.filter(|n| steps[*n] > 0).unwrap_or(least);
+    (spaces > 0).then_some(Indent::Spaces(step))
 }
 
 /// What a line command does ([`Documents::edit_lines`]).
@@ -86,6 +109,36 @@ pub enum LineOp {
     /// A new line below, or above, and the cursor there.
     OpenBelow,
     OpenAbove,
+}
+
+impl LineOp {
+    /// Each one with the command that does it.
+    const COMMANDS: [(&'static str, LineOp); 12] = [
+        ("edit.tab", LineOp::Tab),
+        ("edit.indent", LineOp::Indent),
+        ("edit.outdent", LineOp::Outdent),
+        ("edit.delete-line", LineOp::Delete),
+        ("edit.move-line-up", LineOp::MoveUp),
+        ("edit.move-line-down", LineOp::MoveDown),
+        ("edit.copy-line-up", LineOp::CopyUp),
+        ("edit.copy-line-down", LineOp::CopyDown),
+        ("edit.join-lines", LineOp::Join),
+        ("edit.join-line-above", LineOp::JoinAbove),
+        ("edit.insert-line-below", LineOp::OpenBelow),
+        ("edit.insert-line-above", LineOp::OpenAbove),
+    ];
+
+    /// What the command `id` does.
+    pub fn of_command(id: &str) -> Option<LineOp> {
+        let mut all = LineOp::COMMANDS.iter();
+        all.find(|(name, _)| *name == id).map(|(_, op)| *op)
+    }
+
+    fn made(self) -> Made {
+        let mut all = LineOp::COMMANDS.iter();
+        let id = all.find(|(_, op)| *op == self).map(|(name, _)| *name);
+        id.map_or(Made::Other, |id| Made::Command(id.to_owned()))
+    }
 }
 
 /// The column after the blanks TEXT from column COL.
@@ -214,8 +267,12 @@ fn turned(s: &Sel, start: usize, end: usize) -> Sel {
 }
 
 fn step(edits: Vec<Edit>, after: Vec<Sel>) -> Option<Typed> {
-    let how = How::Make;
-    (!edits.is_empty()).then_some(Typed { edits, after, how })
+    (!edits.is_empty()).then_some(Typed {
+        edits,
+        after,
+        how: How::Make,
+        made: Made::Other,
+    })
 }
 
 fn put(at: usize, ins: String) -> Edit {
@@ -335,7 +392,10 @@ fn tab(d: &Document, sels: &[Sel]) -> Option<Typed> {
     } else {
         How::Make
     };
-    (!edits.is_empty()).then_some(Typed { edits, after, how })
+    Some(Typed {
+        how,
+        ..step(edits, after)?
+    })
 }
 
 /// One level more on each line of BLOCKS that has a text.
@@ -369,16 +429,21 @@ fn less_deep(body: &Body<'_>, blocks: &[(usize, usize)], unit: Indent) -> Vec<Ed
             let lead = body.buf.slice(start..text);
             let cols = blank_cols(&lead, 0);
             let to = cols.checked_sub(1)? / level * level;
-            // the blanks before the column TO stay
-            let mut col = 0;
-            let kept = lead
-                .chars()
-                .take_while(|c| {
-                    col = blank_cols(c.encode_utf8(&mut [0; 4]), col);
-                    col <= to
-                })
-                .count();
-            Some(drop_chars(start + kept..text))
+            // the blanks before the column TO stay; spaces come for a tab that goes over it
+            let mut at = 0;
+            let mut kept = 0;
+            for c in lead.chars() {
+                let next = blank_cols(c.encode_utf8(&mut [0; 4]), at);
+                if next > to {
+                    break;
+                }
+                (at, kept) = (next, kept + 1);
+            }
+            Some(Edit {
+                at: start + kept,
+                del: text - start - kept,
+                ins: " ".repeat(to - at),
+            })
         })
         .collect()
 }
@@ -488,8 +553,9 @@ fn copy(d: &Document, body: &Body<'_>, sels: &[Sel], up: bool) -> Option<Typed> 
     let moved = Moved::by(&edits);
     let place = |s: &Sel, p: usize| {
         let last = body.end_of(body.lines_of(s).1);
-        if up && p > last {
-            moved.at(last, false) + ending.len()
+        // the start of the line after the lines stays the start of the line after them: another cursor's copy may be there
+        if p > last {
+            moved.at(last, !up) + if up { ending.len() } else { p - last }
         } else {
             moved.at(p, !up)
         }
@@ -623,6 +689,54 @@ impl Documents {
         v: Obj<ViewModel>,
         op: LineOp,
     ) -> villa::Result<()> {
-        self.step_view(b, e, v, |d, sels| edit(d, sels, op))
+        self.step_view(b, e, v, |d, sels| {
+            Some(edit(d, sels, op)?.made_as(op.made()))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn indent(text: &str) -> Option<Indent> {
+        indent_of(&Buffer::from_bytes(text.as_bytes()))
+    }
+
+    #[test]
+    fn the_indent_is_the_step_of_most_lines() {
+        // a comment's aligned line is not a level
+        let c = "f {\n    a\n}\n/* b\n   c\n*/\ng {\n    d\n        e\n}\n";
+        assert_eq!(indent(c), Some(Indent::Spaces(4)));
+        assert_eq!(
+            indent("  a\n    b\n      c\n   d\n"),
+            Some(Indent::Spaces(2))
+        );
+        // one line with a tab in a file of spaces
+        assert_eq!(
+            indent("a\n  b\n  c\n\td\n"),
+            Some(Indent::Spaces(2)),
+            "a tab"
+        );
+        assert_eq!(indent("a\n\tb\n\t\tc\n  d\n"), Some(Indent::Tabs));
+        // every line as deep: that is all there is to tell from
+        assert_eq!(
+            indent("            a\n            b\n"),
+            Some(Indent::Spaces(12))
+        );
+        assert_eq!(indent("a\n      \nb\n"), None, "a line with only blanks");
+    }
+
+    #[test]
+    fn the_copies_of_two_lines_that_meet_keep_each_cursor_in_its_own() {
+        let d = Document::open_bytes(std::path::Path::new("/x"), b"a\nbc\nd", None);
+        // the first line with its end, and a cursor in the line after it
+        let sels = [Sel { anchor: 0, head: 2 }, Sel::caret(3)];
+        let after = |op| edit(&d, &sels, op).map(|t| t.after);
+        // "a\na\nbc\nbc\nd"
+        let down = [Sel { anchor: 2, head: 4 }, Sel::caret(8)];
+        assert_eq!(after(LineOp::CopyDown).as_deref(), Some(&down[..]));
+        let up = [Sel { anchor: 0, head: 2 }, Sel::caret(5)];
+        assert_eq!(after(LineOp::CopyUp).as_deref(), Some(&up[..]));
     }
 }

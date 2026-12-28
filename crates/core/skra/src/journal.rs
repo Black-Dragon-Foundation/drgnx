@@ -5,24 +5,33 @@
 //!
 //! The records are, in the order they happened: `Event` and `Step` (local edits; a reader gets a step as its events),
 //! `Applied` (an event from the bus that the buffer took), `Base` and `Text` (what the edits after them stand on: its hash,
-//! and the text itself), `Saving` (a save is about to replace the file), `Saved` (the file holds the text up to an event)
-//! and `End`, the last record of a segment the writer has left. A reader moves past a segment at its `End`, or when the
-//! next segment has a record: the syncer writes in order, so the writer has left the one before it then.
+//! and the text itself), `Disk` (another text that the file got and the document took), `Saving` (a save is about to
+//! replace the file), `Saved` (the file holds the text up to an event) and `End`, the last record of a segment the writer
+//! has left. A reader moves past a segment at its `End`, or when the next segment has a record: the syncer writes in
+//! order, so the writer has left the one before it then.
 //!
 //! A segment that could not be written (a full disk) has **failed**: it is left as it is. The writer goes on in the next
 //! one, whose first record is `Whole`, the document's whole text ([`Journal::start_again`]): no event before it is
 //! needed. The syncer makes that file and writes the text, so the caller never waits.
 //!
 //! `append` never waits on the disk or on a reader (it hands the frame to the syncer thread); a reader that holds the
-//! file open and reads nothing costs the writer nothing.
+//! file open and reads nothing costs the writer nothing. A journal can also be opened so ([`Journal::open_later`]): the
+//! syncer makes the folder, takes the lock and copies the text.
+//!
+//! **What stays after a save** is for [`Journal::settle`]: a file whose text may be kept has it in the journal again, and
+//! the segments before it go. A file that the deny list names or git ignores is **private**: a new segment with no text
+//! is on the disk first, and then all the others go. The next edit writes the text that it stands on again, so what is not
+//! saved can always be built.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::event::{DocId, Event, EventId, Op, Record, Whole, WriterId, content_hash};
+use crate::event::{Disk, DocId, Event, EventId, Head, Op, Record, Whole, WriterId, content_hash};
 use crate::segment::{Segment, Told, Trouble, has_boundary};
-use crate::step::Step;
+use crate::step::{Step, StepEdit};
+use crate::syncer;
 
 /// A segment is full at this many bytes; the next record starts the next segment.
 pub const SEGMENT_BYTES: u64 = 8 << 20;
@@ -41,6 +50,22 @@ const TEXT_ALWAYS: usize = 64 << 10;
 /// needed, and each save starts one.
 const SAVES_WITH_NO_TEXT: u32 = 32;
 
+/// Gives the bytes of a text, off the thread that asks for them.
+pub type TextOf = Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>;
+
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The text that the next edits stand on, which the journal has not: written before the first of them.
+struct Owed {
+    doc: DocId,
+    hash: [u8; 32],
+    text: TextOf,
+}
+
 struct Cur {
     num: u32,
     seg: Segment,
@@ -50,19 +75,46 @@ struct Cur {
     saves: u32,
     /// The document's file, by the last `Base` of this writer.
     path: Option<PathBuf>,
+    /// The git head that the next records are made at.
+    head: Option<Head>,
+    /// The last event that this writer queued.
+    last: Option<EventId>,
+    owed: Option<Owed>,
     /// How many times this writer started again ([`Journal::start_again`]).
     starts: u32,
     /// What the last start is there to end, until its text is on the disk.
     was: Option<Trouble>,
+    /// [`Journal::settle`] did its work, and nothing was written since.
+    settled: bool,
 }
 
 impl Cur {
+    fn new(num: u32, seg: Segment) -> Cur {
+        Cur {
+            num,
+            seg,
+            typed: None,
+            saves: 0,
+            path: None,
+            head: None,
+            last: None,
+            owed: None,
+            starts: 0,
+            was: None,
+            settled: false,
+        }
+    }
+
     /// The `Text` record of `doc`: what the next events stand on.
-    fn text(&mut self, doc: DocId, text: Vec<u8>) -> villa::Result<()> {
+    fn text(&mut self, doc: DocId, text: TextOf) -> villa::Result<()> {
         let path = self.path.clone();
-        self.seg.append(&Record::Text { doc, path, text })?;
+        self.seg.append_made(move |_| {
+            let text = text()?;
+            Ok(Record::Text { doc, path, text })
+        })?;
         self.typed = Some(0);
         self.saves = 0;
+        self.owed = None;
         Ok(())
     }
 }
@@ -74,9 +126,51 @@ pub struct Start {
     pub file: Option<[u8; 32]>,
     pub upto: Option<EventId>,
     pub seqs: Vec<(WriterId, u64)>,
-    pub text: Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>,
+    pub text: TextOf,
     /// The trouble that kept the journal from opening before.
     pub was: Option<Trouble>,
+}
+
+/// What a look at the folder of a journal found ([`Journal::probe`]), for an open that does not wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probe {
+    /// The number of the next segment.
+    next: u32,
+}
+
+/// What the first edits of a journal stand on ([`Journal::open_later`]).
+pub struct Begin {
+    pub path: Option<PathBuf>,
+    /// The hash of `text`.
+    pub hash: [u8; 32],
+    pub text: TextOf,
+    pub head: Option<Head>,
+}
+
+/// What a journal may keep of a file with nothing unsaved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// Its text: a normal file.
+    Text,
+    /// Nothing of its text: the deny list names it, or git ignores it.
+    Nothing,
+    /// Nobody could say which: no text is written, and nothing is removed.
+    NotKnown,
+}
+
+/// A document whose file has all of its text ([`Journal::settle`]).
+pub struct Settled {
+    pub doc: DocId,
+    pub path: Option<PathBuf>,
+    /// The last event of the document.
+    pub upto: Option<EventId>,
+    pub seqs: Vec<(WriterId, u64)>,
+    /// The journal has the save point of `upto`. Without it the steps since the last one took each other back.
+    pub saved: bool,
+    /// The hash and the length of the text, and the text.
+    pub hash: [u8; 32],
+    pub len: usize,
+    pub text: TextOf,
 }
 
 pub struct Journal {
@@ -87,8 +181,11 @@ pub struct Journal {
     /// rotation): one at a time, so the order of the records and the segment numbers stay as the steps ran.
     step: saman::Serial,
     told: OnceLock<Told>,
-    /// The journal's lock for as long as this writer lives: another process that opens it is refused.
-    _lock: Held,
+    /// The segment that the syncer makes first, when it opens the journal.
+    later: Option<u32>,
+    /// The journal's lock for as long as this writer lives: another process that opens it is refused. The syncer sets it
+    /// for a journal that it opens.
+    _lock: Arc<OnceLock<Held>>,
 }
 
 /// The journal folders this process holds, each with its locked file and how many writers use it. One process may open a
@@ -100,6 +197,9 @@ static HELD: Mutex<BTreeMap<PathBuf, (usize, eitri::LockFile)>> = Mutex::new(BTr
 /// The step of taking a share ([`Held::take`]): the open and the lock of a journal's file, one taker at a time.
 static TAKING: saman::Serial = saman::Serial::new();
 
+/// How many shares were taken: whether someone opened a journal since a look ([`Journal::forget_left`]).
+static TAKES: AtomicU64 = AtomicU64::new(0);
+
 struct Held {
     dir: PathBuf,
 }
@@ -110,6 +210,7 @@ impl Held {
     /// the file.
     fn take(b: &saman::Blocking, dir: &Path) -> villa::Result<Held> {
         let _turn = TAKING.enter(b);
+        TAKES.fetch_add(1, Ordering::AcqRel);
         let held = || Held {
             dir: dir.to_path_buf(),
         };
@@ -194,6 +295,47 @@ fn segments_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<u32>> {
     Ok(nums)
 }
 
+/// Removes the segments in `dir` whose number `which` picks: how many.
+fn remove_in(b: &saman::Blocking, dir: &Path, which: impl Fn(u32) -> bool) -> villa::Result<u32> {
+    let at = eitri::open_path(b, dir, eitri::Kind::Dir)?;
+    let mut removed = 0;
+    for num in segments_in(b, dir)?.into_iter().filter(|n| which(*n)) {
+        eitri::remove_beneath(
+            b,
+            std::os::fd::AsFd::as_fd(&at.fd),
+            Path::new(&seg_name(num)),
+        )?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// The records of a journal that knows the text of `s` only by its hash: the base, and a save point of it.
+fn bare(s: &Settled, head: Option<Head>) -> Vec<Record> {
+    vec![
+        Record::Base {
+            doc: s.doc,
+            hash: s.hash,
+            path: s.path.clone(),
+            head: head.clone(),
+            time_ms: now_ms(),
+        },
+        Record::Saving {
+            doc: s.doc,
+            upto: s.upto,
+            hash: s.hash,
+            seqs: s.seqs.clone(),
+            head,
+            time_ms: now_ms(),
+        },
+        Record::Saved {
+            doc: s.doc,
+            upto: s.upto,
+            seqs: s.seqs.clone(),
+        },
+    ]
+}
+
 /// Raises each writer's next number in `into` to the larger of its own and `from`'s.
 fn merge_seqs(into: &mut BTreeMap<WriterId, u64>, from: &[(WriterId, u64)]) {
     for (w, n) in from {
@@ -261,6 +403,23 @@ fn read_inner(
                         what: MarkWhat::Base { hash, path },
                     })
                 }
+                // with nothing unsaved the file's new text is what the next events stand on, as after a `Base`; else the
+                // step is one more change of the unsaved text
+                Record::Disk(d) if d.clean => out.marks.push(Mark {
+                    at: out.events.len(),
+                    segment: num,
+                    offset: off,
+                    what: MarkWhat::Base {
+                        hash: d.file,
+                        path: d.path,
+                    },
+                }),
+                Record::Disk(d) => {
+                    for (i, ev) in d.step.iter().flat_map(Step::events).enumerate() {
+                        out.events.push(ev);
+                        out.at.push((num, off + i as u64));
+                    }
+                }
                 Record::Saving { upto, hash, .. } => out.marks.push(Mark {
                     at: out.events.len(),
                     segment: num,
@@ -315,7 +474,7 @@ impl Journal {
     pub fn open(b2: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<Journal> {
         let dir = doc_dir(root, doc);
         eitri::fs::create_dir_all(b2, &dir)?;
-        let lock = Held::take(b2, &dir)?;
+        let lock = Arc::new(OnceLock::from(Held::take(b2, &dir)?));
         let nums = segments_in(b2, &dir)?;
         let num = nums.last().copied().unwrap_or(0);
         if let Some(before) = num.checked_sub(1).filter(|b| nums.contains(b)) {
@@ -328,19 +487,102 @@ impl Journal {
         let seg = Segment::open(b2, &dir, &seg_name(num))?;
         Ok(Journal {
             dir,
-            cur: Mutex::new(Cur {
-                num,
-                seg,
-                typed: None,
-                saves: 0,
-                path: None,
-                starts: 0,
-                was: None,
-            }),
+            cur: Mutex::new(Cur::new(num, seg)),
             step: saman::Serial::new(),
             told: OnceLock::new(),
+            later: None,
             _lock: lock,
         })
+    }
+
+    /// Looks at the folder of the journal of `doc` for [`Journal::open_later`]: none when someone writes it now.
+    pub fn probe(b: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<Option<Probe>> {
+        let dir = doc_dir(root, doc);
+        let ours = saman::lock(&HELD).contains_key(&dir);
+        if ours || Journal::held_elsewhere(b, root, doc)? {
+            return Ok(None);
+        }
+        // a writer that ended in this process may have queued its last segment
+        syncer::flush(b)?;
+        let last = segments_in(b, &dir)?.last().copied();
+        Ok(Some(Probe {
+            next: last.map_or(0, |n| n + 1),
+        }))
+    }
+
+    /// Opens the journal of `doc` with a new segment that begins with `begin`, and never waits: the syncer makes the folder,
+    /// takes the lock, ends the segment before it and copies the text. When the folder is not as `probe` saw it, or
+    /// another process writes it, or the disk refuses, the journal has failed ([`Journal::opened`]) and nothing in the
+    /// folder has changed. `told` is as in [`Journal::on_trouble`].
+    pub fn open_later(
+        root: &Path,
+        doc: DocId,
+        probe: Probe,
+        begin: Begin,
+        told: Option<Told>,
+    ) -> villa::Result<Journal> {
+        let dir = doc_dir(root, doc);
+        let lock: Arc<OnceLock<Held>> = Arc::default();
+        let Begin {
+            path,
+            hash,
+            text,
+            head,
+        } = begin;
+        let mine = (dir.clone(), lock.clone(), path.clone(), head.clone());
+        let first = move |b: &saman::Blocking| {
+            let (dir, lock, path, head) = mine;
+            eitri::fs::create_dir_all(b, &dir)?;
+            let held = Held::take(b, &dir)?;
+            let last = segments_in(b, &dir)?.last().copied();
+            if last.map_or(0, |n| n + 1) != probe.next {
+                return Err(villa::Error::conflict(format!(
+                    "another process wrote the journal {}",
+                    dir.display()
+                )));
+            }
+            let text = text()?;
+            if let Some(last) = last {
+                Segment::end_left(b, &dir, &seg_name(last))?;
+            }
+            lock.get_or_init(|| held);
+            Ok(vec![
+                Record::Base {
+                    doc,
+                    hash,
+                    path: path.clone(),
+                    head,
+                    time_ms: now_ms(),
+                },
+                Record::Text { doc, path, text },
+            ])
+        };
+        let seg = Segment::start(&dir, &seg_name(probe.next), told.clone(), first)?;
+        let mut cur = Cur::new(probe.next, seg);
+        cur.path = path;
+        cur.head = head;
+        cur.typed = Some(0);
+        Ok(Journal {
+            dir,
+            cur: Mutex::new(cur),
+            step: saman::Serial::new(),
+            told: told.map(OnceLock::from).unwrap_or_default(),
+            later: Some(probe.next),
+            _lock: lock,
+        })
+    }
+
+    /// Whether the journal is open, or may still become so: a journal of [`Journal::open_later`] that the syncer could not
+    /// open takes nothing, and only a new open helps.
+    pub fn opened(&self) -> bool {
+        let cur = saman::lock(&self.cur);
+        let first = self.later == Some(cur.num) && cur.starts == 0;
+        !(first && cur.seg.flushed() == 0 && cur.seg.trouble().is_some())
+    }
+
+    /// `head` is the git head that the next records are made at; none: no git.
+    pub fn at_head(&self, head: Option<Head>) {
+        saman::lock(&self.cur).head = head;
     }
 
     /// `told` runs when the journal's trouble begins or ends ([`Journal::trouble`]). The first one given counts.
@@ -367,6 +609,11 @@ impl Journal {
         saman::lock(&self.cur).starts
     }
 
+    /// Whether the journal keeps what it may of the saved text, and nothing was written since ([`Journal::settle`]).
+    pub fn is_settled(&self) -> bool {
+        saman::lock(&self.cur).settled
+    }
+
     /// The journal goes on in its next segment with the whole text of the document, which has every event before it.
     /// A failed segment stays as it is. Never waits on the disk: the syncer makes the file and writes the text, and
     /// [`Journal::trouble`] says how that ended.
@@ -390,9 +637,12 @@ impl Journal {
             was,
         } = with;
         cur.path.clone_from(&path);
-        let first = move || {
+        cur.last = upto;
+        cur.owed = None;
+        let head = cur.head.clone();
+        let first = move |_: &saman::Blocking| {
             let text = text()?;
-            Ok(Record::Whole(Whole {
+            Ok(vec![Record::Whole(Whole {
                 doc,
                 path,
                 file,
@@ -400,7 +650,9 @@ impl Journal {
                 seqs,
                 hash: content_hash(&text),
                 text,
-            }))
+                head,
+                time_ms: now_ms(),
+            })])
         };
         cur.seg = Segment::start(&self.dir, &seg_name(num), self.told.get().cloned(), first)?;
         cur.num = num;
@@ -408,6 +660,7 @@ impl Journal {
         cur.saves = 0;
         cur.starts += 1;
         cur.was = trouble.or(was);
+        cur.settled = false;
         Ok(())
     }
 
@@ -435,6 +688,11 @@ impl Journal {
             }
             cur.num + 1
         };
+        // the syncer makes the folder of a journal that it opens
+        let made = saman::lock(&self.cur).seg.clone();
+        if !made.has_file() {
+            made.sync(b)?;
+        }
         let next = Segment::open(b, &self.dir, &seg_name(num))?;
         if let Some(told) = self.told.get() {
             next.told(told.clone());
@@ -458,18 +716,32 @@ impl Journal {
 
     fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
         let _turn = self.step.enter(b);
+        self.queue(b, r)
+    }
+
+    /// Queues a record that changes the text, in the caller's turn of `step`. The text that it stands on goes first, when
+    /// the journal has it not.
+    fn queue(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
         self.whole_or_failed(self.room(b))?;
         let mut cur = saman::lock(&self.cur);
+        if let Some(owed) = cur.owed.take() {
+            cur.text(owed.doc, owed.text)?;
+        }
         cur.seg.append(r)?;
-        let typed = match r {
-            Record::Event(Event {
-                op: Op::Insert { text, .. } | Op::Delete { text, .. },
-                ..
-            }) => text.len(),
-            Record::Step(s) => s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum(),
-            _ => 0,
+        cur.settled = false;
+        let bytes =
+            |edits: &[StepEdit]| -> usize { edits.iter().map(|e| e.del.len() + e.ins.len()).sum() };
+        let (typed, last) = match r {
+            Record::Event(ev) | Record::Applied(ev) => match &ev.op {
+                Op::Insert { text, .. } | Op::Delete { text, .. } => (text.len(), Some(ev.id)),
+                _ => (0, Some(ev.id)),
+            },
+            Record::Step(s) => (bytes(&s.edits), Some(s.last())),
+            Record::Disk(d) => (bytes(&d.edits), d.step.as_ref().map(Step::last)),
+            _ => (0, None),
         };
         cur.typed = cur.typed.map(|n| n.saturating_add(typed));
+        cur.last = last.or(cur.last);
         Ok(())
     }
 
@@ -487,6 +759,26 @@ impl Journal {
         self.put(b, &Record::Applied(ev.clone()))
     }
 
+    /// Queues `d`: the document took another text of the file, `text`. Never waits on the disk. A journal that keeps nothing
+    /// of its file's text ([`Keep::Nothing`]) says only the hash of it.
+    pub fn append_disk(&self, b: &saman::Blocking, d: Disk, text: TextOf) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
+        saman::lock(&self.cur).head.clone_from(&d.head);
+        let bare = saman::lock(&self.cur).owed.is_some();
+        if !(bare && d.clean) {
+            return self.queue(b, &Record::Disk(Box::new(d)));
+        }
+        self.put_base(b, d.doc, d.file, d.path.as_deref())?;
+        let mut cur = saman::lock(&self.cur);
+        cur.last = d.step.as_ref().map(Step::last).or(cur.last);
+        cur.owed = Some(Owed {
+            doc: d.doc,
+            hash: d.file,
+            text,
+        });
+        Ok(())
+    }
+
     /// Writes the intent of a save: the file is about to hold the text up to `upto`, whose bytes have the hash `hash`; `seqs`
     /// are each writer's next number. Queued like any record; the segment it returns is what the save job syncs before it
     /// replaces the file, so the intent is on disk first and the editing path never waits.
@@ -497,12 +789,15 @@ impl Journal {
         hash: [u8; 32],
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<Segment> {
-        let cur = saman::lock(&self.cur);
+        let mut cur = saman::lock(&self.cur);
+        cur.settled = false;
         cur.seg.append(&Record::Saving {
             doc,
             upto,
             hash,
             seqs,
+            head: cur.head.clone(),
+            time_ms: now_ms(),
         })?;
         Ok(cur.seg.clone())
     }
@@ -533,19 +828,28 @@ impl Journal {
         let mut cur = saman::lock(&self.cur);
         cur.path.clone_from(&path);
         cur.typed = None;
-        cur.seg.append(&Record::Base { doc, hash, path })?;
+        cur.owed = None;
+        cur.settled = false;
+        let head = cur.head.clone();
+        cur.seg.append(&Record::Base {
+            doc,
+            hash,
+            path,
+            head,
+            time_ms: now_ms(),
+        })?;
         Ok(())
     }
 
     /// [`Journal::base`] with the text itself, `text` (the bytes with the hash `hash`): a restart needs no file to show
-    /// what the events after it made.
+    /// what the events after it made. The syncer copies it.
     pub fn base_text(
         &self,
         b: &saman::Blocking,
         doc: DocId,
         hash: [u8; 32],
         path: Option<&Path>,
-        text: Vec<u8>,
+        text: TextOf,
     ) -> villa::Result<()> {
         let _turn = self.step.enter(b);
         self.put_base(b, doc, hash, path)?;
@@ -590,62 +894,191 @@ impl Journal {
         upto: Option<EventId>,
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<()> {
-        saman::lock(&self.cur)
-            .seg
-            .append(&Record::Saved { doc, upto, seqs })?;
+        {
+            let mut cur = saman::lock(&self.cur);
+            cur.settled = false;
+            cur.seg.append(&Record::Saved { doc, upto, seqs })?;
+        }
         self.whole_or_failed(self.rotate(b))
     }
 
     /// The save that began when the journal had started `starts` times ([`Journal::starts`]) reached the file, which has
-    /// `text` now, with the hash `hash`: its save point, and the text when that is worth its bytes, as
-    /// [`Journal::mark_saved_text`]. `said`: its intent is in the journal ([`Journal::saving`]). A journal that started
-    /// again meanwhile has a later text, so it gets the save whole and keeps that text.
+    /// the text with the hash `hash` now: its save point. `said`: its intent is in the journal ([`Journal::saving`]). A
+    /// journal that started again meanwhile has a later text, so it gets the save whole and keeps that text. What stays of
+    /// the saved text is for [`Journal::settle`].
     pub fn save_reached(
         &self,
         b: &saman::Blocking,
         (doc, upto, hash): (DocId, Option<EventId>, [u8; 32]),
         seqs: Vec<(WriterId, u64)>,
-        text: Vec<u8>,
         (starts, said): (u32, bool),
     ) -> villa::Result<()> {
         let _turn = self.step.enter(b);
-        let later = self.starts() != starts;
-        if later || !said {
+        if self.starts() != starts || !said {
             self.saving(doc, upto, hash, seqs.clone())?;
         }
-        self.save_point(b, doc, upto, seqs)?;
-        if later {
-            return Ok(());
-        }
-        self.worth_its_bytes(doc, text)
-    }
-    /// [`Journal::mark_saved`] with the text that was saved, `text`. The next segment starts with it when that is worth its
-    /// bytes ([`TEXT_ALWAYS`]): the text of the base and the events since are then no longer needed.
-    pub fn mark_saved_text(
-        &self,
-        b: &saman::Blocking,
-        doc: DocId,
-        upto: Option<EventId>,
-        seqs: Vec<(WriterId, u64)>,
-        text: Vec<u8>,
-    ) -> villa::Result<()> {
-        let _turn = self.step.enter(b);
-        self.save_point(b, doc, upto, seqs)?;
-        self.worth_its_bytes(doc, text)
+        self.save_point(b, doc, upto, seqs)
     }
 
-    /// The `Text` record of `text`, when it is small, as much was typed since the last one, or many saves had none. In
-    /// the caller's turn.
-    fn worth_its_bytes(&self, doc: DocId, text: Vec<u8>) -> villa::Result<()> {
+    /// The file has all of the document's text (`s`): the journal keeps of it what `keep` says, and drops what nobody
+    /// needs any more, for a normal file only what the hub has `taken`. False when nothing was done: `keep` is not known,
+    /// or an edit came since. It waits on the disk.
+    pub fn settle(
+        &self,
+        b: &saman::Blocking,
+        s: Settled,
+        keep: Keep,
+        taken: JournalPos,
+    ) -> villa::Result<bool> {
+        if keep == Keep::NotKnown {
+            return Ok(false);
+        }
+        if self.is_settled() {
+            return Ok(true);
+        }
+        if keep == Keep::Nothing {
+            return self.forget(b, s);
+        }
+        {
+            let _turn = self.step.enter(b);
+            if !s.saved || self.went_on(&s) {
+                return Ok(false);
+            }
+            self.worth_its_bytes(s)?;
+        }
+        self.retire(b, taken)?;
+        Ok(true)
+    }
+
+    /// Whether the journal got another event since `s` was taken.
+    fn went_on(&self, s: &Settled) -> bool {
+        let last = saman::lock(&self.cur).last;
+        last.is_some() && last != s.upto
+    }
+
+    /// The `Text` record of a saved text, when it is small, as much was typed since the last one, or many saves had none.
+    /// In the caller's turn.
+    fn worth_its_bytes(&self, s: Settled) -> villa::Result<()> {
         let mut cur = saman::lock(&self.cur);
         cur.saves += 1;
-        let worth = text.len() <= TEXT_ALWAYS
-            || cur.typed.is_none_or(|n| n >= text.len())
+        let worth = s.len <= TEXT_ALWAYS
+            || cur.typed.is_none_or(|n| n >= s.len)
             || cur.saves >= SAVES_WITH_NO_TEXT;
         if worth {
-            cur.text(doc, text)?;
+            cur.text(s.doc, s.text)?;
         }
+        cur.settled = true;
         Ok(())
+    }
+
+    /// The journal holds none of the document's text any more: a new segment that only names the file and its hash is on
+    /// the disk first, and then the others go, so a crash between leaves more text and never less. False when an edit came
+    /// since, or when some text of the user was set aside: it is nowhere else. The turn is held only to queue the records,
+    /// so no key press waits for the disk.
+    fn forget(&self, b: &saman::Blocking, s: Settled) -> villa::Result<bool> {
+        self.sync(b)?;
+        if !Fold::read(b, &self.dir)?.out.aside.is_empty() {
+            return Ok(false);
+        }
+        let (seg, num) = {
+            let _turn = self.step.enter(b);
+            if self.went_on(&s) {
+                return Ok(false);
+            }
+            let mut cur = saman::lock(&self.cur);
+            if cur.owed.as_ref().is_none_or(|o| o.hash != s.hash) {
+                self.start_bare(&mut cur, s)?;
+            }
+            (cur.seg.clone(), cur.num)
+        };
+        seg.sync(b)?;
+        eitri::sync::dir(b, &self.dir)?;
+        remove_in(b, &self.dir, |n| n < num)?;
+        let mut cur = saman::lock(&self.cur);
+        // still so when nothing was written while the older segments went
+        cur.settled = cur.num == num && cur.owed.is_some();
+        Ok(true)
+    }
+
+    /// The next segment, which says the hash of the text of `s` and not the text. Never waits.
+    fn start_bare(&self, cur: &mut Cur, s: Settled) -> villa::Result<()> {
+        let bare = bare(&s, cur.head.clone());
+        if !s.saved {
+            // the steps that took each other back get their save point, or the new base would set them aside
+            for r in &bare[1..] {
+                cur.seg.append(r)?;
+            }
+        }
+        cur.seg.append(&Record::End)?;
+        let num = cur.num + 1;
+        let told = self.told.get().cloned();
+        cur.seg = Segment::start(&self.dir, &seg_name(num), told, move |_| Ok(bare))?;
+        cur.num = num;
+        cur.was = None;
+        cur.typed = None;
+        cur.path = s.path;
+        cur.owed = Some(Owed {
+            doc: s.doc,
+            hash: s.hash,
+            text: s.text,
+        });
+        Ok(())
+    }
+
+    /// [`Journal::settle`] with [`Keep::Nothing`] for the journal of `doc` that nobody has open: a crash can leave one with
+    /// the text of a file that has it all. `file_has` is as in [`Journal::read_unsaved`]; `nothing` says of what the journal
+    /// has whether the file has it all. False when it does not, or when someone has the journal open.
+    pub fn forget_left(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+        file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
+        nothing: &dyn Fn(&Unsaved) -> bool,
+    ) -> villa::Result<bool> {
+        let dir = doc_dir(root, doc);
+        // what a writer of this process queued before it ended is on the disk, and none opens the journal meanwhile. The
+        // syncer takes that turn too, so nothing here waits for it
+        let takes = TAKES.load(Ordering::Acquire);
+        syncer::flush(b)?;
+        let _turn = TAKING.enter(b);
+        if TAKES.load(Ordering::Acquire) != takes || saman::lock(&HELD).contains_key(&dir) {
+            return Ok(false);
+        }
+        let file = eitri::open_lock(b, &dir.join("lock"), 0o600)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        let found = Journal::read_unsaved(b, root, doc, file_has)?;
+        let last = segments_in(b, &dir)?.last().copied();
+        let (Some(hash), Some(last)) = (found.base, last) else {
+            return Ok(false);
+        };
+        if !nothing(&found) {
+            return Ok(false);
+        }
+        let s = Settled {
+            doc,
+            path: found.path,
+            upto: found.events.last().map(|e| e.id),
+            seqs: found.seqs.into_iter().collect(),
+            saved: false,
+            hash,
+            len: 0,
+            text: Box::new(|| Ok(Vec::new())),
+        };
+        let bare = bare(&s, found.head);
+        Segment::add_left(
+            b,
+            &dir,
+            &seg_name(last),
+            &[&bare[1..], &[Record::End]].concat(),
+        )?;
+        Segment::add_left(b, &dir, &seg_name(last + 1), &bare)?;
+        eitri::sync::dir(b, &dir)?;
+        remove_in(b, &dir, |n| n <= last)?;
+        Ok(true)
     }
 
     /// The events of `doc` that the file does not hold, in order. At a save point, the events up to its `upto` are
@@ -731,6 +1164,10 @@ impl Journal {
                             merge_seqs(&mut next, &[(s.first.writer, s.last().seq + 1)]);
                         }
                         Record::Whole(w) => merge_seqs(&mut next, &w.seqs),
+                        Record::Disk(d) => {
+                            let last = d.step.as_ref().map(Step::last);
+                            merge_seqs(&mut next, last.map(|l| (l.writer, l.seq + 1)).as_slice());
+                        }
                         Record::Base { .. }
                         | Record::Snapshot(_)
                         | Record::Seal(_)
@@ -772,10 +1209,9 @@ impl Journal {
         Ok(typed || f.out.over.is_some())
     }
 
-    /// How to name the journal of `doc` to the user, also a damaged one: the document's file when a record that can be
-    /// read says it, else the journal's folder.
-    pub fn named(b: &saman::Blocking, root: &Path, doc: DocId) -> PathBuf {
-        Journal::file_of(b, root, doc).unwrap_or_else(|| doc_dir(root, doc))
+    /// The folder of the journal of `doc`: how a user finds one that cannot be read.
+    pub fn folder(root: &Path, doc: DocId) -> PathBuf {
+        doc_dir(root, doc)
     }
 
     /// The file of the journal of `doc`, by the first record that names it: a journal is of one file for its whole life.
@@ -790,12 +1226,13 @@ impl Journal {
                 .find_map(|(_, record)| match record {
                     Record::Base { path, .. } | Record::Text { path, .. } => path,
                     Record::Whole(w) => w.path,
+                    Record::Disk(d) => d.path,
                     _ => None,
                 })
         })
     }
 
-    /// Moves the journal of `doc`, which is damaged, out of the way of a new one and gives its new folder, beside the
+    /// Moves the journal of `doc`, which cannot be read, out of the way of a new one and gives its new folder, beside the
     /// other journals. Nothing removes it. `Conflict` while someone writes it.
     pub fn set_aside(b: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<PathBuf> {
         let dir = doc_dir(root, doc);
@@ -894,12 +1331,14 @@ impl Journal {
         if let Some(id) = upto {
             'found: for &num in nums.iter().rev().filter(|n| **n <= saved_seg) {
                 for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
+                    let in_step = |s: &Step| {
+                        s.first.writer == id.writer
+                            && (s.first.seq..=s.last().seq).contains(&id.seq)
+                    };
                     let here = match item?.1 {
                         Record::Event(ev) | Record::Applied(ev) => ev.id == id,
-                        Record::Step(s) => {
-                            s.first.writer == id.writer
-                                && (s.first.seq..=s.last().seq).contains(&id.seq)
-                        }
+                        Record::Step(s) => in_step(&s),
+                        Record::Disk(d) => d.step.as_ref().is_some_and(in_step),
                         _ => false,
                     };
                     if here {
@@ -909,19 +1348,9 @@ impl Journal {
                 }
             }
         }
-        let dir = eitri::open_path(b, &self.dir, eitri::Kind::Dir)?;
-        let mut removed = 0;
-        for num in nums {
-            if num < taken.segment && num < floor.min(needed) && num < current {
-                eitri::remove_beneath(
-                    b,
-                    std::os::fd::AsFd::as_fd(&dir.fd),
-                    Path::new(&seg_name(num)),
-                )?;
-                removed += 1;
-            }
-        }
-        Ok(removed)
+        remove_in(b, &self.dir, |num| {
+            num < taken.segment && num < floor.min(needed) && num < current
+        })
     }
 }
 
@@ -1004,6 +1433,11 @@ pub struct Unsaved {
     pub aside: Vec<Event>,
     /// The hash of the text that `events` were made on. `None`: no record says, so they are replayed on no text.
     pub base: Option<[u8; 32]>,
+    /// The texts that the file got since and that the document took, in order: the file has the last one, and not the text
+    /// with the hash `base`.
+    pub disk: Vec<Taken>,
+    /// The git head by the last record that says it.
+    pub head: Option<Head>,
     /// The document's file, by the last `Base` that names one.
     pub path: Option<PathBuf>,
     pub seqs: BTreeMap<WriterId, u64>,
@@ -1018,6 +1452,23 @@ pub struct Unsaved {
     pub since: Vec<Event>,
     /// Set when `text` is itself not saved ([`Whole`]): what the file had, and the last event the text has.
     pub over: Option<Over>,
+    /// The journal has some text of the document, saved or not.
+    pub has_text: bool,
+}
+
+impl Unsaved {
+    /// Whether there is any text that the file does not have.
+    pub fn is_some(&self) -> bool {
+        !self.events.is_empty() || !self.aside.is_empty() || self.over.is_some()
+    }
+}
+
+/// A text of the file that the document took while it had unsaved text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub file: [u8; 32],
+    /// What changed in the file, from the text that it had before.
+    pub edits: Vec<StepEdit>,
 }
 
 /// The unsaved text that a journal started again with.
@@ -1056,13 +1507,24 @@ impl Fold {
 
     /// One record of segment `num`.
     fn step(&mut self, num: u32, record: Record) {
+        self.out.has_text |= matches!(
+            &record,
+            Record::Event(_)
+                | Record::Applied(_)
+                | Record::Step(_)
+                | Record::Text { .. }
+                | Record::Whole(_)
+                | Record::Disk(_)
+        );
         match record {
             Record::Event(ev) | Record::Applied(ev) => {
                 let n = self.out.seqs.entry(ev.id.writer).or_insert(0);
                 *n = (*n).max(ev.id.seq + 1);
                 self.events.push((num, ev));
             }
-            Record::Base { hash, path, .. } => {
+            Record::Base {
+                hash, path, head, ..
+            } => {
                 if let Some((first, _)) = self.events.first() {
                     self.aside_from.get_or_insert(*first);
                 }
@@ -1071,33 +1533,32 @@ impl Fold {
                     .extend(self.events.drain(..).map(|(_, ev)| ev));
                 self.out.steps.clear();
                 self.out.base = Some(hash);
+                self.out.head = head;
                 // the text before it is that of another base
                 self.out.text = None;
                 self.out.over = None;
                 self.out.since.clear();
+                self.out.disk.clear();
                 self.text_from = None;
                 self.names(num, path);
                 self.pending = None;
             }
             Record::Saving {
-                upto, hash, seqs, ..
+                upto,
+                hash,
+                seqs,
+                head,
+                ..
             } => {
                 merge_seqs(&mut self.out.seqs, &seqs);
                 self.pending = Some((upto, hash));
+                self.out.head = head;
             }
             Record::Saved { upto, seqs, .. } => {
                 merge_seqs(&mut self.out.seqs, &seqs);
                 self.saved(upto);
             }
-            Record::Step(step) => {
-                merge_seqs(
-                    &mut self.out.seqs,
-                    &[(step.first.writer, step.last().seq + 1)],
-                );
-                self.events
-                    .extend(step.events().into_iter().map(|ev| (num, ev)));
-                self.out.steps.insert(step.first, step);
-            }
+            Record::Step(step) => self.took(num, step),
             Record::Text { text, path, .. } => {
                 self.out.text = Some(text);
                 self.out.since.clear();
@@ -1110,7 +1571,9 @@ impl Fold {
                 self.events.clear();
                 self.out.steps.clear();
                 self.out.since.clear();
+                self.out.disk.clear();
                 self.out.base = Some(w.hash);
+                self.out.head = w.head;
                 self.out.text = Some(w.text);
                 self.out.over = Some(Over {
                     file: w.file,
@@ -1119,8 +1582,46 @@ impl Fold {
                 self.text_from = Some(num);
                 self.names(num, w.path);
             }
+            Record::Disk(d) => self.disk(num, *d),
             Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
         }
+    }
+
+    fn took(&mut self, num: u32, step: Step) {
+        merge_seqs(
+            &mut self.out.seqs,
+            &[(step.first.writer, step.last().seq + 1)],
+        );
+        self.events
+            .extend(step.events().into_iter().map(|ev| (num, ev)));
+        self.out.steps.insert(step.first, step);
+    }
+
+    /// The document took another text of the file.
+    fn disk(&mut self, num: u32, d: Disk) {
+        if let Some(step) = d.step {
+            self.took(num, step);
+        }
+        self.pending = None;
+        self.out.head = d.head;
+        self.names(num, d.path);
+        if d.clean {
+            // the text is the file's, so nothing up to here is unsaved
+            self.out
+                .since
+                .extend(self.events.drain(..).map(|(_, ev)| ev));
+            self.out.steps.clear();
+            self.out.disk.clear();
+            self.out.base = Some(d.file);
+            return;
+        }
+        if let Some(over) = &mut self.out.over {
+            over.file = Some(d.file);
+        }
+        self.out.disk.push(Taken {
+            file: d.file,
+            edits: d.edits,
+        });
     }
 
     /// A record of segment `num` that may name the document's file.
@@ -1148,6 +1649,7 @@ impl Fold {
             return;
         }
         self.out.over = None;
+        self.out.disk.clear();
         if hash.is_some() {
             self.out.base = hash;
         }

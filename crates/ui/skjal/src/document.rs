@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{Caret, DocId, Event, EventId, Journal, JournalPos, Op, Step, StepEdit, StepKind};
-use skra::{StreamId, Trouble, Version, WriterId};
+use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Op, Probe};
+use skra::{Settled, Step, StepEdit, StepKind, StreamId, Trouble, Version, WriterId};
 use vefr::{Buffer, Edit, Rope, Stamp, WriterKey};
 
 use crate::delta::Delta;
@@ -26,7 +26,7 @@ use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
 mod replay;
 
-pub use replay::{Kept, unsaved_files};
+pub use replay::{Kept, Unread, WhyUnread, forget_saved, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
@@ -156,6 +156,10 @@ pub struct Document {
     unkept: bool,
     /// Why the journal could not be opened the last time.
     trouble: Option<Trouble>,
+    /// What the read of the file found in the journal's folder: with it the journal opens with no wait.
+    probe: Option<Probe>,
+    /// The git head that the text of the file was read or saved at.
+    head: Option<Head>,
 }
 
 /// The numbers of each writer's events that a document has, as runs of numbers: a writer's events of one document have
@@ -207,34 +211,17 @@ pub struct SaveJob {
 impl SaveJob {
     /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
     /// writes the file with the safe write (`eitri::safe`: atomic, the mode is kept, and refused when the file holds another
-    /// text than the document read), then queues the `Saved` record, the save point at the event the text reached, and
-    /// retires the segments that the file makes needless.
+    /// text than the document read), then queues the `Saved` record, the save point at the event the text reached.
+    /// What the journal keeps after that is the document's to say ([`Document::after_save`]).
     ///
     /// A save never depends on the journal: the file is written also when the journal cannot be, and what the journal did
     /// not take is in the receipt ([`SaveReceipt::unkept`]).
     pub fn run(self, b: &saman::Blocking) -> Result<SaveReceipt, SaveFailed> {
-        self.write(b, |_| None)
-    }
-
-    /// [`Self::run`], and asks the hub through `port` how far it has taken this document's journal: no segment goes that
-    /// the hub still reads. All of it is on this thread, the job's worker, never the owner. With no answer the journal is
-    /// retired as [`Self::run`] does it.
-    pub fn run_on(
-        self,
-        b: &saman::Blocking,
-        port: &dyn StreamPort,
-    ) -> Result<SaveReceipt, SaveFailed> {
-        self.write(b, |doc| port.taken(doc))
-    }
-
-    fn write(
-        self,
-        b: &saman::Blocking,
-        taken: impl FnOnce(DocId) -> Option<JournalPos>,
-    ) -> Result<SaveReceipt, SaveFailed> {
         let hash = skra::content_hash(&self.bytes);
+        let head = crate::head::head_of(b, &self.path);
         let mut said = false;
         if let Some(j) = &self.journal {
+            j.at_head(head.clone());
             said = j
                 .saving(self.doc, self.upto, hash, self.seqs.clone())
                 .and_then(|seg| seg.sync(b))
@@ -264,17 +251,13 @@ impl SaveJob {
         // the file has the text: nothing after this fails the save
         let unkept = self.journal.map_or(Ok(()), |j| {
             let what = (self.doc, self.upto, hash);
-            j.save_reached(b, what, self.seqs, self.bytes, (self.starts, said))?;
-            let all = JournalPos {
-                segment: u32::MAX,
-                offset: 0,
-            };
-            j.retire(b, taken(self.doc).unwrap_or(all)).map(|_| ())
+            j.save_reached(b, what, self.seqs, (self.starts, said))
         });
         Ok(SaveReceipt {
             doc: self.doc,
             upto: self.upto,
             hash,
+            head,
             kept,
             unkept: unkept.err(),
         })
@@ -315,6 +298,7 @@ pub struct SaveReceipt {
     upto: Option<EventId>,
     /// The hash of the text that is in the file now.
     hash: [u8; 32],
+    head: Option<Head>,
     /// The files that hold a text which the save set aside ([`eitri::safe::Done::kept`]).
     kept: Vec<PathBuf>,
     unkept: Option<villa::Error>,
@@ -333,6 +317,31 @@ impl SaveReceipt {
     }
 }
 
+/// What is left to do in the journal of a document whose file has all of its text ([`Document::after_save`]): it holds no
+/// document, so it runs on any thread.
+pub struct AfterSave {
+    journal: Arc<Journal>,
+    settled: Settled,
+}
+
+impl AfterSave {
+    /// Keeps of the text what `keep` says and drops the segments that nobody needs: of a normal file, those that the hub
+    /// has `taken` (none: no hub reads them). False when nothing was done, also because an edit came since.
+    pub fn run(
+        self,
+        b: &saman::Blocking,
+        keep: Keep,
+        taken: Option<JournalPos>,
+    ) -> villa::Result<bool> {
+        let all = JournalPos {
+            segment: u32::MAX,
+            offset: 0,
+        };
+        self.journal
+            .settle(b, self.settled, keep, taken.unwrap_or(all))
+    }
+}
+
 /// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
 pub struct JournalPlan {
     root: PathBuf,
@@ -343,18 +352,35 @@ pub struct JournalPlan {
     owed: Option<(EventId, [u8; 32])>,
     base: Option<([u8; 32], Rope)>,
     path: Option<PathBuf>,
+    head: Option<Head>,
+    probe: Option<Probe>,
     /// The journal does not have every step: it starts again with the whole text.
     again: Option<skra::Start>,
 }
 
 impl JournalPlan {
     /// Opens the journal and writes what the next events stand on. The numbers start above every journal under the root,
-    /// also of the documents this process has not opened.
+    /// also of the documents this process has not opened. A document that was read with [`Document::restore_text`] opens it
+    /// with no wait: the disk's part is the journal's thread's.
     pub fn open(self, b: &saman::Blocking) -> villa::Result<Arc<Journal>> {
         let journal = match self.journal {
             Some(j) => j,
             None => {
                 self.space.seed(b, &self.root)?;
+                if let (Some(probe), Some((hash, text)), None) =
+                    (self.probe, &self.base, &self.again)
+                {
+                    let text = text.clone();
+                    let begin = skra::Begin {
+                        path: self.path,
+                        hash: *hash,
+                        text: Box::new(move || text.to_vec()),
+                        head: self.head,
+                    };
+                    let told = self.space.told();
+                    let j = Journal::open_later(&self.root, self.id, probe, begin, told)?;
+                    return Ok(Arc::new(j));
+                }
                 let j = Journal::open(b, &self.root, self.id)?;
                 if let Some(told) = self.space.told() {
                     j.on_trouble(told);
@@ -362,6 +388,7 @@ impl JournalPlan {
                 Arc::new(j)
             }
         };
+        journal.at_head(self.head);
         if let Some(start) = self.again {
             journal.start_again(b, start)?;
             return Ok(journal);
@@ -370,7 +397,8 @@ impl JournalPlan {
             journal.settled(b, self.id, Some(upto), hash, self.space.snapshot())?;
         }
         if let Some((hash, text)) = self.base {
-            journal.base_text(b, self.id, hash, self.path.as_deref(), text.to_vec()?)?;
+            let text = Box::new(move || text.to_vec());
+            journal.base_text(b, self.id, hash, self.path.as_deref(), text)?;
         }
         Ok(journal)
     }
@@ -401,6 +429,12 @@ pub struct NewStep {
     pub before: Vec<Caret>,
     pub after: Vec<Caret>,
     pub how: How,
+    /// What the step is, for a list of what the user did.
+    pub made: Made,
+    /// The id that the steps of one command over several documents share.
+    pub group: Option<[u8; 16]>,
+    /// The text that goes, and the text that comes, is a secret (`skra::StepEdit::secret`).
+    pub secret: (bool, bool),
 }
 
 impl NewStep {
@@ -413,6 +447,9 @@ impl NewStep {
             before: Vec::new(),
             after: Vec::new(),
             how: How::Make,
+            made: Made::Other,
+            group: None,
+            secret: (false, false),
         }
     }
 }
@@ -657,6 +694,8 @@ impl Document {
             carets: Vec::new(),
             unkept: false,
             trouble: None,
+            probe: None,
+            head: None,
         }
     }
 
@@ -744,6 +783,7 @@ impl Document {
         }
         self.transition(DocEvent::Saved { hash: receipt.hash })?;
         self.disk = Some(receipt.hash);
+        self.head = receipt.head;
         self.seen = None;
         self.point = receipt.upto;
         self.saved_node = self.saving_node.take();
@@ -786,28 +826,69 @@ impl Document {
         self.writers.extend(before.writers.iter().copied());
     }
 
-    /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
-    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
-        let job = self.save_job()?;
-        match job.run(b) {
-            Ok(receipt) => self.saved(receipt),
-            Err(failed) => {
-                self.save_failed(&failed)?;
-                Err(failed.error)
-            }
+    /// What the journal does once the file has all of the document's text, which it has now: none while something is not
+    /// saved, with no journal, and when the journal did it already. The owner runs it when it knows what may be kept of
+    /// the file ([`AfterSave::run`]).
+    pub fn after_save(&self) -> Option<AfterSave> {
+        let journal = self.journal_of_step().filter(|j| !j.is_settled())?;
+        let hash = self.disk?;
+        if !matches!(self.state, DocState::Clean { .. }) {
+            return None;
+        }
+        let text = self.buffer.rope().clone();
+        Some(AfterSave {
+            journal,
+            settled: Settled {
+                doc: self.id,
+                path: self.binding.clone(),
+                upto: self.last_journaled,
+                seqs: self.seqs_list(),
+                saved: self.last_journaled == self.point,
+                hash,
+                len: text.len(),
+                text: Box::new(move || text.to_vec()),
+            },
+        })
+    }
+
+    /// Whether the document is as it was read, and has not opened its journal: only the disk has something in it.
+    pub fn is_untouched(&self) -> bool {
+        let read = matches!(
+            self.state,
+            DocState::Clean { .. } | DocState::ReadOnly { .. }
+        );
+        read && self.journal.is_none()
+    }
+
+    /// `probe` is what a look at the folder of the journal found just now, for a journal that is not open yet. None: the
+    /// first step opens it with a wait, because something else may be at work there.
+    pub fn probed(&mut self, probe: Option<Probe>) {
+        if self.journal.is_none() {
+            self.probe = probe;
         }
     }
 
-    /// [`Self::save`], and the job asks `port` how far the hub has taken the journal ([`SaveJob::run_on`]).
+    /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        self.save_for(b, None)
+    }
+
+    /// [`Self::save`], and `port` says how far the hub has taken the journal.
     pub fn save_on(&mut self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<()> {
-        let job = self.save_job()?;
-        match job.run_on(b, port) {
-            Ok(receipt) => self.saved(receipt),
+        self.save_for(b, port.taken(self.id))
+    }
+
+    fn save_for(&mut self, b: &saman::Blocking, taken: Option<JournalPos>) -> villa::Result<()> {
+        match self.save_job()?.run(b) {
+            Ok(receipt) => self.saved(receipt)?,
             Err(failed) => {
                 self.save_failed(&failed)?;
-                Err(failed.error)
+                return Err(failed.error);
             }
         }
+        // the file has the text: a journal that keeps more than it needs fails no save
+        drop(self.after_save().map(|a| a.run(b, Keep::Text, taken)));
+        Ok(())
     }
 
     /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
@@ -944,10 +1025,13 @@ impl Document {
             root: root.clone(),
             id: self.id,
             space: self.space.clone(),
-            journal: self.journal.clone(),
+            // one that never came to be open is opened anew, with a wait: that tells why it cannot be
+            journal: self.journal.clone().filter(|j| j.opened()),
             owed: self.owed,
             base: self.base.clone(),
             path: self.binding.clone(),
+            head: self.head.clone(),
+            probe: self.probe.filter(|_| self.owed.is_none()),
             again: again.then(|| {
                 let text = self.buffer.rope().clone();
                 skra::Start {
@@ -957,7 +1041,7 @@ impl Document {
                     upto: self.last_journaled,
                     seqs: self.seqs_list(),
                     text: Box::new(move || text.to_vec()),
-                    was: self.trouble.clone(),
+                    was: self.trouble(),
                 }
             }),
         })
@@ -965,8 +1049,11 @@ impl Document {
 
     /// The journal [`Document::journal_plan`] gave opened, for the document to use: it says what the next events stand on.
     fn adopt_journal(&mut self, journal: Arc<Journal>) {
-        self.journal.get_or_insert(journal);
+        if self.journal.as_ref().is_none_or(|j| !j.opened()) {
+            self.journal = Some(journal);
+        }
         self.base = None;
+        self.probe = None;
         self.unkept = false;
         self.trouble = None;
         if let Some((upto, _)) = self.owed.take() {
@@ -986,7 +1073,7 @@ impl Document {
     /// for one writer: the numbers are drawn here and taken there.
     pub fn stage(&self, new: NewStep) -> villa::Result<Option<Staged>> {
         self.state.editable()?;
-        let edits = self.step_edits(new.edits)?;
+        let edits = self.step_edits(new.edits, new.secret)?;
         if edits.is_empty() {
             return Ok(None);
         }
@@ -1000,6 +1087,12 @@ impl Document {
             How::Undo(of) => (StepKind::Undo { of }, None),
             How::Redo(of) => (StepKind::Redo { of }, None),
         };
+        // the change at the main cursor, which is the first one; with none there, the first change of the text
+        let main = new.before.first().map(|c| c.head);
+        let here = |e: &&StepEdit| {
+            main.is_some_and(|c| (e.at..=e.at + e.del.chars().count()).contains(&c))
+        };
+        let at = edits.iter().find(here).or(edits.last()).map_or(0, |e| e.at);
         let step = Step {
             doc: self.id,
             first: EventId {
@@ -1010,6 +1103,9 @@ impl Document {
             time_ms: now_ms(),
             kind,
             user: new.user,
+            made: new.made,
+            group: new.group,
+            line: self.buffer.line_of_char(at) as u64,
             edits,
             before: new.before,
             after: new.after,
@@ -1022,7 +1118,11 @@ impl Document {
     }
 
     /// EDITS as a step has them: from the last place to the first, with the text that goes, and those that touch as one.
-    fn step_edits(&self, mut edits: Vec<Edit>) -> villa::Result<Vec<StepEdit>> {
+    fn step_edits(
+        &self,
+        mut edits: Vec<Edit>,
+        secret: (bool, bool),
+    ) -> villa::Result<Vec<StepEdit>> {
         edits.retain(|e| e.del > 0 || !e.ins.is_empty());
         for e in &edits {
             self.check_range(e)?;
@@ -1047,6 +1147,7 @@ impl Document {
             .map(|e| StepEdit {
                 at: e.at,
                 del: self.buffer.slice(e.at..e.at + e.del),
+                secret: (secret.0 && e.del > 0, secret.1 && !e.ins.is_empty()),
                 ins: e.ins,
             })
             .collect())
@@ -1227,19 +1328,24 @@ impl Document {
                 self.history.drop_gone(whose, redo);
                 (Undone::Gone, None)
             }
-            Way::Do { of, change, carets } => {
+            Way::Do {
+                of,
+                change,
+                carets,
+                secret,
+            } => {
                 let edits = change
                     .edits()
                     .into_iter()
                     .map(|(at, del, ins)| Edit { at, del, ins })
                     .collect();
                 let step = NewStep {
-                    by,
                     user,
-                    edits,
                     before,
                     after: carets.clone(),
                     how: if redo { How::Redo(of) } else { How::Undo(of) },
+                    secret,
+                    ..NewStep::by(by, edits)
                 };
                 (Undone::Done(carets), Some(step))
             }

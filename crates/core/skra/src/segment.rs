@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -130,9 +130,14 @@ impl Inner {
     /// The syncer made the segment's `file` with its first `n` bytes.
     pub(crate) fn started(&self, file: File, n: u64) {
         self.file.get_or_init(|| file);
+        self.longer(n);
+        self.tell();
+    }
+
+    /// The syncer wrote `n` bytes that no appender has a place for.
+    pub(crate) fn longer(&self, n: u64) {
         *saman::lock(&self.next) += n;
         self.advance_flushed(n);
-        self.tell();
     }
 
     fn tell(&self) {
@@ -189,14 +194,14 @@ impl Segment {
         })
     }
 
-    /// The segment `name` in `dir`, new, with the record that `first` gives as its first one. The syncer makes both, so
+    /// The segment `name` in `dir`, new, with the records that `first` gives as its first ones. The syncer makes both, so
     /// this never waits on the disk; a file that cannot be made is a failed segment. What a segment of this name had is
-    /// gone.
+    /// gone, and `first`, which runs before that, can refuse it.
     pub(crate) fn start(
         dir: &Path,
         name: &str,
         told: Option<Told>,
-        first: impl FnOnce() -> villa::Result<Record> + Send + 'static,
+        first: impl FnOnce(&saman::Blocking) -> villa::Result<Vec<Record>> + Send + 'static,
     ) -> villa::Result<Segment> {
         let seg = Segment {
             inner: Arc::new(Inner::new(dir.join(name), 0)),
@@ -204,20 +209,64 @@ impl Segment {
         if let Some(told) = told {
             seg.told(told);
         }
-        let first = Box::new(move || {
-            let mut payload = Vec::new();
-            encode(&first()?, &mut payload);
-            let mut bytes = Vec::with_capacity(payload.len() + FRAME);
-            frame(&payload, &mut bytes);
-            Ok(bytes)
-        });
-        syncer::queue()?
-            .send(Job::Start {
-                seg: seg.inner.clone(),
-                first,
-            })
-            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        seg.queue(Job::Start {
+            seg: seg.inner.clone(),
+            first: Box::new(move |b| Ok(frames(&first(b)?))),
+        })?;
         Ok(seg)
+    }
+
+    /// Queues the record that `made` gives; the syncer runs it. Never waits on the disk.
+    pub(crate) fn append_made(
+        &self,
+        made: impl FnOnce(&saman::Blocking) -> villa::Result<Record> + Send + 'static,
+    ) -> villa::Result<()> {
+        self.inner.check()?;
+        self.queue(Job::Made {
+            seg: self.inner.clone(),
+            made: Box::new(move |b| Ok(frames(&[made(b)?]))),
+        })
+    }
+
+    fn queue(&self, job: Job) -> villa::Result<()> {
+        syncer::queue()?
+            .send(job)
+            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))
+    }
+
+    /// Whether the segment has its file: a started one gets it from the syncer.
+    pub(crate) fn has_file(&self) -> bool {
+        self.inner.file().is_some()
+    }
+
+    /// Ends the segment `name` in `dir` that a crash left with no `End`, on the syncer's own thread: nothing that this
+    /// process queued is for it.
+    pub(crate) fn end_left(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<()> {
+        let path = dir.join(name);
+        let valid = scan(eitri::open_read(b, &path)?)?;
+        let seg = Segment {
+            inner: Arc::new(Inner::new(path, valid)),
+        };
+        if seg.ends_with_end(b)? {
+            return Ok(());
+        }
+        Segment::add_left(b, dir, name, &[Record::End])
+    }
+
+    /// Writes `records` at the end of the segment `name` in `dir`, which it makes when there is none, and waits for the disk.
+    /// Only for a segment that no writer has and for which nothing is queued.
+    pub(crate) fn add_left(
+        b: &saman::Blocking,
+        dir: &Path,
+        name: &str,
+        records: &[Record],
+    ) -> villa::Result<()> {
+        let path = dir.join(name);
+        refused(&path)?;
+        let mut file = eitri::open_append(b, &path, Some(0o600))?;
+        file.set_len(scan(eitri::open_read(b, &path)?)?)?;
+        file.write_all(&frames(records))?;
+        Ok(eitri::sync::data(b, &file)?)
     }
 
     /// `told` runs when the segment fails, and when the file of a started segment is there.
@@ -311,6 +360,18 @@ impl Segment {
     pub fn reader(b: &saman::Blocking, dir: &Path, name: &str, off: u64) -> Records {
         Records::open(b, &dir.join(name), off)
     }
+}
+
+/// `records` as whole frames.
+fn frames(records: &[Record]) -> Vec<u8> {
+    let (mut payload, mut out) = (Vec::new(), Vec::new());
+    for r in records {
+        payload.clear();
+        encode(r, &mut payload);
+        out.reserve(payload.len() + FRAME);
+        frame(&payload, &mut out);
+    }
+    out
 }
 
 /// The valid length of a segment's file: whole frames from the start.

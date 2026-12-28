@@ -92,6 +92,7 @@ pub fn coloured(
     let spans = text_spans(m, buf, &line, hl);
     DisplayLine { spans, ..line }
 }
+
 /// The highlight spans of LINE, moved from buffer chars to chars of its drawn text (tabs became blanks, the inlay is in).
 fn text_spans(
     m: &DisplayMap,

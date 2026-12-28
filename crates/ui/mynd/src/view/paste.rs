@@ -2,6 +2,7 @@
 //! paste ([`PastePlace`]) is taken at the key, it goes with the text, and what the user typed there since stays after it.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use skjal::{How, Sel};
 use skra::DocId;
@@ -17,13 +18,53 @@ use crate::store::Typed;
 /// The most bytes that one paste puts in the text, at all the cursors together.
 pub const PASTE_MAX: usize = 64 << 20;
 
-/// Where a paste goes in: the user's cursors and selections in a view, as they were at the key.
+/// One cursor or selection that goes with the text. What is typed at a cursor comes after its place; what is typed at one of
+/// the ends of a selection is not in it.
+#[derive(Debug)]
+struct Place {
+    start: Anchor,
+    end: Anchor,
+    /// The cursor is at the start.
+    back: bool,
+}
+
+impl Place {
+    fn of(buf: &Buffer, s: &Sel) -> Place {
+        let r = s.range();
+        let bias = if r.is_empty() {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        Place {
+            start: buf.anchor(r.start, bias),
+            end: buf.anchor(r.end, Bias::Left),
+            back: s.head < s.anchor,
+        }
+    }
+
+    /// Where it is in BUF now; none when that changed too much. A selection whose text is gone is the place before what
+    /// came for it.
+    fn now(&self, buf: &Buffer) -> Option<Sel> {
+        let end = buf.resolve(&self.end).ok()?;
+        let start = buf.resolve(&self.start).ok()?.min(end);
+        let (anchor, head) = if self.back {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        Some(Sel { anchor, head })
+    }
+}
+
+/// Where a paste goes in, or where a held key has its cursors: the user's cursors and selections in a view, as they were at
+/// the key.
 #[derive(Debug)]
 pub struct PastePlace {
     view: Obj<ViewModel>,
     doc: DocId,
-    /// The start and the end of each, in the order of the cursors.
-    at: Vec<[Anchor; 2]>,
+    /// In the order of the cursors.
+    at: Vec<Place>,
 }
 
 impl PastePlace {
@@ -32,27 +73,35 @@ impl PastePlace {
         self.view
     }
 
-    /// The places in BUF as it is now; none when it changed too much since the key.
-    fn now(&self, buf: &Buffer) -> Option<Vec<Sel>> {
-        let at = |a: &Anchor| buf.resolve(a).ok();
-        self.at
-            .iter()
-            .map(|[start, end]| {
-                Some(Sel {
-                    anchor: at(start)?,
-                    head: at(end)?,
-                })
-            })
-            .collect()
+    /// The document of the paste.
+    pub fn doc(&self) -> DocId {
+        self.doc
     }
 
-    /// The places stand in BUF as it is now: before a text that comes in at one of them, or after it where AFTER says so.
-    fn stand(&mut self, buf: &Buffer, after: impl Fn(usize) -> bool) {
-        for a in self.at.iter_mut().flatten() {
+    /// The places in BUF as it is now; none when it changed too much since the key.
+    fn now(&self, buf: &Buffer) -> Option<Vec<Sel>> {
+        self.at.iter().map(|p| p.now(buf)).collect()
+    }
+
+    /// The places stand in BUF as it is now. One that is in the text that a paste takes the place of (COVERED) stands after
+    /// what comes in there.
+    fn stand(&mut self, buf: &Buffer, covered: impl Fn(Range<usize>) -> bool) {
+        for p in &mut self.at {
             // one that BUF does not know any more stays so: the paste says it
-            if let Ok(p) = buf.resolve(a) {
-                *a = buf.anchor(p, if after(p) { Bias::Right } else { Bias::Left });
-            }
+            let Some(s) = p.now(buf) else {
+                continue;
+            };
+            let r = s.range();
+            *p = if covered(r.clone()) {
+                let after = buf.anchor(r.end, Bias::Right);
+                Place {
+                    start: after,
+                    end: after,
+                    back: false,
+                }
+            } else {
+                Place::of(buf, &s)
+            };
         }
     }
 }
@@ -94,15 +143,28 @@ impl Documents {
         }
         let st = self.text.store.state();
         let buf = st.docs.get(doc)?.buffer();
-        let at = |p| buf.anchor(p, Bias::Left);
-        let at = sels
-            .iter()
-            .map(|s| [at(s.range().start), at(s.range().end)]);
         Ok(PastePlace {
             view: v,
             doc,
-            at: at.collect(),
+            at: sels.iter().map(|s| Place::of(buf, s)).collect(),
         })
+    }
+
+    /// The user's cursors go back to PLACE, where a key that was held had them. Not in a text that changed too much since.
+    pub fn put_at(&mut self, e: &mut Engine, place: &PastePlace) {
+        if !self.paste_open(place) {
+            return;
+        }
+        let sels = {
+            let st = self.text.store.state();
+            st.docs
+                .get(place.doc)
+                .ok()
+                .and_then(|d| place.now(d.buffer()))
+        };
+        if let Some(sels) = sels {
+            self.put(e, place.view, &sels, false);
+        }
     }
 
     /// Whether the view of PLACE still shows its text.
@@ -114,12 +176,13 @@ impl Documents {
     pub fn paste_unchanged(&self, place: &PastePlace) -> bool {
         let st = self.text.store.state();
         let now = st.docs.get(place.doc).map(|d| d.buffer().local_version());
-        now.is_ok_and(|now| place.at.iter().flatten().all(|a| a.version == now))
+        now.is_ok_and(|now| place.at.iter().all(|p| p.end.version == now))
     }
 
     /// TEXT comes in from the clipboard at PLACE, as one undo step. Each cursor of the place gets its part of it when the
     /// text was copied from as many cursors, or when it has as many lines; else each gets all of it. The places of the
-    /// pastes after it (LATER) stay behind it. Whether it went in: not when the view shows another text now.
+    /// pastes and the held keys after it (LATER) stay behind it; one from before it needs nothing, as its text goes before.
+    /// Whether it went in: not when the view shows another text now.
     pub fn paste_at(
         &mut self,
         b: &saman::Blocking,
@@ -152,8 +215,8 @@ impl Documents {
                 lost = true;
                 return None;
             };
-            let here = |p| {
-                let has = |s: &Sel| s.range().start <= p && p <= s.range().end;
+            let here = |r: Range<usize>| {
+                let has = |s: &Sel| s.range().start <= r.start && r.end <= s.range().end;
                 places.iter().any(has)
             };
             for l in later.iter_mut().filter(|l| l.doc == place.doc) {
@@ -167,7 +230,7 @@ impl Documents {
                 (s.range(), part.unwrap_or(&all).clone())
             })?;
             let after = after(&typed, &places, sels);
-            Some(Typed { after, ..typed })
+            Some(Typed { after, ..typed }.made_as(skra::Made::Pasted))
         });
         // what is typed at the place of a later paste from now on comes after that paste
         if let Ok(d) = self.text.store.state().docs.get(place.doc) {
@@ -227,5 +290,30 @@ mod tests {
         ];
         let now = [4, 1, 11, 8].map(Sel::caret);
         assert_eq!(after(&typed, &places, &sels), now);
+    }
+
+    #[test]
+    fn what_is_typed_at_an_end_of_a_selection_is_not_in_its_place() {
+        let mut buf = Buffer::from_bytes(b"one two");
+        let mut seq = 0;
+        let mut put = |buf: &mut Buffer, at, del, ins: &str| {
+            seq += 1;
+            let stamp = vefr::Stamp {
+                seq,
+                ..vefr::Stamp::default()
+            };
+            let ins = ins.to_owned();
+            buf.apply(vefr::Edit { at, del, ins }, stamp).unwrap();
+        };
+        let sel = |anchor, head| Sel { anchor, head };
+        let (on, back) = (Place::of(&buf, &sel(0, 3)), Place::of(&buf, &sel(3, 0)));
+        put(&mut buf, 0, 0, "a");
+        put(&mut buf, 4, 0, "b");
+        assert_eq!(buf.slice(0..9), "aoneb two");
+        assert_eq!(on.now(&buf), Some(sel(1, 4)));
+        assert_eq!(back.now(&buf), Some(sel(4, 1)));
+        // typed over: the paste comes before it
+        put(&mut buf, 1, 3, "x");
+        assert_eq!(on.now(&buf), Some(Sel::caret(1)));
     }
 }

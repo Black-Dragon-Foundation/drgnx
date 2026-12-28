@@ -316,6 +316,7 @@ mod tests {
                         at,
                         del: "?".repeat(del),
                         ins,
+                        secret: (false, false),
                     })
                     .collect()
             },
@@ -392,12 +393,12 @@ mod tests {
             StepEdit {
                 at: 6,
                 del: "gh".into(),
-                ins: String::new(),
+                ..StepEdit::default()
             },
             StepEdit {
                 at: 2,
-                del: String::new(),
                 ins: "xyz".into(),
+                ..StepEdit::default()
             },
         ]);
         let at: Vec<usize> = [0, 2, 3, 6, 7, 8, 9].map(|p| d.carry(p)).into();

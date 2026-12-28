@@ -258,6 +258,7 @@ impl Log {
                     | Record::Applied(_)
                     | Record::Saving { .. }
                     | Record::Base { .. }
+                    | Record::Disk(_)
                     | Record::Step(_)
                     | Record::Text { .. }
                     | Record::Whole(_)
@@ -453,6 +454,7 @@ impl Log {
                         | Record::Applied(_)
                         | Record::Saving { .. }
                         | Record::Base { .. }
+                        | Record::Disk(_)
                         | Record::Step(_)
                         | Record::Text { .. }
                         | Record::Whole(_)
@@ -467,6 +469,7 @@ impl Log {
                     | Record::Applied(_)
                     | Record::Saving { .. }
                     | Record::Base { .. }
+                    | Record::Disk(_)
                     | Record::Step(_)
                     | Record::Text { .. }
                     | Record::Whole(_)

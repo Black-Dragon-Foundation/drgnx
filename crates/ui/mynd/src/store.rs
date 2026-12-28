@@ -171,6 +171,14 @@ pub(crate) struct Typed {
     /// The user's cursors after it.
     pub after: Vec<Sel>,
     pub how: skjal::How,
+    /// What it is, for a list of what the user did.
+    pub made: skra::Made,
+}
+
+impl Typed {
+    pub(crate) fn made_as(self, made: skra::Made) -> Typed {
+        Typed { made, ..self }
+    }
 }
 
 struct Shared {
@@ -348,12 +356,12 @@ impl DocStore {
             // the cursors that the step brings together are one, in the undo step too
             let after: Vec<Sel> = skjal::join(&typed.after).into_iter().map(|j| j.1).collect();
             let step = skjal::NewStep {
-                by: s.me,
                 user: true,
-                edits: typed.edits,
                 before: carets_of(&sels),
                 after: carets_of(&after),
                 how: typed.how,
+                made: typed.made,
+                ..skjal::NewStep::by(s.me, typed.edits)
             };
             (v.doc, step, after)
         };

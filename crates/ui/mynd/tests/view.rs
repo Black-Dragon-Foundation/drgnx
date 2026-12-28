@@ -966,6 +966,27 @@ fn an_edit_in_a_closed_fold_opens_it() {
 }
 
 #[test]
+fn more_cursors_than_the_limit_are_refused_and_the_ones_there_stay() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        let one = [Sel { anchor: 3, head: 3 }];
+        docs.set_cursors(&mut e, v, ME, &one).expect("one cursor");
+        let many = vec![one[0]; skjal::CURSORS_MOST + 1];
+        let refused = docs
+            .set_cursors(&mut e, v, ME, &many)
+            .expect_err("too many");
+        assert_eq!(refused.kind(), villa::Kind::Refused);
+        assert!(refused.message().contains("10,000"), "{refused}");
+        assert_eq!(docs.count_cursors(v), (1, 0));
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_cursor_is_2_by_17_and_the_current_line_and_the_bar_take_the_whole_width() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();

@@ -92,6 +92,8 @@ pub(crate) struct Pane {
     pub mark: bool,
     /// What the commands for several cursors keep.
     pub many: many::Many,
+    /// How many times the user's cursors were put somewhere: an edit is not counted.
+    pub placed: u64,
 }
 
 /// What a view's last frame drew, logical px.
@@ -329,6 +331,15 @@ impl Documents {
         Ok(f(self.text.store.state().docs.get(id)?))
     }
 
+    /// PROBE is what a look at the folder of the journal of document ID found ([`Document::probed`]).
+    pub fn probed(&mut self, id: DocId, probe: Option<skra::Probe>) {
+        self.text.store.update(|s| {
+            if let Ok(d) = s.docs.get_mut(id) {
+                d.probed(probe);
+            }
+        });
+    }
+
     /// The text of the views is coloured with H from the next frame on.
     pub fn set_highlighting(&mut self, h: Highlighting) {
         self.text.highlights.clear();
@@ -399,6 +410,7 @@ impl Documents {
                 goal: Vec::new(),
                 mark: false,
                 many: many::Many::default(),
+                placed: 0,
             },
         );
         Ok(obj)
@@ -514,7 +526,7 @@ impl Documents {
     }
 
     /// The document view V shows.
-    pub(crate) fn view_doc(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
+    pub fn view_doc(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
         let n = self.pane(v)?.n;
         Ok(self.text.store.state().view(n)?.doc)
     }
@@ -542,7 +554,8 @@ impl Documents {
         written
     }
 
-    /// Put BY's selections in view V. A step of the user's that is still growing ends: the cursors moved.
+    /// Put BY's selections in view V. A step of the user's that is still growing ends: the cursors moved. More than
+    /// [`skjal::CURSORS_MOST`] are refused.
     pub fn set_cursors(
         &mut self,
         e: &mut Engine,
@@ -550,6 +563,12 @@ impl Documents {
         by: WriterId,
         sels: &[Sel],
     ) -> villa::Result<()> {
+        if sels.len() > skjal::CURSORS_MOST {
+            return Err(villa::Error::refused(format!(
+                "A view has at most {} cursors.",
+                thousands(skjal::CURSORS_MOST)
+            )));
+        }
         let n = self.pane(v)?.n;
         self.text.store.update(|s| {
             let doc = s.view(n)?.doc;
@@ -565,8 +584,19 @@ impl Documents {
             }
             Ok::<(), villa::Error>(())
         })?;
+        if by == self.user_writer()
+            && let Some(p) = self.text.panes.get_mut(&v.key())
+        {
+            p.placed += 1;
+        }
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
+    }
+
+    /// How many times a move or a press put the user's cursors of view V somewhere: with the same number they are where an
+    /// edit left them.
+    pub fn cursors_placed(&self, v: Obj<ViewModel>) -> u64 {
+        self.pane(v).map_or(0, |p| p.placed)
     }
 
     /// BY's selections in view V now.

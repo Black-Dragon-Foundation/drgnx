@@ -16,18 +16,19 @@ pub const BATCH: usize = 256;
 /// The longest the first record of a batch waits for company.
 pub const BATCH_WAIT: Duration = Duration::from_millis(4);
 
-/// What gives the first frame of a segment that the syncer makes, off the thread that asks for it.
-pub(crate) type First = Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>;
+/// What gives whole frames on the syncer's thread, off the thread that asks for them.
+pub(crate) type Made = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<Vec<u8>> + Send>;
 
 pub(crate) enum Job {
     /// `bytes`, whole frames, to the end of the segment's file.
     Write { seg: Arc<Inner>, bytes: Vec<u8> },
+    /// The frames that `made` gives, to the end of the segment's file.
+    Made { seg: Arc<Inner>, made: Made },
     /// The segment's file is made, empty, and `first` is written to it. A segment that cannot be made has failed.
-    Start { seg: Arc<Inner>, first: First },
+    Start { seg: Arc<Inner>, first: Made },
     /// Everything queued before this is on disk: answer.
     Flush { reply: Sender<()> },
 }
-
 /// Waits until everything queued before this call is written.
 pub(crate) fn flush(b: &saman::Blocking) -> villa::Result<()> {
     let stopped = || villa::Error::unavailable("the log's writer thread has stopped");
@@ -91,6 +92,10 @@ fn process(b: &saman::Blocking, batch: Vec<Job>) {
                     None => pending.push((seg, bytes)),
                 }
             }
+            Job::Made { seg, made } => {
+                commit(b, &mut pending);
+                seg.write_made(b, made);
+            }
             Job::Start { seg, first } => {
                 commit(b, &mut pending);
                 seg.start(b, first);
@@ -129,16 +134,27 @@ impl Inner {
         eitri::sync::data(b, file)
     }
 
-    /// Makes the segment's file and writes `first` to it.
-    fn start(&self, b: &saman::Blocking, first: First) {
+    /// Writes the frames that `made` gives. An appender gave them no place: the segment is longer by them from now on.
+    fn write_made(&self, b: &saman::Blocking, made: Made) {
+        let Some(file) = self.file().filter(|_| !self.is_failed()) else {
+            return;
+        };
+        match made(b).and_then(|bytes| Ok(self.put(b, file, &bytes).map(|()| bytes.len())?)) {
+            Ok(n) => self.longer(n as u64),
+            Err(e) => self.fail(&e),
+        }
+    }
+
+    /// Makes the segment's file and writes `first` to it. `first` runs before there is a file.
+    fn start(&self, b: &saman::Blocking, first: Made) {
         let made = || -> villa::Result<(File, u64)> {
+            let bytes = first(b)?;
             if let Some(dir) = self.path().parent() {
                 eitri::fs::create_dir_all(b, dir)?;
             }
             let file = eitri::open_append(b, self.path(), Some(0o600))?;
             // what an earlier try left is no whole frame
             file.set_len(0)?;
-            let bytes = first()?;
             self.put(b, &file, &bytes)?;
             Ok((file, bytes.len() as u64))
         };

@@ -332,6 +332,7 @@ fn the_columns_of_a_row_are_cells_in_the_order_of_the_text() {
     assert_eq!(of(1, 3, 3), None);
     assert_eq!(of(3, 2, 2), Some((2, 2)), "the nearer side of a wide one");
 }
+
 /// A place in a very long line is found with a copy of the part that shows, not of the line.
 #[test]
 fn a_place_in_a_long_line_copies_no_whole_line() {

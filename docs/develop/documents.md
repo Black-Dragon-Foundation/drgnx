@@ -64,10 +64,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
      hash, seqs }` record (the intent) and waits until it is on disk, writes the file by the safe write
      (`docs/develop/standards/files.md`, bytes as they are, the file's mode kept), then queues the `Saved` record and
      starts the next segment. It gives a `SaveReceipt`, which has no
-     public constructor. `SaveJob::run_on(port)` then asks the hub how far it has taken the journal (`StreamPort::taken`)
-     and retires the segments the hub has taken and the file no longer needs (`Journal::retire`, which syncs the journal
-     first), on the job's worker. A hub that does not answer retires nothing and never fails the save.
+     public constructor.
   3. `Document::saved(receipt)` (on the document's owner) only checks that the receipt is of this document.
+
+  Then `Document::after_save()` gives what the journal does with the saved text (`AfterSave`). The owner runs it off its
+  thread when it knows what may be kept of the file (the next point).
 
   A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice. A crash
   inside step 2, after the file write and before the `Saved` record, leaves a `Saving` with no `Saved`: the restart hashes the file, and if it is the record's bytes
@@ -79,6 +80,13 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   refuses when the file holds another text or is gone: the save fails with the reason, the document becomes
   `Conflicted` with `SaveFailed`, the notice says why, and the text stays in the editor and in its journal. A file
   that already holds the bytes of the save counts as saved.
+- **The journal of a private file has its text only while something is not saved.** Private is a file that the user's
+  deny list or git keeps out, or whose name is one of a secret. Only the hub knows that, so the editor asks it
+  (`files/private`, `app/src/private.rs`) at each save, at each new connection, when a text is the file's again with no
+  save, when a file closes, and for the journals that a start finds. The word is used once and never kept, because the lists
+  change. With no hub or no answer nothing is removed, and the file is asked for again at the next of these. Neither the
+  save nor a key waits for the answer. For a normal file the editor also asks how far the hub has read the journals
+  (`streams/journal`), and drops what the hub has.
 - **The hub's reader moves past a segment only at its `End`.** At a rotation the writer queues `End` and then makes the next
   segment; the syncer is one FIFO, so an idle editor still gives the hub every event. A writer that opens a journal ends
   the segment a crash left open.
@@ -232,5 +240,5 @@ documents](ui.md); its sample is the file list there, at most 25 lines of plain 
 ## The port
 
 `StreamPort` is how a document reaches the hub. Every call returns at once, except `taken(doc)`, which asks the hub how far
-it has taken the document's journal (the `taken` rows of the `streams/journal` answer) and waits: only a save job's worker
-calls it. The wire implementation belongs to the viewer's hub link; tests use a stub.
+it has taken the document's journal (the `taken` rows of the `streams/journal` answer) and waits: only
+`Document::save_on` calls it, for a caller that may wait. The editor asks with a call of its own (`app/src/private.rs`).

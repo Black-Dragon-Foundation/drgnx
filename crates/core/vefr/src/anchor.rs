@@ -42,6 +42,16 @@ pub struct Moved {
     pub ins: usize,
 }
 
+thread_local! {
+    /// How many times this thread carried a place through a run of edits (the tests' measure of the work of a key press).
+    static CARRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has carried an anchor through a run of edits so far.
+pub fn carries() -> u64 {
+    CARRIES.with(std::cell::Cell::get)
+}
+
 /// Edits that each stand before the one made before it, with text between them that stays: every place is the same in the
 /// text before the run. Each has the sum of what it and the ones made before it in the run add to the text.
 #[derive(Clone, Debug, Default)]
@@ -62,6 +72,7 @@ impl Run {
 
     /// `p` carried through the edits of the run from its number `from` on.
     fn carry(&self, from: usize, p: usize, bias: Bias) -> usize {
+        CARRIES.with(|n| n.set(n.get() + 1));
         // the edits from `first` on are at or before `p`; the ones made before them are after it
         let first = self.0.partition_point(|(m, _)| m.at > p).max(from);
         let (Some((m, sum)), Some((_, all))) = (self.0.get(first), self.0.last()) else {

@@ -57,7 +57,14 @@ number) and `End`. `End` is the last record of a segment: a rotation queues it b
 `End` is the live tail. `retire(taken)` works from the journal's newest `Saved` record: it keeps the segment that holds the
 save point's event and every later one, removes only segments before both the hub's position and that save point, and never
 the segment being written. With no save point it removes nothing. A reader that holds the file open and reads nothing never
-slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
+slows the writer. The hub's position comes from its `streams/journal` answer.
+
+**What a record says beside the text.** A step says how it was made (`Made`: one byte with a fixed number, and the name of
+a command; a number that is not known is read as `Other`), the group of the steps that one command made in several files,
+the line of its main change, and for each of its texts whether that is a secret (`StepEdit::secret`). `Base`, `Saving` and
+`Whole` say the time and the git head (`Head`: the branch and the commit; none without git). A text that the disk brought is a
+`Disk` record (kind 12): only the changed parts, the hash of the file that it brings, and no person as its maker. A restart
+does not show it as not saved.
 
 **Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
 store transaction (new seals, index, folded numbers), and only then rename and remove files. `Log::load` finishes a crash anywhere
@@ -119,11 +126,21 @@ record of the new segment is `Whole` (kind 11): the text of the document as it i
 records that were lost. Until then typing goes on in memory, a save writes the file as always, and `Document::trouble` says
 that the text is not protected.
 
-**What stays after a save.** The file has the text, so the journal needs its old segments no more, also with no hub
-(`Journal::save_reached`). These stay: the segment that holds the event of the newest save point, the segment that is
-written, and typed text that was set aside. A large text is not written to the journal again at each save: up to 32 small
-segments stay then (`SAVES_WITH_NO_TEXT`), and the next save drops them. Each file that was edited once keeps one small folder
-with its lock.
+**What stays after a save.** The file has the text, so the journal needs its old segments no more. What it may keep depends
+on the file (`Journal::settle`, `Keep`):
+
+- `Text`, a normal file: the segments that the hub has not read stay, the segment that holds the event of the newest save
+  point, the segment that is written, and typed text that was set aside. The text of a small file is written again at each
+  save. That of a large one is not: up to 32 small segments stay then (`SAVES_WITH_NO_TEXT`), and the next save drops them.
+- `Nothing`, a private file: the journal holds none of the file's text. The next segment names the file and the hash of
+  its text (`Base`) and the event numbers. That goes to the disk first, then all older segments go, also those that the
+  hub has not read. A crash between the two leaves more text, never less. The first step after it writes the text of the
+  base again, on the journal's own thread, and the next save removes it. So the hub's stream has none of the typing in such
+  a file that it did not read before the save. Typed text that was set aside stays: it is nowhere else.
+- `NotKnown`: nothing is removed.
+
+`Journal::forget_left` does the same for a journal that nobody has open. Each file that was edited once keeps one small
+folder with its lock. Who knows which file is private is in [the documents](documents.md).
 
 **One place for a file.** The journal of a file is in one folder for each user, whichever project opened the file
 (`runstav::paths::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
