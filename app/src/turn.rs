@@ -31,9 +31,17 @@ impl App {
         self.read_composed(desk);
         let mut out = Changed::Nothing;
         loop {
-            let mut did = vec![self.run_keys(b)?, self.run_palette(b), self.run_start()?];
+            let mut did = vec![
+                self.run_held(b),
+                self.run_keys(b)?,
+                self.run_palette(b),
+                self.run_start()?,
+            ];
             // a key, a row or a button asked: it is done in this turn, whatever ran the command
             for (window, act) in self.take_shell_acts() {
+                if act == WindowAct::Close {
+                    self.finish_held(b, desk, window);
+                }
                 if act == WindowAct::Close && self.stays_open(window) {
                     did.push(self.all_dirty());
                     continue;
@@ -55,15 +63,15 @@ impl App {
             }
             // a paste takes the clipboard after what was copied before it, and its place before the keys after it
             let pasted = self.paste.take();
-            if let Some(window) = pasted {
-                did.push(self.paste_from(b, window, desk.paste()));
+            if let Some((window, view)) = pasted {
+                did.push(self.paste_from(b, window, view, desk.paste()));
             }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {
                     out = more;
                 }
             }
-            if pasted.is_none() || out == Changed::Quit {
+            if (pasted.is_none() && !self.held_can_run()) || out == Changed::Quit {
                 break;
             }
         }

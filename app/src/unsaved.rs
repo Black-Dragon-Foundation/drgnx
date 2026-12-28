@@ -9,7 +9,7 @@
 
 use runstav::path_text;
 use serde_json::json;
-use skjal::{DocState, Kept};
+use skjal::{DocState, Kept, Unread, WhyUnread};
 use skra::Trouble;
 use smidja::{How, OpenOpts, Origin, Ref, WinId, WorkbenchRead};
 use std::collections::BTreeSet;
@@ -66,19 +66,30 @@ impl Unsaved {
     }
 }
 
-/// The notice for the file PATH whose journal cannot be read, and is kept in the folder KEPT. HOME in it is `~`.
-pub(crate) fn damaged(path: &Path, kept: &Path, home: Option<&Path>) -> Notice {
-    let name = path.file_name().unwrap_or(path.as_os_str());
+/// The notice for the journal U, which cannot be read and stays where it is. HOME in it is `~`.
+pub(crate) fn unread(u: &Unread, home: Option<&Path>) -> Notice {
+    let name = u.path.as_deref().and_then(Path::file_name);
+    let of = name.map_or_else(
+        || "a file".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let why = match &u.why {
+        WhyUnread::Damaged => format!("The safety copy of {of} is damaged."),
+        WhyUnread::OtherVersion => {
+            format!("A different version of drgnx made the safety copy of {of}.")
+        }
+        WhyUnread::Failed(e) => format!("The safety copy of {of} cannot be read: {e}."),
+    };
+    let key = u.path.as_ref().unwrap_or(&u.folder);
     Notice {
         source: "editor".into(),
         level: Level::Error,
         title: "Unsaved text cannot be read".to_owned(),
         text: format!(
-            "The safety copy of {} is damaged. It is kept in {}.",
-            name.to_string_lossy(),
-            crate::start::shown_path(kept, home)
+            "{why} It is kept in {}.",
+            crate::start::shown_path(&u.folder, home)
         ),
-        key: Some(DedupTag(format!("damaged:{}", path_text::encode(path)))),
+        key: Some(DedupTag(format!("unread:{}", path_text::encode(key)))),
         ..Notice::default()
     }
 }
@@ -139,8 +150,8 @@ impl App {
             found.files.retain(|p| p.starts_with(&root));
             // a journal that does not say its file is named too: it may be of this project
             found
-                .damaged
-                .retain(|p| p.starts_with(&root) || p.starts_with(&journals));
+                .unread
+                .retain(|u| u.path.as_ref().is_none_or(|p| p.starts_with(&root)));
             if found != Kept::default() {
                 post.send(Msg::Unsaved { root, found });
             }
@@ -151,15 +162,14 @@ impl App {
     /// The journals have text of files of the project ROOT that is not saved (FOUND): the files have their marks, one
     /// notice says so, and their tabs come. A journal that cannot be read has a notice of its own. Whether something shows.
     pub(crate) fn unsaved_found(&mut self, root: &Path, found: &Kept) -> bool {
+        self.journals_left(found.saved.iter().cloned());
         if self.project.as_ref().map(|p| p.root()) != Some(root) {
             return false;
         }
-        if let Some(journals) = &self.unsaved.journals {
-            let env = stig::Env::process();
-            let home = env.home().map(Path::new);
-            for path in &found.damaged {
-                self.notices.post(damaged(path, journals, home));
-            }
+        let env = stig::Env::process();
+        let home = env.home().map(Path::new);
+        for u in &found.unread {
+            self.notices.post(unread(u, home));
         }
         let files = &found.files;
         // a file that was typed in since the start is not one of the last time
@@ -169,7 +179,7 @@ impl App {
             .cloned()
             .collect();
         if back.is_empty() {
-            return !found.damaged.is_empty();
+            return !found.unread.is_empty();
         }
         self.unsaved.kept = back
             .iter()

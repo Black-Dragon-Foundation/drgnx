@@ -23,8 +23,11 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - Text that you type or paste takes the place of the selection. With a selection, a delete key deletes the selection.
 - A key such as `C-x C-s` is two keys, one after the other. Press the second one within 2 seconds.
 - A new line has the line ends of the file. The editor does not change the other line ends.
-- A paste can take a moment, because a different program gives the text. You can type on: the text goes in where the cursor
-  was when you pressed the key. When the program closes first, a notice says that the paste did not run.
+- A paste can take a moment, because a different program gives the text. The status bar then says "Waiting for the
+  clipboard". You can type on: the text goes in where the cursor was when you pressed the key. A command that changes the
+  text, or a save, waits for the paste, and so does what you type after that command. To stop the wait, press `escape` (`C-g`
+  in Emacs keys): what waited is then done without the paste. When the program closes first, or the file changes on the disk,
+  a notice says that the paste did not run.
 
 ## Words, lines and indents
 
@@ -39,7 +42,7 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 | move the line up or down | `edit.move-line-up`, `edit.move-line-down` | `alt+up`, `alt+down` | `M-up`, `M-down` |
 | copy the line up or down | `edit.copy-line-up`, `edit.copy-line-down` | `ctrl+shift+alt+up`, `ctrl+shift+alt+down` | `M-S-up`, `M-S-down` |
 | join the line with the next one | `edit.join-lines` | `ctrl+k j` | `C-c j` |
-| join the line with the one before | `edit.join-line-above` | | `M-^` |
+| join the line with the one before | `edit.join-line-above` | `ctrl+k shift+j` | `M-^` |
 | start a new line below or above | `edit.insert-line-below`, `edit.insert-line-above` | `ctrl+enter`, `ctrl+shift+enter` | `C-RET`, `C-S-RET` |
 
 - The indent is the one that the file has: tabs, or a number of spaces. The status bar shows it. A file with no indent gets
@@ -106,8 +109,10 @@ You can close a tab, a window or the editor at any time: it asks nothing, and yo
 - When you start the editor again, the files are open, with your text and your cursor. One notice says so.
 - After a crash it is the same. At most the last keys before the crash are lost.
 - When the disk is full, you can go on typing and saving, but text that is not saved is not protected against a crash. The
-  status bar says so for as long as it lasts.
-- When the safety copy of a file is damaged, a notice names it. The damaged copy is not deleted.
+  status bar says so for as long as it lasts. After such a crash the editor can also call a file unsaved, or changed, that you
+  had saved: the text in the file is right.
+- When the safety copy of a file cannot be read, a notice says why and names its folder. Nothing deletes it. The cause can
+  be that it is damaged, that a different version of drgnx made it, or that the system refuses the read.
 
 ## When you cannot type
 

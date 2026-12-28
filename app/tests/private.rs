@@ -1,0 +1,181 @@
+//! What the journal of a file keeps once all of its text is saved: nothing of a private file, as the hub says which one is
+//! (docs/develop/documents.md). test-pattern: real socket (the stub hub of `erindi::stub`); the files and the journals are
+//! real ones in a temp folder, and what a journal has is read from the bytes of its segments.
+
+use drgnx::frame::App;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+use crate::common;
+use crate::cursor::{in_file, keys, start_of};
+use crate::explorer::{Wire, app_at, lose_unseen, pool, until};
+use crate::pane::{notices, rows_are, until_app};
+use crate::thumb::views;
+use crate::typing::save;
+
+const ASKS: &str = "files/private";
+
+/// The folder of the journal of FILE, whose app has its folders in DIR.
+fn journal(dir: &Path, file: &Path) -> PathBuf {
+    let root = runstav::paths::file_journals_in(&dir.join("streams"));
+    skra::Journal::folder(&root, skra::doc_id_of(file))
+}
+
+/// Whether some file of the journal of FILE has WORD.
+fn has(b: &saman::Blocking, dir: &Path, file: &Path, word: &str) -> bool {
+    let word = word.as_bytes();
+    eitri::fs::read_dir(b, journal(dir, file))
+        .unwrap()
+        .map(|e| eitri::fs::read(b, e.unwrap().path()).unwrap())
+        .any(|bytes| bytes.windows(word.len()).any(|w| w == word))
+}
+
+fn says(word: &str) -> Value {
+    json!({ "files": [word] })
+}
+
+/// The app takes what the hub said, until the journal of FILE has no WORD.
+fn until_gone(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    (dir, file): (&Path, &Path),
+    word: &str,
+) {
+    until_app(b, rt, app, |app| {
+        app.flush_io();
+        !has(b, dir, file, word)
+    });
+}
+
+/// The app has the answer to the next question, and did what it says.
+fn answered(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+    until_app(b, rt, app, |app| app.journals_asked() == 0);
+    app.flush_io();
+}
+
+macro_rules! run {
+    ($name:ident, |$b:ident, $rt:ident, $dir:ident, $stub:ident, $app:ident, $file:ident| $body:block) => {
+        #[test]
+        fn $name() {
+            saman::entry(|$b| {
+                let $rt = pool();
+                let temp = tempfile::tempdir().unwrap();
+                let $dir = temp.path();
+                let (mut wire, mut $app, $file) = in_file($b, &$rt, $dir, "TOKEN=abc");
+                let $stub: &mut Wire = &mut wire;
+                $body
+                drop((wire, $app, $rt, $file));
+            })
+            .unwrap();
+        }
+    };
+}
+
+run!(
+    the_journal_of_a_private_file_has_none_of_its_text_after_each_save,
+    |b, rt, dir, stub, app, file| {
+        for word in ["ignored", "denied"] {
+            stub.answer(ASKS, says(word));
+            common::type_keys(&mut app, b, 1, word);
+            app.keep_unsaved(b).unwrap();
+            assert!(has(b, dir, &file, word), "it is not saved");
+            save(b, &rt, &mut app);
+            until_gone(b, &rt, &mut app, (dir, &file), word);
+            assert!(!has(b, dir, &file, "TOKEN"));
+        }
+        // the undo of this run is still there, and is kept until it is saved
+        keys(&mut app, b, &["ctrl+z"]);
+        app.keep_unsaved(b).unwrap();
+        assert!(has(b, dir, &file, "TOKEN"));
+        let ask = rt.block_on(until(stub, ASKS));
+        assert_eq!(ask["params"]["paths"], json!([file.to_str().unwrap()]));
+    }
+);
+
+run!(
+    with_no_word_nothing_is_removed_and_the_next_connection_asks_again,
+    |b, rt, dir, stub, app, file| {
+        stub.answer(ASKS, says("not-known"));
+        common::type_keys(&mut app, b, 1, "typed ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        assert!(has(b, dir, &file, "typed "));
+        stub.answer(ASKS, says("ignored"));
+        lose_unseen(&rt, stub);
+        until_gone(b, &rt, &mut app, (dir, &file), "typed ");
+        assert!(!has(b, dir, &file, "TOKEN"));
+    }
+);
+
+run!(
+    a_normal_file_keeps_what_the_hub_has_not_read,
+    |b, rt, dir, stub, app, file| {
+        stub.answer(ASKS, says("normal"));
+        common::type_keys(&mut app, b, 1, "typed ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        assert!(has(b, dir, &file, "typed "));
+        // its journal is settled: a new connection has nothing to ask
+        lose_unseen(&rt, stub);
+        app.poll_hub(b).unwrap();
+        assert_eq!(app.journals_asked(), 0);
+        assert!(stub.try_next().is_none_or(|r| r["method"] != ASKS));
+    }
+);
+
+run!(
+    a_text_that_is_the_files_again_with_no_save_leaves_the_journal,
+    |b, rt, dir, stub, app, file| {
+        stub.answer(ASKS, says("denied"));
+        common::type_keys(&mut app, b, 1, "typed");
+        app.keep_unsaved(b).unwrap();
+        keys(&mut app, b, &["ctrl+z"]);
+        until_gone(b, &rt, &mut app, (dir, &file), "typed");
+    }
+);
+
+run!(
+    a_file_that_closes_before_the_word_comes_leaves_no_text,
+    |b, rt, dir, stub, app, file| {
+        stub.hold(ASKS);
+        common::type_keys(&mut app, b, 1, "typed ");
+        save(b, &rt, &mut app);
+        let ask = rt.block_on(until(stub, ASKS));
+        app.close_file_tab(1, &file).unwrap();
+        common::draw(&mut app, b, 1);
+        assert!(has(b, dir, &file, "typed "));
+        stub.answer(ASKS, says("ignored"));
+        stub.push(&json!({ "id": ask["id"], "result": says("ignored") }));
+        until_gone(b, &rt, &mut app, (dir, &file), "typed ");
+        assert!(!has(b, dir, &file, "TOKEN"));
+    }
+);
+
+run!(
+    a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows,
+    |b, rt, dir, stub, app, file| {
+        // the editor ends before the hub says anything
+        stub.hold(ASKS);
+        common::type_keys(&mut app, b, 1, "typed ");
+        save(b, &rt, &mut app);
+        assert!(has(b, dir, &file, "typed "));
+        drop(app);
+        stub.answer(ASKS, says("ignored"));
+        app = app_at(b, &rt, dir, stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, file.parent().unwrap()).unwrap();
+        app.pin_file_tab(1, &file).unwrap();
+        until_gone(b, &rt, &mut app, (dir, &file), "typed ");
+        assert!(!has(b, dir, &file, "TOKEN"));
+        rows_are(b, &rt, &mut app, &["typed TOKEN=abc"]);
+        // the first key finds the journal as it is now
+        app.poll_hub(b).unwrap();
+        let view = views(&mut app)[0];
+        common::click(&mut app, b, 1, start_of(view, 0));
+        common::type_keys(&mut app, b, 1, "new ");
+        app.keep_unsaved(b).unwrap();
+        assert!(has(b, dir, &file, "new "));
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+    }
+);

@@ -3,7 +3,8 @@
 //! that window gets a new frame. A command that asks for more cursors than a view has changes nothing, and a notice says
 //! so ([`App::too_many`]).
 
-use mynd::{Look, Motion, TooMany, thousands};
+use mynd::view::ViewModel;
+use mynd::{Look, Motion, Obj, TooMany, thousands};
 use serde_json::json;
 use tidindi::{DedupTag, Level, Notice};
 
@@ -31,10 +32,20 @@ const MOTIONS: [(&str, Motion); 12] = [
 impl App {
     /// Run the cursor, selection or copy command ID in window OS.
     pub(crate) fn cursor_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
-        let focused = self.docs.documents().focused_view(os);
-        let view = focused
-            .or_else(|| self.shown_view(os).map(|(_, v)| v))
-            .ok_or_else(|| villa::Error::invalid("No file is open."))?;
+        let view = self.edited_view(os)?;
+        match self.hold_command(os, view, id)? {
+            Some(done) => Ok(done),
+            None => self.cursor_in(os, view, id),
+        }
+    }
+
+    /// [`App::cursor_command`] in view VIEW, at once.
+    pub(crate) fn cursor_in(
+        &mut self,
+        os: u64,
+        view: Obj<ViewModel>,
+        id: &str,
+    ) -> villa::Result<Changed> {
         let look = match id {
             "cursor.next-match" => Some(Look::Next),
             "cursor.skip-match" => Some(Look::Skip),

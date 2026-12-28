@@ -340,8 +340,16 @@ impl App {
     }
 
     /// The user closes tab TAB of window OS: when it had the keys, they go to the tab that is current then in the active
-    /// group.
+    /// group. Keys that wait there for a paste go in first: the turn closes the tab after them.
     pub(crate) fn close_tab(&mut self, os: u64, tab: TabId) -> Result<(), Refusal> {
+        if self.closes_after_held(os, tab) {
+            return Ok(());
+        }
+        self.close_now(os, tab)
+    }
+
+    /// [`App::close_tab`], at once.
+    pub(crate) fn close_now(&mut self, os: u64, tab: TabId) -> Result<(), Refusal> {
         let had = self.focused_tab(os).is_some_and(|(t, _)| t == tab);
         self.intent(os, |d, _| d.close(tab, Origin::User).map(|_| ()))?;
         if had {
@@ -557,6 +565,10 @@ impl App {
                     .filter(|t| t.dirty)
                     .map_or_else(String::new, |_| "Not saved".to_owned()),
                 not_kept: self.unsaved.not_kept(),
+                pasting: crate::nav::shown_tab(parts, win)
+                    .and_then(|t| self.doc_of_tab(t))
+                    .filter(|doc| self.paste_waits(*doc))
+                    .map_or_else(String::new, |_| "Waiting for the clipboard".to_owned()),
                 hold,
                 empty,
                 ..StatusBar::default()

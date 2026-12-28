@@ -1,10 +1,10 @@
 //! Selections: the clipboard (`wl_data_device`) and the primary selection (`zwp_primary_selection_device_v1`).
 //!
 //! Threads: the managers, the devices, the offers and our sources are reader-queue objects, so the reader
-//! (`Shared::selections`) is what both threads see.  The host's thread only sends requests (own, disown, `receive`)
-//! and reads its pipe with a timeout (`sel_read`), or gives the read to a thread of the host, which ends with the offer
-//! (`sel_ask`); the reader writes our bytes from its poll loop with non-blocking writes
-//! (`clipboard::SendBytes`), each descriptor closed when written or after 5 s.
+//! (`Shared::selections`) is what both threads see. The host's thread only sends requests (own, disown, `receive`). It reads
+//! the pipe of a `receive` with a timeout (`sel_read`), or a thread of the host reads it, and that read ends with the offer
+//! (`sel_ask`). The reader writes our bytes from its poll loop with non-blocking writes (`clipboard::SendBytes`), and
+//! closes each descriptor when it is written, or after 5 s.
 //!
 //! Locks: `Selections` is taken before libwayland's (requests are sent while holding it), never the other way round.
 

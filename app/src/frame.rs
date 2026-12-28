@@ -238,10 +238,14 @@ pub struct App {
     pub(crate) panes: crate::pane::Panes,
     /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
     pub(crate) unsaved: crate::unsaved::Unsaved,
-    /// A window whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
-    pub(crate) paste: Option<u64>,
+    /// The files whose journals wait for the hub's word what they may keep (`app::private`).
+    pub(crate) private: crate::private::Private,
+    /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
+    pub(crate) paste: Option<(u64, tafl::Obj<mynd::view::ViewModel>)>,
     /// The pastes whose text another program has not given yet (`app::paste`).
     pub(crate) pastes: crate::paste::Pastes,
+    /// The keys that wait for a paste before them (`app::held`).
+    pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
 }
@@ -465,8 +469,10 @@ impl App {
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
+            private: Default::default(),
             paste: None,
             pastes: Default::default(),
+            later: Default::default(),
             matches: Default::default(),
         };
         app.check_recent();
@@ -758,6 +764,9 @@ impl App {
                 // the chrome says it (`App::say_trouble`)
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
+                Msg::Private(told) => self.private_told(told),
+                Msg::Closed(path) => self.journals_left([path.clone()]),
+                Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
                 Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
                 Msg::LookEnded(look) => {
@@ -785,6 +794,7 @@ impl App {
                 },
                 Msg::Pane => {
                     self.take_read();
+                    self.ask_for_read_files();
                     shown = true;
                 }
                 Msg::Gone(root, gone) => {
@@ -813,6 +823,7 @@ impl App {
                     shown |= self.explorer_away();
                     shown |= self.explorer_hub();
                     self.quick_hub();
+                    self.ask_private();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -1025,6 +1036,11 @@ impl App {
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
+        }
+        // the keys that wait for a paste go in first: the turn closes the window after them
+        if matches!(ev.event, ShellEvent::Close) && self.holds_in(ev.window) {
+            self.shell_acts.push((ev.window, WindowAct::Close));
+            return Ok(self.all_dirty());
         }
         // the desktop asks for the close; a window that stays keeps its scale
         if matches!(ev.event, ShellEvent::Close) && self.stays_open(ev.window) {

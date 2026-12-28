@@ -59,6 +59,8 @@ tafl::model! {
         pub unsaved: String,
         /// Text that is not saved is only in memory: a crash would lose it (empty: it is kept).
         pub not_kept: String,
+        /// `Waiting for the clipboard`, while a paste in the file that shows has no text yet.
+        pub pasting: String,
     }
 }
 

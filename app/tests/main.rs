@@ -33,6 +33,7 @@ mod perf;
 mod pointer_edges;
 mod pointer_scale;
 mod pool_io;
+mod private;
 mod project;
 mod quick;
 mod raster;

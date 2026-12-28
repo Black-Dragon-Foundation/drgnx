@@ -314,6 +314,10 @@ keys = "ctrl+k j"
 when = "fileText"
 
 [[bind]]
+command = "edit.join-line-above"
+keys = "ctrl+k shift+j"
+when = "fileText"
+[[bind]]
 command = "edit.insert-line-below"
 keys = "ctrl+enter"
 when = "fileText"

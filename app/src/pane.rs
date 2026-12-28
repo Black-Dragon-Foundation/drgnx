@@ -24,7 +24,7 @@ use kvardi::Lp;
 use mynd::view::ViewModel;
 use runstav::path_text;
 use skald::registry::Grammars;
-use skjal::{Conflict, DocEvent, DocState, ReadOnlyWhy};
+use skjal::{Conflict, DocEvent, DocState, ReadOnlyWhy, Unread, WhyUnread};
 use skra::DocId;
 use smidja::{Ref, TabId, WorkbenchRead as _};
 use tafl::{Obj, Origin};
@@ -301,8 +301,8 @@ struct Wanted {
 }
 
 /// The document of the file that WANT names with its unsaved text of an earlier run, from the journals under ROOT. TEXT is
-/// what the file has now; none: it is gone. A journal that cannot be read is set aside, never deleted, and the user hears
-/// where it is; then the file's own text shows.
+/// what the file has now; none: it is gone. A journal that is damaged, or that another version wrote, is set aside, never
+/// deleted, and the user hears where it is; then the file's own text shows.
 fn restored(
     b: &saman::Blocking,
     want: &Wanted,
@@ -311,21 +311,29 @@ fn restored(
     ro: Option<ReadOnlyWhy>,
 ) -> villa::Result<skjal::Document> {
     let path = &want.path;
-    match skjal::Document::restore_text(b, root, path, text, ro.clone()) {
-        Err(e) if e.kind() == villa::Kind::Invalid => {
-            let kept = skra::Journal::set_aside(b, root, skra::doc_id_of(path))?;
-            tracing::warn!(
-                "the journal of {} is set aside in {}: {e}",
-                path.display(),
-                kept.display()
-            );
-            let env = stig::Env::process();
-            let home = env.home().map(Path::new);
-            want.notices.post(crate::unsaved::damaged(path, root, home));
-            skjal::Document::restore_text(b, root, path, text, ro)
-        }
-        done => done,
+    let e = match skjal::Document::restore_text(b, root, path, text, ro.clone()) {
+        Err(e) => e,
+        done => return done,
+    };
+    let why = WhyUnread::of(&e);
+    if matches!(why, WhyUnread::Failed(_)) {
+        return Err(e);
     }
+    let kept = skra::Journal::set_aside(b, root, skra::doc_id_of(path))?;
+    tracing::warn!(
+        "the journal of {} is set aside in {}: {e}",
+        path.display(),
+        kept.display()
+    );
+    let env = stig::Env::process();
+    let home = env.home().map(Path::new);
+    let unread = Unread {
+        path: Some(path.clone()),
+        folder: kept,
+        why,
+    };
+    want.notices.post(crate::unsaved::unread(&unread, home));
+    skjal::Document::restore_text(b, root, path, text, ro)
 }
 
 /// The document of a file that is read into memory, with its unsaved text of an earlier run. READONLY: the user may not
@@ -799,6 +807,35 @@ impl App {
         }
     }
 
+    /// The files whose text is saved and whose journal has not dropped yet what it may not keep of it.
+    pub(crate) fn unsettled_texts(&self) -> Vec<PathBuf> {
+        let files = self.panes.files.keys();
+        files
+            .filter(|path| self.after_save(path).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// The document of the file PATH, once it is read.
+    pub(crate) fn text_at(&self, path: &Path) -> Option<DocId> {
+        match self.panes.files.get(path)?.shows {
+            Shows::Text(id) => Some(id),
+            Shows::Nothing | Shows::Why(_) => None,
+        }
+    }
+
+    /// What the journal of the open file PATH does now that all of its text is saved.
+    pub(crate) fn after_save(&self, path: &Path) -> Option<skjal::AfterSave> {
+        let docs = self.docs.docs();
+        docs.text_doc(self.text_at(path)?, skjal::Document::after_save)
+            .ok()?
+    }
+
+    /// Whether the table has the file PATH: its text, or a read of it.
+    pub(crate) fn holds_file(&self, path: &Path) -> bool {
+        self.panes.files.contains_key(path)
+    }
+
     /// The tabs of files say what their file is: its icon, that it was deleted and that it is not saved. The one writer of
     /// the three.
     pub(crate) fn mark_file_tabs(&mut self) {
@@ -827,6 +864,20 @@ impl App {
         if want.is_empty() {
             return;
         }
+        // a text that was brought back to the file's with no save
+        let saved = |id: &TabId, dirty: bool| {
+            let t = snap.parts().tabs.get(id)?;
+            match &t.r {
+                Ref::File { path, .. } if t.dirty && !dirty => {
+                    Some(PathBuf::from(path_text::decode(path)))
+                }
+                _ => None,
+            }
+        };
+        let mut saved = want
+            .iter()
+            .filter_map(|(id, _, _, dirty)| saved(id, *dirty));
+        let ask = saved.any(|path| !self.private.asks_for(&path));
         let done = smidja::transact(&snap, |d| {
             for (id, icon, marks, dirty) in want {
                 let fields = smidja::TabFields {
@@ -842,6 +893,9 @@ impl App {
         match done {
             Ok(((), changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
             Err(r) => tracing::debug!("the tabs were not marked: {r}"),
+        }
+        if ask {
+            self.ask_private();
         }
     }
 
@@ -1046,6 +1100,8 @@ impl App {
         for path in changed {
             self.start_read(path, None);
         }
+        // before the files that close with it are let go: each is asked for once
+        self.ask_private();
         self.let_go_files();
         self.closing_goes_on(written);
     }
@@ -1084,6 +1140,13 @@ impl App {
         if shown || stays {
             return;
         }
+        // the journal is let go on another thread, which says so after it: then the hub is asked
+        let owes = self.private.is_left(&path) || self.after_save(&path).is_some();
+        let link = self.link.clone().filter(|_| owes);
+        let closed = link.map(|link| crate::private::Closed {
+            link,
+            path: path.clone(),
+        });
         let Some(file) = self.panes.files.remove(&path) else {
             return;
         };
@@ -1109,7 +1172,8 @@ impl App {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,
         };
-        (self.panes.closer)(Box::new((file.watches, doc)));
+        // the word that it is closed goes last
+        (self.panes.closer)(Box::new((file.watches, doc, closed)));
     }
 
     /// Files above BYTES are mapped and show their start first: for a test, which has no file of 64 MB.
@@ -1728,6 +1792,7 @@ impl App {
                                 .unwrap_or(false);
                         let before = docs.reload_text(&mut self.engine, doc);
                         (self.panes.closer)(Box::new(before));
+                        self.pastes_lost(&path, id);
                         (id, cut)
                     }
                     None => (docs.open_text(doc), false),

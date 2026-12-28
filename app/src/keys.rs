@@ -238,6 +238,10 @@ impl App {
     /// the desktop for the clipboard ([`App::turn`]), which never waits: the ones after it go on in the same turn.
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
+        // a paste that a held key asked for comes first
+        if self.paste.is_some() {
+            return Ok(out);
+        }
         let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
         while let Some((os, input)) = waiting.next() {
             match &input {
@@ -446,16 +450,15 @@ impl App {
     }
 
     /// The one door of a user's command (the palette's choice, a chord, a click), run in window OS with ARGS. A command
-    /// that fails is one notice for the user and never an error of the run loop.
+    /// that fails is one notice for the user and never an error of the run loop. It ends the run of typing ([`ends_step`])
+    /// and a composition.
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
-        // a command ends the run of typing and a composition; a delete goes on with the run of deletes, and a tab with the
-        // typing
         let docs = self.docs.documents();
         if let Some(view) = docs.focused_view(os) {
             docs.drop_composing(view);
-            if !id.starts_with("edit.delete-") && id != "edit.tab" {
+            if ends_step(id) {
                 docs.end_step(view);
             }
         }
@@ -579,6 +582,10 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({ "focus": "previous" })),
 }
 
+/// Whether the command ID ends the run of typing: a delete goes on with the run of deletes, and a tab with the typing.
+pub(crate) fn ends_step(id: &str) -> bool {
+    !id.starts_with("edit.delete-") && id != "edit.tab"
+}
 /// The text a key types: a character with no control key.
 pub(crate) fn typed(ev: &KeyEvent) -> Option<String> {
     match ev.key {

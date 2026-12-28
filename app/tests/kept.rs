@@ -87,15 +87,16 @@ run!(
     }
 );
 
-run!(
-    agents_get_the_text_that_is_not_saved_from_the_folder_of_the_editor,
-    "one",
-    |b, rt, app, file| {
-        let streams = file.ancestors().map(|a| a.join("streams"));
-        let streams = streams.into_iter().find(|at| eitri::fs::is_dir(b, at));
+#[test]
+fn agents_get_the_text_that_is_not_saved_from_the_folder_of_the_editor() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, file) = in_file(b, &rt, dir.path(), "one");
+        let streams = dir.path().join("streams");
         let project = file.parent().unwrap();
         let bus = straumr::Bus::new(straumr::Limits::default());
-        let hub = laekr::streams::Service::open(b, &streams.unwrap(), bus).unwrap();
+        let hub = laekr::streams::Service::open(b, &streams, bus).unwrap();
         rt.block_on(hub.open_project(project, "main")).unwrap();
         let unsaved = || {
             let got = rt.block_on(hub.unsaved_texts(project)).unwrap();
@@ -114,6 +115,32 @@ run!(
         save(b, &rt, &mut app);
         assert_eq!(unsaved(), [], "the file has it");
         hub.stop(b);
+        drop((stub, app));
+    })
+    .unwrap();
+}
+
+run!(
+    the_first_key_of_a_file_waits_for_no_folder,
+    "one",
+    |b, rt, app, file| {
+        let dir = file.parent().unwrap().parent().unwrap();
+        let root = runstav::paths::file_journals_in(&dir.join("streams"));
+        let journal = skra::Journal::folder(&root, skra::doc_id_of(&file));
+        let gate = Arc::new(eitri::fs::disk::slow(&journal));
+        let (held, ui) = (gate.clone(), std::thread::current().id());
+        let on_ui = saman::spawn_thread("test:gate", move |_| {
+            held.reached();
+            let on_ui = held.waits_on(ui);
+            held.release();
+            on_ui
+        })
+        .unwrap();
+        common::type_keys(&mut app, b, 1, "my ");
+        assert!(!saman::join(b, on_ui).unwrap(), "the key waited");
+        assert_eq!(app.window_rows(1), ["my one"]);
+        app.keep_unsaved(b).unwrap();
+        assert!(eitri::fs::is_dir(b, &journal), "and the text is kept");
     }
 );
 
@@ -284,6 +311,45 @@ fn a_restart_with_another_text_in_the_file_has_the_text_and_no_save_goes_over_it
         until_app(b, &rt, &mut app, |app| !titled(app, NOT_SAVED).is_empty());
         assert_eq!(on_disk(b, &file), "theirs");
         assert_eq!(app.window_rows(1), ["my one"]);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_start_with_a_damaged_safety_copy_names_the_folder_that_it_is_kept_in() {
+    use std::io::Write as _;
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, file) = in_file(b, &rt, dir.path(), "one");
+        common::type_keys(&mut app, b, 1, "my ");
+        app.keep_unsaved(b).unwrap();
+        drop(app);
+        let root = runstav::paths::file_journals_in(&dir.path().join("streams"));
+        let at = skra::Journal::folder(&root, skra::doc_id_of(&file));
+        let mut frame = Vec::new();
+        skra::frame(&[0xff; 9], &mut frame);
+        let mut seg = eitri::open_append(b, &at.join("0000.seg"), None).unwrap();
+        seg.write_all(&frame).unwrap();
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, file.parent().unwrap()).unwrap();
+        let title = "Unsaved text cannot be read";
+        until_app(b, &rt, &mut app, |app| !titled(app, title).is_empty());
+        let name = at.file_name().unwrap().to_string_lossy().into_owned();
+        let said = titled(&app, title).remove(0).1;
+        assert!(said.ends_with(&format!("{name}.")), "{said}");
+        // the file opens with its own text, and the notice then names the place that the copy was moved to
+        app.pin_file_tab(1, &file).unwrap();
+        rows_are(b, &rt, &mut app, &["one"]);
+        let said = titled(&app, title);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].1.ends_with(&format!("{name}.damaged-1.")),
+            "{said:?}"
+        );
+        assert!(said[0].1.contains("long.txt is damaged"), "{said:?}");
         drop((stub, app, rt));
     })
     .unwrap();

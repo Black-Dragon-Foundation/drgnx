@@ -12,22 +12,6 @@ use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed, WindowAct};
 
-/// The commands that act on whole lines.
-const LINES: [(&str, LineOp); 12] = [
-    ("edit.tab", LineOp::Tab),
-    ("edit.indent", LineOp::Indent),
-    ("edit.outdent", LineOp::Outdent),
-    ("edit.delete-line", LineOp::Delete),
-    ("edit.move-line-up", LineOp::MoveUp),
-    ("edit.move-line-down", LineOp::MoveDown),
-    ("edit.copy-line-up", LineOp::CopyUp),
-    ("edit.copy-line-down", LineOp::CopyDown),
-    ("edit.join-lines", LineOp::Join),
-    ("edit.join-line-above", LineOp::JoinAbove),
-    ("edit.insert-line-below", LineOp::OpenBelow),
-    ("edit.insert-line-above", LineOp::OpenAbove),
-];
-
 impl App {
     /// The view that an edit in window OS is for.
     pub(crate) fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
@@ -41,24 +25,30 @@ impl App {
     /// The text of view VIEW in window OS changed: every window that shows it, or a mark of it, draws again. A preview tab
     /// with a text that is not saved is a tab of its own from now on: the next preview does not take its place.
     pub(crate) fn edited(&mut self, os: u64, view: Obj<ViewModel>) -> Changed {
-        if let Some(tab) = self.tab_of_view(view) {
-            let snap = self.workbench.snapshot(&mut self.engine);
-            let previews = snap.parts().tabs.get(&tab).is_some_and(|t| t.preview);
-            let doc = self.doc_of_tab(tab);
-            let docs = self.docs.documents();
-            let unsaved = |doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state()));
-            if previews
-                && doc.is_some_and(|doc| unsaved(doc).unwrap_or(false))
-                && let Err(why) = self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
-            {
-                tracing::warn!("the edited tab stays a preview: {why}");
-            }
+        let doc = self.docs.docs().view_doc(view);
+        let docs = self.docs.documents();
+        let unsaved = |doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state()));
+        if doc.and_then(unsaved).unwrap_or(false) {
+            self.keep_tab(os, view);
         }
         self.sync_chrome();
         self.all_dirty()
     }
 
-    /// Run the edit command ID in window OS.
+    /// The tab of view VIEW in window OS is no preview from now on.
+    pub(crate) fn keep_tab(&mut self, os: u64, view: Obj<ViewModel>) {
+        let Some(tab) = self.tab_of_view(view) else {
+            return;
+        };
+        let snap = self.workbench.snapshot(&mut self.engine);
+        if snap.parts().tabs.get(&tab).is_some_and(|t| t.preview)
+            && let Err(why) = self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
+        {
+            tracing::warn!("the edited tab stays a preview: {why}");
+        }
+    }
+
+    /// Run the edit command ID in window OS. One that changes the text waits for the pastes before it.
     pub(crate) fn edit_command(
         &mut self,
         b: &saman::Blocking,
@@ -69,9 +59,24 @@ impl App {
         if let Some(said) = self.refuse_edit(view) {
             return Ok(said);
         }
-        if id == "edit.undo" && self.give_up_paste(view) {
-            return Ok(Changed::Nothing);
+        if let Some(done) = self.hold_command(os, view, id)? {
+            return Ok(done);
         }
+        if id == "edit.undo" && self.give_up_paste(view) {
+            self.sync_chrome();
+            return Ok(self.all_dirty());
+        }
+        self.edit_in(b, os, view, id)
+    }
+
+    /// [`App::edit_command`] in view VIEW, at once.
+    pub(crate) fn edit_in(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        id: &str,
+    ) -> villa::Result<Changed> {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
             "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
@@ -86,7 +91,7 @@ impl App {
                 }
             }
             // the turn asks the desktop for the text ([`App::turn`])
-            "edit.paste" => self.paste = Some(os),
+            "edit.paste" => self.paste = Some((os, view)),
             "edit.undo" | "edit.redo" => {
                 let redo = id == "edit.redo";
                 match docs.undo_text(b, e, view, redo)? {
@@ -96,10 +101,9 @@ impl App {
                 }
             }
             _ => {
-                let op = LINES.iter().find(|(name, _)| *name == id);
-                let (_, op) =
-                    op.ok_or_else(|| villa::Error::unavailable("The editor cannot do this yet."))?;
-                docs.edit_lines(b, e, view, *op)?;
+                let op = LineOp::of_command(id)
+                    .ok_or_else(|| villa::Error::unavailable("The editor cannot do this yet."))?;
+                docs.edit_lines(b, e, view, op)?;
             }
         }
         Ok(self.edited(os, view))
@@ -133,9 +137,17 @@ impl App {
         });
     }
 
-    /// `file.save` in window OS: a refusal and a failure are notices of the save itself.
+    /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
+        match self.hold_command(os, view, "file.save")? {
+            Some(done) => Ok(done),
+            None => self.save_in(os, view),
+        }
+    }
+
+    /// [`App::save_command`] in view VIEW, at once.
+    pub(crate) fn save_in(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
         self.save_view(view)?;
         Ok(self.edited(os, view))
     }
@@ -158,13 +170,32 @@ impl App {
             return said;
         }
         let docs = self.docs.documents();
-        let TextEv::Commit(t) = &text else {
-            docs.text_input(b, &mut self.engine, os, text);
-            return self.edited(os, view);
-        };
         let composed = docs.composing(view).is_some();
         docs.drop_composing(view);
-        if let Err(e) = docs.type_text(b, &mut self.engine, view, t, composed) {
+        match self.hold_text(os, view, text, composed) {
+            None => self.dirty(os),
+            Some(text) => self.text_in(b, os, view, text, composed),
+        }
+    }
+
+    /// [`App::view_input`] in view VIEW, at once; COMPOSED: an input method made the text.
+    pub(crate) fn text_in(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        text: TextEv,
+        composed: bool,
+    ) -> Changed {
+        let (docs, e) = (self.docs.documents(), &mut self.engine);
+        let done = match &text {
+            TextEv::Commit(t) => docs.type_text(b, e, view, t, composed),
+            TextEv::DeleteSurrounding { before, after } => {
+                docs.erase_around(b, e, view, (*before, *after))
+            }
+            TextEv::Preedit { .. } => Ok(()),
+        };
+        if let Err(e) = done {
             let path = self.file_of_view(view).unwrap_or_default();
             self.say_not_typed(&path, &e);
         }

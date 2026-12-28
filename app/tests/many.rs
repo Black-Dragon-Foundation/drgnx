@@ -360,11 +360,14 @@ fn a_key_in_a_preview_tab_keeps_the_tab() {
     .unwrap();
 }
 
-/// How many pieces of its text the app reads on this thread for the keys CHORDS, with the frame that shows them.
-fn reads(app: &mut App, b: &saman::Blocking, chords: &[&str]) -> u64 {
-    let before = vefr::reads();
+/// What the keys CHORDS cost on this thread, with the frame that shows them: the pieces of the text that the app reads, the
+/// places that it carries through edits, and the cursors that it looks at.
+fn costs(app: &mut App, b: &saman::Blocking, chords: &[&str]) -> [u64; 3] {
+    let now = || [vefr::reads(), vefr::carries(), skjal::walked()];
+    let before = now();
     keys(app, b, chords);
-    vefr::reads() - before
+    let after = now();
+    [0, 1, 2].map(|i| after[i] - before[i])
 }
 
 /// An editor with a file of LINES lines, MARKED of them with the word `mark`, the cursor in the middle of it, one key
@@ -414,8 +417,8 @@ fn a_key_reads_as_much_of_a_long_file_as_of_a_short_one() {
         let (stub, mut short) = warm(b, &rt, dirs[0].path(), (1_000, 1));
         let (wire, mut long) = warm(b, &rt, dirs[1].path(), (100_000, 1));
         for key in KEYS {
-            let few = reads(&mut short, b, &[key]);
-            let many = reads(&mut long, b, &[key]);
+            let [few, ..] = costs(&mut short, b, &[key]);
+            let [many, ..] = costs(&mut long, b, &[key]);
             assert!(few > 0, "{key} reads nothing");
             // the long file is 1,900 pages: a key that walks over it reads more than that
             assert!(
@@ -444,16 +447,21 @@ fn a_thousand_cursors_are_one_step_and_each_costs_as_much_as_one_of_a_hundred() 
             assert_eq!(copy(&mut app, b)[0].len(), cursors * 5 - 1);
             let mut one = Vec::new();
             for key in KEYS {
-                one.push(reads(&mut app, b, &[key]));
+                one.push(costs(&mut app, b, &[key]));
             }
             cost.push(one);
             drop((stub, app));
         }
         for ((key, few), many) in KEYS.iter().zip(&cost[0]).zip(&cost[1]) {
-            assert!(
-                *many <= few * 12 + 100,
-                "{key} reads {many} pieces with 1,000 cursors, {few} with 100"
-            );
+            for (what, (few, many)) in ["pieces", "places", "cursors"]
+                .iter()
+                .zip(few.iter().zip(many))
+            {
+                assert!(
+                    *many <= few * 12 + 100,
+                    "{key}: {many} {what} with 1,000 cursors, {few} with 100"
+                );
+            }
         }
         drop(rt);
     })
@@ -473,7 +481,9 @@ fn a_look_through_a_large_file_is_not_on_the_ui_thread_and_an_old_one_counts_for
         let ends = |app: &mut App| until_app(b, &rt, app, |app| !app.is_looking());
         to_the_word(&mut app);
         // the file is 1,900 pages
-        let read = reads(&mut app, b, &["alt+f3"]);
+        let before = vefr::reads();
+        keys(&mut app, b, &["alt+f3"]);
+        let read = vefr::reads() - before;
         assert!(read < 300, "{read} pieces of text");
         ends(&mut app);
         count(&mut app, 20);

@@ -34,8 +34,9 @@ use std::process::ExitCode;
 /// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
 /// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
 /// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone`, `file-changed` and `file-refused` each show a
-/// notice of typing and saving. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 139] = [
+/// notice of typing and saving, and `file-pasting` a paste that waits for its text. A `kit` scene is every part of the kit
+/// in every state, with its name.
+pub const SCENES: [(&str, &str); 142] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -171,6 +172,9 @@ pub const SCENES: [(&str, &str); 139] = [
     ("file-refused-dark", "dark"),
     ("file-refused-light", "light"),
     ("file-refused-hc", "high-contrast"),
+    ("file-pasting-dark", "dark"),
+    ("file-pasting-light", "light"),
+    ("file-pasting-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),

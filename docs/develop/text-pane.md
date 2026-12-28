@@ -106,6 +106,7 @@ bar and an input method follow the main one only. `crates/ui/mynd/src/view/many.
 - Every move, selection, delete and insert acts at each cursor. The edits of one command are one step of the journal and one
   undo, and the undo gives all the cursors back.
 - Cursors that meet, and selections that overlap, become one (`skjal::join`).
+- A view has at most 10,000 cursors (`skjal::CURSORS_MOST`): `Documents::set_cursors` refuses more, whoever asks.
 - Each cursor keeps the column that it wants for Up and Down.
 - `cursor.next-match` with nothing selected selects the word, and then looks for whole words only. With a selection it looks
   for that text as it is. In a file above 256 KiB the look runs on a thread of its own (`app/src/matches.rs`). What it found
@@ -159,9 +160,19 @@ text when it likes: a thread reads it (`skel`'s `selection_ask`), and a message 
 - What the user typed at the place since the key stays after the text of the paste. Two pastes stay in the order of their
   keys, whichever text comes first.
 - The paste is one undo step. The cursors stay where the user has them, unless nothing happened since the key.
-- The wait ends when the text is there, when the offer is replaced or its program goes away (a notice says so), when the tab
-  closes, or with an undo when nothing was typed since. No timer is used.
+- What is typed at an end of a selection that a paste is to replace is not part of it.
+- The wait ends when the text is there, when the offer is replaced or its program goes away (a notice says so), when the file
+  is read again (a notice says so), when the tab closes, with Esc (`cursor.single`), or with an undo when nothing was typed
+  since. No timer is used. The status bar says that a paste waits from the first of these events to the last
+  (`StatusBar.pasting`).
 - One paste takes at most 64 MiB.
+
+**The keys keep their order** (`app/src/held.rs`). A command that changes the text, or saves it, acts on the text with the
+paste in it. While a paste waits in the document, such a command is held, and after it every key of that document. A held key
+remembers the cursors only when the mouse put them somewhere since the key before it. The keys go on when the last paste before
+them has its text or is given up. An undo takes back the last held key. When the tab or the window closes, the pastes are given
+up and the held keys are done first, in the same turn: no typed text is lost. Held keys are in no journal, so a crash loses
+them.
 
 What is not saved is told by the document's state. `App::mark_file_tabs` reads it for the tabs, the Explorer and the status
 bar. A text that is not saved outlives its tab and its window: `App::release` keeps such a document. At a start
@@ -234,8 +245,9 @@ The glyphs tell the order: the bytes of their clusters fall in such a stretch.
 
 ## Rows
 
-A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row
-and no number. An empty file has one row, number 1.
+A view shows one row for each line of the text. The empty place after a last newline is not a line in a file that takes no
+text, so it has no row and no number there. In a file that takes text it is a row, so that the cursor can stand there
+(`drawn_lines` in `view/mod.rs`). An empty file has one row, number 1.
 
 A scroll by less than the view's height paints only the new rows: the picture of the others moves (render-plan.md, "A
 scroll moves the picture"). Each item of a row has the row's number in its name, so an item keeps its name when the text

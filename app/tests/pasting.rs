@@ -3,10 +3,11 @@
 //! of the test.
 
 use crate::common;
-use crate::cursor::{at, in_file, keys};
+use crate::cursor::{at, end_of, in_file, keys, start_of};
 use crate::explorer::pool;
 use crate::pane::{notices, until_app};
-use crate::typing::{run, titled};
+use crate::thumb::views;
+use crate::typing::{on_disk, run, titled};
 
 run!(
     typing_goes_on_while_a_paste_waits_and_its_text_goes_in_where_the_cursor_was,
@@ -100,7 +101,8 @@ run!(
         keys(&mut app, b, &["ctrl+v"]);
         common::type_keys(&mut app, b, 1, "-");
         // the cursors are others when the text comes
-        keys(&mut app, b, &["escape"]);
+        let view = views(&mut app)[0];
+        common::click(&mut app, b, 1, end_of(view, 2));
         clip.give.send(Ok("1\n2\n3\n".to_owned())).unwrap();
         until_app(b, &rt, &mut app, |app| {
             app.window_rows(1) == ["1-a", "2-b", "3-c"]
@@ -138,5 +140,162 @@ run!(
         app.pin_file_tab(1, &file).unwrap();
         until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["one"]);
         assert!(app.unsaved_tabs().is_empty());
+    }
+);
+
+const WAITS: &str = "Waiting for the clipboard";
+
+run!(
+    commands_after_a_paste_that_waits_act_after_its_text,
+    "one",
+    |b, rt, app, file| {
+        let clip = common::slow_clipboard();
+        assert!(!app.window_text(1).contains(WAITS));
+        keys(&mut app, b, &["ctrl+v"]);
+        assert!(app.window_text(1).contains(WAITS));
+        keys(&mut app, b, &["backspace"]);
+        common::type_keys(&mut app, b, 1, "z");
+        keys(&mut app, b, &["ctrl+s"]);
+        assert_eq!(app.window_rows(1), ["one"], "they wait");
+        assert_eq!(app.saves_pending(), 0);
+        clip.give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["Xzone"]);
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        assert_eq!(on_disk(b, &file), "Xzone");
+        assert!(!app.window_text(1).contains(WAITS));
+        at(&mut app, 1, 3);
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+    }
+);
+
+run!(
+    escape_gives_up_a_paste_and_what_waited_for_it_goes_on,
+    "one",
+    |b, rt, app, file| {
+        common::type_keys(&mut app, b, 1, "a");
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v", "backspace", "end"]);
+        common::type_keys(&mut app, b, 1, "z");
+        assert_eq!(app.window_rows(1), ["aone"]);
+        keys(&mut app, b, &["escape"]);
+        assert!(!clip.wanted());
+        assert_eq!(app.window_rows(1), ["onez"]);
+        assert!(!app.window_text(1).contains(WAITS));
+    }
+);
+
+run!(
+    an_undo_takes_back_the_last_key_that_waits,
+    "one",
+    |b, rt, app, file| {
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v", "delete", "delete", "ctrl+z"]);
+        assert!(clip.wanted());
+        clip.give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["XYne"]);
+    }
+);
+
+run!(
+    a_press_while_keys_wait_moves_only_the_keys_after_it,
+    "one\ntwo",
+    |b, rt, app, file| {
+        let view = views(&mut app)[0];
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v", "delete"]);
+        common::click(&mut app, b, 1, start_of(view, 1));
+        keys(&mut app, b, &["delete"]);
+        common::click(&mut app, b, 1, end_of(view, 0));
+        clip.give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["XYne", "wo"]);
+        // where the last press put it
+        at(&mut app, 1, 5);
+    }
+);
+
+run!(
+    a_paste_that_waits_for_a_paste_asks_at_its_turn,
+    "one",
+    |b, rt, app, file| {
+        let clips = [common::slow_clipboard(), common::slow_clipboard()];
+        keys(&mut app, b, &["ctrl+v", "delete", "ctrl+v"]);
+        common::type_keys(&mut app, b, 1, "z");
+        clips[0].give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["XYne"]);
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.window_rows(1), ["XYne"], "the typed text waits");
+        assert!(app.window_text(1).contains(WAITS));
+        clips[1].give.send(Ok("-".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["XY-zne"]);
+        assert!(!app.window_text(1).contains(WAITS));
+    }
+);
+
+run!(
+    keys_that_wait_go_in_before_their_tab_closes,
+    "one",
+    |b, rt, app, file| {
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v", "delete"]);
+        common::type_keys(&mut app, b, 1, "z");
+        app.close_file_tab(1, &file).unwrap();
+        common::turn(&mut app, b, 1);
+        assert!(!clip.wanted());
+        assert!(app.unsaved_tabs().is_empty(), "the tab is closed");
+        app.pin_file_tab(1, &file).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["zne"]);
+        assert_eq!(app.unsaved_tabs().len(), 1);
+    }
+);
+
+run!(
+    keys_that_wait_go_in_before_their_window_closes,
+    "one",
+    |b, rt, app, file| {
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v", "delete", "ctrl+s"]);
+        common::step_close(&mut app, 1);
+        common::turn_only(&mut app, b);
+        assert!(!clip.wanted());
+        // the window stays until the save has ended
+        until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
+        assert_eq!(on_disk(b, &file), "ne");
+    }
+);
+
+run!(
+    a_file_that_is_read_again_gives_up_a_paste_that_waits,
+    "one two three",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["end"]);
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v"]);
+        eitri::fs::write(b, &file, "another text\nof two lines\n").unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            app.window_rows(1)
+                .first()
+                .is_some_and(|r| r == "another text")
+        });
+        assert!(!clip.wanted());
+        assert!(!app.window_text(1).contains(WAITS));
+        let said = titled(&app, "Paste did not run");
+        assert_eq!(said.len(), 1, "{:?}", notices(&app));
+        assert!(said[0].1.contains("changed on disk"), "{said:?}");
+        assert!(app.unsaved_tabs().is_empty());
+    }
+);
+
+run!(
+    what_comes_in_before_a_selection_that_a_paste_replaces_stays,
+    "one two",
+    |b, rt, app, file| {
+        let clips = [common::slow_clipboard(), common::slow_clipboard()];
+        keys(&mut app, b, &["ctrl+shift+right", "ctrl+v", "home"]);
+        common::type_keys(&mut app, b, 1, "a");
+        keys(&mut app, b, &["ctrl+v"]);
+        for (i, text, all) in [(1, "34", "a34one two"), (0, "12", "a3412 two")] {
+            clips[i].give.send(Ok(text.to_owned())).unwrap();
+            until_app(b, &rt, &mut app, |app| app.window_rows(1) == [all]);
+        }
     }
 );

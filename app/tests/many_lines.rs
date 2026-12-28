@@ -68,6 +68,13 @@ run!(
                 ("a\n    b", &["shift+tab"], "a\n    b", (1, 1)),
                 ("a\n    b", &["ctrl+]"], "    a\n    b", (1, 5)),
                 ("    a", &["end", "ctrl+["], "a", (1, 2)),
+                // a tab that goes over the level before gives way to blanks
+                (
+                    "a\n   b\n      c\n\td",
+                    &["ctrl+end", "shift+tab"],
+                    "a\n   b\n      c\n   d",
+                    (4, 5),
+                ),
             ],
         );
     }

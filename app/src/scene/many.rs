@@ -3,14 +3,16 @@
 
 use super::made::{MAIN, NAMES, ROOT, open, open_typed, to_first_group};
 use crate::frame::App;
+use crate::paste::Pasted;
 use mynd::TooMany;
 use smidja::How;
 use std::path::Path;
+use std::sync::mpsc;
 
 /// The scenes of this file, by the word after `file-`.
-const SCENES: [&str; 13] = [
+const SCENES: [&str; 14] = [
     "cursors", "folds", "columns", "replaced", "limit", "composed", "one", "unkept", "closing",
-    "damaged", "undone", "changed", "refused",
+    "damaged", "undone", "changed", "refused", "pasting",
 ];
 
 /// The scene of this file that NAME is.
@@ -104,8 +106,13 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         "closing" => app.say_closing(true),
         "damaged" => {
             let home = Path::new("/people/dev");
-            let kept = home.join(".local/state/drgnx/hub/streams/files");
-            let said = crate::unsaved::damaged(&main, &kept, Some(home));
+            let at = ".local/state/drgnx/hub/streams/journals/files/5d0e61c2a94b7f38.damaged-1";
+            let unread = skjal::Unread {
+                path: Some(main),
+                folder: home.join(at),
+                why: skjal::WhyUnread::Damaged,
+            };
+            let said = crate::unsaved::unread(&unread, Some(home));
             app.notices.post(said);
         }
         "undone" => app.say_undo(false, false),
@@ -159,6 +166,21 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
     let Some(view) = app.docs.docs().focused_view(super::WINDOW) else {
         return Ok(());
     };
+    if scene == "pasting" {
+        // its program never answers: the read ends with the app
+        let (stop, stopped) = mpsc::channel::<()>();
+        let read = move |b: &saman::Blocking| {
+            let ended = saman::recv(b, &stopped).is_err();
+            Err(villa::Error::unavailable(format!(
+                "The read ended: {ended}."
+            )))
+        };
+        let later = Pasted::Later {
+            read: Box::new(read),
+            stop: Box::new(stop),
+        };
+        app.paste_from(b, super::WINDOW, view, Ok(Some(later)));
+    }
     if sels.is_empty() {
         return Ok(());
     }

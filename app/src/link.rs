@@ -27,6 +27,12 @@ pub enum Msg {
         root: std::path::PathBuf,
         found: skjal::Kept,
     },
+    /// The hub said which files are private (`app::private`): their journals keep nothing of what is saved.
+    Private(Box<crate::private::Answered>),
+    /// The file PATH is closed, and its journal, which has more than it needs, is let go.
+    Closed(std::path::PathBuf),
+    /// The journal of an open text was cleaned (`app::private`), and this is what its folder has now.
+    Probed(skra::DocId, Option<skra::Probe>),
     /// The read of the clipboard for the paste of this number ended (`app::paste`): the paste has the text, or why not.
     Pasted(u64),
     /// The look of this number through a large file ended (`app::matches`).
