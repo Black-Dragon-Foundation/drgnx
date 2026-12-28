@@ -134,7 +134,11 @@ impl LineOp {
         all.find(|(name, _)| *name == id).map(|(_, op)| *op)
     }
 
+    /// What the journal says that made it: a line that is deleted is a deletion as one by a key is.
     fn made(self) -> Made {
+        if self == LineOp::Delete {
+            return Made::Deleted;
+        }
         let mut all = LineOp::COMMANDS.iter();
         let id = all.find(|(_, op)| *op == self).map(|(name, _)| *name);
         id.map_or(Made::Other, |id| Made::Command(id.to_owned()))

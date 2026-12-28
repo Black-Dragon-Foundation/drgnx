@@ -267,6 +267,22 @@ impl Delta {
         out
     }
 
+    /// The texts that come in, in the order of the text: the place in the text after, the text and its chars.
+    pub(crate) fn puts(&self) -> impl Iterator<Item = (usize, &str, usize)> {
+        let mut at = 0;
+        self.0.iter().filter_map(move |p| match p {
+            Part::Keep(n) => {
+                at += n;
+                None
+            }
+            Part::Drop(_) => None,
+            Part::Put(t, n) => {
+                at += n;
+                Some((at - n, t.as_str(), *n))
+            }
+        })
+    }
+
     /// Where the place `at` of the text before is in the text after: at the start of what came in there.
     pub(crate) fn carry(&self, at: usize) -> usize {
         let (mut old, mut new) = (0, 0);

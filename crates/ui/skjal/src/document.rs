@@ -1159,7 +1159,7 @@ impl Document {
         let Staged { step, grow, kept } = staged;
         self.apply_step(&step)?;
         self.unkept |= !kept && self.journal_root.is_some();
-        self.history.record(&step, grow);
+        self.history.record(&step, grow, Some(&self.buffer));
         let last = step.last();
         self.version = Version(vec![last]);
         self.last_journaled = Some(last);
