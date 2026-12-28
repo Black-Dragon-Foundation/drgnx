@@ -423,7 +423,11 @@ fn disk_report(
         .of
         .iter()
         .flat_map(|(machine, of)| {
-            let mut lines = forseti::disk_learn::report(machine, of, &span, &rule);
+            let acting = forseti::disk_learn::Acting {
+                waited: runs.waited.get(machine).map_or(&[], Vec::as_slice),
+                limit: runs.limits.get(machine).copied(),
+            };
+            let mut lines = forseti::disk_learn::report(machine, of, &span, &acting, &rule);
             lines.extend(
                 runs.targets
                     .get(machine)

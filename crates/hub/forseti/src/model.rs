@@ -827,6 +827,14 @@ pub enum WaitReason {
     /// The hub has not put the log of the job's last attempt aside yet: no machine gets the job before, so the next attempt
     /// never writes into that log.
     LogAside,
+    /// RUNNING disk jobs run on the machine, and LIMIT is the number that its disk takes well
+    /// ([`crate::disk_learn`]): a disk job starts there when one of them ends. The hub decides it; no runner says it.
+    DiskLimit {
+        #[serde(default)]
+        running: u32,
+        #[serde(default)]
+        limit: u32,
+    },
 }
 
 /// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes

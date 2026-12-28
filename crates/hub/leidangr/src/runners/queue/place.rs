@@ -258,6 +258,7 @@ impl Queue {
             // jobs that all wait for others still ask for their artifacts now
             self.look_ahead(b, st, now);
             self.tell_runners(st, &[], now);
+            Self::note_disk_waits(st, now);
             return t;
         }
         // the writer is behind (M12): no new start is decided until it catches up; each queued job waits with the reason,
@@ -329,6 +330,7 @@ impl Queue {
             })
             .collect();
         self.tell_runners(st, &waiting, now);
+        Self::note_disk_waits(st, now);
         t
     }
 
@@ -546,6 +548,13 @@ impl Queue {
                 if st.attempts.stopping_on(&job.id.0, &c.name).is_some() {
                     continue;
                 }
+                // the disk limit holds it: a drain or free room there would not start it
+                let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
+                if q.place.forced_by.is_none()
+                    && ready.is_some_and(|rd| st.disk_limit_wait(&job.spec, &c.name, rd).is_some())
+                {
+                    continue;
+                }
                 can.insert(c.name.clone());
                 let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
                 if let Some(d) = ready.and_then(|r| r.disk)
@@ -696,10 +705,11 @@ impl Queue {
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
             // MiB; 18969 MiB is free")
             (Ok(()), None) => Some(WaitReason::NoPull),
-            (Ok(()), Some(_)) => None,
+            // a job started past its soft holds is held by no limit of the disk
+            (Ok(()), Some(_)) if q.place.forced_by.is_some() => None,
+            (Ok(()), Some(_)) => st.disk_limit_wait(&job.spec, name, rd),
         }
     }
-
     /// Whether in-place JOB (QJOB in the store; EFFS the effective priorities) may start on this machine now: by
     /// count when the machine admits by count, else on this machine's serve: its last `state` (none yet: it waits
     /// for one), its disk, and the one room formula on that frame with its standing pull

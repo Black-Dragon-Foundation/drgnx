@@ -7,6 +7,7 @@ mod busy_hold;
 mod canary_hold;
 mod cross_path;
 mod disk_hold;
+mod disk_limit;
 mod disk_pins;
 mod disk_policy;
 mod disk_runs;

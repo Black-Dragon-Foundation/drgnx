@@ -68,6 +68,7 @@ impl Refusal {
                     | WaitReason::StoreBehind { .. }
                     | WaitReason::LastAttempt { .. }
                     | WaitReason::LogAside
+                    | WaitReason::DiskLimit { .. }
             )
     }
 }

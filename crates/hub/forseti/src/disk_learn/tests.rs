@@ -89,19 +89,36 @@ fn a_minute_is_a_list_of_numbers() {
 
 proptest! {
     // [D] on a disk that takes KNEE jobs well and lets each more only wait, the limit comes to the knee from both sides and
-    // stays within one of it
+    // stays within one of it; a knee under the floor gives the floor
     #[test]
     fn the_limit_finds_the_knee_and_stays_there(knee in 1u32..9, start in 1u32..15) {
         let rule = Rule { start, ..Rule::default() };
+        let best = knee.max(rule.floor);
         let mut st = State::start(&rule);
         for i in 0..200 {
             let n = st.limit;
             let waiting = f64::from(n) * 0.05 + f64::from(n.saturating_sub(knee));
             st = st.after(&seen(n, waiting), &rule);
             if i > 60 {
-                prop_assert!(st.limit.abs_diff(knee) <= 1, "{} for {knee}", st.limit);
+                prop_assert!(st.limit.abs_diff(best) <= 1, "{} for {knee}", st.limit);
             }
         }
+    }
+
+    // [D] pure: no looks, however bad the disk, take the limit under the floor
+    #[test]
+    fn the_limit_is_never_under_the_floor(
+        floor in 1u32..6,
+        start in 1u32..10,
+        seen_now in prop::collection::vec((1u32..12, 0.0f64..12.0, any::<bool>()), 0..200),
+    ) {
+        let rule = Rule { floor, start, ..Rule::default() };
+        let mut st = State::start(&rule);
+        for (running, waiting, queued) in seen_now {
+            prop_assert!(st.limit >= floor, "{}", st.limit);
+            st = st.after(&Look { queued, ..seen(running, waiting) }, &rule);
+        }
+        prop_assert!(st.limit >= floor, "{}", st.limit);
     }
 
     // [D] a decision reads only what was known at its time: with every later fact of every job gone, it is the same
@@ -249,7 +266,7 @@ fn the_report_tells_what_it_left_out() {
         days: 7,
         day_of: &|_| 1,
     };
-    let text = report("r1", &runs, &span, &rule).join("\n");
+    let text = report("r1", &runs, &span, &Acting::default(), &rule).join("\n");
     assert!(text.contains("facts missing: 1 runs"), "{text}");
     assert!(text.contains("paused by hand: 1 runs"), "{text}");
     assert!(text.contains("because the facts of a disk job"), "{text}");
@@ -286,7 +303,7 @@ fn the_report_says_why_facts_are_missing() {
         days: 7,
         day_of: &|_| 1,
     };
-    let text = report("r1", &runs, &span, &Rule::default()).join("\n");
+    let text = report("r1", &runs, &span, &Acting::default(), &Rule::default()).join("\n");
     for line in [
         "facts missing: 5 runs",
         "1 because the link to the hub broke",
@@ -320,7 +337,8 @@ fn the_report_compares_two_rules_for_a_full_disk() {
         days: 7,
         day_of: &day,
     };
-    let text = |runs: &[Run]| report("r1", runs, &span, &Rule::default()).join("\n");
+    let text =
+        |runs: &[Run]| report("r1", runs, &span, &Acting::default(), &Rule::default()).join("\n");
     let none = text(std::slice::from_ref(&a));
     assert!(
         none.contains("no window of the pressure was recorded"),
@@ -386,7 +404,7 @@ fn load(runs: &[Run], now: u64, border: u64) -> String {
         days: 30,
         day_of: &|s| ((s / 60 + DAY - border) / DAY) as i64,
     };
-    let lines = report("r1", runs, &span, &Rule::default());
+    let lines = report("r1", runs, &span, &Acting::default(), &Rule::default());
     lines.into_iter().find(|l| l.contains("load:")).unwrap()
 }
 
@@ -491,4 +509,42 @@ fn a_replay_gives_the_time_with_the_wait_for_a_place() {
         mean(&slow, Limit::Fixed(2)) < mean(&slow, Limit::None),
         "two at a time are faster"
     );
+}
+
+// [D] pure: a job that waited for a place lets the number go up, and only in the minutes of its waiting; a machine with
+// no facts has the start value
+#[test]
+fn a_job_that_waited_lets_the_number_go_up() {
+    let rule = Rule::default();
+    assert_eq!(learned(&[], &[], &rule), 3, "no facts");
+    let runs: Vec<Run> = (0..3).map(|i| run(&format!("j{i}"), 0, 30, 5)).collect();
+    assert_eq!(learned(&runs, &[], &rule), 3, "nothing waited");
+    // the minutes that end at 120, 180 and 240 s had a job that waited
+    assert_eq!(learned(&runs, &[(90, 200)], &rule), 4);
+    assert_eq!(learned(&runs, &[(90, 100)], &rule), 3, "one minute only");
+    let mut looks = looks(&runs, &rule);
+    mark_waited(&mut looks, &[(90, u64::MAX)]);
+    let queued: Vec<u64> = looks.iter().filter(|l| l.queued).map(|l| l.at).collect();
+    assert_eq!(queued.first(), Some(&120));
+    assert_eq!(queued.last(), Some(&1800));
+}
+
+// [D] pure: the report says whether the limit acts, with its number
+#[test]
+fn the_report_says_if_the_limit_acts() {
+    let span = Span {
+        now: 600,
+        days: 7,
+        day_of: &|_| 1,
+    };
+    let text = |limit| {
+        let acting = Acting { waited: &[], limit };
+        report("r1", &[], &span, &acting, &Rule::default()).join("\n")
+    };
+    assert!(
+        text(Some(4)).contains("starts no disk job there while 4 run"),
+        "{}",
+        text(Some(4))
+    );
+    assert!(text(None).contains("does not act"), "{}", text(None));
 }

@@ -230,9 +230,12 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::LogAside => {
             "waits until the hub has put the log of its last attempt aside".into()
         }
+        WaitReason::DiskLimit { running, limit } => format!(
+            "the disk limit: {running} disk jobs run and the disk takes {limit} well at one time; it starts when one of \
+             them ends"
+        ),
     }
 }
-
 /// A job is held on MACHINE until EACH input is there: its name, and its way when it is known.
 pub(in crate::runners) fn inputs_text(
     machine: &str,

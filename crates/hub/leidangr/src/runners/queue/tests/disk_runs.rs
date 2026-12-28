@@ -71,28 +71,30 @@ fn with_x1<F: Future<Output = ()>>(
     .unwrap();
 }
 
-// [D] the rule says "wait" for a fourth disk job, and the job runs all the same: the shadow has no way to the start
+// [D] the report's shadow rule, which looks at each start, names a fourth disk job as one that the rule would hold
 #[test]
-fn a_job_starts_when_the_shadow_says_wait() {
-    with_x1(
-        &[("x2", "p2"), ("x3", "p3"), ("x4", "p4")],
-        |q| async move {
-            starts(&q, "x1", 102);
-            let runs = runs(&q).await;
-            let rule = Rule::default();
-            let shadows = disk_learn::shadows(&runs, &disk_learn::looks(&runs, &rule), &rule);
-            let x1 = shadows.iter().find(|s| s.job == "x1").unwrap();
-            assert_eq!(
-                x1.would,
-                Would::Full {
-                    running: 3,
-                    limit: 3
-                }
-            );
-            let phase = q.core(|st| st.store.phase("x1"));
-            assert!(matches!(phase, Some(Phase::Running { .. })), "{phase:?}");
-        },
-    );
+fn the_shadow_says_wait_for_a_fourth_disk_job() {
+    with_x1(&[("x2", "p2"), ("x3", "p3")], |q| async move {
+        starts(&q, "x1", 102);
+        // a fourth, which the record says ran beside the three: the limit holds a real one before its start
+        change(
+            &q,
+            "insert into rq_disk(job, attempt, machine, priority, started, disk_job, late) \
+             values ('x4', 1, 'r1', 3, 103, 1, 0)",
+        )
+        .await;
+        let runs = runs(&q).await;
+        let rule = Rule::default();
+        let shadows = disk_learn::shadows(&runs, &disk_learn::looks(&runs, &rule), &rule);
+        let x4 = shadows.iter().find(|s| s.job == "x4").unwrap();
+        assert_eq!(
+            x4.would,
+            Would::Full {
+                running: 3,
+                limit: 3
+            }
+        );
+    });
 }
 
 // [D] the runner's minutes and its read and written MiB are in the row, and its end is the command's
