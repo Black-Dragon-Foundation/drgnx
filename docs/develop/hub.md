@@ -6153,9 +6153,54 @@ placement is what it was; with no history it is the static rule's.
 
 **The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
 a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
-and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
+and the facts from its result. The queue keeps none of the rows in memory. `Frame::Started` makes the
 row, the result fills it (a late one too), and every other end closes it: `Queue::apply` and the job's own end in
 the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
+
+**The disk limit** (`queue::disk_limit`). The hub offers a disk job to a runner only while fewer disk jobs of its priority
+or higher run there than the number that the runner's disk takes well (`forseti::disk_learn::learned`). A light job
+passes. The number is never under 6 (`forseti::disk_learn::LOWEST_LIMIT`), because with fewer at one time the jobs take
+longer in all (replay of 447 disk jobs, 2026-12-28: 366 s in the mean at 3, 242 s with no limit, 233 s at 6); a machine
+with no facts has 6, and the rule raises it over 6 with no upper bound. A machine where no disk job works always takes
+one. A job that was started past its soft holds is held by no limit. A runner job on this machine is under the limit of
+the runner `local`; a job that the hub starts in place has no row and no limit.
+
+- **One owner, one writer.** The number is a function of `jobs.db`: the rows of the last two days and the times that a disk
+  job waited for a place (the `meta` key `disk_waited`, which the queue writes when the set of machines with such a job
+  changes, and keeps for as long as the number reads). The store's writer computes it once when jobs end (not at the
+  result and again at the end), and once after a restart, and publishes it to the queue. The writer's ack of that batch
+  places again (no timer). There is no stored copy of the number, so it cannot be stale or lost. Until the first
+  computation after a start, each machine has 6.
+- **What holds a place.** A disk job from its offer to its end. A frozen job does no disk work and holds none; when it
+  goes on, more may run than the number, and then only new starts wait. No running job is stopped or paused for the limit.
+- **The priority.** Only the disk jobs of the same or a higher priority count, so a more urgent job does not wait for the
+  end of a lower one; more than the number may then run. The priority is the one that the pass orders by
+  (`forseti::ordered_priority`: the lifted one, or the job's own raised one step for each hour waited, never over P2), for
+  the waiting and the running jobs alike. So a job that waited long is not held for newer jobs of its rank. A priority
+  only rises, so a running job keeps counting against the jobs it went before; a P2 job can wait for an older lower job
+  that runs and has waited or run so long that it counts as P2.
+- **What a waiting job keeps.** While a more urgent disk job waits there for the limit or for room (its memory or the
+  machine's ceiling), one place counts as taken for a lower one (design section 5, the next place goes to the first of
+  the order). While it waits for the limit, its memory is kept too: a lower job waits (`DiskLimit { kept_mib }`) unless it
+  fits beside that need or ends within one look of the rule (`wall_p95` at most 60 s). The memory is kept for as long as
+  the limit holds the more urgent job, which can be most of a gate, not only until one job ends; part of it is unused
+  then. A machine where no disk job works is never held. While a job lacks room and the limit holds it, its reason stays
+  the limit.
+- **What is not built yet** (design sections 3 to 5): the hub does not look at a running job after 60 s, it does not
+  protect an urgent job while it waits for the disk, and it freezes no lower job to make a place. The first two need live
+  figures from the runner, which its state frames do not carry: a job's minutes come with its result. Two gaps of the
+  review stay open: a place can be kept on a machine that cannot take the waiting job, and a runner can make room for a
+  job that the hub holds.
+- **Why a job waits.** `WaitReason::DiskLimit { running, limit, kept_mib }`: `jobs why` and the machine's line say it. It
+  has no time box of its own, because the end of a job frees it.
+- **The minutes come with the result**, so a minute teaches only when the runs beside it have ended. The number follows
+  with this delay.
+- **No second check on the runner.** Each job on a runner starts from the hub's offer, so the runner admits what it is
+  offered.
+- **The switch.** `jobs.sizing.control.<dedicated|away|present>.disk-limit = false`, or the same under a machine's own
+  `control`. The recording goes on, and `jobs disk` says that the limit does not act.
+
+Tests: `queue::tests::disk_limit`.
 
 - **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
   judged later than the start whether it is a disk job. The result's `launched_at` says the true start.

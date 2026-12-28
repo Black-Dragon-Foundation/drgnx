@@ -423,7 +423,11 @@ fn disk_report(
         .of
         .iter()
         .flat_map(|(machine, of)| {
-            let mut lines = forseti::disk_learn::report(machine, of, &span, &rule);
+            let acting = forseti::disk_learn::Acting {
+                waited: runs.waited.get(machine).map_or(&[], Vec::as_slice),
+                limit: runs.limits.get(machine).copied(),
+            };
+            let mut lines = forseti::disk_learn::report(machine, of, &span, &acting, &rule);
             lines.extend(
                 runs.targets
                     .get(machine)
@@ -964,6 +968,8 @@ mod tests {
                 ("r2".to_string(), own),
             ]
             .into(),
+            waited: Default::default(),
+            limits: Default::default(),
         };
         let lines = disk_report(&runs, 600, 0, &[0]);
         let second = lines.iter().position(|l| l.starts_with("r2")).unwrap();
@@ -1001,6 +1007,8 @@ mod tests {
                 of,
                 failed,
                 targets,
+                waited: Default::default(),
+                limits: Default::default(),
             };
             disk_report(&runs, now, 30, &day_of)
         };

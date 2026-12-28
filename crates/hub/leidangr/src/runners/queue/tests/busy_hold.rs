@@ -47,7 +47,7 @@ fn refuses(q: &Queue, job: &str, reason: forseti::WaitReason, now: u64) {
 }
 
 /// Where x1 is after r1 asked for a job at NOW.
-fn offered(q: &Queue, now: u64) -> Option<String> {
+pub(super) fn offered(q: &Queue, now: u64) -> Option<String> {
     pull_now(q, "r1", now);
     placed(q, now)
 }
@@ -81,7 +81,7 @@ fn waits_for_a_slot(q: &Arc<Queue>, holders: &[(&str, &str)]) {
 }
 
 /// The attempt of job ID on r1 ends at NOW.
-fn ends(q: &Queue, id: &str, now: u64) {
+pub(super) fn ends(q: &Queue, id: &str, now: u64) {
     let r = current(q, id);
     let result = json!({ "verdict": "Pass" });
     frame(q, "r1", Frame::Finished { r, result }, now);

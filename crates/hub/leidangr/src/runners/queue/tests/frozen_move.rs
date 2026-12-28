@@ -27,7 +27,7 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
 }
 
 /// Runner `r1`'s controller froze attempt R for the memory of the system, its time box having 3000 s left.
-fn froze(q: &Queue, r: &JobRef, now: u64) {
+pub(super) fn froze(q: &Queue, r: &JobRef, now: u64) {
     let f = Frame::Froze {
         r: r.clone(),
         need_mib: 3000,

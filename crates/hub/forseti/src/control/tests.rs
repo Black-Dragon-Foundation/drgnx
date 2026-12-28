@@ -149,6 +149,7 @@ fn spec_targets() -> Targets {
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
             disk_freeze: Some(spec_disk_freeze()),
+            disk_limit: None,
             runner_weight: 100,
         },
         away: StageTargets {
@@ -162,6 +163,7 @@ fn spec_targets() -> Targets {
             shed: map(&[(Signal::MemFullWork, 10.0)]),
             freeze: map(&[]),
             disk_freeze: Some(spec_disk_freeze()),
+            disk_limit: None,
             runner_weight: 100,
         },
         present: StageTargets {
@@ -176,6 +178,7 @@ fn spec_targets() -> Targets {
             shed: map(&[]),
             freeze: map(&[(Signal::MemSomeUser, 2.0)]),
             disk_freeze: None,
+            disk_limit: None,
             runner_weight: 1,
         },
     }

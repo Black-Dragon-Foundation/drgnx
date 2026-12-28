@@ -1,8 +1,9 @@
 //! What each attempt on a runner did on the machine's disk (`rq_disk`): when it ran, whether its key said at its start that
-//! it is a disk job, and the minutes that its runner measured (`result.disk_minutes`). `drgnx jobs disk` reads them.
+//! it is a disk job, and the minutes that its runner measured (`result.disk_minutes`). `drgnx jobs disk` reads them, and
+//! the number that limits a machine's disk jobs is computed from them ([`super::disk_limit`]).
 //!
-//! **A recording: nothing here decides.** The rows are written and read by the store's writer only. No placement, start
-//! rule or learned figure reads them, and the queue keeps none of them in memory.
+//! The rows are written and read by the store's writer only, and the queue keeps none of them in memory. Each write of a
+//! result or an end computes the limit again.
 //!
 //! A row is made when the attempt starts and ends with it, so an attempt whose result never comes (lost, killed with its
 //! runner) has a row with its times and with `facts` 0, and never leaves a gap that nobody sees. One whose `started` was
@@ -24,6 +25,10 @@ pub struct DiskRuns {
     pub failed: u64,
     /// By machine, the controller's targets as the settings say them now.
     pub targets: BTreeMap<String, forseti::control::Targets>,
+    /// By machine, the times that a disk job waited for a place there.
+    pub waited: BTreeMap<String, Vec<(u64, u64)>>,
+    /// By machine that the hub knows, the number that limits its disk jobs now; none: switched off.
+    pub limits: BTreeMap<String, u32>,
 }
 
 /// What the hub knows of an attempt when it starts.
@@ -64,7 +69,7 @@ impl Start {
 impl Queue {
     /// OP on the recording's rows. An error of it is the recording's own: only one that took the whole transaction with it
     /// (a full disk) is the store's too.
-    fn record_disk(
+    pub(super) fn record_disk(
         st: &mut Core,
         op: impl FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send + 'static,
     ) {
@@ -168,6 +173,10 @@ impl Queue {
             )?;
             Ok(())
         });
+        // the job's end computes the numbers; a result that comes after it has none to wait for
+        if st.job(&r.job).is_none() {
+            st.disk_limit.due = Some(now);
+        }
     }
 
     /// The attempts of JOB are over at NOW, whatever ended them. One whose result came has its end already, and one that
@@ -192,25 +201,38 @@ impl Queue {
             }
             Ok(())
         });
+        st.disk_limit.due = Some(now);
     }
 
     /// The runs that ended since SINCE or run now. From a reader of the file: no write waits for it, and it for none.
     pub async fn disk_runs(&self, since: u64) -> villa::Result<DiskRuns> {
-        let (reader, open, failed) = self
+        let (reader, open, failed, limits) = self
             .ask_owner(move |_, _, st| {
-                let open: BTreeSet<(String, u32)> = st
-                    .attempts
-                    .attempts()
-                    .filter(|(_, a)| a.state.open())
-                    .map(|(k, _)| k.clone())
+                let limits: BTreeMap<String, u32> = st
+                    .runners
+                    .iter()
+                    .filter_map(|(name, r)| {
+                        let rd = r.ready.as_ref()?;
+                        Some((name.clone(), st.disk_limit_of(name, rd)?))
+                    })
                     .collect();
-                (st.store.reader(), open, st.disk_fails.load(Relaxed))
+                (
+                    st.store.reader(),
+                    st.open_attempts(),
+                    st.disk_fails.load(Relaxed),
+                    limits,
+                )
             })
             .await?;
         let reader =
             reader.ok_or_else(|| villa::Error::unavailable("the job store has no reader"))?;
-        let of = reader
-            .read(move |c| read_runs(c, since, &open))
+        let (of, waited) = reader
+            .read(move |c| {
+                Ok((
+                    read_runs(c, since, &open)?,
+                    super::disk_limit::read_waited(c)?,
+                ))
+            })
             .await
             .map_err(|e| villa::Error::io(format!("jobs.db: {e}")))?;
         let targets = |m: &String| (m.clone(), self.local.sizing_of(m).control);
@@ -219,12 +241,22 @@ impl Queue {
             of,
             failed,
             targets,
+            waited,
+            limits,
         })
     }
 }
 
+impl Core {
+    /// The attempts that the queue holds as running: a row of one of them with no end runs now.
+    pub(super) fn open_attempts(&self) -> BTreeSet<(String, u32)> {
+        let open = self.attempts.attempts().filter(|(_, a)| a.state.open());
+        open.map(|(k, _)| k.clone()).collect()
+    }
+}
+
 /// The rows of C since SINCE. OPEN: the attempts that the queue holds as running.
-fn read_runs(
+pub(super) fn read_runs(
     c: &urdr::Connection,
     since: u64,
     open: &BTreeSet<(String, u32)>,

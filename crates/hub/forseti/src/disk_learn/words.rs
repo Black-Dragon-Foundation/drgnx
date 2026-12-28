@@ -2,7 +2,10 @@
 
 use super::replay::Curve;
 use super::windows::Machine;
-use super::{Limit, Look, Missing, Rule, Run, Shadow, Skip, Would, limits, looks, replay, shadows};
+use super::{
+    LIMIT_WINDOW_S, Limit, Look, Missing, Rule, Run, Shadow, Skip, Would, limits, looks,
+    mark_waited, replay, shadows,
+};
 use crate::control::DiskFreeze;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,16 +18,47 @@ pub struct Span<'a> {
     pub day_of: &'a dyn Fn(u64) -> i64,
 }
 
+/// What the hub does with the limit on the machine of a report.
+#[derive(Clone, Copy, Default)]
+pub struct Acting<'a> {
+    /// The times that a disk job waited for a place there ([`mark_waited`]).
+    pub waited: &'a [(u64, u64)],
+    /// The number that the hub applies now; none: the limit is switched off, or the hub knows nothing of the machine.
+    pub limit: Option<u32>,
+}
+
 /// The report of machine MACHINE, whose runs of the time SPAN are RUNS.
-pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<String> {
+pub fn report(
+    machine: &str,
+    runs: &[Run],
+    span: &Span<'_>,
+    acting: &Acting<'_>,
+    rule: &Rule,
+) -> Vec<String> {
     let (now, days) = (span.now, span.days);
     let disk = runs.iter().filter(|r| r.disk_job).count();
     let by_hand = runs.iter().filter(|r| r.by_hand).count();
     let late = runs.iter().filter(|r| r.late).count();
+    let acts = match acting.limit {
+        Some(n) => format!(
+            "The limit acts: the hub starts a disk job there only while under {n} disk jobs of its priority or higher run \
+             there or wait for a place (learned over the last {} days; \
+             `jobs.sizing.control.<kind>.disk-limit = false` switches it off).",
+            LIMIT_WINDOW_S / 86_400
+        ),
+        None => "The limit does not act here: no job waits for it.".into(),
+    };
     let mut out = vec![format!(
-        "{machine}, the last {days} days: {} runs, {disk} of them disk jobs. This only records: no job waited for it.",
+        "{machine}, the last {days} days: {} runs, {disk} of them disk jobs. {acts}",
         runs.len()
     )];
+    let kept_days = LIMIT_WINDOW_S / 86_400;
+    if days > kept_days {
+        out.push(format!(
+            "  the times that a disk job waited are kept for the last {kept_days} days only: in the days before, the learned \
+             number and the replay see no job that waited, so they can differ from the number that acts."
+        ));
+    }
     missing(&mut out, runs);
     if late > 0 {
         out.push(format!(
@@ -42,7 +76,8 @@ pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<
         out.push("  no disk job ran: there is nothing to say yet.".into());
         return out;
     }
-    let looks = looks(runs, rule);
+    let mut looks = looks(runs, rule);
+    mark_waited(&mut looks, acting.waited);
     learned(&mut out, &looks, now, rule);
     starts(&mut out, &shadows(runs, &looks, rule), &looks, span, rule);
     curve(&mut out, &looks);
@@ -163,8 +198,9 @@ fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
         ),
     };
     out.push(format!(
-        "  the learned number: {limit} disk jobs at one time (start value {}; {moved}).",
-        rule.start
+        "  the learned number: {limit} disk jobs at one time (start value {}; {moved}). It is never under {}: with fewer at \
+         one time the jobs take longer in all.",
+        rule.start, rule.floor
     ));
     let count = |s: Option<Skip>| looks.iter().filter(|l| l.skip == s).count();
     let mut why = vec![];
@@ -200,8 +236,8 @@ fn starts(out: &mut Vec<String>, all: &[Shadow], looks: &[Look], span: &Span<'_>
         of.iter().filter(protect).count(),
     );
     out.push(format!(
-        "  it would have let {} of {} disk jobs wait at their start: {full} because the number was reached, {protect} \
-         because the most urgent job waited for the disk. All of them started at once.",
+        "  by the rule alone, {} of {} disk jobs would have waited at their start: {full} because the number was reached, \
+         {protect} because the most urgent job waited for the disk.",
         full + protect,
         of.len()
     ));
