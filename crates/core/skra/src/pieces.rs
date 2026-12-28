@@ -12,6 +12,7 @@
 
 mod disk;
 mod log;
+mod record;
 
 use std::path::PathBuf;
 use std::sync::Arc;

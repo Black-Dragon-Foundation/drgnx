@@ -76,6 +76,7 @@
 - [The dock (`smidja`)](kit/dock.md)
 - [Documents and views](develop/documents.md)
 - [The viewer](develop/viewer.md)
+- [The clipboard's pieces](develop/clipboard.md)
 - [The render plan](develop/render-plan.md)
 - [The terminal](develop/terminal.md)
 - [Jupyter notebooks](develop/notebooks.md)
