@@ -16,13 +16,18 @@ fn floor() -> u32 {
 
 /// TEST with a queue that has runner r1.
 fn with_r1<F: Future<Output = ()>>(test: impl FnOnce(TestQueue) -> F) {
+    with_r1_at(100, test);
+}
+
+/// [`with_r1`] whose runner comes at NOW.
+fn with_r1_at<F: Future<Output = ()>>(now: u64, test: impl FnOnce(TestQueue) -> F) {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             add(&q, "r1", 600);
-            hello(&q, "r1", true, 100);
-            ready(&q, "r1", 8000, &[], &[], 100);
+            hello(&q, "r1", true, now);
+            ready(&q, "r1", 8000, &[], &[], now);
             test(q).await;
         })
     })
@@ -65,17 +70,27 @@ fn takes(q: &Queue, id: &str, now: u64) {
 
 /// The key KEY has a run that took WALL_S and moved little: its jobs are light.
 fn light_key(q: &Queue, key: &str, wall_s: f64) {
+    light_key_at(q, key, wall_s, 100);
+}
+
+/// [`light_key`] with the run at NOW.
+fn light_key_at(q: &Queue, key: &str, wall_s: f64, now: u64) {
     let id = format!("seed-{key}");
-    runs_on_r1(q, of_key(&id, key, Priority::P3, 64), 100);
+    runs_on_r1(q, of_key(&id, key, Priority::P3, 64), now);
     let r = current(q, &id);
     let result = json!({"verdict": "Pass", "wall_s": wall_s, "io_mib": 10});
-    frame(q, "r1", Frame::Finished { r, result }, 101);
+    frame(q, "r1", Frame::Finished { r, result }, now + 1);
 }
 
 /// As many jobs of new keys, which count as disk jobs, as the lowest number run on r1, of priority OWN: `d0`, `d1`, ...
 fn fill(q: &Queue, own: Priority) {
+    fill_at(q, own, 100);
+}
+
+/// [`fill`] at NOW.
+fn fill_at(q: &Queue, own: Priority, now: u64) {
     for i in 0..floor() {
-        runs_on_r1(q, at_priority(&format!("d{i}"), own), 100);
+        runs_on_r1(q, at_priority(&format!("d{i}"), own), now);
     }
 }
 
@@ -192,6 +207,62 @@ fn a_lower_disk_job_does_not_take_the_place_of_one_that_waits_for_memory() {
         );
         ends(&q, "d1", 105);
         assert_eq!(asked(&q, "low", 105).as_deref(), Some("r1"), "not idle");
+    });
+}
+
+// [D] the order's age counts for the limit too: a P4 disk job that waited 3 h goes as P2, so no place is kept from it
+// for the P2 jobs that wait beside it, and the next place is its own
+#[test]
+fn a_disk_job_that_waited_long_is_not_held_for_newer_jobs_of_its_rank() {
+    with_r1_at(11_000, |q| async move {
+        fill_at(&q, Priority::P2, 11_000);
+        q.submit_on_owner(at_priority("w1", Priority::P2), 11_000);
+        q.submit_on_owner(at_priority("w2", Priority::P2), 11_000);
+        assert_eq!(asked(&q, "w1", 11_001), None);
+        q.submit_on_owner(at_priority("old", Priority::P4), 200);
+        assert_eq!(asked(&q, "old", 11_001), None);
+        full(&q, "old", floor());
+        ends(&q, "d0", 11_002);
+        assert_eq!(asked(&q, "old", 11_002).as_deref(), Some("r1"));
+    });
+}
+
+// [D] nor is memory kept from it: a light job that waited 3 h does not wait for a newer P2 disk job's memory
+#[test]
+fn a_light_job_that_waited_long_is_not_held_by_the_kept_memory() {
+    with_r1_at(11_000, |q| async move {
+        light_key_at(&q, "long", 600.0, 11_000);
+        fill_at(&q, Priority::P2, 11_000);
+        ready(&q, "r1", 16000, &[], &[], 11_001);
+        q.submit_on_owner(of_key("w1", "w1", Priority::P2, 12000), 11_001);
+        assert_eq!(asked(&q, "w1", 11_002), None);
+        full(&q, "w1", floor());
+        q.submit_on_owner(of_key("old", "long", Priority::P4, 8000), 200);
+        assert_eq!(asked(&q, "old", 11_003).as_deref(), Some("r1"));
+    });
+}
+
+// [D] a disk job that the machine's ceiling stops waits for room too: its place is kept from a lower job
+#[test]
+fn the_place_of_a_disk_job_over_the_ceiling_is_kept() {
+    with_r1(|q| async move {
+        fill(&q, Priority::P2);
+        ready(&q, "r1", 16000, &[], &[], 101);
+        say_state(&q, "r1", 101, false, None, |s| s.ceiling_mib = 10_000);
+        q.submit_on_owner(of_key("w1", "w1", Priority::P2, 12000), 102);
+        assert_eq!(asked(&q, "w1", 102), None);
+        ends(&q, "d0", 103);
+        q.submit_on_owner(of_key("low", "low", Priority::P3, 64), 104);
+        assert_eq!(asked(&q, "low", 104), None, "w1's place");
+        full(&q, "low", floor());
+        assert!(
+            matches!(
+                waits(&q, "w1")[..],
+                [forseti::WaitReason::OverCeiling { .. }]
+            ),
+            "{:?}",
+            waits(&q, "w1")
+        );
     });
 }
 

@@ -37,8 +37,9 @@ pub(super) struct DiskLimit {
     moved: Arc<AtomicBool>,
     /// The machines that the owner last wrote as waiting; none: nothing written since it started.
     told: Option<BTreeSet<String>>,
-    /// The priority that each job counts with, as the last pass computed it before it placed.
-    pub(super) eff: HashMap<JobId, Priority>,
+    /// The priority that each job counts with: the one that the last pass ordered it by ([`forseti::ordered_priority`]:
+    /// the lifted one, or its own raised by its wait, whichever is higher), so the order and the limit agree.
+    pub(super) ranks: HashMap<JobId, Priority>,
     /// A job ended at this time: the turn that says it computes the numbers once, when it ends.
     pub(super) due: Option<u64>,
 }
@@ -97,10 +98,12 @@ impl Core {
         disk_learn::is_disk_job(&io, &Rule::default())
     }
 
-    /// The priority that JOB counts with now: what the last pass computed, else its own.
-    fn counts_with(&self, job: &QJob) -> Priority {
-        let lifted = self.disk_limit.eff.get(&JobId(job.id.clone()));
-        lifted.copied().unwrap_or(job.own)
+    /// The priority that job ID, of its own priority OWN, counts with: what the last pass ordered it by, else OWN. A job
+    /// that runs counts so too: a priority only rises with time and never over P2, so a job that got its place by its age
+    /// keeps counting against the jobs it went before, and jobs of one age can not pass the number one after the other.
+    fn counts_with(&self, id: &str, own: Priority) -> Priority {
+        let rank = self.disk_limit.ranks.get(&JobId(id.to_string()));
+        rank.copied().unwrap_or(own)
     }
 
     /// The places of runner MACHINE that a disk job of priority PRIO finds taken, and whether any disk job works there.
@@ -111,18 +114,18 @@ impl Core {
         let (mut taken, mut works, mut first_waits) = (0, false, false);
         for j in self.store.live_arcs() {
             let on = j.phase.runner() == Some(machine) && !matches!(j.phase, Phase::Frozen { .. });
-            let waits = matches!(
-                wait_on(&j, machine),
-                Some(WaitReason::NoRoom { .. } | WaitReason::DiskLimit { kept_mib: 0, .. })
-            );
+            let waits = wait_on(&j, machine).is_some_and(|why| {
+                super::place::room_need(why).is_some()
+                    || matches!(why, WaitReason::DiskLimit { kept_mib: 0, .. })
+            });
             if !(on || waits) || is_canary(&j.id) || !self.is_disk_job_on(&j.spec, machine) {
                 continue;
             }
             if on {
                 works = true;
-                taken += u32::from(self.counts_with(&j) >= prio);
+                taken += u32::from(self.counts_with(&j.id, j.own) >= prio);
             } else {
-                first_waits |= self.counts_with(&j) > prio;
+                first_waits |= self.counts_with(&j.id, j.own) > prio;
             }
         }
         (taken + u32::from(first_waits), works)
@@ -136,20 +139,19 @@ impl Core {
         on.unwrap_or(true).then(|| self.disk_limit.number(machine))
     }
 
-    /// Why SPEC, of priority PRIO, waits for the disk limit of runner MACHINE, whose last state is RD: it is a disk job,
-    /// and as many places are taken there as the number. A light job never waits, and a machine where no disk job works
-    /// takes one.
+    /// Why JOB waits for the disk limit of runner MACHINE, whose last state is RD: it is a disk job, and as many places
+    /// are taken there as the number. A light job never waits, and a machine where no disk job works takes one.
     pub(super) fn disk_limit_wait(
         &self,
-        spec: &JobSpec,
-        prio: Priority,
+        job: &Job,
         machine: &str,
         rd: &ReadyNow,
     ) -> Option<WaitReason> {
         let limit = self.disk_limit_of(machine, rd)?;
-        if !self.is_disk_job_on(spec, machine) {
+        if !self.is_disk_job_on(&job.spec, machine) {
             return None;
         }
+        let prio = self.counts_with(&job.id.0, job.own);
         let (running, works) = self.disk_places(machine, prio);
         (works && running >= limit).then_some(WaitReason::DiskLimit {
             running,
@@ -158,12 +160,12 @@ impl Core {
         })
     }
 
-    /// Why SPEC, of priority PRIO with estimate EST, waits for the memory that runner MACHINE keeps: a more urgent disk
-    /// job waits there for the disk limit, and SPEC does not fit beside its need in the FREE MiB that STATE has. A job
-    /// that ends within one look of the rule is not held: it gives the memory back before the number can move.
+    /// Why JOB with estimate EST waits for the memory that runner MACHINE keeps: a more urgent disk job waits there for
+    /// the disk limit, and JOB does not fit beside its need in the FREE MiB that STATE has. A job that ends within one
+    /// look of the rule is not held: it gives the memory back before the number can move.
     pub(super) fn disk_memory_kept(
         &self,
-        (spec, prio): (&JobSpec, Priority),
+        job: &Job,
         est: &forseti::estimate::KeyEstimate,
         (state, free): (&forseti::control::StateFrame, i64),
         machine: &str,
@@ -173,8 +175,9 @@ impl Core {
         if est.wall_p95_s.is_some_and(|s| s <= LOOK_S as f64) {
             return None;
         }
+        let prio = self.counts_with(&job.id.0, job.own);
         let held = |j: &QJob| {
-            self.counts_with(j) > prio
+            self.counts_with(&j.id, j.own) > prio
                 && matches!(
                     wait_on(j, machine),
                     Some(WaitReason::DiskLimit { kept_mib: 0, .. })
@@ -194,7 +197,7 @@ impl Core {
         let live = self.store.live_arcs();
         let kept = live.iter().filter(|j| held(j)).map(|j| need(j)).max()?;
         let beside = free.saturating_sub_unsigned(kept);
-        forseti::control::fits(est, spec.mem_mib.min, state, beside)
+        forseti::control::fits(est, job.spec.mem_mib.min, state, beside)
             .is_err()
             .then(|| WaitReason::DiskLimit {
                 running: self.disk_places(machine, prio).0,

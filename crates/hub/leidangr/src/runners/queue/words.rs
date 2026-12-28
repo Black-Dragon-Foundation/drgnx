@@ -236,8 +236,8 @@ pub fn wait_text(r: &WaitReason) -> String {
             kept_mib: 0,
         } => format!(
             "the disk limit: {running} disk jobs of its priority or higher run or wait for a place, and the disk takes \
-             {limit} well at one time (never under {}: with fewer, jobs take longer in all); it starts when one of them \
-             ends",
+             {limit} well at one time (never under {}: with fewer, jobs take longer in all); it starts when a place is \
+             free that no more urgent disk job waits for",
             forseti::disk_learn::LOWEST_LIMIT
         ),
         WaitReason::DiskLimit { kept_mib, .. } => format!(

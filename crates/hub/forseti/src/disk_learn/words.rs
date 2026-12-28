@@ -41,7 +41,8 @@ pub fn report(
     let late = runs.iter().filter(|r| r.late).count();
     let acts = match acting.limit {
         Some(n) => format!(
-            "The limit acts: the hub starts no disk job there while {n} run (learned over the last {} days; \
+            "The limit acts: the hub starts a disk job there only while under {n} disk jobs of its priority or higher run \
+             there or wait for a place (learned over the last {} days; \
              `jobs.sizing.control.<kind>.disk-limit = false` switches it off).",
             LIMIT_WINDOW_S / 86_400
         ),
@@ -51,6 +52,13 @@ pub fn report(
         "{machine}, the last {days} days: {} runs, {disk} of them disk jobs. {acts}",
         runs.len()
     )];
+    let kept_days = LIMIT_WINDOW_S / 86_400;
+    if days > kept_days {
+        out.push(format!(
+            "  the times that a disk job waited are kept for the last {kept_days} days only: in the days before, the learned \
+             number and the replay see no job that waited, so they can differ from the number that acts."
+        ));
+    }
     missing(&mut out, runs);
     if late > 0 {
         out.push(format!(

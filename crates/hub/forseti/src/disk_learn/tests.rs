@@ -542,19 +542,23 @@ fn a_job_that_waited_lets_the_number_go_up() {
 // [D] pure: the report says whether the limit acts, with its number
 #[test]
 fn the_report_says_if_the_limit_acts() {
-    let span = Span {
+    let span = |days| Span {
         now: 600,
-        days: 7,
+        days,
         day_of: &|_| 1,
     };
-    let text = |limit| {
+    let report_of = |limit, days| {
         let acting = Acting { waited: &[], limit };
-        report("r1", &[], &span, &acting, &Rule::default()).join("\n")
+        report("r1", &[], &span(days), &acting, &Rule::default()).join("\n")
     };
+    let text = |limit| report_of(limit, 7);
     assert!(
-        text(Some(4)).contains("starts no disk job there while 4 run"),
+        text(Some(4)).contains("only while under 4 disk jobs of its priority or higher"),
         "{}",
         text(Some(4))
     );
     assert!(text(None).contains("does not act"), "{}", text(None));
+    // the times of waiting go back as far as the number reads, and a longer report says so
+    assert!(text(Some(4)).contains("kept for the last 2 days only"));
+    assert!(!report_of(Some(4), 2).contains("kept for the last"));
 }

@@ -6148,17 +6148,24 @@ the runner `local`; a job that the hub starts in place has no row and no limit.
   computation after a start, each machine has 6.
 - **What holds a place.** A disk job from its offer to its end. A frozen job does no disk work and holds none; when it
   goes on, more may run than the number, and then only new starts wait. No running job is stopped or paused for the limit.
-- **The priority.** Only the disk jobs of the same or a higher effective priority count, so a more urgent job does not wait
-  for the end of a lower one; more than the number may then run.
-- **What a waiting job keeps.** While a more urgent disk job waits there for the limit or for room, one place counts as
-  taken for a lower one (design section 5, the next place goes to the first of the order). While it waits for the limit,
-  its memory is kept too: a lower job waits (`DiskLimit { kept_mib }`) unless it fits beside that need or ends within one
-  look of the rule (`wall_p95` at most 60 s). The memory is kept even when that leaves part of it unused until a disk job
-  ends; a machine where no disk job works is never held. While it lacks memory and the limit holds it, its reason stays
+- **The priority.** Only the disk jobs of the same or a higher priority count, so a more urgent job does not wait for the
+  end of a lower one; more than the number may then run. The priority is the one that the pass orders by
+  (`forseti::ordered_priority`: the lifted one, or the job's own raised one step for each hour waited, never over P2), for
+  the waiting and the running jobs alike. So a job that waited long is not held for newer jobs of its rank. A priority
+  only rises, so a running job keeps counting against the jobs it went before; a P2 job can wait for an older lower job
+  that runs and has waited or run so long that it counts as P2.
+- **What a waiting job keeps.** While a more urgent disk job waits there for the limit or for room (its memory or the
+  machine's ceiling), one place counts as taken for a lower one (design section 5, the next place goes to the first of
+  the order). While it waits for the limit, its memory is kept too: a lower job waits (`DiskLimit { kept_mib }`) unless it
+  fits beside that need or ends within one look of the rule (`wall_p95` at most 60 s). The memory is kept for as long as
+  the limit holds the more urgent job, which can be most of a gate, not only until one job ends; part of it is unused
+  then. A machine where no disk job works is never held. While a job lacks room and the limit holds it, its reason stays
   the limit.
 - **What is not built yet** (design sections 3 to 5): the hub does not look at a running job after 60 s, it does not
   protect an urgent job while it waits for the disk, and it freezes no lower job to make a place. The first two need live
-  figures from the runner, which its state frames do not carry: a job's minutes come with its result.
+  figures from the runner, which its state frames do not carry: a job's minutes come with its result. Two gaps of the
+  review stay open: a place can be kept on a machine that cannot take the waiting job, and a runner can make room for a
+  job that the hub holds.
 - **Why a job waits.** `WaitReason::DiskLimit { running, limit, kept_mib }`: `jobs why` and the machine's line say it. It
   has no time box of its own, because the end of a job frees it.
 - **The minutes come with the result**, so a minute teaches only when the runs beside it have ended. The number follows
