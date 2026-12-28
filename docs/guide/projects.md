@@ -3,6 +3,17 @@
 Open a folder or a file from the command line (`drgnx PATH`) or with a command. The editor does not wait for the hub to
 open either one.
 
+`drgnx PATH` returns when the editor's window is open. A window that starts hidden counts as open. The editor runs in a
+session of its own: Ctrl+C in the terminal and a closed terminal do not end it. Ctrl+C before the window is open ends
+only `drgnx`: the editor still opens. An error before the window is open goes to the terminal, and `drgnx` ends with
+the editor's code. After that the editor's output goes to `/dev/null`, so it and the programs it starts write nothing
+to the terminal; a panic is written to its log (`log/drgnx.log` in its state folder).
+
+`drgnx PATH --wait` keeps the terminal until the editor ends, with the editor's errors in it, and ends with its code.
+The editor then stays in the terminal's session and foreground group: Ctrl+C ends `drgnx` and the editor, and a closed
+terminal ends both. When a signal ends the editor, `drgnx` says so and ends with 128 plus the signal's number.
+`drgnx scene`, `drgnx --self-check` and `drgnx-editor` stay in the terminal.
+
 ## What a project is
 
 - A folder is its own project.
@@ -19,6 +30,10 @@ A drive or a network folder that does not answer does not freeze the window. The
 a second time while it still waits for it. Four opens can run at one time; a further open says that it has not started
 and waits for its turn. A new file that you make in such a folder holds the file changes that come after it,
 until the folder answers.
+
+While a window waits, it says what it opens: in the status bar ("Opening billing…"), or on the start page in the row or
+the action that asked. "Cancel" there (command `open.cancel`) ends the wait. An answer that comes later changes nothing,
+and you can ask again.
 
 ## Commands
 
@@ -44,6 +59,9 @@ syntax colour. You can only read it: the editor does not change files yet. `drgn
 **Filter.** The filter button of the Explorer (or `explorer.filter`) opens a field over the rows. The rows follow what
 you type, the first file that matches is selected, and `Enter` shows it. `Up` and `Down` move the selection. `Esc` ends
 the filter.
+
+**Keys.** `explorer.focus` gives the keys to the Explorer (the left dock shows if you hid it). It has no key yet. In a
+window that is too narrow for the dock, it says so.
 
 ## The recent list
 
@@ -92,7 +110,8 @@ part above its results.
 
 A window with no project and no file in a tab shows the start page in its editor area, and only then: once you open a
 project the page is gone and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
-and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
+and an "Open folder" action. Each row shows the project's folder, with your home folder as `~`; a long path is cut in the
+middle. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
 (`project.forget-recent`). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
 ("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in
 silence. The editor reads this once, when it connects; it does not change on the page until the next connection. A click on a

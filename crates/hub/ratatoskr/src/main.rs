@@ -67,19 +67,43 @@ fn main() -> ExitCode {
     }
 }
 
-/// The editor, the `drgnx-editor` beside this program, takes this process over with the same arguments.
+/// The editor, the `drgnx-editor` beside this program. A scene and a self-check take this process over; a window runs as
+/// a process of its own, and `drgnx` returns when it is open (`--wait`: when the editor ends).
 fn editor() -> ExitCode {
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let before = args.len();
+    args.retain(|a| a != "--wait");
+    let wait = args.len() != before;
+    let foreground =
+        args.first().is_some_and(|a| a == "scene") || args.iter().any(|a| a == "--self-check");
     if let Ok(exe) = std::env::current_exe() {
         let editor = exe.with_file_name(holl::update::editor::BIN);
-        let err = draugr::exec(&draugr::Spec {
+        if !foreground {
+            args.push(runstav::editor::ANNOUNCE_FLAG.into());
+            if !wait {
+                args.push(runstav::editor::DETACH_FLAG.into());
+            }
+        }
+        let spec = draugr::Spec {
             program: editor.clone(),
-            args: std::env::args_os().skip(1).collect(),
+            args,
             env: stig::vars(),
             cwd: None,
-            stdin_null: false,
+            // without `--wait` the editor is in a session of its own: Ctrl+C and a closed terminal do not end it. With
+            // it, the editor stays in this session and group ([`window`]), so both reach it
+            stdin_null: !foreground,
             pass_fds: Vec::new(),
-            new_session: false,
-        });
+            new_session: !foreground && !wait,
+        };
+        let err = if foreground {
+            draugr::exec(&spec)
+        } else {
+            match saman::entry(|b| window(b, &spec, wait)) {
+                Ok(Ok(c)) => return c,
+                Ok(Err(e)) => e,
+                Err(e) => std::io::Error::other(e.to_string()),
+            }
+        };
         if err.kind() != std::io::ErrorKind::NotFound {
             annall::err_line(&format!("drgnx: cannot run {}: {err}", editor.display()));
             return ExitCode::from(Exit::CannotStart as u8);
@@ -87,6 +111,93 @@ fn editor() -> ExitCode {
     }
     annall::err_line("drgnx: this build has no editor");
     ExitCode::FAILURE
+}
+
+/// Start the editor of SPEC and hand what it writes to this terminal until it says that its window is open; with WAIT, or
+/// when it says nothing, until it ends, with its code (128 + N when signal N ended it). With WAIT it stays in this
+/// process's group. It waits on the editor's pipes and on its end, never on time.
+fn window(b: &saman::Blocking, spec: &draugr::Spec, wait: bool) -> std::io::Result<ExitCode> {
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::process::ExitStatusExt;
+    let opts = draugr::Opts {
+        inherit_group: wait,
+        ..draugr::Opts::default()
+    };
+    let mut child = draugr::spawn_direct(b, spec, &opts)?;
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(std::io::Error::other("the editor has no pipes"));
+    };
+    let pid = i32::try_from(child.id()).map_err(std::io::Error::other)?;
+    // none: it ended already, and its pipes say the rest
+    let end = draugr::exit::Watch::of(pid)?;
+    let open = format!("{}\n", runstav::editor::WINDOW_OPEN);
+    let mut lines: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let (mut out_open, mut err_open, mut ended) = (true, true, end.is_none());
+    while out_open || err_open {
+        let mut fds = Vec::with_capacity(3);
+        if out_open {
+            fds.push(out.as_fd());
+        }
+        if err_open {
+            fds.push(err.as_fd());
+        }
+        // after the editor's end, only what its pipes hold now is read: a program it started may keep them open
+        let within = ended.then_some(Duration::ZERO);
+        if let Some(end) = end.as_ref().filter(|_| !ended) {
+            fds.push(end.as_fd());
+        }
+        let ready = draugr::exit::ready(&fds, within)?;
+        let mut ready = ready.into_iter();
+        let out_ready = out_open && ready.next().unwrap_or(false);
+        let err_ready = err_open && ready.next().unwrap_or(false);
+        if ended && !out_ready && !err_ready {
+            break;
+        }
+        ended |= ready.next().unwrap_or(false);
+        if err_ready {
+            let n = err.read(&mut buf)?;
+            err_open = n > 0;
+            // a terminal that is gone takes nothing; the editor goes on
+            let _gone = annall::raw_err().write_all(&buf[..n]);
+        }
+        if out_ready {
+            let n = out.read(&mut buf)?;
+            out_open = n > 0;
+            lines.extend_from_slice(&buf[..n]);
+            while let Some(at) = lines.iter().position(|&c| c == b'\n') {
+                let line: Vec<u8> = lines.drain(..=at).collect();
+                if line != open.as_bytes() {
+                    let _gone = annall::raw_out().write_all(&line);
+                } else if !wait {
+                    // what the editor wrote before this line is in the pipe by now. Bounded (1 MiB): a program it
+                    // started may write there without end
+                    for _ in 0..256 {
+                        if !err_open
+                            || !draugr::exit::ready(&[err.as_fd()], Some(Duration::ZERO))?
+                                .contains(&true)
+                        {
+                            break;
+                        }
+                        let n = err.read(&mut buf)?;
+                        err_open = n > 0;
+                        let _gone = annall::raw_err().write_all(&buf[..n]);
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+        }
+    }
+    let _gone = annall::raw_out().write_all(&lines);
+    let status = child.wait()?;
+    if let Some(signal) = status.signal() {
+        annall::err_line(&format!("drgnx: the editor was ended by signal {signal}"));
+        return Ok(ExitCode::from(
+            128u8.saturating_add(u8::try_from(signal).unwrap_or_default()),
+        ));
+    }
+    Ok(status.code().map_or(ExitCode::FAILURE, code))
 }
 
 /// COMMAND on the main thread, B its token: `kvedja`'s commands, then the ones that need the hub's crates.
@@ -139,7 +250,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         // Test builds only: the mock language server for the lsp-command debug rows.
         #[cfg(feature = "test-hooks")]
         Command::DebugLspMock { mode, arg } => {
-            code(holl::debug::lsp_mock::main(&mode, arg.as_deref()))
+            code(holl::servers::mock::main(&mode, arg.as_deref()))
         }
         // Test builds only: the mock debug adapter on stdio.
         #[cfg(feature = "test-hooks")]

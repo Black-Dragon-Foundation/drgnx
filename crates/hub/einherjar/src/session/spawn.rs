@@ -918,10 +918,6 @@ pub async fn open_with(
             s.id
         )));
     };
-    hub.insert(s.clone());
-    follow_folder(front, &s);
-    crate::stall::spawn("session:run", s.clone().run(rx, done));
-    s.perform(first);
     if let Some(db) = hub.db() {
         insert_row(db, &s).await;
         // its notes, the module env too: a restart or resume of the session passes it again (`kept_env`)
@@ -937,6 +933,24 @@ pub async fn open_with(
         }
         s.commit().await;
     }
+    // `RATATOSKR_TEST_START_RUN_DELAY_MS` (test-hooks): the agent is read, and the first turn sent, that late after the
+    // row has landed, as when the machine is loaded
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) =
+        stig::var("RATATOSKR_TEST_START_RUN_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
+    {
+        crate::clock::sleep(Duration::from_millis(ms)).await;
+    }
+    // after the row has landed: a kill or a stop meanwhile took the process, and cleans it up
+    if !s.cell().serves(&s) {
+        return Err(internal(format!(
+            "session {} ended while it launched",
+            s.id
+        )));
+    }
+    follow_folder(front, &s);
+    crate::stall::spawn("session:run", s.clone().run(rx, done));
+    s.perform(first);
     record_entities(front, caller, &s).await;
     // its starter's ask is its own: the manager that started it, or the session that made its plan run
     s.asks.started(&s.id, s.parent.as_deref(), s.job.as_deref());

@@ -1,0 +1,21 @@
+{"scenario": "records/an-org-memory-that-names-a-file-reaches-an-agent", "requires": ["v1"], "doc": "An adopted memory of the whole org names files by a relative path, which lies below the records' folder. An agent reads it in memory's list and in a recall; the memory that names a file of the deny list stays out of both, and the answer counts it."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/research/drgnx/a.md", "text": "# A short survey\n\n## Lessons\n\n1. **Keep memory small** [S1]. Retrieve it on demand.\n\n## Sources\n\n- S1 https://example.org/paper\n"}
+{"do": "write_file", "path": "$ROOT/org/kb/memory/open-note.md", "text": "---\nname: open-note\ndescription: where the zulu rule is\nmetadata:\n  node_type: memory\n  type: reference\n---\nThe zulu rule is in `proj/src/a.rs`.\n"}
+{"do": "write_file", "path": "$ROOT/org/kb/memory/secret-note.md", "text": "---\nname: secret-note\ndescription: where the other zulu rule is\nmetadata:\n  node_type: memory\n  type: reference\n---\nThe other zulu rule is in `proj/src/secret.rs`.\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/org/proj/src && cd $ROOT/org/proj && git init -q -b main && printf 'pub fn zulu() {}\\n' > src/a.rs && printf 'pub fn yankee() {}\\n' > src/secret.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/org/proj/src/secret.rs"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/research/drgnx/a.md", "$ROOT/org/kb/memory/open-note.md", "$ROOT/org/kb/memory/secret-note.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/research/drgnx/a.md"}, {"path": "$ROOT/org/kb/memory/open-note.md"}, {"path": "$ROOT/org/kb/memory/secret-note.md"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "outside/bind", "params": {"kind": "claude", "root": "$ROOT/org/proj", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/org/proj"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/org/proj"}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory", "arguments": {"op": "read", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["open-note", "1 record is kept out by your deny list"]}}]}}, "within_ms": 20000}
+{"do": "poll", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory", "arguments": {"op": "recall", "args": {"query": "zulu rule"}}}}, "expect": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["open-note", "1 record is kept out by your deny list"]}}]}}, "within_ms": 20000, "every_ms": 200}

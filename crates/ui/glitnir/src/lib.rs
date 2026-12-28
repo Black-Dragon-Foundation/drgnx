@@ -31,6 +31,7 @@ pub mod probe;
 pub mod region;
 pub mod rng;
 pub mod shadow;
+mod shape;
 pub mod snap;
 pub mod stack;
 pub mod stats;

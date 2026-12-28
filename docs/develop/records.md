@@ -159,12 +159,17 @@ doors of the work graph"); while the user's deny file has a problem the import i
   `parked` is the user's own choice to put work off (the matrix refuses it to every agent, grant or not), `superseded`
   needs a `supersedes` link from the task that replaced it. A plan task says its status in `**Status:** <state> —
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
-  decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
-  (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes, unless an `open` line has a reason: it stays as `open — <reason>`. A word that is
+  decide (all steps ticked is `done`). The ticks are those of the task's own text: a task's record also holds the
+  sections after it, and no box there is ticked or counted. A sync writes the graph's status into the line when a
+  tick cannot say it (anything but `open`, and `done` for a task with no steps). `open` and `done` with steps go
+  back to the ticks: a
+  line with no reason goes. **A line with a reason is never removed**: only its word changes (`open — <reason>`,
+  `done — <reason>`), and a reason that wraps onto more lines stays as written. Only a new reason replaces the old
+  one, all its lines; `plans/write` then keeps the old reason as a `progress` note of the task. A word that is
   not a state is rewritten to the state it means: in an adopted mirror `in-progress — on the desktop` (a held word,
   open, since a lease is an agent's: `norn::lifecycle::task::of_file`) becomes `open — on the desktop`; no second
-  copy of the word is kept. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  copy of the word is kept. Words that begin with no state and have no dash after the first (`not started`) all
+  stay, and the state goes before them (`done — not started`). A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
   word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
   `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
   For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
@@ -197,7 +202,17 @@ doors of the work graph"); while the user's deny file has a problem the import i
   `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
   Set it with `drgnx plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
-  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
+  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task; for a task of an
+  adopted plan it is refused, and the refusal names `plan status`.
+- **Writing a task's steps (`saga::plan::rewrite_task`).** A tick changes only the box of its step: all other bytes
+  stay (nested lists, wrapped lines, paragraphs and code blocks between steps). Steps are compared by their text
+  (each line trimmed, nested boxes not counted); only a step whose text changed is written again, a new one goes
+  after the step before it, and one that is not in the list is taken out. A box in a code block is text, never a
+  step. A new `body` still replaces the task's prose paragraphs, those between steps also.
+- **Task numbers.** A number is digits and letters, with more after each dot (`Task 0.1` is `0.1`). The record's key
+  and id come from the part before the first dot, as they did before, so no record is made or retired; a record with
+  old data takes its number from its heading. When two tasks of a plan have one number, `plan status` and
+  `plans/write` refuse it and name both ids.
 - **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
   id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
@@ -656,6 +671,27 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
   checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
   when an anchor's path ends the file's.
+- **A relative path of a record, and the deny list.** `norn::records_folder` is the one owner of what such a path means
+  below the records' folder (the folder above the `kb/` or `docs/` of a mirror that is not detached): its own file, or
+  that of a repository directly below it. `muninn::anchored` takes the first file that is there; the deny list's
+  judgement (`norn::kept`) takes every one, and a denied one keeps the record out. That meaning is for a record of the
+  hub itself. A record of one project lies under that project's checkout, and a record with neither has no place, so it
+  stays out and the answer says so. The judgement is made at the read, from the store and the disk: a record that is in
+  the store already needs no new import. A `file:` or `symbol:` record is a name that many records share, so the record
+  that names it says where its path lies.
+- **The judgement errs on the side of the list.** A path is asked as written and without each `:`, `@` or `#` suffix
+  (`norn::checkout::forms`), for every record. A pattern is asked by its folder, and stays out when the list names
+  anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A locator is a path when it has a `/`, or is
+  one word whose name has a dot (`write::research::names_a_file`). A path of the whole org also stays out when an entry
+  of the list at or below the records' folder, or below a repository of it that is a link out of it, ends as the path
+  or a leading part of it does (`DenyList::names_ending`; a pattern's folder too, `DenyList::names_within`): no walk of the
+  disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
+  (`records_folder::worktrees`), and one that lies outside the records' folder is judged as a checkout of its own. One
+  below the folder is not: there are often hundreds, and the entries below the folder are compared already. Limits: a
+  folder entry that holds a whole worktree below the records' folder does not hide a note that names a file only that
+  worktree has; and a worktree outside the folder that no repository directly below it lists (one of a nested
+  repository, or of a repository elsewhere) is not judged. The mirrors' folder is taken as the records' folder only when it is certain
+  (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

@@ -32,43 +32,213 @@ keys = "C-x M-0"
 
 # The keys of a file's view. They work when no field takes the keys (`fileView`).
 [[bind]]
-command = "view.scroll-up"
+command = "cursor.up"
 keys = "up"
 when = "fileView"
 
 [[bind]]
-command = "view.scroll-down"
-keys = "down"
-when = "fileView"
-
-[[bind]]
-command = "view.scroll-up"
+command = "cursor.up"
 keys = "C-p"
 when = "fileView"
 
 [[bind]]
-command = "view.scroll-down"
+command = "select.up"
+keys = "S-up"
+when = "fileView"
+
+[[bind]]
+command = "select.up"
+keys = "C-S-p"
+when = "fileView"
+
+[[bind]]
+command = "cursor.down"
+keys = "down"
+when = "fileView"
+
+[[bind]]
+command = "cursor.down"
 keys = "C-n"
 when = "fileView"
 
 [[bind]]
-command = "view.page-up"
-keys = "M-v"
+command = "select.down"
+keys = "S-down"
 when = "fileView"
 
 [[bind]]
-command = "view.page-down"
-keys = "C-v"
+command = "select.down"
+keys = "C-S-n"
 when = "fileView"
 
 [[bind]]
-command = "view.top"
+command = "cursor.left"
+keys = "left"
+when = "fileView"
+
+[[bind]]
+command = "cursor.left"
+keys = "C-b"
+when = "fileView"
+
+[[bind]]
+command = "select.left"
+keys = "S-left"
+when = "fileView"
+
+[[bind]]
+command = "select.left"
+keys = "C-S-b"
+when = "fileView"
+
+[[bind]]
+command = "cursor.right"
+keys = "right"
+when = "fileView"
+
+[[bind]]
+command = "cursor.right"
+keys = "C-f"
+when = "fileView"
+
+[[bind]]
+command = "select.right"
+keys = "S-right"
+when = "fileView"
+
+[[bind]]
+command = "select.right"
+keys = "C-S-f"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-left"
+keys = "M-b"
+when = "fileView"
+
+[[bind]]
+command = "select.word-left"
+keys = "M-S-b"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-right"
+keys = "M-f"
+when = "fileView"
+
+[[bind]]
+command = "select.word-right"
+keys = "M-S-f"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-start"
+keys = "home"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-start"
+keys = "C-a"
+when = "fileView"
+
+[[bind]]
+command = "select.line-start"
+keys = "S-home"
+when = "fileView"
+
+[[bind]]
+command = "select.line-start"
+keys = "C-S-a"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-end"
+keys = "end"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-end"
+keys = "C-e"
+when = "fileView"
+
+[[bind]]
+command = "select.line-end"
+keys = "S-end"
+when = "fileView"
+
+[[bind]]
+command = "select.line-end"
+keys = "C-S-e"
+when = "fileView"
+
+[[bind]]
+command = "cursor.doc-start"
 keys = "M-<"
 when = "fileView"
 
 [[bind]]
-command = "view.bottom"
+command = "select.doc-start"
+keys = "C-S-home"
+when = "fileView"
+
+[[bind]]
+command = "cursor.doc-end"
 keys = "M->"
+when = "fileView"
+
+[[bind]]
+command = "select.doc-end"
+keys = "C-S-end"
+when = "fileView"
+
+[[bind]]
+command = "cursor.page-up"
+keys = "pageup"
+when = "fileView"
+
+[[bind]]
+command = "cursor.page-up"
+keys = "M-v"
+when = "fileView"
+
+[[bind]]
+command = "select.page-up"
+keys = "S-pageup"
+when = "fileView"
+
+[[bind]]
+command = "select.page-up"
+keys = "M-S-v"
+when = "fileView"
+
+[[bind]]
+command = "cursor.page-down"
+keys = "pagedown"
+when = "fileView"
+
+[[bind]]
+command = "cursor.page-down"
+keys = "C-v"
+when = "fileView"
+
+[[bind]]
+command = "select.page-down"
+keys = "S-pagedown"
+when = "fileView"
+
+[[bind]]
+command = "select.page-down"
+keys = "C-S-v"
+when = "fileView"
+
+[[bind]]
+command = "select.set-mark"
+keys = "C-SPC"
+when = "fileView"
+
+[[bind]]
+command = "edit.copy"
+keys = "M-w"
 when = "fileView"
 
 [[bind]]

@@ -385,6 +385,26 @@ fn a_kill_during_a_resume_leaves_no_process() {
     })
 }
 
+/// A step that takes a process out of its cell has counted its clean-up before it returns: a hub's end that finds no
+/// process in the cell waits for it.
+#[test]
+fn a_step_that_takes_the_process_has_counted_its_clean_up() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        let cell = agents.find_cell(&sid).unwrap();
+        assert_eq!(agents.cleanups_running(), 0);
+        cell.end_by_looking(life::Event::Kill, Going::Killed, || {
+            assert!(cell.process().is_none(), "the process left");
+            assert_eq!(agents.cleanups_running(), 1);
+        })
+        .await;
+        assert_eq!(agents.cleanups_running(), 0);
+        fx.front.end_now().await;
+    })
+}
+
 /// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
 async fn resumes(fx: &Fx) -> usize {
     fx.logged("a.log", "session/resume").await.len()
@@ -452,6 +472,54 @@ fn two_wakes_after_a_restart_launch_one_agent() {
         assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
         until_said(&fx, "job b done").await;
         assert_eq!(resumes(&fx).await, 1, "one agent launched");
+        fx.front.end_now().await;
+    })
+}
+
+/// A job's end that is delivered twice is the agent's once: with a process (which holds it), and after that process
+/// has gone (its transcript on disk holds it): the closed session stays closed.
+#[test]
+fn the_same_wake_twice_reaches_the_agent_once() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        let deliver = || {
+            agents.wake(
+                &fx.front,
+                &sid,
+                fylgja::queue::Out::relayed("[job x1 done]".into()),
+                "wake:x1".into(),
+            )
+        };
+        deliver().await.expect("the wake is taken");
+        let path = fx.dir.path().join("a.log");
+        let said = move |b: &saman::Blocking| {
+            eitri::fs::read_to_string(b, &path)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("[job x1 done]"))
+                .count()
+        };
+        let first = said.clone();
+        crate::clock::blocking(move |b| {
+            skuld::wait_until("the agent is prompted", 30, || (first(b) > 0).then_some(()))
+        })
+        .await
+        .unwrap();
+        until_status(&fx, &sid, SessionStatus::Idle).await;
+        let again = deliver().await.expect("with a process");
+        assert_eq!(format!("{again:?}"), "HeldAlready");
+        agents.find_process(&sid).unwrap().close_now().await;
+        let after = deliver().await.expect("with no process");
+        let cell = agents.find_cell(&sid).unwrap();
+        assert!(
+            format!("{after:?}") == "HeldAlready"
+                && matches!(cell.life(), life::Life::Closed { .. }),
+            "{after:?}, {:?}",
+            cell.life()
+        );
+        assert_eq!(crate::clock::blocking(move |b| said(b)).await.unwrap(), 1);
         fx.front.end_now().await;
     })
 }

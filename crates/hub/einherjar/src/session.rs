@@ -24,6 +24,8 @@ pub mod blocks;
 mod cell_tests;
 pub mod life;
 #[cfg(test)]
+mod life_order_tests;
+#[cfg(test)]
 mod life_tests;
 pub mod panel;
 pub mod store;
@@ -43,7 +45,7 @@ mod turn;
 
 pub use cleanup::Going;
 mod cell;
-pub use cell::SessionCell;
+pub use cell::{SessionCell, Woke};
 pub use files::*;
 pub use permission::*;
 pub use resume::*;
@@ -311,6 +313,32 @@ fn wheel_answer(stepped: &Stepped) -> Option<life::WheelAnswer> {
         life::Effect::Wheel(a) => Some(a.clone()),
         _ => None,
     })
+}
+
+/// CARDS leave the open cards (and so the needs-you lists): every request that waited on them was answered cancelled.
+/// A card the user settled first stays settled.
+async fn withdraw_cards(writer: &crate::coord::Writer, sid: &str, cards: Vec<i64>) {
+    if cards.is_empty() {
+        return;
+    }
+    let hub = Caller {
+        class: Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    let at = now();
+    let r = writer
+        .write(&hub, "cards/withdraw", move |tx| {
+            for card in &cards {
+                norn::write::cards::card_withdraw(tx, *card, at)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(e) = r {
+        tracing::warn!(session = sid, "matrix cards not withdrawn: {e:?}");
+    }
 }
 
 /// What a turn core step decided, with the permission requests it took out of the snapshot.
@@ -679,7 +707,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
 }
 
 /// The rows of session SID, which never started (a worker's or a move's start that failed), gone.  A session that ran
-/// keeps its row when it ends: the tombstone ([`Session::clean_up`]).
+/// keeps its row when it ends: the tombstone ([`cell::Leaving::clean_up`]).
 pub async fn delete_row(db: &urdr::Handle, sid: &str) {
     if let Err(e) = store::delete_session(db, sid).await {
         tracing::warn!(sid, "cannot remove a session from runtime.db: {e}");
@@ -909,17 +937,6 @@ impl Session {
         self.cell.changed();
     }
 
-    /// The turns the core started while no process served the cell, started by this process now it does.
-    fn start_unstarted(self: &Arc<Self>) {
-        let fx = self.cell.take_unstarted();
-        if !fx.is_empty() {
-            self.perform(Stepped {
-                fx,
-                ..Stepped::default()
-            });
-        }
-    }
-
     /// What a turn core step decided, done: the requests it took answered cancelled, then each effect the shell
     /// performs the same way wherever it comes from.  The rest (refusals, holds, the user's answers) are the
     /// caller's.
@@ -968,31 +985,9 @@ impl Session {
             .collect()
     }
 
-    /// CARDS leave the open cards (and so the needs-you lists): every request that waited on them was answered
-    /// cancelled.  A card the user settled first stays settled.
+    /// [`withdraw_cards`] of this session's.
     async fn withdraw_cards(&self, cards: Vec<i64>) {
-        if cards.is_empty() {
-            return;
-        }
-        let hub = Caller {
-            class: Class::Service,
-            sid: None,
-            job: None,
-            conn_id: 0,
-        };
-        let at = now();
-        let r = self
-            .writer
-            .write(&hub, "cards/withdraw", move |tx| {
-                for card in &cards {
-                    norn::write::cards::card_withdraw(tx, *card, at)?;
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(e) = r {
-            tracing::warn!(session = %self.id, "matrix cards not withdrawn: {e:?}");
-        }
+        withdraw_cards(&self.writer, &self.id, cards).await;
     }
 
     /// [`Session::withdraw_cards`] in a task of its own, for a step taken where nothing waits.
@@ -1261,9 +1256,6 @@ impl Session {
     }
 
     pub fn do_op(self: &Arc<Self>, p: DoParams) -> Result<bool, Error> {
-        if let Some(newer) = self.newer() {
-            return newer.do_op(p);
-        }
         let nth = |what: &str| {
             p.n.ok_or_else(|| invalid("n", format!("{what} needs n, the queued message's place")))
         };
@@ -1298,15 +1290,14 @@ impl Session {
         Ok(true)
     }
 
-    /// EV through the turn core, and what it decided done ([`Session::perform`]); its effects, for the caller's own.
+    /// EV, a door's turn event, through the process serving the session ([`SessionCell::step`]: this one, or the one
+    /// that replaced it), and what it decided done; its effects, for the caller's own.
     fn turn_event(self: &Arc<Self>, ev: TurnEvent) -> Vec<TurnEffect> {
-        let policy = self.policy();
-        let stepped = {
-            let mut l = self.locked();
-            l.policy = policy;
-            l.turn_step(ev)
-        };
-        self.after_turn_event(stepped)
+        let done = self.cell.step(life::Event::Turn(ev), cell::By::Door);
+        let fx = done.out.fx.clone();
+        // a turn event takes no process out of the slot
+        let (_, _leaving) = self.cell.performed(done);
+        fx
     }
 
     /// [`Session::turn_event`] for what this process did, stamped with its epoch ([`life::Event::Proc`]).
@@ -1332,70 +1323,28 @@ impl Session {
         cell::policy_of(&self.settings)
     }
 
-    /// EV applied to the session's row by its one writer ([`life::transition`]): the core's effects and the timers
-    /// done here; what else it asks (a launch, a join, an install, a close) returned for the caller.  The row is
-    /// written by the caller's [`Session::commit`] (write-ahead: before a launch leaves the hub).
+    /// EV applied to the session by its one writer ([`SessionCell::step`]): the core's effects and the timers done
+    /// there; what else it asks (a launch, a join, an end) returned for the caller.  The row is written by the caller's
+    /// [`Session::commit`] (write-ahead: before a launch leaves the hub).  For an event that takes the process out of
+    /// the slot, use [`Session::end_by`].
     pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
-        // the user's and the hub's events follow the session to its newest launch; a process's own stay with it
-        let follows = matches!(
+        if matches!(
             ev,
-            life::Event::Prompt { .. }
-                | life::Event::Wake { .. }
-                | life::Event::Resume
-                | life::Event::Stop
-                | life::Event::Kill
-        );
-        if follows && let Some(newer) = self.newer() {
-            return newer.apply(ev);
+            life::Event::Exited(_)
+                | life::Event::Close(_)
+                | life::Event::JobsRunning
+                | life::Event::LockBroken(_)
+                | life::Event::Detach(_)
+                | life::Event::Due(_)
+        ) {
+            return self.cell.apply_by(ev, cell::By::Process(self));
         }
-        // a prompt is steered when the profile's mode is `steer`
-        let ev = match ev {
-            life::Event::Prompt { mut item, if_free } => {
-                item.steer = self.mode == Some(Mode::Steer);
-                life::Event::Prompt { item, if_free }
-            }
-            ev => ev,
-        };
-        let policy = self.policy();
-        let mut stepped = {
-            let mut l = self.locked();
-            // a keyed wake the session holds already (in its queue, its transcript) is not taken twice
-            if let life::Event::Wake { item, .. } = &ev
-                && item.key.as_deref().is_some_and(|k| l.holds(k))
-            {
-                return Vec::new();
-            }
-            l.policy = policy;
-            l.life_step(ev)
-        };
-        let rest: Vec<life::Effect> = stepped
-            .life
-            .iter()
-            .filter(|e| !matches!(e, life::Effect::Arm { .. }))
-            .cloned()
-            .collect();
-        stepped
-            .life
-            .retain(|e| matches!(e, life::Effect::Arm { .. }));
-        self.perform(stepped);
-        self.life_changed();
-        rest
+        self.cell.apply(ev)
     }
 
     /// The row as it stands now.
     pub fn row(&self) -> life::Row {
         self.cell.row()
-    }
-
-    /// The process serving the session's newer launch, when this one's is an older one: what reaches an old handle (a
-    /// late join, a stop, a send) goes there.  Its process's own events stay with it (they change nothing).
-    fn newer(&self) -> Option<Arc<Session>> {
-        let mine = self.epoch();
-        let running = life::process(&self.cell.life())?;
-        if running == mine {
-            return None;
-        }
-        self.cell.process().filter(|s| s.epoch() > mine)
     }
 
     /// Whoever waits on this session's life looks again ([`Session::watch`]).
@@ -1413,28 +1362,25 @@ impl Session {
         lock(&self.state).epoch
     }
 
-    /// The process of EPOCH's launch has landed on the session's cell (a new session's, a resume's): this object
-    /// serves it, and the core is made from the row
-    /// (`Launched`).  What it decided (the first queued turn) is the caller's to do once the session is in the hub's
-    /// table; none when the row no longer waits on this launch (a stop or kill came first: the caller ends the process).
-    /// TOLD goes first in its queue, held when HOLD ([`life::Event::Told`]).
+    /// The process of EPOCH's launch has landed on the session's cell (a new session's, a resume's): it takes the slot,
+    /// and the core is made from the row (`Launched`), in one step.  What that decided (the first queued turn) is the
+    /// caller's to do once the row has landed; none when the row no longer waits on this launch (a stop or kill came
+    /// first: the caller ends the process).  TOLD goes first in its queue, held when HOLD ([`life::Event::Told`]).
     fn landed(self: &Arc<Self>, epoch: u64, told: Option<Queued>, hold: bool) -> Option<Stepped> {
-        let policy = self.policy();
-        // both steps under one lock (the cell's row, then the State): nothing lands between them
-        let mut l = self.locked();
-        l.epoch = epoch;
-        l.policy = policy;
-        if told.is_some() || hold {
-            l.life_step(life::Event::Told { item: told, hold });
-        }
-        let mut stepped = l.life_step(life::Event::Launched { epoch });
-        if !stepped.life.contains(&life::Effect::Install { epoch }) {
+        let by = cell::By::Landing {
+            process: self,
+            epoch,
+            told,
+            hold,
+        };
+        let mut done = self.cell.step(life::Event::Launched { epoch }, by);
+        if !done.out.life.contains(&life::Effect::Install { epoch }) {
             return None;
         }
-        stepped
+        done.out
             .life
             .retain(|e| matches!(e, life::Effect::Arm { .. }));
-        Some(stepped)
+        Some(done.out)
     }
 
     /// TIMER is due at AT: the cell's ([`SessionCell::arm`]).
@@ -1453,9 +1399,6 @@ impl Session {
     /// instead: the prompt waits at the front of the held queue, and nothing is sent.  A closed session runs no turn
     /// (false), nor does one whose agent exited.
     pub fn stop_turn(self: &Arc<Self>) -> bool {
-        if let Some(newer) = self.newer() {
-            return newer.stop_turn();
-        }
         if life::process(&self.cell.life()).is_none() {
             return false;
         }
@@ -1515,12 +1458,12 @@ impl Session {
     /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
     pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
         let stepped = {
-            let mut l = self.locked();
-            l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Take));
-            match wheel_answer(&stepped) {
+            let done = self
+                .cell
+                .step(life::Event::Wheel(life::WheelOp::Take), cell::By::Door);
+            match wheel_answer(&done.out) {
                 Some(life::WheelAnswer::Already) => return Ok(()),
-                Some(life::WheelAnswer::Taken) => stepped,
+                Some(life::WheelAnswer::Taken) => done,
                 Some(life::WheelAnswer::Refused(why)) => return Err(invalid("id", why)),
                 _ => return Err(invalid("id", "the session has ended")),
             }
@@ -1528,8 +1471,8 @@ impl Session {
         // a paired chat's door closes at the take: its writes still queued in an editor are dropped
         self.pair.hold(&self.id, true);
         self.commit().await;
-        self.perform(stepped);
-        self.changed();
+        // a wheel step takes no process out of the slot
+        let (_, _leaving) = self.cell.performed(stepped);
         Ok(())
     }
 
@@ -1544,15 +1487,14 @@ impl Session {
                 None => None,
             };
             let op = me.history_boundary().await;
-            {
-                let mut l = me.locked();
-                l.policy = me.policy();
-                l.life_step(life::Event::Wheel(life::WheelOp::Base(
-                    wheel::HeldAt { tree, op }.to_store(),
-                )));
-            }
+            // the process may have left meanwhile: the step reaches the row without it
+            let base = wheel::HeldAt { tree, op }.to_store();
+            let done = me.cell.step(
+                life::Event::Wheel(life::WheelOp::Base(base)),
+                cell::By::Door,
+            );
             me.commit().await;
-            me.changed();
+            let (_, _leaving) = me.cell.performed(done);
             me.editors.broadcast(
                 "agent-wheel",
                 json!(AgentWheel {
@@ -1605,18 +1547,19 @@ impl Session {
         let first =
             wheel::give_allowed(front.as_deref(), &self.cwd, &history, &tracked, &snapshot).await;
         let stepped = {
-            let mut l = self.locked();
-            l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(first)));
-            match wheel_answer(&stepped) {
-                Some(life::WheelAnswer::Given) => stepped,
+            let done = self.cell.step(
+                life::Event::Wheel(life::WheelOp::Give(first)),
+                cell::By::Door,
+            );
+            match wheel_answer(&done.out) {
+                Some(life::WheelAnswer::Given) => done,
                 Some(life::WheelAnswer::Refused(why)) => return Err(refuse(&why)),
                 _ => return Err(refuse("the session has ended")),
             }
         };
         self.pair.hold(&self.id, false);
         self.commit().await;
-        self.perform(stepped);
+        let (_, _leaving) = self.cell.performed(stepped);
         self.editors.broadcast(
             "agent-wheel",
             json!(AgentWheel {
@@ -2015,9 +1958,6 @@ impl Session {
 
     /// The hub's own Stop of the turn running ([`TurnEvent::HubStop`]); none runs: nothing.
     fn hub_stop_turn(self: &Arc<Self>) {
-        if let Some(newer) = self.newer() {
-            return newer.hub_stop_turn();
-        }
         if life::process(&self.cell.life()).is_some() {
             self.turn_event(TurnEvent::HubStop);
         }
@@ -2044,42 +1984,46 @@ impl Session {
     /// has not reached the agent goes back to the queue, and the queue is kept on disk for the session that follows.
     #[cfg_attr(not(test), allow(dead_code, reason = "called by the rewind"))]
     pub fn detach(self: &Arc<Self>) {
-        let fx = self.locked().turn_step(TurnEvent::Detach);
-        self.perform(fx);
+        self.turn_event(TurnEvent::Detach);
     }
 
     /// Its new conversation is live (a rewind's): TOLD first, then the queue as the swap kept it.  Also a revert's
     /// that stopped before anything changed: the same conversation goes on.
     pub fn reattach(self: &Arc<Self>, told: Option<Out>) {
-        let fx = self.locked().turn_step(TurnEvent::Reattach { told });
-        self.perform(fx);
+        self.turn_event(TurnEvent::Reattach { told });
     }
 
     /// Its process closed on purpose while it waits on a job (`agents.close-idle-after`; `session/close` where the
     /// agent has it): `Closed` in the row, the queue kept there; a wake or a send resumes it.
     pub async fn close_now(self: &Arc<Self>) {
-        let fx = self.apply(life::Event::Close(life::CloseWhy::IdleOnJob));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Close(life::CloseWhy::IdleOnJob);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// The close TIMER ([`life::Timer::CloseIdle`]) is due: the process closes if it has been idle on its job since the
     /// timer was armed ([`life::transition`] decides).
     pub(super) async fn close_due(self: &Arc<Self>, timer: life::Timer) {
-        let fx = self.apply(life::Event::Due(timer));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Due(timer);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// Its conversation is swapped (SWAP): the process is cut off (`Detached` in the row, its deadline armed) and
     /// closed with what is bound to it; the swap's new launch goes on from the row ([`Session::reattach_row`]).
     pub(super) async fn detach_for_swap(self: &Arc<Self>, swap: life::SwapKind) {
-        let fx = self.apply(life::Event::Detach(swap));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Detach(swap);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch; that
     /// epoch ([`SessionCell::run_launch`] runs it).  None when the row is not waiting on a swap.
     pub(super) async fn reattach_row(self: &Arc<Self>) -> Option<u64> {
-        let fx = self.apply(life::Event::Reattach);
+        let fx = self.cell.apply(life::Event::Reattach);
         self.commit().await;
         life::launch_epoch(&fx)
     }
@@ -2087,8 +2031,12 @@ impl Session {
     /// The session ends by EV (a stop, a kill, a lock broken), its process going as GOING: the row a tombstone, and
     /// both cleanup lists run.  A session that does not end by it (a Stop of a running turn) is left to its core.
     pub async fn end_by(self: &Arc<Self>, ev: life::Event, going: Going) {
-        let fx = self.apply(ev);
-        self.clean_up(&fx, going).await;
+        // a lock broken is the process's own; a stop and a kill go to whichever process serves the session
+        let by = match ev {
+            life::Event::LockBroken(_) => cell::By::Process(self),
+            _ => cell::By::Door,
+        };
+        self.cell.leave(ev, by, going).await;
     }
 }
 

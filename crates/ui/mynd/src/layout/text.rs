@@ -50,6 +50,51 @@ pub fn ellipsize(
     format!("{}{ELLIPSIS}", &text[..ends[lo - 1]])
 }
 
+/// TEXT as it fits ROOM device px, cut in the middle: itself when it fits, else as many grapheme clusters of its start
+/// and of its end (the start one more, when the number is odd) as fit round the ellipsis (only the ellipsis, or
+/// nothing, when no cluster fits).
+pub fn ellipsize_middle(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> String {
+    let room = room as f32;
+    let width = |t: &str| stafr::advance(b, fonts, role, t, None, scale);
+    if width(text) <= room {
+        return text.to_string();
+    }
+    // where the clusters start, and the text's end
+    let at: Vec<usize> = text
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
+    let clusters = at.len() - 1;
+    let cut = |kept: usize| {
+        let head = at[kept.div_ceil(2)];
+        let tail = at[clusters - kept / 2];
+        format!("{}{ELLIPSIS}{}", &text[..head], &text[tail..])
+    };
+    let (mut lo, mut hi) = (0usize, clusters.saturating_sub(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&cut(mid)) <= room {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let out = cut(lo);
+    if width(&out) <= room {
+        out
+    } else {
+        String::new()
+    }
+}
+
 /// TEXT in lines no wider than ROOM device px, broken at spaces. A word wider than ROOM is a line of its own (and is
 /// cut when it is drawn).
 pub fn wrap_lines(

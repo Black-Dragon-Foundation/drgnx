@@ -6,14 +6,17 @@
 
 use crate::atlas::{AtlasKind, GlyphId};
 use crate::geom::Rect;
+use std::borrow::Cow;
 
-/// One shaped glyph: its key, its pen x from the run's origin (device px), its advance, and its atlas.
+/// One shaped glyph: its key, its pen x from the run's origin (device px), its advance, its atlas, and the byte of the
+/// run's text where its cluster starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedGlyph {
     pub key: GlyphId,
     pub x: i32,
     pub adv: i32,
     pub kind: AtlasKind,
+    pub cluster: u32,
 }
 
 /// The ellipsis a run ends with when it does not fit: its glyph and advance (shaped in the run's font).
@@ -42,15 +45,15 @@ impl TextRun {
         self.glyphs.last().map_or(0, |g| g.x + g.adv)
     }
 
-    /// The glyphs drawn: all of them when the run fits its clip; else those that end before the ellipsis, then the
-    /// ellipsis at the pen after the last one kept.
-    pub fn visible(&self) -> Vec<PlacedGlyph> {
+    /// The glyphs drawn: the run's own list when it fits its clip (or has no ellipsis); else those that end before the
+    /// ellipsis, then the ellipsis at the pen after the last one kept.
+    pub fn visible(&self) -> Cow<'_, [PlacedGlyph]> {
         let right = self.clip.x + self.clip.w;
         if self.x + self.width() <= right {
-            return self.glyphs.clone();
+            return Cow::Borrowed(&self.glyphs);
         }
         let Some(e) = self.ellipsis else {
-            return self.glyphs.clone();
+            return Cow::Borrowed(&self.glyphs);
         };
         let room = right - e.adv;
         let mut out: Vec<PlacedGlyph> = self
@@ -65,7 +68,8 @@ impl TextRun {
             x: pen,
             adv: e.adv,
             kind: e.kind,
+            cluster: 0,
         });
-        out
+        Cow::Owned(out)
     }
 }

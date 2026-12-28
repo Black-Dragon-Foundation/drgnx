@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// A project in DIR over a stub hub, its root answered with ROOT_IS, listed and drawn. The test answers every later
 /// request itself.
-fn opened(
+pub(crate) fn opened(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -37,7 +37,7 @@ fn opened(
 }
 
 /// A listing with the folders DIRS and then the files FILES.
-fn tree(dirs: &[&str], files: &[&str]) -> Value {
+pub(crate) fn tree(dirs: &[&str], files: &[&str]) -> Value {
     let entry = |n: &&str, folder| json!({"name": n, "folder": folder});
     let entries: Vec<Value> = dirs
         .iter()
@@ -174,11 +174,21 @@ pub(crate) fn app_at(
     dir: &Path,
     socket: PathBuf,
 ) -> App {
-    let pool = rt.handle();
-    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
-    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    let mut app = app_without_window(b, rt, dir, socket);
     app.add_window(1, (1024, 768), 120);
     app
+}
+
+/// An app over the hub at SOCKET with its settings in DIR: the test adds its window.
+pub(crate) fn app_without_window(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    socket: PathBuf,
+) -> App {
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    App::open(b, &Files::in_dir(dir), hub, pool).unwrap()
 }
 
 pub(crate) async fn woken(app: &App) {
@@ -380,13 +390,8 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
     assert!(app.open_now(b, dir.path()).unwrap().redraws());
     assert!(app.commit(b).is_none(), "no frame while one waits");
     assert!(app.frame_in_flight(1));
-    // `common::draw` steps the FrameDone, and the next frame is drawn
-    app.step(Record::new(
-        ShellEvent::FrameDone(skel::event::FrameDoneEv::default()),
-        1,
-        0,
-    ))
-    .unwrap();
+    // once its frame callback came, the window is free and the change is drawn
+    common::shown(&mut app, 1);
     assert!(!app.frame_in_flight(1));
     assert!(common::draw(&mut app, b, 1), "the change is drawn once the frame is shown");
     (stub, app, rt)
@@ -650,7 +655,8 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
     common::turn(&mut app, b, 1);
     common::type_keys(&mut app, b, 1, "zz");
-    assert_eq!(lines(&mut app), ["  No file matches."]);
+    assert!(lines(&mut app).is_empty(), "the words are no row");
+    assert_eq!(app.explorer_head().unwrap().none, "No file matches.");
     (stub, app, rt)
 }
 
@@ -948,6 +954,52 @@ fn a_second_window_shares_the_git_marks_and_their_watch(b) {
     (stub, app, rt)
 }
 
+// Proves: the filter's command in one window gives the keys to that window's field and takes none of another's.
+fn the_explorers_filter_takes_the_keys_of_its_own_window_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 2);
+    let all = lines(&mut app);
+    common::type_keys(&mut app, b, 1, "fr");
+    assert_eq!(lines(&mut app), all, "window 1's keys went into the filter");
+    common::type_keys(&mut app, b, 2, "fr");
+    assert_eq!(lines(&mut app).len(), 1, "{:?}", lines(&mut app));
+    (stub, app, rt)
+}
+
+// Proves: the answer of an open moves the keys only from where they were at the ask: a user who went to the Explorer in
+// the meantime stays there.
+fn an_opens_answer_leaves_the_keys_where_the_user_went(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+    let file = root.join("a.rs");
+    eitri::fs::write(b, &file, "a\n").unwrap();
+    app.pin_file_tab(1, &file).unwrap();
+    common::draw(&mut app, b, 1);
+    // the user is on the file's tab: a tab that a command opened takes no keys by itself
+    crate::pane::click_tab(&mut app, b, 1, "a.rs");
+    assert_eq!(app.keys_in(1).map(|(p, _)| p), Some(file.clone()));
+    let other = dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    let path = other.to_str().unwrap();
+    app.open_command(1, "project.open", serde_json::json!({ "path": path }))
+        .unwrap();
+    // to the Explorer by its filter: its field takes the keys, and the answer must leave them there
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), None, "the user did not get to the Explorer");
+    common::settle(&mut app, b);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), None, "the answer took the keys from the Explorer");
+    (stub, app, rt)
+}
+
 fn the_wheel_scrolls_the_explorer(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -1017,6 +1069,37 @@ fn after_esc_the_list_has_the_focus(b) {
     key_named(b, &mut app, lykill::Named::Enter);
     assert!(tab_shows(&mut app, "b.rs"), "{}", app.window_text(1));
     (stub, app, rt)
+}
+
+// Proves: `explorer.focus` gives the keys to the Explorer's list of its window, from a file's text and with the dock
+// hidden, which shows then.
+fn explorer_focus_gives_the_keys_to_the_explorer(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    for hidden in [false, true] {
+        let at = dir.path().join(if hidden { "hidden" } else { "shown" });
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        let (_stub, mut app, root) = opened(b, &rt, &at, tree(&[], &["a.rs", "b.rs"]));
+        app.pin_file_tab(1, &root.join("a.rs")).unwrap();
+        common::draw(&mut app, b, 1);
+        crate::pane::click_tab(&mut app, b, 1, "a.rs");
+        if hidden {
+            app.intent(1, |d, w| {
+                d.side(w, smidja::Region::Left, smidja::Vis::Hide, smidja::Origin::User)
+                    .map(|_| ())
+            })
+            .unwrap();
+            common::draw(&mut app, b, 1);
+        }
+        app.run_id(b, 1, "explorer.focus", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        assert_eq!(app.keys_in(1), None, "the text kept the keys, hidden {hidden}");
+        key_named(b, &mut app, lykill::Named::Down);
+        key_named(b, &mut app, lykill::Named::Enter);
+        assert!(tab_shows(&mut app, "b.rs"), "hidden {hidden}: {}", app.window_text(1));
+    }
+    ((), rt)
 }
 
 fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b) {
@@ -1432,6 +1515,11 @@ fn a_copy_that_fails_is_a_notice(b) {
     let before = app.notices().len();
     click_row(b, &mut app, "Copy path");
     assert_eq!(app.notices().len(), before + 1, "one notice says that the copy did not run");
+    let newest = app.notices().window(0, 1).entries.into_iter().next();
+    assert_eq!(
+        newest.map(|e| e.notice.title).as_deref(),
+        Some("Copy path did not run")
+    );
     (stub, app, rt)
 }
 

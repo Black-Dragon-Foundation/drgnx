@@ -12,7 +12,8 @@
 //! starved.  A pacer is starved when `present_begin` found every buffer busy and leaves that state on a release; when
 //! it is idle and the two buffers are busy, the pool grows to three first.  A suspended window only acks.  A pacer that
 //! waits re-arms (a callback and an empty commit) when a configure, the end of suspension, `wl_surface.enter` or a
-//! scale change shows the surface may be visible again.  Presentation feedback never gates anything.  Callbacks,
+//! scale change shows the surface may be visible again; the first callback answered, the commit's own or a re-arm's,
+//! ends the wait.  Presentation feedback never gates anything.  Callbacks,
 //! feedback and releases run on the reader queue.  The buffer policy is `glitnir::pool`.
 //!
 //! **The window owns its commit-time state.**  Once a window's role is set up (`present_register`), every request
@@ -96,9 +97,11 @@ pub struct Present {
     begun: Option<BufferSlot>,
     /// The pacer waits for the frame callback of its last commit with content.
     waiting: bool,
-    /// The frame callback of the window's newest commit that asked for one, until it is done.  An older callback's done
-    /// says nothing of the newer commits.
-    newest_frame: Option<WlCallback>,
+    /// The frame callbacks that end the wait, each until one is done: the one of the newest commit with content, and
+    /// those of the re-arms after it.  A re-arm carries no content, so the answer to any of them says that the content
+    /// was shown; the compositor can answer the first one while the re-arm is on its way.  The callback of an older
+    /// commit with content is not here: its done says nothing of the newest one.
+    frames: Vec<WlCallback>,
     /// A `present_begin` found every buffer busy: the next release makes the pacer ready again.
     starved: bool,
     /// The host drew something since its last frame.
@@ -197,7 +200,7 @@ impl Present {
             bufs: HashMap::new(),
             begun: None,
             waiting: false,
-            newest_frame: None,
+            frames: Vec::new(),
             starved: false,
             dirty: false,
             ack: None,
@@ -432,13 +435,13 @@ impl Present {
         if !std::mem::take(&mut self.rec.rearm) || !self.waiting {
             return;
         }
-        self.newest_frame = Some(self.commit.surface.frame(rqh, me.clone()));
+        self.frames.push(self.commit.surface.frame(rqh, me.clone()));
         self.commit.surface.commit();
     }
 
     /// Commit `buf` (pool slot `slot`) with `damage` (device pixels): the recorded ack, the recorded state, the
     /// viewport or buffer scale, attach and damage; a frame callback and feedback when the commit shows content.  The
-    /// re-arm after it.
+    /// re-arm after it.  Returns whether the commit showed content, so that a frame callback was asked.
     fn commit_buffer(
         &mut self,
         me: &Arc<Mutex<Present>>,
@@ -446,7 +449,7 @@ impl Present {
         slot: BufferSlot,
         buf: &ShmBuf,
         damage: &[Rect],
-    ) {
+    ) -> bool {
         // a buffer that was never written has no age: the whole of it is new
         let all = if slot.age == 0 {
             vec![Rect::new(Px(0), Px(0), Px(buf.w), Px(buf.h))]
@@ -489,7 +492,7 @@ impl Present {
         }
         // only a commit with content is paced: the frame callback releases the pacer, feedback is statistics
         if !all.is_empty() {
-            self.newest_frame = Some(surface.frame(&wire.rqh, me.clone()));
+            self.frames = vec![surface.frame(&wire.rqh, me.clone())];
             self.ask_feedback(wire, me);
             self.waiting = true;
             self.rec.rearm = false;
@@ -500,6 +503,7 @@ impl Present {
         self.send_rearm(me, &wire.rqh);
         self.pool.submitted(slot);
         self.parent_shown((buf.w, buf.h));
+        !all.is_empty()
     }
 
     /// A commit with no buffer, viewport or scale: a bare ack goes with it (a content ack waits for a buffer), and the
@@ -552,7 +556,7 @@ impl Present {
         self.ack_content = false;
         self.content_next = true;
         self.waiting = false;
-        self.newest_frame = None;
+        self.frames.clear();
         self.starved = false;
         self.notified = false;
         self.suspended = false;
@@ -808,7 +812,11 @@ impl WaylandShell {
 
     /// Show the begun buffer of window `id`; `damage` is in device pixels.  The surface's recorded state goes right
     /// before the commit.
-    pub(super) fn present_commit_impl(&mut self, id: WindowId, damage: &[Rect]) -> ShellResult {
+    pub(super) fn present_commit_impl(
+        &mut self,
+        id: WindowId,
+        damage: &[Rect],
+    ) -> ShellResult<bool> {
         let present = self.main.present_of(id).ok_or(ShellError::State)?;
         let wire = self.wire()?;
         let mut p = lock(&present);
@@ -817,10 +825,11 @@ impl WaylandShell {
         }
         let slot = p.begun.take().ok_or(ShellError::State)?;
         let buf = p.bufs.remove(&slot.id).ok_or(ShellError::State)?;
-        p.commit_buffer(&present, &wire, slot, &buf, damage);
+        let asked = p.commit_buffer(&present, &wire, slot, &buf, damage);
         p.bufs.insert(slot.id, buf);
         drop(p);
-        self.flush()
+        self.flush()?;
+        Ok(asked)
     }
 
     /// The host has drawn into window `id`: `FRAME_READY` comes when the pacer lets it present.
@@ -949,13 +958,13 @@ impl Dispatch<WlCallback, Arc<Mutex<Present>>> for ReaderState {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             let mut p = lock(present);
-            // only the newest commit's callback releases the pacer: an older one (a re-arm's, or the commit's before
-            // it) says nothing of the commit that waits now
-            if p.newest_frame.as_ref() != Some(cb) {
+            // the callback of the newest commit with content, or of a re-arm after it, releases the pacer: an older one
+            // says nothing of the commit that waits now
+            if !p.frames.contains(cb) {
                 return;
             }
             p.waiting = false;
-            p.newest_frame = None;
+            p.frames.clear();
             // nothing waits any more: a re-arm not sent yet has no callback to replace
             p.rec.rearm = false;
             // starved while waiting: the pacer is idle now, and an idle pacer grows the pool

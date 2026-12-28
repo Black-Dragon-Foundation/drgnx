@@ -2,9 +2,9 @@
 //!
 //! Three probes, each given a sixth of the budget and repeated while it lasts; the fastest repeat counts (the others
 //! met a cold cache or a preemption):
-//! - `a`: a 64 x 64 opaque quad composed, per pixel;
+//! - `a`: a 64 x 64 opaque quad composed (row fills), per pixel;
 //! - `b`: a glyph's blend, a 12 x 14 coverage block over a row of text, per glyph;
-//! - `c`: a quad with a 16 px radius (anti-aliased edge coverage, as a path's), per pixel.
+//! - `c`: a disc of the same size, all of it corner (anti-aliased edge coverage, as a path's), per pixel.
 //!
 //! The GPU's terms keep the defaults until the device has run ([`super::Plan::observe`] corrects them).
 
@@ -50,7 +50,8 @@ fn measure(budget: Duration) -> CostModel {
     };
     let n = f64::from(SIDE * SIDE);
     let a = fastest(share, || quad(0.0)) / n;
-    let c = fastest(share, || quad(16.0)) / n;
+    // the four corners cover the canvas: no pixel is a row fill's
+    let c = fastest(share, || quad(SIDE as f32 / 2.0)) / n;
     let mut row = vec![0xffff_ffffu32; 12 * 14];
     let b = fastest(share, || {
         for (i, p) in row.iter_mut().enumerate() {

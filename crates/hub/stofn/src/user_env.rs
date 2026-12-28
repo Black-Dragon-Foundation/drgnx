@@ -1,5 +1,5 @@
 //! The environment of the user's own git commands ([`crate::git::As::User`]): the hub's, with the variables of the
-//! user's login shell, read again for each command.
+//! user's login shell, read again for each command in the folder where the command runs.
 
 use crate::git::{LEAKS, Stop};
 use crate::proc::{Command, Io};
@@ -9,6 +9,7 @@ use std::ffi::{CStr, OsStr, OsString};
 use std::io::Read as _;
 use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::time::Duration;
 use stund::{Deadline, Instant};
 
@@ -32,19 +33,26 @@ enum NotRead {
 }
 
 impl UserEnv {
-    /// Read the login shell of SHELL now, stopped once CANCEL is set.
-    pub fn read(b: &saman::Blocking, shell: &ShellEnv, cancel: Option<&Stop>) -> UserEnv {
-        UserEnv::read_within(b, shell, cancel, WITHIN)
+    /// Read the login shell of SHELL now, started in FOLDER, the one where the command runs: a startup file can give a
+    /// folder its own variables (mise, asdf). Stopped once CANCEL is set.
+    pub fn read(
+        b: &saman::Blocking,
+        shell: &ShellEnv,
+        folder: &Path,
+        cancel: Option<&Stop>,
+    ) -> UserEnv {
+        UserEnv::read_within(b, shell, folder, cancel, WITHIN)
     }
 
     /// [`UserEnv::read`] with a limit of WITHIN.
     pub fn read_within(
         b: &saman::Blocking,
         shell: &ShellEnv,
+        folder: &Path,
         cancel: Option<&Stop>,
         within: Duration,
     ) -> UserEnv {
-        match login_vars(b, shell, cancel, within) {
+        match login_vars(b, shell, folder, cancel, within) {
             Ok(vars) => UserEnv {
                 vars: with_login(shell, vars),
                 unread: None,
@@ -170,11 +178,12 @@ fn without_half_config(mut vars: Vec<(OsString, OsString)>) -> Vec<(OsString, Os
     vars
 }
 
-/// The variables of `$SHELL -l -i`, with no terminal, in a session of its own; its group is killed at the limit of WITHIN
-/// or once CANCEL is set. The error says why there are none, with no value in it.
+/// The variables of `$SHELL -l -i` in FOLDER, with no terminal, in a session of its own; its group is killed at the
+/// limit of WITHIN or once CANCEL is set. The error says why there are none, with no value in it.
 fn login_vars(
     b: &saman::Blocking,
     shell: &ShellEnv,
+    folder: &Path,
     cancel: Option<&Stop>,
     within: Duration,
 ) -> Result<Vec<(String, String)>, NotRead> {
@@ -189,10 +198,8 @@ fn login_vars(
     cmd.args(["-l", "-i", "-c", script.as_str()])
         .env_clear()
         .envs(shell.vars_os())
+        .current_dir(folder)
         .new_session();
-    if let Some(home) = shell.var_os(stig::HOME_VAR) {
-        cmd.current_dir(home);
-    }
     let end = Deadline::after(Instant::now(), within);
     let mut child = cmd
         .spawn(b, Io::Null, Io::Pipe, Io::Null)

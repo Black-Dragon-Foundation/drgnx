@@ -1,0 +1,5 @@
+# ui_scroll_text_120: 600 frames of the wheel over the text of a 100,000-line source file (docs/develop/ui.md).
+{"cmd": "pointer", "pos": [720, 450]}
+{"wait_frames": 60}
+{"repeat": 600, "every_frames": 1, "do": [{"cmd": "axis", "source": "wheel", "v120": -120}]}
+{"wait_frames": 10}

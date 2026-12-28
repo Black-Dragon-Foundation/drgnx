@@ -33,17 +33,13 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert!(app.step(configure(1, size)).unwrap().redraws());
     assert!(app.commit(b).is_some(), "the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 
@@ -73,7 +69,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         eitri::fs::create_dir(b, &project).unwrap();
         app.open_now(b, &project).unwrap();
         app.commit(b);
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         let before = app.commits;
         assert!(app.step(configure(2, (1000, 700))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
@@ -128,14 +124,20 @@ fn a_theme_change_redraws_the_live_window_at_once() {
 fn an_unchanged_window_commits_no_frame() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
-        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+        let done = Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0);
+        assert_eq!(app.step(done).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
-        // title row changes its name, and the status row below the cards keeps its words
+        // a window on its start page draws no counts in the status row (`opening.html`), so the first project brings
+        // them with its two dock cards. The change under test is the next one: a second project changes the title row's
+        // name, and the status row below the cards keeps its words
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("orchard");
-        eitri::fs::create_dir(b, &project).unwrap();
-        assert!(app.open_now(b, &project).unwrap().redraws());
+        let (first, second) = (dir.path().join("orchard"), dir.path().join("vineyard"));
+        eitri::fs::create_dir(b, &first).unwrap();
+        eitri::fs::create_dir(b, &second).unwrap();
+        assert!(app.open_now(b, &first).unwrap().redraws());
+        app.commit(b).expect("a frame for the first project");
+        crate::common::shown(&mut app, W);
+        assert!(app.open_now(b, &second).unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
@@ -154,7 +156,7 @@ fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
     drgnx::scene::render(b, "window-dark", m, None).unwrap().px
 }
 
-mod live_frame_path {
+pub(crate) mod live_frame_path {
     use super::*;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader, Write};
@@ -166,13 +168,13 @@ mod live_frame_path {
     const HANG: Duration = Duration::from_secs(60);
 
     /// A recorder (nh-recorder) on a manual clock with one output of `w` x `h` device px at `scale120`.
-    struct Recorder {
+    pub(crate) struct Recorder {
         _child: raun::proc::TestChild,
         dir: tempfile::TempDir,
     }
 
     impl Recorder {
-        fn start(w: i32, h: i32, scale120: u32) -> Recorder {
+        pub(crate) fn start(w: i32, h: i32, scale120: u32) -> Recorder {
             let bin = stig::var_os("NH_RECORDER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
@@ -204,7 +206,7 @@ mod live_frame_path {
             Recorder { _child: child, dir }
         }
 
-        fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        pub(crate) fn control(&self, b: &saman::Blocking, req: &str) -> String {
             let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
@@ -242,8 +244,13 @@ mod live_frame_path {
             );
         }
 
+        /// Where the display's socket is.
+        pub(crate) fn display(&self) -> PathBuf {
+            self.dir.path().join("wl")
+        }
+
         /// One request and its reply line, whatever the reply says.
-        fn ask(&self, b: &saman::Blocking, req: &str) -> String {
+        pub(crate) fn ask(&self, b: &saman::Blocking, req: &str) -> String {
             let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
@@ -278,6 +285,29 @@ mod live_frame_path {
                 .expect("the ack commit is in the log")
         }
 
+        /// The first picture of the output that READY takes, from the one that is there now on. The editor commits a
+        /// frame when something that it draws changed, so each round presents one frame on the manual clock and waits on
+        /// the recorder for the next buffer commit (an event). The short bound of that wait only lets the clock present
+        /// again. A run whose picture never comes gets the last one at `HANG`, for its caller's assertion.
+        fn picture(&self, b: &saman::Blocking, ready: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+            let deadline = Instant::now() + HANG;
+            loop {
+                let commits = self.buffer_commits(b).len();
+                let px = self.snapshot(b);
+                if ready(&px) || Instant::now() >= deadline {
+                    return px;
+                }
+                self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+                self.ask(
+                    b,
+                    &format!(
+                        r#"{{"cmd":"wait","for":"commits","n":{},"timeout_ms":50}}"#,
+                        commits + 1
+                    ),
+                );
+            }
+        }
+
         /// The output's pixels now: premultiplied ARGB, rows packed.
         fn snapshot(&self, b: &saman::Blocking) -> Vec<u32> {
             let path = self.dir.path().join("snap.bgra");
@@ -298,13 +328,18 @@ mod live_frame_path {
         }
     }
 
-    /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; its last frame's
-    /// commit once it is `1440·M` x `900·M` device px, and the output's pixels then.
-    fn live(b: &saman::Blocking, m: u32, path: Option<&Path>) -> (serde_json::Value, Vec<u32>) {
+    /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; the commit of its frame
+    /// for `1440·M` x `900·M` device px, and the output's pixels from then on as soon as READY takes them.
+    fn live(
+        b: &saman::Blocking,
+        m: u32,
+        path: Option<&Path>,
+        ready: impl Fn(&[u32]) -> bool,
+    ) -> (serde_json::Value, Vec<u32>) {
         let (w, h) = (1440 * m as i32, 900 * m as i32);
         let rec = Recorder::start(w, h, 120 * m);
         let home = tempfile::tempdir().unwrap();
-        let display = rec.dir.path().join("wl");
+        let display = rec.display();
         let env: [(&str, &OsStr); 2] = [
             (stig::HOME_VAR, home.path().as_os_str()),
             ("WAYLAND_DISPLAY", display.as_os_str()),
@@ -338,7 +373,7 @@ mod live_frame_path {
             i64::from(h),
             "the frame for the configure has the output's height"
         );
-        let px = rec.snapshot(b);
+        let px = rec.picture(b, ready);
         drop(ed);
         (commit, px)
     }
@@ -359,7 +394,7 @@ mod live_frame_path {
                 let (w, h) = (1440 * m as i32, 900 * m as i32);
                 // the dock cards stand only with a project
                 let project = tempfile::tempdir().unwrap();
-                let (_, px) = live(b, m, Some(project.path()));
+                let (_, px) = live(b, m, Some(project.path()), |_| true);
                 assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
                 let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
                 // the cards of the scene of an open project (the same documents draw the live window)
@@ -417,9 +452,7 @@ mod live_frame_path {
     fn the_live_frame_path_equals_the_scene() {
         saman::entry(|b2| {
             for m in [1u32, 2] {
-                let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
-                assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
                 // all but the status bar: its hub segment tells the link's state, with a retry time that differs by the
                 // moment of the frame. The scene's editor dials a hub that is not there, as the live one does, so the
                 // start page's hub line is the same text in both
@@ -428,12 +461,20 @@ mod live_frame_path {
                     ..Scale::default()
                 };
                 let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
-                let above = px.len() - 1440 * m as usize * status_h;
-                let diff = px[..above]
-                    .iter()
-                    .zip(&scene[..above])
-                    .filter(|(a, b)| a != b)
-                    .count();
+                let above = scene.len() - 1440 * m as usize * status_h;
+                let differ = |px: &[u32]| {
+                    px[..above]
+                        .iter()
+                        .zip(&scene[..above])
+                        .filter(|(a, b)| a != b)
+                        .count()
+                };
+                // the page says why the hub is away only once the link's first dial has failed, and the scene waits for
+                // that before it draws. The live editor draws the frame for its configure without waiting, so the
+                // picture to compare is the one after the answer
+                let (_, px) = live(b2, m, None, |px| px.len() == scene.len() && differ(px) == 0);
+                assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
+                let diff = differ(&px);
                 assert_eq!(
                     diff, 0,
                     "s{m}: {diff} pixels of the live window differ from the scene"
@@ -449,7 +490,7 @@ mod live_frame_path {
             let dir = tempfile::tempdir().unwrap();
             let project = dir.path().join("orchard");
             eitri::fs::create_dir(b, &project).unwrap();
-            let (commit, px) = live(b, 1, Some(&project));
+            let (commit, px) = live(b, 1, Some(&project), |_| true);
             assert_eq!(commit["title"], "orchard", "the window's title");
             let dark = theme("dark");
             let gap = dark.colour(Token::Gap).to_argb();

@@ -8,6 +8,7 @@
 //! a folder with no hub too. The command only says which row; the app opens the project ([`Welcome::take_opens`]).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -29,8 +30,8 @@ tafl::model! {
         /// Its place in the list, 0 first (what `project.open-recent` takes).
         pub index: u64,
         pub name: String,
-        /// The folder that holds it.
-        pub dir: String,
+        /// The project's folder, as it shows: the home folder is `~`.
+        pub path: String,
         /// The key that opens it while the page has the focus (`1` to `9`), empty for the rest.
         pub chord: String,
         /// The folder is gone: the row stays, and says so.
@@ -78,12 +79,12 @@ impl mynd::Present for Recent {
                         if it.missing(r) {
                             "Folder not found".to_owned()
                         } else {
-                            it.dir(r)
+                            it.path(r)
                         }
                     })
                     .width(mynd::Size::Fill(1.0))
                     .style(mynd::Style::Small)
-                    .cut();
+                    .cut_middle();
                     ui.when(
                         move |r| !it.missing(r) && !it.chord(r).is_empty(),
                         move |ui| {
@@ -128,13 +129,17 @@ pub fn after(roots: &[PathBuf], root: &Path, max: usize) -> Vec<PathBuf> {
     out
 }
 
-/// Which of ROOTS are no folder any more (read on the work pool's blocking token).
-pub fn gone(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<bool> {
-    roots.iter().map(|r| !eitri::fs::is_dir(b, r)).collect()
+/// The folder ROOT as a row shows it: HOME in it is `~`.
+fn shown_path(root: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| root.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => root.to_string_lossy().into_owned(),
+    }
 }
 
-/// The rows ROOTS and GONE make.
-fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
+/// The rows ROOTS and GONE make, with HOME as `~` in their paths.
+fn rows_of(roots: &[PathBuf], gone: &[bool], home: Option<&Path>) -> Vec<Recent> {
     let first = (0..roots.len()).find(|i| !gone.get(*i).copied().unwrap_or(false));
     roots
         .iter()
@@ -145,10 +150,7 @@ fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
                 || r.to_string_lossy().into_owned(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            dir: r
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            path: shown_path(r, home),
             chord: if i < KEYS {
                 (i + 1).to_string()
             } else {
@@ -169,6 +171,7 @@ pub struct Welcome {
     /// The roots the rows show, as the file last gave them, and which of them are gone.
     roots: Vec<PathBuf>,
     gone: Vec<bool>,
+    home: Option<PathBuf>,
     /// The folder each row object shows, as [`Welcome::sync`] last wrote it: a pressed row is read here at once, before
     /// the list can change its order.
     on_page: Rc<RefCell<Vec<(tafl::AnyObj, PathBuf)>>>,
@@ -178,6 +181,9 @@ pub struct Welcome {
     forgets: Rc<RefCell<Vec<PathBuf>>>,
     /// The folders asked to open, each with the window it was asked in.
     claimed: Vec<(u64, PathBuf)>,
+    /// The folders whose look is under way ([`crate::frame::App::check_recent`]); true: a check was asked since, so it
+    /// looks once more after its answer.
+    looking: BTreeMap<PathBuf, bool>,
 }
 
 impl Welcome {
@@ -214,10 +220,12 @@ impl Welcome {
             now,
             roots: Vec::new(),
             gone: Vec::new(),
+            home: None,
             on_page: Rc::default(),
             opens: Rc::default(),
             forgets: Rc::default(),
             claimed: Vec::new(),
+            looking: BTreeMap::new(),
         }
     }
 
@@ -286,12 +294,17 @@ impl Welcome {
         }
     }
 
-    /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more ([`gone`]).
+    /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more.
     pub fn set_recent(&mut self, roots: Vec<PathBuf>, gone: Vec<bool>) {
         self.roots = roots;
         self.gone = gone;
     }
 
+    /// The user's home folder: a row's path shows it as `~`. A home that is the root of the file system, or none,
+    /// shortens nothing.
+    pub fn set_home(&mut self, home: Option<PathBuf>) {
+        self.home = home.filter(|h| h.parent().is_some());
+    }
     /// ROOT was opened: it is the newest. A folder that was gone stays so until a check says else; ROOT itself is here.
     pub fn remember(&mut self, root: &Path, max: usize) {
         let gone: Vec<&PathBuf> = self
@@ -316,6 +329,26 @@ impl Welcome {
                 *gone = *g;
             }
         }
+    }
+
+    /// A check of ROOT is asked. True when its look starts now; false when one is under way, which looks once more
+    /// after its answer.
+    fn begin_look(&mut self, root: &Path) -> bool {
+        match self.looking.get_mut(root) {
+            Some(again) => {
+                *again = true;
+                false
+            }
+            None => {
+                self.looking.insert(root.to_path_buf(), false);
+                true
+            }
+        }
+    }
+
+    /// The look at ROOT ended. True when a check was asked while it was under way.
+    fn end_look(&mut self, root: &Path) -> bool {
+        self.looking.remove(root) == Some(true)
     }
 
     /// The roots the rows show.
@@ -351,7 +384,8 @@ impl Welcome {
     }
 
     /// The one writer: the models hold the roots, and the page shows unless a project is open (PROJECT_OPEN). A row keeps
-    /// its object while its place in the list holds. True when anything changed.
+    /// its object while its folder is in the list, so what is on the row (the focus) stays with that folder. True when
+    /// anything changed.
     pub fn sync(
         &self,
         e: &mut Engine,
@@ -359,7 +393,7 @@ impl Welcome {
         away: &str,
         gpu: &crate::embedder::Gpu,
     ) -> bool {
-        let want = rows_of(&self.roots, &self.gone);
+        let want = rows_of(&self.roots, &self.gone, self.home.as_deref());
         let have = self.rows(e);
         let now = self.state(e);
         let same_rows =
@@ -375,8 +409,20 @@ impl Welcome {
         }
         let (start, list) = (self.start, self.list);
         let mut on_page = Vec::new();
+        // each row's place in the new list, by the folder it showed; a folder that left has a number that no row has
+        let before = self.on_page.borrow().clone();
+        let held: Vec<(u64, Obj<Recent>)> = have
+            .iter()
+            .zip(0..)
+            .map(|((o, _), left): (_, u64)| {
+                let place = before
+                    .iter()
+                    .find(|(row, _)| *row == o.erase())
+                    .and_then(|(_, root)| self.roots.iter().position(|r| r == root));
+                (place.map_or(u64::MAX - left, |p| p as u64), *o)
+            })
+            .collect();
         e.write(Origin::Model, |w| {
-            let held: Vec<(u64, Obj<Recent>)> = have.iter().map(|(o, r)| (r.index, *o)).collect();
             let mut wanted = Vec::new();
             for r in &want {
                 match held.iter().find(|(i, _)| *i == r.index) {
@@ -407,20 +453,39 @@ impl Welcome {
 }
 
 impl crate::frame::App {
-    /// Look at the recent folders on the work pool: which are gone comes back as [`Msg::Gone`]. A look at a folder of a
-    /// mount that hangs may never return, so the looks have a queue of their own.
+    /// Look at each recent folder: whether it is gone comes back as [`Msg::Gone`]. A look at a folder of a mount that
+    /// hangs may never return, so each folder has at most one look under way, on a thread of its own, which nothing waits
+    /// for, not even the app's end. The answers for one folder come in order, and one that hangs keeps back no other.
     pub(crate) fn check_recent(&mut self) {
-        let roots = self.welcome.roots().to_vec();
-        if roots.is_empty() {
+        for root in self.welcome.roots().to_vec() {
+            self.look_at(root);
+        }
+    }
+
+    /// Start the look at the folder ROOT, or note the check for the one that is under way.
+    fn look_at(&mut self, root: PathBuf) {
+        if !self.welcome.begin_look(&root) {
             return;
         }
-        let post = self.post.clone();
-        self.looks.run("app:recent-folders", move |b| {
-            let gone = gone(b, &roots);
-            post.send(Msg::Gone(roots.into_iter().zip(gone).collect()));
-            Ok(())
+        let (post, at) = (self.post.clone(), root.clone());
+        let started = saman::spawn_thread("app:recent-folder", move |b| {
+            let gone = !eitri::fs::is_dir(b, &at);
+            post.send(Msg::Gone(at, gone));
         });
+        if let Err(e) = started {
+            self.welcome.end_look(&root);
+            tracing::warn!("a recent folder was not looked at: {e}");
+        }
     }
+
+    /// The look at ROOT answered ([`Msg::Gone`]). A check that was asked meanwhile looks again, while the list has it.
+    pub(crate) fn folder_looked(&mut self, root: &Path, gone: bool) {
+        self.welcome.set_gone(&[(root.to_path_buf(), gone)]);
+        if self.welcome.end_look(root) && self.welcome.roots().iter().any(|r| r == root) {
+            self.look_at(root.to_path_buf());
+        }
+    }
+
     /// The start page's model, to read.
     pub fn start_state(&mut self) -> Start {
         self.welcome.state(&mut self.engine)

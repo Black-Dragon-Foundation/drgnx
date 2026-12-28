@@ -103,6 +103,10 @@ pub struct StageTargets {
     /// Freeze one job (away and dedicated) while the disk stays full of work; none: never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_freeze: Option<DiskFreeze>,
+    /// The hub starts no disk job on the machine while as many run as the learned number says
+    /// ([`crate::disk_learn`]); none is on. The recording goes on either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_limit: Option<bool>,
     /// `cpu.weight` and `io.weight` of `drgnx-runner.slice`.
     pub runner_weight: u32,
 }
@@ -168,6 +172,7 @@ impl Default for Targets {
                 shed: table(&[(Signal::MemFullWork, 20.0)]),
                 freeze: BTreeMap::new(),
                 disk_freeze: Some(DiskFreeze::default()),
+                disk_limit: None,
                 runner_weight: 100,
             },
             away: StageTargets {
@@ -181,6 +186,7 @@ impl Default for Targets {
                 shed: table(&[(Signal::MemFullWork, 10.0)]),
                 freeze: BTreeMap::new(),
                 disk_freeze: Some(DiskFreeze::default()),
+                disk_limit: None,
                 runner_weight: 100,
             },
             present: StageTargets {
@@ -195,6 +201,7 @@ impl Default for Targets {
                 shed: BTreeMap::new(),
                 freeze: table(&[(Signal::MemSomeUser, 2.0)]),
                 disk_freeze: None,
+                disk_limit: None,
                 runner_weight: 1,
             },
         }

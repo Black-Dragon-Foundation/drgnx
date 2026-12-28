@@ -184,6 +184,8 @@ pub(crate) struct Core {
     /// How many writes of the disk's recording failed since the start ([`super::disk_runs`]): the writer counts, the report
     /// says it.
     pub(super) disk_fails: Arc<std::sync::atomic::AtomicU64>,
+    /// The number of disk jobs that each machine's disk takes well, as `jobs.db` says it ([`super::disk_limit`]).
+    pub(super) disk_limit: super::disk_limit::DiskLimit,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     pub(super) allow: crate::runners::allow::Allow,
     /// This machine's opt-in features per project (`ratatoskr runner feature local FEATURE on --project P`): a copy of its
@@ -339,6 +341,7 @@ impl Core {
             prefs: Default::default(),
             disk: Default::default(),
             disk_fails: Default::default(),
+            disk_limit: Default::default(),
             allow,
             local_enabled: Default::default(),
             paused: Default::default(),

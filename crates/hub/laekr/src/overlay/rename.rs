@@ -1,12 +1,14 @@
 //! `change rename`: one definition and every use of it, as changes of the overlay.
 
-use hefill::handle::Checkout;
+use hefill::handle::{Checkout, Handle, Index, line_hash};
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::Change;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, binds, def_at, uses_of};
+use hrafn::resolve::{
+    AmbiguousWhy, DefRef, Defined, ResolveView, Site, binds, def_at, defs_in, is_block, uses_of,
+};
 use serde_json::Value;
 
 use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short};
@@ -15,6 +17,8 @@ use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rename {
     pub def: Place,
+    /// The name of the definition that the handle of `def` holds.
+    pub name: Option<String>,
     pub to: String,
     /// Ambiguous uses that are uses.
     pub include: Vec<Place>,
@@ -81,6 +85,90 @@ pub(super) fn line_of(p: &Place) -> villa::Result<u32> {
     }
 }
 
+/// The `def` of a change op: its place, and the name that its handle holds. A handle can be more than one line;
+/// [`def_line`] finds the definition.
+pub(super) fn def_arg(v: &Value) -> villa::Result<(Place, Option<String>)> {
+    const PASS: &str = "pass the handle that code op=symbols gives for the definition, or path:line@hash of the line with \
+                        its name";
+    let s = v.as_str().unwrap_or_default();
+    let place = Place::parse(s).map_err(|why| bad(format!("args: `def`: {why}; {PASS}")))?;
+    if matches!(place.lines, Lines::All) {
+        return Err(bad(format!(
+            "args: `def`: {}:all names no one definition; {PASS}",
+            place.path
+        )));
+    }
+    Ok((place, Handle::parse(s).and_then(|h| h.symbol)))
+}
+
+/// The line of the name of the definition that DEF names in TEXT, and its name and last line where they are known. A
+/// place whose lines are a definition's own (the handle of `symbols` or `outline`) names that one, of the name NAME when
+/// the handle holds one. Any other place names the only definition whose name is in its lines: the `#name` of a `search`
+/// hit is the first symbol of its chunk alone, so it chooses none of several. The lines of an `impl` block, with no
+/// name, name nothing in it.
+pub(super) fn def_line(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    text: &str,
+    def: &Place,
+    name: Option<&str>,
+    checkout: &Checkout,
+) -> villa::Result<(u32, Option<String>, Option<u32>)> {
+    let path = &def.path;
+    let Lines::Range { start, end, .. } = def.lines else {
+        return Ok((line_of(def)?, None, None));
+    };
+    // `Type::method` and `Type.method` name the method
+    let name = name.map(|n| n.rsplit([':', '.']).next().unwrap_or(n));
+    let named = |d: &Defined| name.is_none_or(|name| name == d.name);
+    let found = defs_in(b, set, path, text, start, end)?;
+    let chosen = |d: &Defined| -> villa::Result<(u32, Option<String>, Option<u32>)> {
+        Ok((d.line, Some(d.name.clone()), Some(d.end)))
+    };
+    // one line with no name is a line, not a definition's own lines
+    let handle = name.is_some() || start != end;
+    let mut own = found
+        .iter()
+        .filter(|d| handle && (d.start, d.end) == (start, end) && named(d));
+    if let (Some(d), None) = (own.next(), own.next()) {
+        return chosen(d);
+    }
+    let block = name.is_none() && start != end && is_block(set, text, start, end);
+    match found.as_slice() {
+        [d] if named(d) && !block => chosen(d),
+        // one line with no definition that is taken: `def_at` says why
+        [] if start == end => Ok((start, name.map(str::to_owned), None)),
+        [] => Err(bad(format!(
+            "args: `def`: {path}:{start}-{end}: no definition that this op takes has its name in these lines. Pass the \
+             handle that code op=symbols gives for the definition, or path:line@hash of the line with its name"
+        ))),
+        several => Err(bad(format!(
+            "args: `def`: {path}:{start}-{end} does not name one definition. Pass one of these as `def`: {}",
+            passable(path, text, several, checkout).join(", ")
+        ))),
+    }
+}
+
+/// Each of DEFS as a `def` that a change op takes: the place of its line with the proof of that line, or its handle
+/// where another definition has its name on the same line.
+fn passable(path: &str, text: &str, defs: &[Defined], checkout: &Checkout) -> Vec<String> {
+    let file = Index::new(text);
+    defs.iter()
+        .map(|d| {
+            let shares = defs.iter().filter(|o| o.line == d.line).count() > 1;
+            let place = if shares {
+                file.handle(path, Some(&d.name), d.start, d.end)
+                    .text(checkout)
+            } else {
+                let held = file.text(d.line, d.line);
+                let proof = file.proof(d.line, d.line, line_hash(&held));
+                checkout.place(path, d.line, &proof)
+            };
+            format!("{place} ({})", d.name)
+        })
+        .collect()
+}
+
 /// The rename that ARGS ask for: `def`, `to`, and `include` and `skip`.
 pub fn from_args(args: &Value) -> villa::Result<Rename> {
     let Some(obj) = args.as_object() else {
@@ -111,8 +199,10 @@ pub fn from_args(args: &Value) -> villa::Result<Rename> {
     if to.is_empty() || !to.chars().all(word) || to.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(bad(format!("args: `to`: {to:?} is not a name")));
     }
+    let (def, name) = def_arg(def)?;
     Ok(Rename {
-        def: place(def)?,
+        def,
+        name,
         to: to.to_owned(),
         include: list("include")?,
         skip: list("skip")?,
@@ -134,7 +224,8 @@ pub(super) fn find(
     };
     // the place proves itself as a place of `replace` does: its hash, or what the session read
     File::new(path, &text, checkout).definition(&rename.def.lines, seen)?;
-    let (def, col) = def_at(b, set, path, &text, line_of(&rename.def)?)?;
+    let (line, name, end) = def_line(b, set, &text, &rename.def, rename.name.as_deref(), checkout)?;
+    let (def, col) = def_at(b, set, path, &text, line, name.as_deref(), end)?;
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
     }
@@ -156,7 +247,7 @@ pub(super) fn find(
         }
     }
     Ok(Found {
-        line: line_of(&rename.def)?,
+        line,
         col,
         def,
         sites,

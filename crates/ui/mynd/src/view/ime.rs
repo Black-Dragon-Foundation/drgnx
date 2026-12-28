@@ -32,7 +32,7 @@ impl Documents {
             return Handled::No;
         };
         let (eds, after) = match ev {
-            TextEv::Preedit(t) => {
+            TextEv::Preedit { text: t, .. } => {
                 if let Some(p) = self.text.panes.get_mut(&key) {
                     p.preedit = (!t.is_empty()).then_some(t);
                 }

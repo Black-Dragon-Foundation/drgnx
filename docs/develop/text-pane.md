@@ -1,8 +1,7 @@
 # The text pane
 
 A file's tab shows the file's text with line numbers and syntax colour. The user can only read it: open a file, scroll it,
-go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing, saving and a drag of the
-scroll bar come later.
+go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing and saving come later.
 
 ## Who owns what
 
@@ -29,13 +28,23 @@ is read into memory (`skjal::Document::view_bytes`), so no file stays open for i
 
 ## Keys and the pointer
 
-`app/src/nav.rs` holds the commands. They act on the file that shows in the focused group.
+`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands. They act on the
+view that has the focus, else on the file that shows in the focused group.
 
 | Command | VS Code | Emacs |
 |---|---|---|
-| `view.scroll-up`, `view.scroll-down` | `up`, `down`, `ctrl+up`, `ctrl+down` | `up`, `down`, `C-p`, `C-n` |
-| `view.page-up`, `view.page-down` | `pageup`, `pagedown` | `M-v`, `C-v` |
-| `view.top`, `view.bottom` | `ctrl+home`, `ctrl+end` | `M-<`, `M->` |
+| `cursor.up`, `cursor.down` | `up`, `down` | `up`, `down`, `C-p`, `C-n` |
+| `cursor.left`, `cursor.right` | `left`, `right` | `left`, `right`, `C-b`, `C-f` |
+| `cursor.word-left`, `cursor.word-right` | `ctrl+left`, `ctrl+right` | `M-b`, `M-f` |
+| `cursor.line-start`, `cursor.line-end` | `home`, `end` | `home`, `end`, `C-a`, `C-e` |
+| `cursor.doc-start`, `cursor.doc-end` | `ctrl+home`, `ctrl+end` | `M-<`, `M->` |
+| `cursor.page-up`, `cursor.page-down` | `pageup`, `pagedown` | `pageup`, `pagedown`, `M-v`, `C-v` |
+| `select.*` of each | the same with `shift` | the same with `shift` (the ends of the file: `C-S-home`, `C-S-end`) |
+| `select.all` | `ctrl+a` | no key: `C-x h` needs two |
+| `select.set-mark` | no key | `C-SPC` |
+| `edit.copy` | `ctrl+c` | `M-w` |
+| `view.scroll-up`, `view.scroll-down` | `ctrl+up`, `ctrl+down` | no key |
+| `view.page-up`, `view.page-down`, `view.top`, `view.bottom` | no key | no key |
 | `view.goto-line` | `ctrl+g` | `M-g g` |
 | `view.keep` | `ctrl+k enter` | no key |
 
@@ -51,9 +60,61 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
 clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
 
-A press in the text puts the cursor at the nearest character. A press on the scroll bar shows that part of the file;
-the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
-they scroll. A key that would change the text says that the file is read only, one time for each tab.
+A file that fits its view has no scroll bar. A key that would change the text says that the file is read only, one
+time for each tab.
+
+## The cursor and the selection
+
+Each view has its own cursor and selection (the view's in the document store), so two panes on one file keep two. The
+moves are in `crates/ui/mynd/src/view/motion.rs`:
+
+- A step is one grapheme. A line ends before its `\r`. A move never goes past the last line that is drawn.
+- Up and Down keep the column that the first of them started at, counted in the cells that the user sees (a tab is up
+  to 4, a wide character 2). Any other move and a press forget it. Up on the first line goes to the start of the text,
+  Down on the last to its end. Page Up and Down move the cursor and the text by one page.
+- A move by words skips blanks, then a run of letters, digits and `_`, or of other signs.
+- A move without `shift` ends a selection; Left and Right put the cursor at its start or end.
+- The view follows the cursor, down and to the side. The wheel and the thumb do not move the cursor: the next cursor
+  key brings the view back to it.
+- A file that is read again after it changed on the disk keeps the cursor's line and column, and no selection.
+- Copy puts the selected text on the clipboard. With nothing selected it does nothing.
+- One copy takes at most 8 MiB. A larger selection is refused with a notice that gives its size. The frame thread makes
+  the text and the clipboard takes the bytes at once, so there is no later moment to read a large file.
+
+The pointer acts at the press, not at the release. A press puts the cursor, a second press in the same place within
+500 ms selects the word, a third the line. A drag selects from there by the same unit. A drag beyond the top or bottom
+edge scrolls one line for each frame callback (`App::drag_tick`), so it takes no timer, and it stops at the ends of the
+text; beyond a side edge the view follows the selection along a long line. The release, a leave of the pointer and the
+close of the window or view end the drag. A move changes its own window only.
+
+## The scroll bar
+
+A press on the thumb takes it where the pointer is: nothing moves. A press on the bar beside the thumb puts the middle
+of the thumb under the pointer at once, and holds it. While the button is down the view follows the pointer, also
+outside the window: the thumb stays at its end. The release runs nothing else.
+
+The drag is one kind of the app's one drag (`App::view_press`, `app/src/drag.rs`). The thumb's size and place are the
+rule of the draw (`thumb_high`, `crates/ui/mynd/src/view/rows.rs`). The drag only moves the view's scroll; the next
+frame draws all the moves that came before it. It ends at the release, when the pointer leaves the window (no release
+comes then), when the window closes, and when the view closes (its tab closed or turned to another file).
+
+The text of a view with line numbers ends 12 px before the edge of its card, also when the file has no scroll bar. The
+thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and
+the cursor use the width of the text (`crates/ui/mynd/src/view/rows.rs`). A press past it puts the cursor on the last whole
+column, where the caret shows.
+
+While a file is read for the first time, its place says "Waiting for PATH" with two words. "Try again"
+(`file.read-again`) starts a new read, for a folder on a drive that was mounted again: the read before is abandoned.
+Each tab that waits has a read of its own, and the first answer counts for every tab of the file; from then the reads
+are the file's, so that a tab that closes does not cut what the other tabs show. The reads are looks
+(`app/src/looks.rs`; see ui.md).
+A file's text and its read live together, while a tab of an open window shows the file (`App::release` is the one
+rule). When none does, because a tab closed, turned to another file, or its window closed (the tabs of a closed window
+stay), both go: the reads are abandoned, the text is closed and the note of a change is dropped. So no file stays with
+only its first part, or with a text from before a change. The next tab that shows the file reads it again.
+"Cancel" (`file.stop-wait`) closes that tab; a tab of the same file in another window stays. The line shows only after a
+frame drawn after the ask was shown (the window's `FrameDone`) and there is still no text: the tab's place is empty
+until then, so a fast read never shows the words. No timer is used.
 
 ## Colours
 
@@ -65,6 +126,19 @@ and wakes the UI thread when it ends. A view draws the colours only of the text 
 (`Highlighter::sync` compares the buffer's `local_version`). A file above `view.highlight-above` shows no colour.
 
 A row's text is one item for each piece of one colour (`skuggsja::highlight::segments`), with 254 pieces at most.
+
+In a high-contrast theme, selected text has the text's colour, because a colour of the code is not clear enough on the
+selection. The runs of the row are drawn again, cut to the selection, so no glyph moves. When a row has more than one
+selection, the text between them has that colour too.
+
+## Where a column is
+
+`crates/ui/mynd/src/view/columns.rs` is the one owner of "column to x" and "x to column". A row's edges are those of the
+shaped runs that are drawn (each glyph tells the byte of its cluster), so a column is where the text shows it, also with
+wide characters and on a long line. The cursor, both ends of a selection, the move to the side, the reveal of the
+cursor and the pointer use it. A column that a row's text does not reach is one advance of "0", not rounded to a px. A
+frame keeps the edges of the rows that show and of one more on each side. A move to the side for the cursor is first
+told by these, and the next frame sets it right from the shaped row.
 
 ## Rows
 

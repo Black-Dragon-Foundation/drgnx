@@ -658,7 +658,7 @@ pub async fn create_plan_core(
             .iter()
             .filter(|p| p.role == "task")
             .map(|p| TaskId {
-                number: p.data["number"].as_str().unwrap_or("").to_owned(),
+                number: p.number().unwrap_or("").to_owned(),
                 id: p.id.clone(),
             })
             .collect(),

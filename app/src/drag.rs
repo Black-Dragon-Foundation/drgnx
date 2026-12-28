@@ -1,10 +1,16 @@
-//! Drags in a window: a tab dropped on a card, a dock or a split divider dragged. `smidja` holds the rules
-//! ([`smidja::Drag`]); this module says what is under the pointer from the documents' last frame ([`Documents::hit`],
-//! [`Documents::press_at`]) and where the cards are ([`Documents::placed`]), and runs the one command a drag ends in as
-//! an intent. [`App::pointer_press`], [`App::pointer_move`] and [`App::pointer_release`] are the whole path.
+//! Drags in a window: a tab dropped on a card, a dock or a split divider dragged, and the thumb of a file's scroll bar.
+//! For a tab and a divider `smidja` holds the rules ([`smidja::Drag`]); this module says what is under the pointer from
+//! the documents' last frame ([`Documents::hit`], [`Documents::press_at`]) and where the cards are
+//! ([`Documents::placed`]), and runs the one command such a drag ends in as an intent. A file's view is held from its
+//! press: the view moves with the pointer, and the release runs nothing. [`App::pointer_press`], [`App::view_press`],
+//! [`App::pointer_move`] and [`App::pointer_release`] are the whole path. There is one drag at a time, here.
 
 use kvardi::Lp;
-use smidja::{Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone};
+use mynd::view::ViewModel;
+use mynd::{Grip, Obj};
+use smidja::{
+    Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
+};
 
 use crate::frame::{App, Changed};
 use crate::models::workbench::{Group, Tab};
@@ -15,8 +21,40 @@ const TAB: &str = "tab.activate";
 /// A drag that started in OS window `os`.
 pub(crate) struct Active {
     os: u64,
-    drag: Drag,
+    held: Held,
 }
+
+/// What the pointer holds.
+enum Held {
+    /// A tab or a divider.
+    Workbench(Drag),
+    /// The scroll bar's thumb of a file's view, `grab` logical px under its top. `n` is the store's number of the view:
+    /// the model of a closed view is used again, for another.
+    Thumb {
+        view: Obj<ViewModel>,
+        n: u64,
+        grab: f32,
+    },
+    /// The text of a file's view: the selection goes from what the press selected (`grip`) to the pointer, last seen
+    /// at `at` (window px).
+    Select {
+        view: Obj<ViewModel>,
+        n: u64,
+        grip: Grip,
+        at: (f32, f32),
+    },
+}
+
+/// The last press on a file's text in a window: what tells a double or a triple press.
+pub(crate) struct Press {
+    time_ns: u64,
+    at: (f32, f32),
+    count: u32,
+}
+
+/// Two presses this close in time and place are one gesture.
+const DOUBLE_NS: u64 = 500_000_000;
+const DOUBLE_PX: f32 = 4.0;
 
 impl App {
     /// The pointer's px in the window's units, as the documents' logical px.
@@ -144,11 +182,89 @@ impl App {
         let draft = smidja::WorkbenchRead::read(&snap);
         let (x, y) = (at.0.round() as i32, at.1.round() as i32);
         if let Some(drag) = draft.drag_begin(w, &cards, &over, x, y) {
-            self.active_drag = Some(Active { os, drag });
+            self.active_drag = Some(Active {
+                os,
+                held: Held::Workbench(drag),
+            });
         }
     }
 
-    /// The pointer moved to AT: a live divider resize applies at once (one per call).
+    /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the
+    /// release is no click. None when AT is on no view (the click's path takes it).
+    pub(crate) fn view_press(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> Option<Changed> {
+        if self.palette.at == Some(os) || self.docs.docs().picking().is_some() {
+            return None;
+        }
+        // a divider whose hit area reaches over the view's edge wins
+        if self.active_drag.is_some() {
+            return None;
+        }
+        let lp = self.lp_at(os, at);
+        let held = match self.docs.documents().press_bar(os, lp) {
+            Some((view, grab)) => {
+                let n = self.docs.docs().view_number(view);
+                Held::Thumb { view, n, grab }
+            }
+            // a control that lies in the text takes its own click
+            None if self.docs.docs().press_at(os, lp).is_some() => return None,
+            None => {
+                let count = self.press_count(os, at, time_ns);
+                let docs = self.docs.documents();
+                let (view, grip) = docs.press_text(&mut self.engine, os, lp, count)?;
+                let n = docs.view_number(view);
+                Held::Select { view, n, grip, at }
+            }
+        };
+        let view = match held {
+            Held::Thumb { view, .. } | Held::Select { view, .. } => view,
+            Held::Workbench(_) => return None,
+        };
+        self.active_drag = Some(Active { os, held });
+        self.work_in(os, view);
+        self.sync_chrome();
+        Some(self.dirty(os))
+    }
+
+    /// Which press in a row the press at AT in window OS is: 1, 2 or 3, and 1 again. A press with no time (the
+    /// compositor gave none) is always a first one.
+    fn press_count(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> u32 {
+        let count = match self.presses.get(&os) {
+            Some(p)
+                if time_ns != 0
+                    && time_ns.saturating_sub(p.time_ns) <= DOUBLE_NS
+                    && (at.0 - p.at.0).abs() <= DOUBLE_PX
+                    && (at.1 - p.at.1).abs() <= DOUBLE_PX =>
+            {
+                p.count % 3 + 1
+            }
+            _ => 1,
+        };
+        self.presses.insert(os, Press { time_ns, at, count });
+        count
+    }
+
+    /// The group that shows view VIEW is the one worked in: the commands and the status bar act on its file.
+    fn work_in(&mut self, os: u64, view: Obj<ViewModel>) {
+        let Some(tab) = self.tab_of_view(view) else {
+            return;
+        };
+        let to = FocusTarget::Tab(tab);
+        if let Err(r) = self.intent(os, |d, w| d.focus(w, to, Origin::User).map(|_| ())) {
+            tracing::debug!("the group of a view was not chosen: {r}");
+        }
+    }
+
+    /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window
+    /// is closed.
+    pub(crate) fn end_view_drag(&mut self, os: u64) {
+        let ends = |a: &Active| a.os == os && !matches!(a.held, Held::Workbench(_));
+        if self.active_drag.as_ref().is_some_and(ends) {
+            self.active_drag = None;
+        }
+    }
+
+    /// The pointer moved to AT: a live divider resize applies at once (one per call), and a held thumb moves its view.
+    /// Only the state moves: the next frame draws all the moves that came before it.
     pub fn pointer_move(&mut self, os: u64, at: (f32, f32)) -> Changed {
         // the hover link: the markup pane decorates the line of the block under the pointer (`App::hover_link`)
         self.hover = self.hover_site(os, at);
@@ -166,31 +282,98 @@ impl App {
             self.active_drag = Some(a);
             return Changed::Nothing;
         }
-        let cards = self.card_rects(os);
-        let snap = self.workbench.snapshot(&mut self.engine);
-        let draft = smidja::WorkbenchRead::read(&snap);
-        a.drag
-            .motion(&draft, &cards, at.0.round() as i32, at.1.round() as i32);
-        let live = a.drag.take_live();
-        self.active_drag = Some(a);
-        match live {
-            Some(cmd) => self.run_drop(os, &cmd),
-            None => Changed::Nothing,
+        match &mut a.held {
+            Held::Workbench(drag) => {
+                let cards = self.card_rects(os);
+                let snap = self.workbench.snapshot(&mut self.engine);
+                let draft = smidja::WorkbenchRead::read(&snap);
+                drag.motion(&draft, &cards, at.0.round() as i32, at.1.round() as i32);
+                let live = drag.take_live();
+                self.active_drag = Some(a);
+                match live {
+                    Some(cmd) => self.run_drop(os, &cmd),
+                    None => Changed::Nothing,
+                }
+            }
+            &mut Held::Thumb { view, n, grab } => {
+                let docs = self.docs.documents();
+                // the view is closed: the drag ends with it
+                if docs.view_number(view) != n {
+                    return hovered;
+                }
+                let moved = docs.drag_thumb(view, grab, y);
+                self.active_drag = Some(a);
+                if moved { self.dirty(os) } else { hovered }
+            }
+            Held::Select {
+                view,
+                n,
+                grip,
+                at: last,
+            } => {
+                let (view, n, grip) = (*view, *n, *grip);
+                *last = at;
+                let docs = self.docs.documents();
+                if docs.view_number(view) != n {
+                    return hovered;
+                }
+                let changed = docs.drag_text(&mut self.engine, view, grip, (x, y));
+                self.active_drag = Some(a);
+                if changed {
+                    self.sync_chrome();
+                    return self.dirty(os);
+                }
+                // with no frame on its way, the first step beyond an edge is made here
+                if self.idle(os) {
+                    let stepped = self.drag_tick(os);
+                    if stepped != Changed::Nothing {
+                        return stepped;
+                    }
+                }
+                hovered
+            }
         }
+    }
+
+    /// A drag of a selection whose pointer is beyond its view goes one step: once for each frame callback of window
+    /// OS, so it needs no timer. At an end of the text nothing moves, and no further frame is asked for.
+    pub(crate) fn drag_tick(&mut self, os: u64) -> Changed {
+        let Some(&Held::Select { view, n, grip, at }) = self
+            .active_drag
+            .as_ref()
+            .filter(|a| a.os == os)
+            .map(|a| &a.held)
+        else {
+            return Changed::Nothing;
+        };
+        let lp = self.lp_at(os, at);
+        let docs = self.docs.documents();
+        if docs.view_number(view) != n || !docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+            return Changed::Nothing;
+        }
+        self.sync_chrome();
+        self.dirty(os)
     }
 
     /// The primary button went up at AT: the drag ends in its one command. True in the answer's `Changed` when a drag
     /// started (the release is no click then).
     pub fn pointer_release(&mut self, os: u64, at: (f32, f32)) -> Option<Changed> {
         let a = self.active_drag.take()?;
-        if a.os != os || !a.drag.started() {
+        if a.os != os {
+            return None;
+        }
+        let drag = match a.held {
+            Held::Workbench(drag) => drag,
+            Held::Thumb { .. } | Held::Select { .. } => return Some(Changed::Nothing),
+        };
+        if !drag.started() {
             return None;
         }
         let over = self.over(os, at);
         let cards = self.card_rects(os);
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = smidja::WorkbenchRead::read(&snap);
-        let cmd = a.drag.end(
+        let cmd = drag.end(
             &draft,
             &cards,
             &over,
@@ -205,7 +388,7 @@ impl App {
 
     /// What a drag ends in, as one intent.
     fn run_drop(&mut self, os: u64, cmd: &DropCommand) -> Changed {
-        let done = self.intent(os, |d, w| match cmd {
+        let done = self.intent_keeping_text(os, |d, w| match cmd {
             DropCommand::TabMove { tab, target } => {
                 d.move_tab(*tab, *target, Origin::User).map(|_| ())
             }

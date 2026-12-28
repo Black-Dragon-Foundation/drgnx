@@ -9,6 +9,9 @@
 use kvardi::Lp;
 use tafl::{Obj, State};
 
+/// The funnel of the Explorer's filter, on its button and in its field.
+const FILTER: mynd::Icon = mynd::Icon("filter");
+
 /// The head of a view: HEAD's title row, then its filter field (QUERY is the field's text, and the list of the group
 /// `explorer` is the one it drives) and the hub-away note.
 pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
@@ -21,20 +24,20 @@ pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
         move |ui| {
             ui.column(move |ui| {
                 ui.field_box(move |ui| {
-                    ui.icon(|_| mynd::Icon("filter"))
+                    ui.icon(|_| FILTER)
                         .width(Lp(size::CHEVRON))
                         .colour(T::Subtle);
                     ui.input(query)
                         .label("Filter")
                         .group("explorer")
-                        .autofocus()
                         .plain()
                         .width(mynd::Size::Fill(1.0));
                     ui.text(move |r| {
                         let h = h.get(r);
                         count_line(h.found, h.of)
                     })
-                    .style(mynd::Style::Small);
+                    .style(mynd::Style::Small)
+                    .colour(T::Subtle);
                 });
             })
             .pad(Pad::xy(size::S2, 0.0));
@@ -67,6 +70,8 @@ tafl::model! {
         /// How many rows match, of how many there are.
         pub found: u32,
         pub of: u32,
+        /// Why a narrowed list has no row (empty: it has rows, or nothing narrows it).
+        pub none: String,
     }
 }
 
@@ -128,7 +133,7 @@ impl mynd::Present for Head {
             ui.when(
                 move |r| h.get(r).away.is_empty(),
                 move |ui| {
-                    ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
+                    ui.icon_button(FILTER, "Filter", "explorer.filter");
                 },
             );
             ui.icon_button(

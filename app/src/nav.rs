@@ -15,13 +15,26 @@ use crate::palette::Mode;
 const LOOK: usize = 200;
 
 /// What the status bar says of the file that shows.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct FileStatus {
     pub cursor: String,
     pub indent: String,
     pub encoding: String,
     pub eol: String,
     pub language: String,
+}
+
+impl FileStatus {
+    /// The words that hold the room of a file at PATH that no window has shown words of yet.
+    pub(crate) fn unread(path: &std::path::Path) -> FileStatus {
+        FileStatus {
+            cursor: "Ln 1, Col 1".to_owned(),
+            indent: String::new(),
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            language: language_name(skald::builtin::language_of(path).unwrap_or("text")).to_owned(),
+        }
+    }
 }
 
 /// The name the user reads for the language ID.
@@ -74,7 +87,7 @@ impl App {
     }
 
     /// The view of the file that shows in window OS.
-    fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
+    pub(crate) fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;

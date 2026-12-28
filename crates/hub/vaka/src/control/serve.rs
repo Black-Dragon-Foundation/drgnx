@@ -1,4 +1,4 @@
-//! The control thread's loop: the socket, its clients, the six methods, the fd reserve, and, each turn, the watchdog's
+//! The control thread's loop: the socket, its clients, the eight methods, the fd reserve, and, each turn, the watchdog's
 //! look and the stop's clock. Nothing here waits: sockets are non-blocking, the poll has a 100 ms timeout, and a client
 //! that takes no answer or sends too much is closed. One that sends nothing leaves when another needs its place.
 
@@ -425,6 +425,15 @@ impl Server {
                 Some(path) => Ok(json!({"path": path.display().to_string()})),
                 None => Err(("unavailable", "the hub's dump is not installed".into())),
             },
+            "note" => {
+                let lines = req["params"]["lines"].as_array();
+                let mut noted = 0;
+                for line in lines.into_iter().flatten().filter_map(Value::as_str) {
+                    self.log.info(line.to_owned());
+                    noted += 1;
+                }
+                Ok(json!({"noted": noted}))
+            }
             "stop" => {
                 self.stop.ask_by_control(false);
                 Ok(json!({"stopping": true}))

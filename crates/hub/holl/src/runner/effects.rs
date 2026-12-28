@@ -998,6 +998,104 @@ pub(crate) mod tests {
     }).unwrap();
     }
 
+    /// A plan `P` of tasks `1` and `2`, written; its id and its tasks' ids.
+    fn two_tasks(tx: &mut WTx<'_>) -> Result<(String, Vec<String>), CoordError> {
+        let p: WriteParams = serde_json::from_value(json!({"title": "P", "tasks": [
+            {"number": "1", "title": "a"}, {"number": "2", "title": "b"}]}))
+        .unwrap();
+        let w = write_plan(tx, &p, &Scope::Anyone)?;
+        let ids = w.tasks.iter().map(|t| t.id.clone()).collect();
+        Ok((serde_json::from_value(json!(w.plan)).unwrap(), ids))
+    }
+
+    /// The task ID made the record of an adopted plan's task: its text BODY and the number its data keeps.
+    fn as_record(tx: &mut WTx<'_>, id: &str, number: &str, body: &str) -> Result<(), CoordError> {
+        let e = entity::by_id(tx.sql(), id)?.unwrap();
+        norn::recorded::set_body(tx, e.n, body.to_owned())?;
+        norn::recorded::mark(
+            tx,
+            e.n,
+            json!({"number": number, "records": {"file": "/w/p.md", "mirror": true}}),
+        )?;
+        Ok(())
+    }
+
+    fn change(plan: &str, task: Value) -> WriteParams {
+        serde_json::from_value(json!({"plan": plan, "tasks": [task]})).unwrap()
+    }
+
+    #[test]
+    fn a_number_two_tasks_have_is_refused_with_both_ids() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = coord(dir.path()).await;
+            db.write(meta(), move |tx| {
+                let (plan, ids) = two_tasks(tx)?;
+                let second = entity::by_id(tx.sql(), &ids[1])?.unwrap().n;
+                norn::recorded::mark(tx, second, json!({"number": "1"}))?;
+                let set = change(&plan, json!({"number": "1", "status": "done"}));
+                let refused = write_plan(tx, &set, &Scope::Anyone)
+                    .map(|_| ())
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    refused.contains(&ids[0]) && refused.contains(&ids[1]),
+                    "{refused}"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        })
+    }
+
+    /// A record made when `Task 0.1` was read as `0` keeps that number in its data: its heading says which it is.
+    #[test]
+    fn a_record_read_as_0_before_answers_to_0_1_and_no_task_is_made() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = coord(dir.path()).await;
+            db.write(meta(), move |tx| {
+                let (plan, ids) = two_tasks(tx)?;
+                as_record(tx, &ids[0], "0", "### Task 0.1: a\n")?;
+                as_record(tx, &ids[1], "0", "### Task 0.2: b\n")?;
+                let set = change(&plan, json!({"number": "0.2", "status": "accepted"}));
+                let written = write_plan(tx, &set, &Scope::Anyone)?;
+                assert_eq!(written.tasks[0].id, ids[1]);
+                let v = load(tx.sql(), &plan)?.view;
+                let numbers: Vec<&str> = v.tasks.iter().map(|t| t.number.as_str()).collect();
+                assert_eq!(numbers, ["0.1", "0.2"]);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        })
+    }
+
+    #[test]
+    fn a_replaced_status_reason_is_kept_as_a_note() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = coord(dir.path()).await;
+            db.write(meta(), move |tx| {
+                let (plan, ids) = two_tasks(tx)?;
+                let body = "### Task 1: a\n\n**Status:** open — waits for the key\nand the vault\n\n- [ ] x\n";
+                as_record(tx, &ids[0], "1", body)?;
+                let set = change(&plan, json!({"number": "1", "status": "accepted", "reason": "built"}));
+                write_plan(tx, &set, &Scope::Anyone)?;
+                let note: String = tx.sql().query_row(
+                    "select coalesce(group_concat(body, ' '), '') from entity where kind = 'note' and retired_tx is null",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(note.contains("waits for the key and the vault"), "{note:?}");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        })
+    }
+
     /// A plan task's status is one of the tracker's; `superseded` needs a `supersedes` link ending at it.
     #[test]
     fn a_plan_tasks_status_is_the_trackers_and_superseded_needs_its_link() {

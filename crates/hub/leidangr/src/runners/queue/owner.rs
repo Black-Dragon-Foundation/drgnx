@@ -431,6 +431,7 @@ fn run(
                 q.restore_kept_in(core, *kept);
                 let found = alive.found(b);
                 fx.outcomes.append(&mut q.restart_in(b, core, &*found, now));
+                Queue::publish_disk_limits(core, now);
                 // the jobs here that still run after the restart: their processes were adopted
                 let adopted: HashSet<String> = core
                     .store
@@ -469,6 +470,10 @@ fn run(
                 }
                 // a tree does not compile: the other stages of its check stop now, not at the next event
                 if core.store.has_early_stops() {
+                    core.wake = core.wake.or(Wake::BOTH);
+                }
+                // the writer computed another number of disk jobs for a machine: what waits for it is placed again
+                if core.disk_limit.take_moved() {
                     core.wake = core.wake.or(Wake::BOTH);
                 }
                 // the writer caught up: what its lag held back is placed

@@ -2,6 +2,7 @@
 //! (the stub hub of `erindi::stub`); the files are real ones in a temp folder.
 
 use drgnx::frame::{App, Changed};
+use mynd::LpRect;
 use serde_json::json;
 
 use crate::common;
@@ -20,7 +21,7 @@ pub(crate) fn read_done(b: &saman::Blocking, rt: &saman::Executor, app: &mut App
 
 /// An editor that was started with the file NAME of bytes TEXT, drawn once; the file's path. GONE: the file is deleted
 /// after the editor knows its project and before its tab opens.
-fn started(
+pub(crate) fn started(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -96,6 +97,97 @@ macro_rules! tests {
             }
         )*
     };
+}
+
+/// The centre cards of window WINDOW (by their number, the Explorer's is 0) that draw the line of the group worked in last
+/// on a tab: an accent line 2 px high at scale 1. Sizes the window again, so that all of it is drawn.
+fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
+    let accent = mot::Theme::builtin()
+        .into_iter()
+        .find(|t| t.name() == "dark")
+        .expect("the theme")
+        .colour(mot::Token::Accent)
+        .to_argb();
+    let mut marks = Vec::new();
+    for size in [(1440, 901), (1440, 900)] {
+        common::configure(app, window, size);
+        marks.clear();
+        while let Some(frame) = app.commit(b) {
+            let prims = frame
+                .layers
+                .iter()
+                .filter(|c| c.kind == glitnir::layer::LayerKind::Content)
+                .filter_map(|c| c.scene.as_ref())
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()));
+            if frame.window == window {
+                marks.extend(prims.filter_map(|p| match p {
+                    glitnir::prim::Prim::Quad { rect, fill, .. }
+                        if *fill == accent && rect.h == 2 && rect.w > 20 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                }));
+            }
+            common::shown(app, frame.window);
+        }
+    }
+    let cards = app.cards(window);
+    marks
+        .into_iter()
+        .map(|x| {
+            cards
+                .iter()
+                .position(|c| (x as f32) >= c.x.0 && (x as f32) < c.x.0 + c.w.0)
+                .expect("the line is in a card")
+        })
+        .collect()
+}
+
+/// The box of the tab NAME in a tab strip of window WINDOW (a row 34 px high), and the strip's: of the leftmost strip that
+/// has it. A file's name is in other places too (the breadcrumbs), so a tab is found by its strip.
+fn tab_in_strip(app: &mut App, b: &saman::Blocking, window: u64, name: &str) -> (LpRect, LpRect) {
+    common::draw(app, b, window);
+    let all = app.window_boxes(window);
+    let strip_of = |x: &mynd::BoxFact| {
+        std::iter::successors(x.parent, |p| all.iter().find(|y| y.id == *p)?.parent)
+            .filter_map(|p| all.iter().find(|y| y.id == p))
+            .find(|y| y.kind == "row" && (y.rect.h.0 - 34.0).abs() < 0.5)
+            .map(|y| y.rect)
+    };
+    all.iter()
+        .filter(|x| x.kind == "text" && x.text == name)
+        .filter_map(|x| Some((x.rect, strip_of(x)?)))
+        .min_by(|a, b| a.1.x.0.total_cmp(&b.1.x.0))
+        .unwrap_or_else(|| panic!("window {window} has no tab {name}"))
+}
+
+/// The middle of R.
+fn mid(r: LpRect) -> (f32, f32) {
+    (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+}
+
+/// A click on the tab NAME in its strip.
+pub(crate) fn click_tab(app: &mut App, b: &saman::Blocking, window: u64, name: &str) {
+    let (tab, _) = tab_in_strip(app, b, window, name);
+    common::click(app, b, window, mid(tab));
+}
+
+/// Clicks the text WORD as window WINDOW draws it now.
+fn click_word(app: &mut App, b: &saman::Blocking, window: u64, word: &str) {
+    common::draw(app, b, window);
+    let at = app
+        .window_boxes(window)
+        .into_iter()
+        .find(|x| x.kind == "text" && x.text == word)
+        .unwrap_or_else(|| panic!("window {window} has no {word}"))
+        .rect;
+    common::click(
+        app,
+        b,
+        window,
+        (at.x.0 + at.w.0 / 2.0, at.y.0 + at.h.0 / 2.0),
+    );
 }
 
 tests! {
@@ -444,8 +536,8 @@ fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
         common::draw(app, b, 1);
         app.window_rows(1)
     };
-    assert_eq!(press(&mut app, lykill::Named::Down, false)[0], "    let x1 = 1;");
-    assert_eq!(press(&mut app, lykill::Named::Up, false)[0], "    let x0 = 0;");
+    assert_eq!(press(&mut app, lykill::Named::Down, true)[0], "    let x1 = 1;");
+    assert_eq!(press(&mut app, lykill::Named::Up, true)[0], "    let x0 = 0;");
     assert_ne!(press(&mut app, lykill::Named::PageDown, false)[0], "    let x1 = 1;");
     let end = press(&mut app, lykill::Named::End, true);
     assert_eq!(end.last().map(String::as_str), Some("    let x199 = 199;"));
@@ -612,6 +704,26 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
         .rect;
     common::click(&mut app, b, 1, (close.x.0 + close.w.0 / 2.0, close.y.0 + close.h.0 / 2.0));
     assert!(app.notices().is_empty(), "the close button dismisses the notice");
+    (stub, app, rt)
+}
+
+// Proves: the second line of a notice is set in the size of the approved picture (12 px, on lines of 16; the caption
+// size that it had stands on lines of 15).
+fn a_notices_second_line_has_the_size_of_the_approved_picture(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    eitri::fs::remove_file(b, &file).unwrap();
+    said(b, &rt, &mut app, "was deleted.");
+    let text = app.notices().window(0, 50).entries[0].notice.text.clone();
+    let boxes = app.notice_boxes(1);
+    let line = boxes
+        .iter()
+        .find(|x| x.kind == "text" && x.text == text)
+        .expect("the notice's text")
+        .rect;
+    assert_eq!(line.h.0 % 16.0, 0.0, "{line:?}");
     (stub, app, rt)
 }
 
@@ -942,6 +1054,597 @@ fn a_view_that_was_scrolled_after_a_jump_stays_when_the_whole_is_there(b) {
     (stub, app, rt)
 }
 
+// Proves: with two groups or more in a window, the active tab of the group worked in last has the line, also when the
+// focus is in the Explorer; one group alone has none; each window has its own.
+fn the_group_worked_in_last_has_a_line_on_its_tab_in_each_window(b) {
+    use smidja::{FocusTarget, Origin, Region};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let other = file.parent().unwrap().join("b.txt");
+    eitri::fs::write(b, &other, "b\n").unwrap();
+    assert_eq!(marked_cards(&mut app, b, 1), Vec::<usize>::new(), "one group alone");
+    app.split_file_tab(1, &file).unwrap();
+    app.pin_file_tab(1, &other).unwrap();
+    read_done(b, &rt, &mut app, &other);
+    let groups = app.group_ids(1);
+    let focus = |app: &mut App, to: FocusTarget| {
+        app.intent(1, |d, w| d.focus(w, to, Origin::User))
+            .expect("the focus moves");
+    };
+    focus(&mut app, FocusTarget::Group(groups[0]));
+    assert_eq!(marked_cards(&mut app, b, 1), [1]);
+    focus(&mut app, FocusTarget::Region(Region::Left));
+    assert_eq!(marked_cards(&mut app, b, 1), [1], "the focus left the groups");
+    focus(&mut app, FocusTarget::Group(groups[1]));
+    assert_eq!(marked_cards(&mut app, b, 1), [2]);
+
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &file).unwrap();
+    assert_eq!(marked_cards(&mut app, b, 2), Vec::<usize>::new(), "one group alone");
+    assert_eq!(marked_cards(&mut app, b, 1), [2], "another window");
+    (stub, app, rt)
+}
+
+// Proves: a file whose read has no answer yet says so in its tab's place, in each window that shows it, with "Try again",
+// which starts a new read, and "Cancel", which closes the tab of that window only.
+fn a_file_that_is_still_read_says_so_and_can_be_tried_again_or_cancelled(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    // no answer is taken: the read stays on its way
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("slow.txt", b"slow\n", false));
+    let waits = format!("Waiting for {}", file.display());
+    let says = |app: &mut App, b: &saman::Blocking, window: u64| {
+        common::draw(app, b, window);
+        let said = app.window_boxes(window);
+        let has = |word: &str| said.iter().any(|x| x.kind == "text" && x.text == word);
+        assert_eq!(has(&waits), has("Try again"));
+        assert_eq!(has(&waits), has("Cancel"));
+        has(&waits)
+    };
+    assert!(says(&mut app, b, 1), "the place says nothing");
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &file).unwrap();
+    assert!(says(&mut app, b, 2), "the second window says nothing");
+
+    let reads = app.pane_reads();
+    click_word(&mut app, b, 1, "Try again");
+    assert_eq!(app.pane_reads(), reads + 1, "no new read");
+    assert!(says(&mut app, b, 1));
+
+    click_word(&mut app, b, 1, "Cancel");
+    assert!(!says(&mut app, b, 1), "the tab is still there");
+    assert!(says(&mut app, b, 2), "the other window lost its tab");
+    read_done(b, &rt, &mut app, &file);
+    common::draw(&mut app, b, 2);
+    assert!(!says(&mut app, b, 2), "after the answer");
+    (stub, app, rt)
+}
+
+
+// Proves: each "Try again" on a file whose read hangs starts a read of its own and abandons the one before.
+fn each_try_again_starts_a_read_and_abandons_the_one_before(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let (reads, abandoned) = (app.pane_reads(), app.looks_now().1);
+    for _ in 0..3 {
+        click_word(&mut app, b, 1, "Try again");
+    }
+    assert_eq!(app.pane_reads(), reads + 3, "a click started no read");
+    assert_eq!(app.looks_now().1, abandoned + 3);
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    assert_eq!(app.pane_state(&file), Some("ready"));
+    (stub, app, rt)
+}
+
+// Proves: while a file is read, the words of the status bar keep their room, so no other part of the bar moves; the two
+// lines of the wait stand 21 px apart; the icons of the bar are 14 px.
+fn the_status_bar_keeps_its_room_while_a_file_is_read(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let bar = |app: &mut App| {
+        common::draw(app, b, 1);
+        let all = app.window_boxes(1);
+        let low = all.iter().map(|x| x.rect.y.0 + x.rect.h.0).fold(0.0, f32::max) - 24.0;
+        all.into_iter()
+            .filter(|x| x.rect.y.0 >= low && (x.kind == "text" || x.kind == "icon"))
+            .map(|x| (x.kind, x.text, x.rect))
+            .collect::<Vec<_>>()
+    };
+    let read = bar(&mut app);
+    assert!(read.iter().any(|(_, t, _)| t == "UTF-8"), "{read:?}");
+    for (kind, name, rect) in &read {
+        if *kind == "icon" {
+            assert_eq!((rect.w.0, rect.h.0), (14.0, 14.0), "the icon {name}");
+        }
+    }
+
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let frame = app.commit(b).expect("a frame for the new tab");
+    common::shown(&mut app, frame.window);
+    assert_eq!(bar(&mut app), read, "a part of the status bar moved");
+
+    let all = app.window_boxes(1);
+    let middle = |start: &str| {
+        let x = all
+            .iter()
+            .find(|x| x.kind == "text" && x.text.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start}"));
+        x.rect.y.0 + x.rect.h.0 / 2.0
+    };
+    assert_eq!(middle("Try again") - middle("Waiting for"), 21.0);
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    (stub, app, rt)
+}
+
+// Proves: the words of a wait show only after a frame that was drawn after the ask: a read that answers at once never
+// flashes "Waiting for".
+fn a_wait_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let says = |app: &mut App| app.window_boxes(1).iter().any(|x| x.text == "Try again");
+    let frame = app.commit(b).expect("a frame for the new tab");
+    assert!(!says(&mut app), "said before the first frame of the ask was shown");
+    common::shown(&mut app, frame.window);
+    let words = app.commit(b).expect("no frame with the words");
+    assert!(says(&mut app), "not said after the frame");
+    common::shown(&mut app, words.window);
+    gate.release();
+    read_done(b, &rt, &mut app, &file);
+    (stub, app, rt)
+}
+
+// Proves: a tab that moves to another window while its wait is not said yet says it after a frame of that window.
+fn a_tab_that_moves_says_its_wait_in_the_window_that_has_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::draw(&mut app, b, 2);
+    let file = small.with_file_name("hung.txt");
+    eitri::fs::write(b, &file, b"hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&file);
+    app.pin_file_tab(1, &file).unwrap();
+    gate.reached();
+    let tab = app
+        .intent(1, |d, w| {
+            Ok(d.active_group(w)
+                .and_then(|g| d.group(g))
+                .and_then(|g| g.active))
+        })
+        .unwrap()
+        .expect("the new tab");
+    let there = app
+        .intent(2, |d, w| Ok(d.active_group(w)))
+        .unwrap()
+        .expect("a group in window 2");
+    app.intent(1, |d, _| {
+        d.move_tab(tab, smidja::MoveTarget::Group(there), smidja::Origin::User)
+    })
+    .unwrap();
+    // only window 2 shows frames: window 1 has no say any more
+    loop {
+        let mut shown = false;
+        while let Some(frame) = app.commit(b) {
+            if frame.window == 2 {
+                common::shown(&mut app, 2);
+                shown = true;
+            }
+        }
+        if !shown {
+            break;
+        }
+    }
+    assert!(
+        app.window_boxes(2).iter().any(|x| x.text == "Try again"),
+        "window 2 does not say the wait"
+    );
+    gate.release();
+    (stub, app, rt)
+}
+
+// Proves: after a rebuild of the tab strip the focus is on the tab it was on, never on another one: a later Enter does
+// what the focused tab does, and nothing when that tab is gone.
+fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    for file in [&bee, &sea] {
+        app.pin_file_tab(1, file).unwrap();
+        read_done(b, &rt, &mut app, file);
+    }
+    app.pin_file_tab(1, &a).unwrap();
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    for file in [&a, &bee] {
+        app.pin_file_tab(2, file).unwrap();
+    }
+    common::draw(&mut app, b, 2);
+    let enter = |app: &mut App, b: &saman::Blocking, window: u64| {
+        common::draw(app, b, window);
+        let enter = lykill::KeyCode::Named(lykill::Named::Enter);
+        common::key(app, b, window, lykill::KeyEvent::plain(enter));
+        common::draw(app, b, window);
+        app.window_rows(window)
+    };
+
+    // tab 3 of 3: the click shows it, and the strip is built again
+    click_tab(&mut app, b, 1, "c.txt");
+    assert_eq!(enter(&mut app, b, 1), ["c"], "Enter went to another tab");
+
+    // an event that changes a mark of another tab
+    eitri::fs::remove_file(b, &bee).unwrap();
+    rt.drive(stund::timeout(
+        std::time::Duration::from_secs(10),
+        woken(&app),
+    ))
+    .expect("the delete was not heard");
+    app.poll_hub_told(b).unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after an event");
+
+    // the other window's tab has its own focus
+    click_tab(&mut app, b, 2, "a.txt");
+    assert_eq!(enter(&mut app, b, 2), ["a"], "window 2");
+    click_tab(&mut app, b, 1, "c.txt");
+
+    // the dock changes its width
+    app.intent(1, |d, w| {
+        d.resize(w, smidja::Region::Left, 300, smidja::Origin::User)
+    })
+    .unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after a resize of the dock");
+
+    // another tab closes
+    app.close_file_tab(1, &a).unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after another tab closed");
+
+    // a split: the tab with the focus stays where it is
+    app.split_file_tab(1, &sea).unwrap();
+    enter(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "after a split");
+
+    // the focused tab closes: nothing has the focus, and Enter does nothing
+    app.pin_file_tab(2, &bee).unwrap();
+    app.pin_file_tab(2, &sea).unwrap();
+    app.pin_file_tab(2, &a).unwrap();
+    app.pin_file_tab(2, &bee).unwrap();
+    click_tab(&mut app, b, 2, "c.txt");
+    app.close_file_tab(2, &sea).unwrap();
+    common::draw(&mut app, b, 2);
+    assert!(app.keys_in(2).is_some_and(|(_, text)| text), "no text has the keys");
+    let shown = app.window_rows(2);
+    assert_eq!(enter(&mut app, b, 2), shown, "Enter went to another tab");
+    (stub, app, rt)
+}
+
+// Proves: a command that takes away the part with the keys says where they go (the text of the tab that is current then,
+// in its own window only); a change that no command of the user made leaves them nowhere, and Tab starts at the active
+// group.
+fn a_command_that_takes_the_focused_part_says_where_the_keys_go(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    for file in [&bee, &sea] {
+        app.pin_file_tab(1, file).unwrap();
+        read_done(b, &rt, &mut app, file);
+    }
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &a).unwrap();
+    common::draw(&mut app, b, 2);
+    click_tab(&mut app, b, 2, "a.txt");
+    common::draw(&mut app, b, 2);
+    let other = app.keys_in(2);
+    assert_eq!(other, Some((a.clone(), false)));
+    let keys = |app: &mut App, b: &saman::Blocking| {
+        common::draw(app, b, 1);
+        common::draw(app, b, 2);
+        assert_eq!(app.keys_in(2), other, "the other window's keys moved");
+        app.keys_in(1)
+    };
+
+    // a split moves the current tab into the new group: its text has the keys
+    click_tab(&mut app, b, 1, "b.txt");
+    app.split_file_tab(1, &bee).unwrap();
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after a split");
+    // a tab without the keys closes: the keys stay
+    app.close_file_tab(1, &a).unwrap();
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)));
+    // the last tab of a group that has the keys closes: the active group's text
+    click_tab(&mut app, b, 1, "b.txt");
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), false)));
+    app.close_file_tab(1, &bee).unwrap();
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a group");
+
+    // a tab that closes by no command of the user: nowhere, and Tab starts at the active group
+    app.pin_file_tab(1, &a).unwrap();
+    common::draw(&mut app, b, 1);
+    click_tab(&mut app, b, 1, "a.txt");
+    app.intent(1, |d, w| {
+        let Some(tab) = d.active_tab(w) else {
+            return Ok(());
+        };
+        d.close(tab, smidja::Origin::User).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(keys(&mut app, b), None, "an event moved the keys");
+    let tab = lykill::KeyCode::Named(lykill::Named::Tab);
+    common::key(&mut app, b, 1, lykill::KeyEvent::plain(tab));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after Tab");
+
+    // "Cancel" of a file that is still read: the text of the tab before it
+    let hung = a.with_file_name("hung.txt");
+    eitri::fs::write(b, &hung, "hung\n").unwrap();
+    let gate = eitri::fs::disk::slow(&hung);
+    app.pin_file_tab(1, &hung).unwrap();
+    gate.reached();
+    common::draw(&mut app, b, 1);
+    click_word(&mut app, b, 1, "Cancel");
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after Cancel");
+    gate.release();
+
+    // the last tab of the only group: no text, no keys
+    app.close_file_tab(1, &sea).unwrap();
+    assert_eq!(keys(&mut app, b), None);
+    (stub, app, rt)
+}
+
+// Proves: a drag of a split divider, a drop of a tab into another group and the markup beside move the blocks of a text
+// that has the keys, and it keeps them; the other window's keys do not move.
+fn a_drag_and_the_markup_beside_leave_the_keys_on_their_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    app.start_chrome(b, drgnx::chrome::Mode::Overrides(dir.path().join("chrome")))
+        .unwrap();
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    app.pin_file_tab(1, &bee).unwrap();
+    read_done(b, &rt, &mut app, &bee);
+    app.split_file_tab(1, &bee).unwrap();
+    app.pin_file_tab(1, &sea).unwrap();
+    read_done(b, &rt, &mut app, &sea);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.pin_file_tab(2, &a).unwrap();
+    click_tab(&mut app, b, 2, "a.txt");
+    common::draw(&mut app, b, 2);
+    let other = app.keys_in(2);
+    assert_eq!(other, Some((a.clone(), false)));
+    let keys = |app: &mut App, b: &saman::Blocking| {
+        common::draw(app, b, 1);
+        common::draw(app, b, 2);
+        assert_eq!(app.keys_in(2), other, "the other window's keys moved");
+        app.keys_in(1)
+    };
+
+    // the card of the group whose strip has the tab NAME (a strip is only as wide as its tabs: the cards say where the
+    // divider is)
+    let card = |app: &mut App, b: &saman::Blocking, name: &str| {
+        let at = mid(tab_in_strip(app, b, 1, name).0);
+        let holds = |c: &LpRect| {
+            c.x.0 <= at.0 && at.0 < c.x.0 + c.w.0 && c.y.0 <= at.1 && at.1 < c.y.0 + c.h.0
+        };
+        app.cards(1).into_iter().find(holds).expect("the tab's card")
+    };
+    let right = card(&mut app, b, "c.txt");
+    common::click(&mut app, b, 1, (right.x.0 + right.w.0 / 2.0, right.y.0 + 200.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "a click in the text");
+
+    let left = card(&mut app, b, "a.txt");
+    let divider = (left.x.0 + left.w.0 + right.x.0) / 2.0;
+    common::drag(&mut app, b, 1, (divider, 400.0), (divider + 80.0, 400.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a resize");
+    let resized = card(&mut app, b, "c.txt");
+    assert!(resized.w.0 < right.w.0, "the divider did not move");
+
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "c.txt");
+    let left = card(&mut app, b, "a.txt");
+    common::drag(&mut app, b, 1, mid(tab), (left.x.0 + left.w.0 / 2.0, left.y.0 + 300.0));
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after a drop");
+    assert_eq!(
+        card(&mut app, b, "c.txt"),
+        card(&mut app, b, "a.txt"),
+        "the tab was not dropped"
+    );
+
+    app.ui_command(
+        b,
+        1,
+        "ui.show-markup",
+        serde_json::json!({ "document": "notices" }),
+    )
+    .unwrap();
+    assert_eq!(keys(&mut app, b), Some((sea.clone(), true)), "after the markup");
+
+    // a file that the user opens has the keys
+    app.run_id(
+        b,
+        1,
+        "file.open",
+        serde_json::json!({ "path": bee.to_str().unwrap() }),
+    );
+    assert_eq!(keys(&mut app, b), Some((bee.clone(), true)), "after an open");
+    // another tab that comes to the front by no command of the user takes no keys
+    app.intent(1, |d, w| {
+        let Some(g) = d.active_group(w) else {
+            return Ok(());
+        };
+        let front = d.active_tab(w);
+        let Some(other) = d.tabs_of(g).into_iter().find(|t| Some(*t) != front) else {
+            return Ok(());
+        };
+        d.focus(w, smidja::FocusTarget::Tab(other), smidja::Origin::User)
+            .map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(keys(&mut app, b), None, "the keys went to another file");
+    (stub, app, rt)
+}
+
+// Proves: with two tabs on one huge file, the read that answered first is the file's: the tab that asked it may close,
+// and the other tab still gets the whole file.
+fn the_whole_of_a_huge_file_comes_when_the_first_tab_closes(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.set_mapped_above(16);
+    let release = app.hold_next_whole();
+    let big = small.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.poll_hub(b).unwrap();
+    app.pin_file_tab(1, &big).unwrap();
+    // the start of the first read is on its way before the second read is asked
+    rt.drive(stund::timeout(
+        std::time::Duration::from_secs(10),
+        woken(&app),
+    ))
+    .expect("no start of the file");
+    app.pin_file_tab(2, &big).unwrap();
+    app.poll_hub(b).unwrap();
+    app.close_file_tab(1, &big).unwrap();
+    release.wait();
+    until_app(b, &rt, &mut app, |app| !app.is_reading(&big));
+    common::draw(&mut app, b, 2);
+    app.run_id(b, 2, "view.bottom", serde_json::json!({}));
+    common::draw(&mut app, b, 2);
+    let rows = app.window_rows(2);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    (stub, app, rt)
+}
+
+// Proves: a window that closes while it shows the start of a huge file leaves no half file: the next window that opens
+// it gets the whole.
+fn a_window_that_closes_with_the_start_of_a_file_shown_leaves_no_half_file(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    app.set_mapped_above(16);
+    let release = app.hold_next_whole();
+    let big = small.with_file_name("big.txt");
+    let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+    eitri::fs::write(b, &big, &text).unwrap();
+    app.pin_file_tab(2, &big).unwrap();
+    read_done(b, &rt, &mut app, &big);
+    app.window_closed(2);
+    release.wait();
+    app.pin_file_tab(1, &big).unwrap();
+    until_app(b, &rt, &mut app, |app| {
+        app.pane_state(&big) == Some("ready") && !app.is_reading(&big)
+    });
+    common::draw(&mut app, b, 1);
+    app.run_id(b, 1, "view.bottom", serde_json::json!({}));
+    common::draw(&mut app, b, 1);
+    let rows = app.window_rows(1);
+    assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    (stub, app, rt)
+}
+
+// Proves: a window that closes while its file is read again leaves no old text: the next window that opens the file
+// shows what it holds now.
+fn a_window_that_closes_with_a_reload_on_its_way_leaves_no_old_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, small) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &small);
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    let file = small.with_file_name("f.txt");
+    eitri::fs::write(b, &file, "one\n").unwrap();
+    app.pin_file_tab(2, &file).unwrap();
+    read_done(b, &rt, &mut app, &file);
+    // a change that is heard starts a read, whose answer waits for the next turn
+    for _ in 0..20 {
+        eitri::replace_file(b, &file, b"two\n").unwrap();
+        rt.drive(stund::timeout(std::time::Duration::from_secs(10), woken(&app)))
+            .expect("the write was not heard");
+        app.poll_hub_told(b).unwrap();
+        if app.is_reading(&file) {
+            break;
+        }
+    }
+    assert!(app.is_reading(&file), "no read runs");
+    app.window_closed(2);
+    app.pin_file_tab(1, &file).unwrap();
+    until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["two"]);
+    (stub, app, rt)
+}
+
+// Proves: a drop that covers the text with the keys gives them to the tab that covers it.
+fn a_drop_over_the_text_with_the_keys_gives_them_to_the_tab_that_covers_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    app.pin_file_tab(1, &bee).unwrap();
+    read_done(b, &rt, &mut app, &bee);
+    app.split_file_tab(1, &bee).unwrap();
+    app.pin_file_tab(1, &sea).unwrap();
+    read_done(b, &rt, &mut app, &sea);
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "c.txt");
+    let at = mid(tab);
+    let right = app
+        .cards(1)
+        .into_iter()
+        .find(|c| c.x.0 <= at.0 && at.0 < c.x.0 + c.w.0 && c.y.0 <= at.1 && at.1 < c.y.0 + c.h.0)
+        .expect("the card of c.txt");
+    let over = (right.x.0 + right.w.0 / 2.0, right.y.0 + 300.0);
+    common::click(&mut app, b, 1, over);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "a click in the text");
+    let (tab, _) = tab_in_strip(&mut app, b, 1, "a.txt");
+    common::drag(&mut app, b, 1, mid(tab), over);
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.keys_in(1), Some((a.clone(), true)), "after the drop");
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.
@@ -959,7 +1662,7 @@ fn one_notice(title: &str, text: &str) -> Vec<(String, String)> {
 }
 
 /// Turn the app until its window's rows are WANT.
-fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
+pub(crate) fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
     until_app(b, rt, app, |app| app.window_rows(1) == want);
 }
 

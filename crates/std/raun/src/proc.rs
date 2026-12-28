@@ -87,6 +87,11 @@ impl TestChild {
             .ok_or_else(|| villa::Error::invalid("the child's stdout was taken"))
     }
 
+    /// The end of what the child wrote to stderr so far (it is read as it comes, whatever the test reads).
+    pub fn stderr_tail(&self) -> String {
+        self.child.stderr_tail()
+    }
+
     /// Wait for the child to exit on its own and give its status; an error when it was already waited for.
     pub fn wait(&mut self) -> villa::Result<std::process::ExitStatus> {
         let child = &mut self.child;

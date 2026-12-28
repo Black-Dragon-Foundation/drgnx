@@ -12,7 +12,7 @@ use drgnx::link::Msg;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
 const W: u64 = 7;
@@ -31,10 +31,6 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     first_frame(b, size).0
@@ -46,7 +42,7 @@ fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     app.add_window(W, size, 120);
     assert!(app.step(configure(1, size)).unwrap().redraws());
     let f = app.commit(b).expect("the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     (app, f)
 }
 
@@ -57,13 +53,13 @@ fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
     eitri::fs::create_dir(b, &project).unwrap();
     app.open_now(b, &project).unwrap();
     app.commit(b);
-    app.step(frame_done()).unwrap();
+    crate::common::shown(app, W);
     dir
 }
 
 /// The next frame of APP (its last one is shown first).
 fn next_frame(b: &saman::Blocking, app: &mut App) -> Frame {
-    app.step(frame_done()).unwrap();
+    crate::common::shown(app, W);
     app.commit(b).expect("a frame")
 }
 
@@ -137,7 +133,7 @@ fn a_window_given_room_shows_its_docks() {
         let mut app = shown(b, (700, 600));
         let _dir = open_project(b, &mut app);
         let narrow = app.cards(W).len();
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.step(configure(2, (1440, 900))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
@@ -146,7 +142,7 @@ fn a_window_given_room_shows_its_docks() {
             narrow < 3,
             "a window of 700 px kept all {narrow} cards: it did not fold"
         );
-        app.step(frame_done()).unwrap();
+        crate::common::shown(&mut app, W);
         assert!(app.step(configure(3, (700, 600))).unwrap().redraws());
         app.commit(b).expect("a frame for the small size");
         assert!(
@@ -170,7 +166,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
-            app.step(frame_done()).unwrap();
+            crate::common::shown(&mut app, W);
             assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
@@ -210,21 +206,17 @@ fn status_bar_never_wider_than_its_window() {
     .unwrap();
 }
 
-/// The status bar draws both counts, grey at zero; an error count above zero is red, a warning count amber.
+/// The status bar of a window with a project draws both counts, grey at zero; an error count above zero is red, a
+/// warning count amber. A window on its start page draws none of them: it says only the hub.
 #[test]
 fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
     saman::entry(|b| {
         let themes = mot::Theme::builtin();
         let dark = &themes[0];
         let ink = |token| dark.colour(token).to_argb();
-        for (errors, warnings) in [(0, 0), (3, 12)] {
-            let (mut app, mut f) = first_frame(b, (1440, 900));
-            // the first frame draws the two zeros
-            if errors + warnings > 0 {
-                app.made_counts(errors, warnings);
-                f = next_frame(b, &mut app);
-            }
-            let inks: Vec<u32> = prims(&f)
+        // the grey, the red and the amber parts of the status row of F
+        let counts = |f: &Frame| {
+            let inks: Vec<u32> = prims(f)
                 .into_iter()
                 .filter(|p| p.bounds().y >= 900 - 24)
                 .filter_map(|p| match p {
@@ -234,15 +226,25 @@ fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
                 })
                 .collect();
             let of = |token| inks.iter().filter(|i| **i == ink(token)).count();
-            let grey = of(mot::Token::Subtle);
+            let grey = of(mot::Token::ZeroCount);
             let (red, amber) = (of(mot::Token::Error), of(mot::Token::Warn));
+            (grey.min(4), red, amber)
+        };
+        for (errors, warnings) in [(0, 0), (3, 12)] {
+            let (mut app, f) = first_frame(b, (1440, 900));
+            assert_eq!(counts(&f), (0, 0, 0), "counts on the start page");
+            let dir = tempfile::tempdir().unwrap();
+            let project = dir.path().join("orchard");
+            eitri::fs::create_dir(b, &project).unwrap();
+            app.open_now(b, &project).unwrap();
+            // the first frame with a project draws the two zeros
+            if errors + warnings > 0 {
+                app.made_counts(errors, warnings);
+            }
+            let f = app.commit(b).expect("a frame for the project");
             // an icon and its number for each count
             let want = if errors == 0 { (4, 0, 0) } else { (0, 2, 2) };
-            assert_eq!(
-                (grey.min(4), red, amber),
-                want,
-                "{errors} {warnings}: {inks:08x?}"
-            );
+            assert_eq!(counts(&f), want, "{errors} {warnings}");
         }
     })
     .unwrap();
@@ -624,7 +626,8 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         assert!(changed.redraws(), "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
         assert!(app.notices().is_empty(), "nothing is posted before a frame");
-        next_frame(b, &mut app);
+        // the save lands after this frame is drawn, and nothing that it draws changed: no frame goes out
+        assert!(app.commit(b).is_none());
         assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
         assert_eq!(app.notices().len(), 1, "the failed write is one notice");
         next_frame(b, &mut app);
@@ -670,7 +673,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
         app.intent(W, |d, _| Ok(d.set_attention(3, Vec::new())))
             .unwrap();
         for serial in 2..5 {
-            app.step(frame_done()).unwrap();
+            crate::common::shown(&mut app, W);
             app.step(configure(
                 serial,
                 (1440, 900 - i32::try_from(serial).unwrap()),

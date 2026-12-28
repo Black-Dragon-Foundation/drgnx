@@ -2,9 +2,24 @@
 //! lists, presentations with a default command) that the last frame placed; the focus ring is a decoration of the
 //! focused block.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use tafl::Obj;
+
 use crate::block::{BlockId, BlockName, InstanceId, Kind};
 use crate::host::Documents;
-use crate::input::Overlay;
+use crate::input::{Focus, KeysMark, Overlay, Wanted};
+use crate::view::ViewModel;
+
+/// What [`Documents::refocus`] compares.
+#[derive(PartialEq)]
+pub(crate) struct Same {
+    kind: &'static str,
+    press: Option<bod::CommandId>,
+    obj: Option<tafl::Key>,
+    name: Option<String>,
+}
 
 impl Documents {
     /// Window WINDOW's focused block.
@@ -17,7 +32,7 @@ impl Documents {
         self.inp
             .focus
             .get(&window)
-            .copied()
+            .map(|f| f.block)
             .filter(|b| self.tree.get(*b).is_some())
     }
 
@@ -50,16 +65,230 @@ impl Documents {
         })
     }
 
+    /// What makes a block built again the same one as block B: what it runs and for which object.
+    pub(crate) fn sameness(&self, b: BlockId) -> Option<Same> {
+        let n = self.tree.get(b)?;
+        let press = match &n.kind {
+            Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+            _ => n.mods.press.clone(),
+        };
+        let mut at = Some(b);
+        let mut item = None;
+        while let Some(x) = at.and_then(|x| self.tree.get(x)) {
+            if let Kind::Item { obj, .. } | Kind::Show { obj, .. } = x.kind {
+                item = Some(obj.key());
+                break;
+            }
+            at = x.parent;
+        }
+        // a text view is the document and the tab it shows: two texts are never the same block
+        let view = match &n.kind {
+            Kind::View(v) => Some(match v.src {
+                crate::view::Source::View(o) => o.key(),
+                crate::view::Source::Excerpts(o) => o.key(),
+            }),
+            _ => None,
+        };
+        let obj = view
+            .or_else(|| press.as_ref().and_then(|(_, arg)| arg.map(|a| a.key())))
+            .or(item);
+        // a block that runs nothing and stands for no object is known by its name
+        let name = (press.is_none() && obj.is_none())
+            .then(|| n.mods.label.clone())
+            .flatten();
+        Some(Same {
+            kind: n.kind.name(),
+            press: press.map(|(cmd, _)| cmd),
+            obj,
+            name,
+        })
+    }
+
+    /// Where `autofocus` block X puts the focus: the first block in it (X too) that does something with Enter, and the
+    /// block that only shows an object (`show`) when nothing inside it does.
+    fn landing(&self, x: BlockId) -> Option<BlockId> {
+        let under = self.tree.subtree(x);
+        let first = |show: bool| {
+            under.iter().copied().find(|y| {
+                let shows = matches!(self.tree.get(*y).map(|n| &n.kind), Some(Kind::Show { .. }));
+                self.focusable(*y) && (show || !shows)
+            })
+        };
+        first(false).or_else(|| first(true))
+    }
+
+    /// Where the first `autofocus` block among BLOCKS puts the focus.
+    pub(crate) fn asking(&self, blocks: impl IntoIterator<Item = BlockId>) -> Option<BlockId> {
+        blocks
+            .into_iter()
+            .filter(|x| self.tree.get(*x).is_some_and(|n| n.mods.autofocus))
+            .find_map(|x| self.landing(x))
+    }
+
+    /// Whether an `autofocus` block puts the focus on B.
+    pub(crate) fn asks_for(&self, b: BlockId) -> bool {
+        let mut at = Some(b);
+        while let Some((x, n)) = at.and_then(|x| Some((x, self.tree.get(x)?))) {
+            if n.mods.autofocus && self.landing(x) == Some(b) {
+                return true;
+            }
+            at = n.parent;
+        }
+        false
+    }
+
+    /// The user chose block B in window WINDOW: it has the focus, and `autofocus` does not move it.
+    pub(crate) fn choose_block(&mut self, window: u64, block: BlockId) {
+        let given = false;
+        self.inp.focus.insert(window, Focus { block, given });
+        self.inp.wanted.remove(&window);
+    }
+
+    /// The user acted on what has the focus of window WINDOW: it is chosen now.
+    pub(crate) fn choose(&mut self, window: u64) {
+        let tree = &self.tree;
+        if let Some(f) = self.inp.focus.get_mut(&window)
+            && tree.get(f.block).is_some()
+        {
+            f.given = false;
+        }
+    }
+
+    /// Window WINDOW's focus was in the arm that branch B built before, on a block that was SAME. A chosen one (GIVEN
+    /// false) goes (1) to the one new block that is the same, else (2) to where an `autofocus` block of the new arm puts
+    /// it, as a given focus, else nowhere: no other block takes it, so an Enter or a typed letter that was meant for one
+    /// thing never does another one. A given one looks in the new arm first: it stays on the same block while an
+    /// `autofocus` block puts it there, else it goes where one of the new arm puts it; with none there, the frame looks in
+    /// the whole window.
+    pub(crate) fn refocus(&mut self, window: u64, b: BlockId, same: &Same, given: bool) {
+        if self.focused(window).is_some() {
+            return;
+        }
+        if let Some(f) = self.again(b, same, given) {
+            self.inp.focus.insert(window, f);
+        }
+    }
+
+    /// [`Documents::refocus`] for the focus that the overlay over window WINDOW holds back: it comes back to what the
+    /// new arm has for it when the overlay closes.
+    pub(crate) fn refocus_back(&mut self, window: u64, b: BlockId, same: &Same, given: bool) {
+        let next = self.again(b, same, given);
+        let tree = &self.tree;
+        if let Some(o) = self.inp.overlay.get_mut(&window)
+            && o.back.is_some_and(|f| tree.get(f.block).is_none())
+            && next.is_some()
+        {
+            o.back = next;
+        }
+    }
+
+    /// The focus that the new arm of branch B has for one that was on a block that was SAME ([`Documents::refocus`]).
+    fn again(&self, b: BlockId, same: &Same, given: bool) -> Option<Focus> {
+        let under = self.tree.subtree(b);
+        let mut alike = under
+            .iter()
+            .copied()
+            .filter(|x| self.focusable(*x) && self.sameness(*x).as_ref() == Some(same));
+        let one = match (alike.next(), alike.next()) {
+            (Some(block), None) => Some(block),
+            _ => None,
+        };
+        match one.filter(|x| !given || self.asks_for(*x)) {
+            Some(block) => Some(Focus { block, given }),
+            None => self
+                .asking(under.iter().copied())
+                .map(|block| Focus { block, given: true }),
+        }
+    }
+
+    /// The frame of window WINDOW that was built last is on the screen.
+    pub fn shown(&mut self, window: u64) {
+        match self.inp.drawn.get(&window) {
+            Some(&block) => self.inp.seen.insert(window, block),
+            None => self.inp.seen.remove(&window),
+        };
+    }
+
+    /// Whether window WINDOW's focus was given to a block that no frame on the screen shows with it: Enter does not act
+    /// on it yet.
+    pub fn focus_unseen(&self, window: u64) -> bool {
+        self.inp.focus.get(&window).is_some_and(|f| {
+            f.given
+                && self.tree.get(f.block).is_some()
+                && self.inp.seen.get(&window) != Some(&f.block)
+        })
+    }
+
+    /// Where window WINDOW's keys are, by the user: what [`Documents::keys_stayed`] compares with.
+    pub fn keys_mark(&self, window: u64) -> KeysMark {
+        KeysMark {
+            chosen: self.chosen(window),
+            wanted: self.inp.wanted.get(&window).cloned(),
+        }
+    }
+
+    /// Whether window WINDOW's keys are where they were at MARK, or nowhere that the user put them. A given focus moves by
+    /// itself, so it is no place of the user's.
+    pub fn keys_stayed(&self, window: u64, mark: &KeysMark) -> bool {
+        let chosen = self.chosen(window);
+        let same = match self.inp.wanted.get(&window) {
+            None => true,
+            Some(w) => mark.wanted.as_ref().is_some_and(|m| m.is(w)),
+        };
+        same && (chosen.is_none() || chosen == mark.chosen)
+    }
+
+    /// What the user chose in window WINDOW, as a block built again would be the same one.
+    fn chosen(&self, window: u64) -> Option<Same> {
+        let f = self.inp.focus.get(&window).filter(|f| !f.given)?;
+        self.sameness(f.block)
+    }
+
+    /// Window WINDOW's focus goes to the block of the view that VIEW holds, at the first frame in which that block is
+    /// there (VIEW may still be empty: a file that is read). Until then the window's focus is nowhere. A command that takes
+    /// the focused part away says so with this where the keys go.
+    pub fn focus_view(&mut self, window: u64, view: Rc<Cell<Option<Obj<ViewModel>>>>) {
+        self.inp.focus.remove(&window);
+        self.inp.wanted.insert(window, Wanted::View(view));
+    }
+
+    /// Window WINDOW's focus goes to the field of group GROUP, at the first frame in which that field is there, as
+    /// [`Documents::focus_view`] does for a view.
+    pub fn focus_field(&mut self, window: u64, group: &str) {
+        self.inp.focus.remove(&window);
+        self.inp
+            .wanted
+            .insert(window, Wanted::Field(group.to_owned()));
+    }
+
+    /// Window WINDOW's focus goes to the list of group GROUP, at the first frame in which that list is there (a dock
+    /// that was hidden builds it then).
+    pub fn want_list(&mut self, window: u64, group: &str) {
+        self.inp.focus.remove(&window);
+        self.inp
+            .wanted
+            .insert(window, Wanted::List(group.to_owned()));
+    }
+
+    /// The view that window WINDOW's focus waits for ([`Documents::focus_view`]).
+    pub fn wanted_view(&self, window: u64) -> Option<&Rc<Cell<Option<Obj<ViewModel>>>>> {
+        match self.inp.wanted.get(&window)? {
+            Wanted::View(view) => Some(view),
+            Wanted::Field(_) | Wanted::List(_) => None,
+        }
+    }
+
     /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).
     pub fn clear_focus(&mut self, window: u64) {
         self.inp.focus.remove(&window);
+        self.inp.wanted.remove(&window);
     }
 
     /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
     /// back when it closes ([`Documents::close`]).
     pub fn open_overlay(&mut self, window: u64, i: InstanceId) {
-        let back = self.focused(window);
-        self.inp.focus.remove(&window);
+        // a focus that is nowhere comes back as that too: no `autofocus` takes it after the overlay
+        let back = self.inp.focus.remove(&window);
         self.inp.hover.remove(&window);
         self.inp
             .overlay
@@ -79,8 +308,11 @@ impl Documents {
         let Some(o) = self.inp.overlay.remove(&window) else {
             return;
         };
-        match o.back.filter(|b| self.tree.get(*b).is_some()) {
-            Some(b) => self.inp.focus.insert(window, b),
+        match o
+            .back
+            .filter(|f| !f.given || self.tree.get(f.block).is_some())
+        {
+            Some(f) => self.inp.focus.insert(window, f),
             None => self.inp.focus.remove(&window),
         };
     }
@@ -105,7 +337,7 @@ impl Documents {
         if !self.focusable(b) {
             return false;
         }
-        self.inp.focus.insert(window, b);
+        self.choose_block(window, b);
         true
     }
 
@@ -156,7 +388,7 @@ impl Documents {
             (Some(i), false) => (i + 1) % n,
             (Some(i), true) => (i + n - 1) % n,
         };
-        self.inp.focus.insert(window, order[next]);
+        self.choose_block(window, order[next]);
         true
     }
 }

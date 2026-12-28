@@ -127,6 +127,24 @@ pub struct Command {
     pub args: ArgSpec,
     pub source: SourceLoc,
     pub exposure: Exposure,
+    /// What running it does to what an extension may be kept from: one check of the extension host asks each before the
+    /// handler runs. None: the command is not open to extensions, whatever its exposure says.
+    pub needs: Option<Vec<Need>>,
+}
+
+/// One thing that a command does, which an extension needs a right for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Need {
+    /// Reads the document of the call.
+    Read,
+    /// Changes the document of the call.
+    Change,
+    /// Reads the setting.
+    SettingsRead(String),
+    /// Sets the setting.
+    SettingsSet(String),
+    /// Asks the user.
+    Ask,
 }
 
 /// What a command runs in: who is asking.
@@ -134,23 +152,23 @@ pub struct Command {
 pub struct Cx {
     /// Who started the call: the user, an agent, an extension.
     pub origin: Origin,
-    /// The extension the call goes through, when it comes through one: the origin stays the one that started the
-    /// chain (an agent that runs an extension that runs a command is still the agent's).
-    pub via: Option<String>,
+    /// The extensions the call goes through, the first one first: the origin stays the one that started the chain (an
+    /// agent that runs an extension that runs a command is still the agent's).
+    pub via: Vec<String>,
 }
 
 impl Cx {
     pub fn user() -> Cx {
         Cx {
             origin: Origin::User,
-            via: None,
+            via: Vec::new(),
         }
     }
 
     pub fn agent(id: impl Into<String>) -> Cx {
         Cx {
             origin: Origin::Agent(id.into()),
-            via: None,
+            via: Vec::new(),
         }
     }
 
@@ -158,7 +176,7 @@ impl Cx {
     pub fn through_extension(origin: Origin, extension: impl Into<String>) -> Cx {
         Cx {
             origin,
-            via: Some(extension.into()),
+            via: vec![extension.into()],
         }
     }
 }
@@ -216,6 +234,7 @@ macro_rules! command {
         doc: $doc:literal,
         args: $args:expr,
         exposure: $exposure:expr,
+        $(needs: $needs:expr,)?
         handler: $handler:expr $(,)?
     ) => {
         $crate::inventory::submit! {
@@ -227,6 +246,7 @@ macro_rules! command {
                     args: $args,
                     source: $crate::SourceLoc { file: file!().to_string(), line: line!() },
                     exposure: $exposure,
+                    needs: None $(.or(Some($needs)))?,
                 },
                 handler: || $crate::handler($handler),
             }
@@ -234,14 +254,15 @@ macro_rules! command {
     };
 }
 
+#[derive(Clone)]
 struct Entry {
     command: Command,
     handler: Handler,
     advice: Vec<(u64, Advice)>,
 }
 
-/// The registry. Registering and advising need `&mut`; running does not.
-#[derive(Default)]
+/// The registry. Registering and advising need `&mut`; running does not. A clone is the table as it was then.
+#[derive(Default, Clone)]
 pub struct Registry {
     entries: BTreeMap<String, Entry>,
     next_advice: u64,
@@ -312,7 +333,7 @@ impl Registry {
         }
         // an extension runs only what is exposed to extensions, whoever started the chain: an agent that has an
         // extension run a command must pass both doors, and no exposure passes both
-        if cx.via.is_some() && e.command.exposure != Exposure::Extension {
+        if !cx.via.is_empty() && e.command.exposure != Exposure::Extension {
             return Err(villa::Error::refused(format!(
                 "The command `{id}` is not open to extensions."
             )));
@@ -357,6 +378,11 @@ impl Registry {
             ));
         }
         Ok(())
+    }
+
+    /// Takes away each command whose id starts with PREFIX: an extension that ends takes its commands with it.
+    pub fn remove_prefix(&mut self, prefix: &str) {
+        self.entries.retain(|id, _| !id.starts_with(prefix));
     }
 
     /// Where a command is defined.

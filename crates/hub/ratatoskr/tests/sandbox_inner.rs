@@ -1048,6 +1048,7 @@ fn rlimits_are_set_before_the_exec_soft_and_hard() {
                 data: Some(128 << 20),
                 cpu_seconds: Some(30),
                 open_files: Some(64),
+                file_size: None,
             },
         );
         let o = run(

@@ -16,7 +16,7 @@ path = "tests/main.rs"
 [features]
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
 # sandbox's test hooks. `ratatoskr/test-hooks` forwards to it.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks"]
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks", "skald/test-grammars"]
 # The openers that take only a folder: only dev-dependencies turn it on.
 test-support = ["runstav/test-support"]
 

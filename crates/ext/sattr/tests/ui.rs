@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use bod::Origin;
 use sattr::editor::{Editor, UiSurface};
-use sattr::generated::drgnx_api_v0_1_0::types::{Error, ErrorKind};
-use sattr::generated::drgnx_api_v0_1_0::ui::{
+use sattr::generated::drgnx_api_v0_2_0::types::{Error, ErrorKind};
+use sattr::generated::drgnx_api_v0_2_0::ui::{
     Api, FieldDef, FieldKind, FieldSet, ModelOp, PlacementIntent, Value,
 };
 use sattr::{Caller, HostKind};
@@ -49,6 +49,9 @@ fn caller(extension: &str, host: HostKind) -> Caller {
         extension: extension.to_string(),
         origin: Origin::Extension(extension.to_string()),
         host,
+        place: None,
+        call: 0,
+        via: Vec::new(),
     }
 }
 

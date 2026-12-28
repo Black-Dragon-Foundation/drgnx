@@ -205,6 +205,7 @@ to find it and how to start it:
   (`root` optional) or `{ into = DIR, platforms = [{ platform = "linux-x64", url = U, sha256 = H }, …] }` (the platform
   keys are `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`), `{ pip = "debugpy==V", hash = "sha256:…" }` or
   `{ system = "dnf install …" }`.
+  The recipes and the downloads are the one installer, `kanna::recipe` (the debugger adds pip and the system message).
   An archive is downloaded over https through the browser installer's client (`browser::install::fetch`, its proxy and
   certificate settings), checked against the pin, and unpacked (a tar.gz, or a zip such as CodeLLDB's `.vsix`) with
   only regular files and folders allowed: an absolute, climbing or linking entry fails the whole install. The result
@@ -226,7 +227,7 @@ to find it and how to start it:
 ### The `lsp_command` start kind
 
 Some adapters are started by a language server, not by a command line: java-debug runs inside jdtls. An adapter with
-`start = { lsp_command = { … } }` (`debug/lsp_command.rs`, `debug/lsp_client.rs`) is launched in these steps, each with
+`start = { lsp_command = { … } }` (`debug/lsp_command.rs`; the client of the server is the crate `tulkr`) is launched in these steps, each with
 a deadline and a named error (never a hang): spawn `server` (stdio LSP, as its own process group); `initialize` with
 `init_options` (the debug plugin's `bundles`); `initialized`; wait for `language/status` `ServiceReady`; when `open_file`
 is set, `textDocument/didOpen` of the launch's file; `workspace/executeCommand` of `debug_command`, whose answer is the DAP

@@ -37,6 +37,8 @@ pub(crate) enum Input {
     Composed {
         id: u32,
         commit: bool,
+        /// A preedit's caret, as the input method says it (byte offsets in the text).
+        cursor: (i32, i32),
         /// The number of the field that the shell posted it under ([`Desktop::text_input`]).
         enable: u32,
     },
@@ -90,12 +92,18 @@ impl App {
     /// The texts of the input method that wait are read from DESK. A text the shell no longer has is empty.
     pub(crate) fn read_composed(&mut self, desk: &mut dyn Desktop) {
         for (_, input) in &mut self.keys_in {
-            if let Input::Composed { id, commit, enable } = *input {
+            if let Input::Composed {
+                id,
+                commit,
+                enable,
+                cursor,
+            } = *input
+            {
                 let text = desk.text(id).unwrap_or_default();
                 let text = if commit {
                     TextEv::Commit(text)
                 } else {
-                    TextEv::Preedit(text)
+                    TextEv::Preedit { text, cursor }
                 };
                 *input = Input::Text { text, enable };
             }
@@ -247,6 +255,10 @@ impl App {
                 return self.all_dirty();
             }
         }
+        // Enter acts only on what was on the screen: not on a given focus that no shown frame has where it is now
+        if plain && ev.key == KeyCode::Named(Named::Enter) && self.docs.docs().focus_unseen(os) {
+            return Changed::Nothing;
+        }
         // a key that would change the text of a view only says why it does not
         if (typed(&ev).is_some()
             || plain
@@ -262,6 +274,17 @@ impl App {
         self.quick.enter = false;
         if plain && ev.key == KeyCode::Named(Named::Enter) && self.quick_waits(os) {
             return Changed::Nothing;
+        }
+        // Tab from a window whose focus is nowhere starts at the active group's text
+        if ev.key == KeyCode::Named(Named::Tab)
+            && plain
+            && self.palette.at.is_none()
+            && self.docs.docs().focused(os).is_none()
+            && let Some(tab) = self.current_tab(os)
+            && self.view_cell(tab).is_some_and(|v| v.get().is_some())
+        {
+            self.keys_to(os, Some(tab));
+            return self.all_dirty();
         }
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
@@ -301,7 +324,10 @@ impl App {
             && self.palette.at.is_none()
             && self.shows_start(os)
         {
-            if let Some((row, _)) = self.start_rows().into_iter().nth(i) {
+            // only a row that a shown frame has at this place
+            let seen = self.windows.get(&os).and_then(|w| w.recent_seen.get(i));
+            let seen = seen == self.welcome.roots().get(i);
+            if seen && let Some((row, _)) = self.start_rows().into_iter().nth(i) {
                 self.welcome_press(os, "welcome.open-recent", Some(row.erase()));
             }
             return Changed::Nothing;
@@ -315,7 +341,7 @@ impl App {
 
     /// TEXT (a typed character, or an input method's preedit or commit) for the field that has the focus in window OS.
     /// A preedit shows nowhere in the field's value.
-    fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
+    pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
         if !self.docs.docs().text_focused(os) {
             return Changed::Nothing;
         }
@@ -387,6 +413,7 @@ impl App {
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
+            "open.cancel" => Ok(self.cancel_open(os)),
             "project.open" | "project.open-recent" | "project.forget-recent" => {
                 self.open_command(os, id, args)
             }
@@ -396,13 +423,17 @@ impl App {
                     .as_str()
                     .ok_or_else(|| villa::Error::invalid("Choose a file to open."))?;
                 let path = runstav::path_text::decode(path);
-                self.open_tab(os, std::path::Path::new(&path), smidja::How::Pin)
+                self.open_for_user(os, std::path::Path::new(&path), smidja::How::Pin)
             }
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
+            i if i.starts_with("cursor.") || i.starts_with("select.") || i == "edit.copy" => {
+                self.cursor_command(os, i)
+            }
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
+            "explorer.focus" => self.explorer_focus(os),
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
                 if self.explorer.is_none() {
                     return Err(villa::Error::invalid(

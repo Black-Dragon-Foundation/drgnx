@@ -7,4 +7,5 @@ mod frames;
 mod path;
 mod plan;
 mod prim;
+mod shapes;
 mod tint;

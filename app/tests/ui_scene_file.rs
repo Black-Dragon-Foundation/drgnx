@@ -8,6 +8,7 @@ use scene::{Expect, Measure, Step, parse};
 
 const IDLE: &str = include_str!("../benches/ui/scenes/ui_idle.jsonl");
 const SCROLL: &str = include_str!("../benches/ui/scenes/ui_scroll_120.jsonl");
+const SCROLL_TEXT: &str = include_str!("../benches/ui/scenes/ui_scroll_text_120.jsonl");
 
 #[test]
 fn ui_idle_has_three_phases_of_a_minute_with_no_wakeups() {
@@ -51,6 +52,26 @@ fn ui_scroll_120_scrolls_the_wheel_for_600_frames() {
         })
         .expect("a repeat");
     assert_eq!(rep, (600, 1, 1));
+}
+
+#[test]
+fn ui_scroll_text_120_scrolls_the_wheel_over_the_text_for_600_frames() {
+    let steps = parse(SCROLL_TEXT).expect("the shipped scene parses");
+    let Some(Step::Command(first)) = steps.first() else {
+        panic!("the scene does not start with the pointer: {steps:?}");
+    };
+    // the pointer is past the Explorer's dock, over the file's text
+    assert_eq!(first["cmd"], "pointer");
+    assert!(first["pos"][0].as_i64().is_some_and(|x| x > 400), "{first}");
+    let rep = steps.iter().find_map(|s| match s {
+        Step::Repeat {
+            count,
+            every,
+            steps,
+        } => Some((*count, *every, steps.len())),
+        _ => None,
+    });
+    assert_eq!(rep, Some((600, 1, 1)));
 }
 
 #[test]

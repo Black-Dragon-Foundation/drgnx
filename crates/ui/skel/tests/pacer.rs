@@ -211,6 +211,39 @@ mod pacer_cases {
         .unwrap();
     }
 
+    /// Path 2, answered after all: the compositor shows the commit that waits just before it reads the re-arm.  That
+    /// answer ends the wait: the re-arm says nothing that the host draws.  The re-arm's own answer, which comes after
+    /// the next commit, does not end the wait of that commit.
+    #[test]
+    fn the_first_callback_ends_the_wait_after_a_rearm() {
+        saman::entry(|b| {
+            let oldest = r#"{"cmd":"present","advance_ns":16000000,"callbacks":1}"#;
+            let rec = Recorder::start_clock(b, "mutter", "manual");
+            let mut shell = rec.open(b);
+            let id = window(&mut shell);
+            draw(&mut shell, id, &[full()]);
+            reconfigure(b, &mut shell, &rec, id, "");
+            wait_for(&mut shell, |e| e.kind() == Kind::FrameReady);
+            shell.present_bare(id).unwrap();
+            until(&mut shell, "the re-armed callback", |_| {
+                outstanding(b, &rec).0 == 2
+            });
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(!waiting(&shell, id), "the commit's own callback came");
+            draw(&mut shell, id, &[full()]);
+            sync(b, &shell);
+            assert_eq!(outstanding(b, &rec).0, 2, "the re-arm's and the new one");
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(waiting(&shell, id), "the re-arm's says nothing of it");
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(!waiting(&shell, id), "the new commit's own does");
+        })
+        .unwrap();
+    }
+
     /// Path 3: mutter holds callbacks of an occluded window and says `suspended` later.  A suspended window only
     /// acks (the ack's commit goes out, content waits), and the end of suspension makes the pacer ready.
     #[test]

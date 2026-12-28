@@ -1,13 +1,9 @@
 //! What a machine's disk can do, learned from the recorded runs of its jobs (docs/develop/forseti.md, "The disk's
 //! recording"). The runner measures facts only ([`Minute`]), the hub keeps them ([`Run`]), and this module works out
-//! afterwards what a limit of the disk-heavy jobs would have learned and decided.
+//! the learned limit of the disk-heavy jobs ([`learned`]) and reports what it would have decided.
 //!
-//! **Nothing here acts.** No start rule, no placement and no controller calls this module: only the report does. It is no
-//! control loop for that reason, and has no owner and no executor.
-//!
-//! The rule sees at each moment only what the runner or the hub knew then: whether a job was called a disk job is kept at
-//! its start, and a decision at a time reads only the minutes that ended before it.
-
+//! **This module only computes.** The hub applies the number to its offers (`leidangr`'s `queue/disk_limit.rs`, its one
+//! writer); no module here starts or holds a job.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,11 +12,20 @@ mod windows;
 mod words;
 pub use replay::{Limit, Times, replay};
 pub use windows::Windows;
-pub use words::{Span, report};
+pub use words::{Acting, Span, report};
 
 /// The length of a look, in seconds. The runner's minutes begin and end at whole minutes of the clock, so the minutes of
 /// all its jobs cover the same time.
 pub const LOOK_S: u64 = 60;
+
+/// The runs of this much time, in seconds, teach the number that the hub applies. A number moves one at a time and fast,
+/// so older runs add nothing to it.
+pub const LIMIT_WINDOW_S: u64 = 2 * 86_400;
+
+/// The lowest number of disk jobs that a machine is limited to, and the number that it has before anything is learned.
+/// With fewer at one time the jobs take longer in all: in the replay of 447 disk jobs of the desktop the mean time was
+/// 366 s at 3, 242 s with no limit and 233 s at 6 (2026-12-28). The rule raises a number over it; nothing caps it.
+pub const LOWEST_LIMIT: u32 = 6;
 
 /// The most minutes that one run keeps; a longer run says only how long it was after them.
 pub const MAX_MINUTES: usize = 360;
@@ -126,8 +131,10 @@ pub struct Run {
 /// The figures of the rule. They are first guesses from one week of history; the recording is there to correct them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rule {
-    /// The limit before anything is learned.
+    /// The limit before anything is learned: a machine with too few facts has it.
     pub start: u32,
+    /// The limit is never under this: with fewer disk jobs at one time the jobs take much longer (measured).
+    pub floor: u32,
     /// A job is a disk job from this much on, MiB.
     pub disk_mib: u64,
     /// How many of the last runs of a key say it.
@@ -152,7 +159,8 @@ pub struct Rule {
 impl Default for Rule {
     fn default() -> Rule {
         Rule {
-            start: 3,
+            start: LOWEST_LIMIT,
+            floor: LOWEST_LIMIT,
             disk_mib: 1000,
             rows: 10,
             low: 0.75,
@@ -202,7 +210,7 @@ pub struct Look {
     pub running: u32,
     /// How many of them only waited for the disk: the sum of their shares.
     pub waiting: f64,
-    /// A disk job waited for a place in it. Never so in a recorded week, where no place is kept; the replay has it.
+    /// A disk job waited for a place in it ([`mark_waited`]). The hub records it; the replay has it too.
     pub queued: bool,
     pub skip: Option<Skip>,
     /// The most urgent disk job that ran, and the share of the look that it waited.
@@ -220,7 +228,7 @@ pub struct State {
 impl State {
     pub fn start(rule: &Rule) -> State {
         State {
-            limit: rule.start,
+            limit: rule.start.max(rule.floor),
             low: 0,
             high: 0,
         }
@@ -254,7 +262,7 @@ impl State {
                 return State { high, ..calm };
             }
             return State {
-                limit: self.limit.saturating_sub(1).max(1),
+                limit: self.limit.saturating_sub(1).max(rule.floor),
                 ..calm
             };
         }
@@ -366,12 +374,6 @@ struct Counted<'a> {
     from: u64,
 }
 
-impl Counted<'_> {
-    fn at(&self, at: u64) -> bool {
-        self.from < at && self.run.end() >= at
-    }
-}
-
 fn counted<'a>(runs: &'a [Run], rule: &Rule) -> Vec<Counted<'a>> {
     runs.iter()
         .filter_map(|run| run.counts_from(rule).map(|from| Counted { run, from }))
@@ -387,15 +389,27 @@ pub fn looks(runs: &[Run], rule: &Rule) -> Vec<Look> {
             minutes.entry(m.at).or_default().push((&r.job, *m));
         }
     }
+    // the disk jobs that run at a minute are carried from minute to minute, so each run enters once and leaves once:
+    // the hub computes this on its store's writer
+    let mut by_from: Vec<usize> = (0..disk.len()).collect();
+    by_from.sort_by_key(|i| disk[*i].from);
+    let mut next = by_from.into_iter().peekable();
+    let mut running: BTreeSet<usize> = BTreeSet::new();
     minutes
         .into_iter()
-        .map(|(at, of)| look(at, &of, &disk, rule))
+        .map(|(at, of)| {
+            while let Some(i) = next.next_if(|i| disk[*i].from < at) {
+                running.insert(i);
+            }
+            running.retain(|i| disk[*i].run.end() >= at);
+            let here: Vec<&Counted> = running.iter().map(|i| &disk[*i]).collect();
+            look(at, &of, &here, rule)
+        })
         .collect()
 }
 
-fn look(at: u64, of: &[(&str, Minute)], disk: &[Counted<'_>], rule: &Rule) -> Look {
+fn look(at: u64, of: &[(&str, Minute)], here: &[&Counted<'_>], rule: &Rule) -> Look {
     let share = |m: &Minute| m.wait_ms as f64 / m.ms.max(1) as f64;
-    let here: Vec<&Counted> = disk.iter().filter(|c| c.at(at)).collect();
     let minute = |job: &str| of.iter().find(|(j, _)| *j == job).map(|(_, m)| m);
     // a run that has minutes may lack this one: the runner saw it later than it started, or its count was full
     let missing = here.iter().any(|c| minute(&c.run.job).is_none());
@@ -432,6 +446,23 @@ fn look(at: u64, of: &[(&str, Minute)], disk: &[Counted<'_>], rule: &Rule) -> Lo
         skip,
         first,
     }
+}
+
+/// Marks each look of LOOKS in which a disk job waited for a place: WAITED are those times, from and to in seconds since
+/// the epoch (to `u64::MAX`: it waits now).
+pub fn mark_waited(looks: &mut [Look], waited: &[(u64, u64)]) {
+    for l in looks {
+        let began = l.at.saturating_sub(LOOK_S);
+        l.queued = waited.iter().any(|(from, to)| *from < l.at && *to > began);
+    }
+}
+
+/// The limit that a machine has now: what the rule learned from its runs and the times that a disk job waited there.
+pub fn learned(runs: &[Run], waited: &[(u64, u64)], rule: &Rule) -> u32 {
+    let mut looks = looks(runs, rule);
+    mark_waited(&mut looks, waited);
+    let last = limits(&looks, rule).last().map(|s| s.1);
+    last.unwrap_or(rule.start.max(rule.floor))
 }
 
 /// What the rule learned from LOOKS: the limit after each look that changed it, the start value first at time 0.

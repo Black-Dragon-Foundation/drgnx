@@ -1,0 +1,8 @@
+{"scenario": "packs/a-change-of-a-pack-is-on-the-bus", "requires": ["v1"], "doc": "Each change of a pack's state is a bus/change of the store packs, which names the pack."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "packs", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "packs"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "packs/remove", "params": {"name": "terraform"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "packs", "delta": {"kind": "packs", "names": ["terraform"]}}}, "within_ms": 90000}

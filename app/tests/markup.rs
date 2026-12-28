@@ -7,7 +7,7 @@
 use drgnx::chrome::{Mode, PARTS};
 use drgnx::frame::{App, Changed};
 use serde_json::json;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::Ref;
 
 const W: u64 = 7;
@@ -27,12 +27,7 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     );
     assert!(app.step(configure).unwrap().redraws());
     app.commit(b).expect("the first frame");
-    app.step(Record::new(
-        ShellEvent::FrameDone(FrameDoneEv::default()),
-        W,
-        0,
-    ))
-    .unwrap();
+    crate::common::shown(&mut app, W);
     app
 }
 

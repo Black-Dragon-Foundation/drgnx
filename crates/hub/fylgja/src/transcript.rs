@@ -83,8 +83,16 @@ impl Store {
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).
     pub fn load(&self, b: &saman::Blocking, sid: &str) -> Vec<Entry> {
-        let Ok(text) = eitri::fs::read_to_string(b, self.file(sid, "jsonl")) else {
-            return Vec::new();
+        self.try_load(b, sid).unwrap_or_default()
+    }
+
+    /// [`Store::load`] for a caller that must not take a file it cannot read for an empty one; a session with no file
+    /// yet has no entries.
+    pub fn try_load(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Vec<Entry>> {
+        let text = match eitri::fs::read_to_string(b, self.file(sid, "jsonl")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
         let mut by: std::collections::BTreeMap<u64, Entry> = std::collections::BTreeMap::new();
         for line in text.lines() {
@@ -100,7 +108,7 @@ impl Store {
             };
             by.insert(n, e);
         }
-        by.into_values().collect()
+        Ok(by.into_values().collect())
     }
 }
 

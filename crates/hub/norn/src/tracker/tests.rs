@@ -475,6 +475,49 @@ fn a_task_of_an_imported_plan_file_changes_only_through_plans_write() {
     );
 }
 
+/// A task of an adopted plan takes no status from the tracker's ops; the refusal names the command that sets it.
+#[test]
+fn the_refusal_for_an_adopted_plans_task_names_plan_status() {
+    let mut fx = Fx::new();
+    let pa = fx.a;
+    let import = TxMeta::new("hub", Class::System, "records");
+    fx.write(import, |tx| {
+        entity::create(
+            tx,
+            EntityNew {
+                id: "task:aa-00002".into(),
+                kind: "task".into(),
+                home: Home::project(pa),
+                title: Some("1 first".into()),
+                status: Some("open".into()),
+                body: None,
+                priority: None,
+                assignee: None,
+                data: json!({"number": "1", "records": {"file": "/w/alpha/docs/plans/x/p.md", "mirror": true}}),
+                origin: Origin::Imported,
+                source: Some("records:/w/alpha/docs/plans/x/p.md".into()),
+            },
+        )
+    });
+    let t = no(fx.run(
+        &fx.user(pa),
+        TaskOp::Update {
+            id: "task:aa-00002".into(),
+            ver: 1,
+            title: None,
+            body: None,
+            priority: None,
+            acceptance: None,
+            status: Some("done".into()),
+        },
+    ));
+    assert!(
+        t.contains("drgnx plan status PLAN TASK STATUS")
+            && t.contains("/w/alpha/docs/plans/x/p.md"),
+        "{t}"
+    );
+}
+
 #[test]
 fn job_tasks_are_refused() {
     let mut fx = Fx::new();

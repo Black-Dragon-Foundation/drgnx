@@ -229,9 +229,12 @@ impl Dispatch<WlPointer, ()> for ReaderState {
                 if pressed {
                     selection::lock(&state.shared).input(serial);
                 }
+                // `wl_pointer.button` says no place: it is the pointer's latest one
+                let (surface, x, y) = state.pointer.position();
+                let (x, y) = state.to_device(surface, x, y);
                 let p = PointerEv {
-                    x: 0.0,
-                    y: 0.0,
+                    x,
+                    y,
                     button,
                     state: if pressed {
                         NHSHELL_BUTTON_PRESSED
@@ -239,7 +242,7 @@ impl Dispatch<WlPointer, ()> for ReaderState {
                         NHSHELL_BUTTON_RELEASED
                     },
                 };
-                let ev = Record::new(ShellEvent::Button(p), state.pointer.surface, time_ns(time));
+                let ev = Record::new(ShellEvent::Button(p), surface, time_ns(time));
                 state.post(ev);
             }
             wl_pointer::Event::AxisSource {

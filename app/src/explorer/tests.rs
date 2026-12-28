@@ -397,6 +397,22 @@ fn git_marks_show_on_rows_and_a_folder_takes_its_own() {
     assert_eq!(f.lines(), ["> d  A", "  m.rs  M"]);
 }
 
+// Proves: with the hub away the rows' marks are stale (the look shows them weaker), and fresh again when it is back.
+#[test]
+fn the_marks_of_an_away_hub_are_stale() {
+    let mut f = Fix::new(&[]);
+    let mut m = item("m.rs", false);
+    m.git = "modified".into();
+    let d = item("d", true);
+    f.x.listed(PathBuf::from(ROOT), Ok((vec![d, m], 2)));
+    for (away, stale) in [("", false), ("Hub not connected.", true), ("", false)] {
+        f.x.set_away(away);
+        f.x.sync(&mut f.e);
+        let got: Vec<bool> = f.x.plan(&f.e).iter().map(|r| r.stale).collect();
+        assert_eq!(got, [stale, stale], "{away:?}");
+    }
+}
+
 #[test]
 fn the_icons_of_a_row_are_in_the_look_set() {
     for name in ICONS {

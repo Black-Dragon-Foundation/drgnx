@@ -545,3 +545,30 @@ fn a_floating_layers_shadow_is_drawn_once_and_stretched() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_commit_says_whether_a_frame_done_follows() {
+    saman::entry(|b| {
+        let rec = Recorder::start(b, "mutter");
+        let (mut shell, id, root) = open(b, &rec, 200, 100);
+        let win = shell.window_mut(id).unwrap();
+        assert!(
+            win.commit().unwrap(),
+            "a commit with damage asks for a frame"
+        );
+        assert!(!win.commit().unwrap(), "a commit of nothing asks for none");
+        // a second frame, so that the first buffer is free and has an age
+        fill_root(&mut shell, id, root, 200, 100);
+        assert!(shell.window_mut(id).unwrap().commit().unwrap());
+        sync(b, shell.backend());
+        let win = shell.window_mut(id).unwrap();
+        let (buf, pixels) = win.buffer(root, 200, 100).unwrap();
+        assert!(pixels.age > 0, "a buffer that was shown before");
+        win.set_buffer(root, buf, &[]).unwrap();
+        assert!(
+            !win.commit().unwrap(),
+            "a commit with no damage asks for none"
+        );
+    })
+    .unwrap();
+}

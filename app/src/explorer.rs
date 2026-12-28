@@ -74,6 +74,8 @@ tafl::model! {
         pub tone: String,
         /// For a skeleton row: the width of its bar, logical px.
         pub bar: u32,
+        /// The hub is away: what the row says of git may be out of date, so its marks are weaker.
+        pub stale: bool,
     }
 }
 
@@ -101,6 +103,7 @@ impl File {
             git_age: String::new(),
             tone: String::new(),
             bar: 0,
+            stale: false,
         }
     }
 
@@ -185,14 +188,17 @@ pub(crate) fn file_icon(name: &str) -> &'static str {
     }
 }
 
-/// A git mark at the row's end: 12 px wide, centred, in the code font (the look's `.gm`).
-fn mark(ui: &mut mynd::Ui, text: &'static str, tone: mot::Token) {
-    ui.row(move |ui| {
+/// A git mark at the row's end: 12 px wide, centred, in the code font (the look's `.gm`); STALE: weaker.
+fn mark(ui: &mut mynd::Ui, text: &'static str, tone: mot::Token, stale: bool) {
+    let mut row = ui.row(move |ui| {
         ui.spacer();
         ui.label(text).style(mynd::Style::Mark).colour(tone);
         ui.spacer();
-    })
-    .width(Lp(mynd::kit::size::GIT_MARK));
+    });
+    row.width(Lp(mynd::kit::size::GIT_MARK));
+    if stale {
+        row.stale();
+    }
 }
 
 /// A git letter after a file's name, in the colour of its meaning (`window-dark.html`'s `gm` letters).
@@ -202,13 +208,14 @@ fn letter(
     marks: &'static [&'static str],
     text: &'static str,
     tone: mot::Token,
+    stale: bool,
 ) {
     ui.when(
         move |r| {
             let f = f.get(r);
             f.kind != "folder" && marks.contains(&f.git.as_str())
         },
-        move |ui| mark(ui, text, tone),
+        move |ui| mark(ui, text, tone, stale),
     );
 }
 
@@ -237,8 +244,9 @@ fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     .gap(Lp(size::TREE_GAP));
 }
 
-/// The row of one entry, one line; DIM for one that git ignores, HOLDS for a closed folder that holds the active file.
-fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: bool) {
+/// The row of one entry, one line; DIM for one that git ignores, HOLDS for a closed folder that holds the active file,
+/// STALE for marks that may be out of date.
+fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: bool, stale: bool) {
     use mot::Token as T;
     let mut row = ui.tree_row(move |ui| {
         ui.tree_lead(
@@ -328,14 +336,14 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
         // a folder that holds changes has a dot; a file has its letter
         ui.when(
             move |r| f.get(r).kind == "folder" && !f.get(r).git.is_empty(),
-            move |ui| mark(ui, "\u{25cf}", T::Warn),
+            move |ui| mark(ui, "\u{25cf}", T::Warn, stale),
         );
-        letter(ui, f, &["modified"], "M", T::Warn);
-        letter(ui, f, &["added"], "A", T::Ok);
-        letter(ui, f, &["untracked"], "U", T::Ok);
-        letter(ui, f, &["deleted"], "D", T::Error);
-        letter(ui, f, &["conflict"], "C", T::Error);
-        letter(ui, f, &["renamed"], "R", T::Info);
+        letter(ui, f, &["modified"], "M", T::Warn, stale);
+        letter(ui, f, &["added"], "A", T::Ok, stale);
+        letter(ui, f, &["untracked"], "U", T::Ok, stale);
+        letter(ui, f, &["deleted"], "D", T::Error, stale);
+        letter(ui, f, &["conflict"], "C", T::Error, stale);
+        letter(ui, f, &["renamed"], "R", T::Info, stale);
         ui.text(move |r| f.get(r).git_age).style(mynd::Style::Small);
     });
     // a click on the row runs the type's default command (the app takes it: `App::press`)
@@ -362,10 +370,12 @@ impl mynd::Present for File {
     /// its age); a note is an icon and a sentence in the tone of its state. An empty project folder is the kit's empty
     /// state instead.
     fn present(ui: &mut mynd::Ui, f: Obj<Self>) {
+        // the shape of the row, and on top of it whether its marks are stale
+        const STALE: u8 = 8;
         ui.switch(
             move |r| {
                 let f = f.get(r);
-                match (f.kind.as_str(), f.tone.as_str()) {
+                let shape = match (f.kind.as_str(), f.tone.as_str()) {
                     ("empty", _) => 1u8,
                     ("note", "error") => 2,
                     ("folder", _) if f.holds_open && f.git == "ignored" => 6,
@@ -374,9 +384,10 @@ impl mynd::Present for File {
                     ("file" | "folder", _) => 0,
                     // a note, a "more" row, a loading bar: a click on it does nothing
                     _ => 4,
-                }
+                };
+                shape | if f.stale { STALE } else { 0 }
             },
-            move |ui, shape| match *shape {
+            move |ui, state| match *state & !STALE {
                 1 => {
                     ui.empty_state(
                         "folder-open",
@@ -389,7 +400,10 @@ impl mynd::Present for File {
                     );
                 }
                 2 => refused(ui, f),
-                shape => tree_row(ui, f, (shape == 3 || shape == 6, shape >= 5), shape != 4),
+                shape => {
+                    let dim_holds = (shape == 3 || shape == 6, shape >= 5);
+                    tree_row(ui, f, dim_holds, shape != 4, *state & STALE != 0);
+                }
             },
         );
     }
@@ -541,6 +555,7 @@ impl Explorer {
                 filtering: false,
                 found: 0,
                 of: 0,
+                none: String::new(),
             })
         });
         let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
@@ -726,6 +741,18 @@ impl Explorer {
                 crate::views::head(ui, head, query);
                 // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
                 ui.column(move |ui| {
+                    ui.when(
+                        move |r| !head.get(r).none.is_empty(),
+                        move |ui| {
+                            ui.tree_row(move |ui| {
+                                ui.tree_lead(|_| 0, |_| 0);
+                                ui.icon(|_| mynd::Icon("info")).colour(mot::Token::Subtle);
+                                ui.text(move |r| head.get(r).none)
+                                    .style(mynd::Style::Muted)
+                                    .cut();
+                            });
+                        },
+                    );
                     ui.list(rows, |ui, f| {
                         ui.show(f);
                     })
@@ -972,20 +999,24 @@ impl Explorer {
         let mut out = Vec::new();
         let q = self.query(e);
         self.walk(&q, &self.root, 0, &mut out);
-        if out.is_empty() && self.narrowed(&q) {
-            let text = if q.is_empty() {
-                "No changed files."
-            } else {
-                "No file matches."
-            };
-            out.push(File::row(
-                "note",
-                &self.root.join("#none"),
-                text.to_owned(),
-                0,
-            ));
+        // the hub is away: what each row says of git may be out of date
+        if !self.away.is_empty() {
+            out.iter_mut().for_each(|row| row.stale = true);
         }
         out
+    }
+
+    /// The words that stand where the rows would be, when the filter or the chip leaves none. They are no row: no key
+    /// and no click goes to them.
+    fn none_line(&self, e: &Engine, rows: &[File]) -> String {
+        let q = self.query(e);
+        if !self.narrowed(&q) || !rows.is_empty() {
+            String::new()
+        } else if q.is_empty() {
+            "No changed files.".to_owned()
+        } else {
+            "No file matches.".to_owned()
+        }
     }
 
     /// Whether a filter or the "Changed" chip narrows the rows.
@@ -1116,12 +1147,13 @@ impl Explorer {
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
     pub fn sync(&self, e: &mut Engine) -> bool {
-        let head = self.head_now_value(e);
+        // one walk of the tree for the rows and for what the head says of them
+        let want = self.plan(e);
+        let head = self.head_of(e, &want);
         let head_changed = e.pull(self.head_now) != head;
         if head_changed {
             e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
         }
-        let want = self.plan(e);
         self.work.set(self.work.get() + want.len() as u64);
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
@@ -1147,7 +1179,13 @@ impl Explorer {
     }
 
     /// What the head holds now: the project's name, the chips, the filter and its count, the hub-away note.
+    #[cfg(test)]
     fn head_now_value(&self, e: &Engine) -> Head {
+        self.head_of(e, &self.plan(e))
+    }
+
+    /// What the head holds now, with ROWS as the list's rows ([`Explorer::plan`]).
+    fn head_of(&self, e: &Engine, rows: &[File]) -> Head {
         let (found, of) = self.counts(e);
         Head {
             title: self
@@ -1161,6 +1199,7 @@ impl Explorer {
             filtering: self.filtering || !self.query(e).is_empty(),
             found,
             of,
+            none: self.none_line(e, rows),
         }
     }
 
@@ -1621,8 +1660,11 @@ impl App {
             "explorer.toggle-changed" => x.toggle_changed(),
             "explorer.filter" => {
                 x.start_filter();
-                // the field takes the focus when it is built (`autofocus`)
-                self.docs.documents().clear_focus(os);
+                // the field of this window takes the keys when it is built; another window keeps its own
+                self.docs.documents().focus_field(os, "explorer");
+                self.explorer_redraw();
+                // a filter that was open already changes no row: the frame that moves the keys is asked for all the same
+                return self.all_dirty();
             }
             "explorer.collapse-all" => x.collapse_all(),
             "file.new" => {
@@ -1649,6 +1691,35 @@ impl App {
         self.explorer_redraw()
     }
 
+    /// `explorer.focus`: the left dock of window OS shows, and its Explorer's list takes the keys. A window too
+    /// narrow for the dock says so: a folded side is not drawn yet.
+    pub(crate) fn explorer_focus(&mut self, os: u64) -> villa::Result<Changed> {
+        if self.explorer.is_none() {
+            return Err(villa::Error::invalid(
+                "No project is open: there is no Explorer.",
+            ));
+        }
+        self.intent(os, |d, w| {
+            d.side(
+                w,
+                smidja::Region::Left,
+                smidja::Vis::Show,
+                smidja::Origin::User,
+            )?;
+            if d.fold(w)
+                .is_some_and(|f| f.left == smidja::SideFold::Folded)
+            {
+                return Err(smidja::Refusal::new(
+                    "The window is too narrow to show the Explorer.",
+                ));
+            }
+            let left = smidja::FocusTarget::Region(smidja::Region::Left);
+            d.focus(w, left, smidja::Origin::User).map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.docs.documents().want_list(os, "explorer");
+        Ok(self.all_dirty())
+    }
     /// The user asked for a folder to open (the start page's action; the Explorer's own is `file.open-folder`).
     pub(crate) fn want_folder(&mut self) {
         self.file_intents.push(Intent::OpenFolder);

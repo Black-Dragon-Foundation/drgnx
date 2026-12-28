@@ -15,8 +15,9 @@ use crate::project::{Open, Project, Recent, Wanted};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
+use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind};
-use kvardi::{Level, Lp, Scale};
+use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
     NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED,
@@ -30,7 +31,7 @@ const BTN_LEFT: u32 = 0x110;
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tafl::Engine;
@@ -66,6 +67,17 @@ impl Changed {
     }
 }
 
+/// Where a window's last frame is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flight {
+    /// Done with: the window may draw.
+    Free,
+    /// Handed to the raster, not committed yet.
+    Composing,
+    /// Committed; its frame callback has not come.
+    Shown,
+}
+
 /// One window as the UI thread knows it.
 #[derive(Debug)]
 pub struct Win {
@@ -73,16 +85,25 @@ pub struct Win {
     pub size: (i32, i32),
     /// The configure the next frame acks.
     pub ack: Option<u32>,
+    /// The configure that the frame drawn last answers, until its picture is presented ([`App::take_ack`]).
+    pub drawn_ack: Option<u32>,
     /// Hidden (minimised, or the compositor suspended it): no frame until it shows again.
     pub suspended: bool,
     /// What it shows changed since its last frame.
     pub dirty: bool,
-    /// A frame is with the compositor and has not been shown yet.
-    pub in_flight: bool,
+    /// Where its last frame is: it draws the next one only when it is [`Flight::Free`].
+    pub flight: Flight,
+    /// How many of its frames were given to the compositor: what an ask says only after one of them was shown counts
+    /// from here ([`App::unsaid`]).
+    pub commits: u64,
     /// The compositor configured it: it may draw.
     pub configured: bool,
     /// The compositor says it is maximised.
     pub maximised: bool,
+    /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
+    /// the screen: a number opens only what a shown frame has at that place.
+    pub(crate) recent_drawn: Vec<std::path::PathBuf>,
+    pub(crate) recent_seen: Vec<std::path::PathBuf>,
 }
 
 impl Win {
@@ -124,14 +145,14 @@ pub struct App {
     pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
     pub(crate) io: Background,
-    /// The looks at the recent folders, a queue of their own: one may never end ([`App::check_recent`]).
-    pub(crate) looks: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
     pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
     pub(crate) active_drag: Option<crate::drag::Active>,
+    /// The last press on a file's text in each window ([`crate::drag`]).
+    pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -149,6 +170,9 @@ pub struct App {
     /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
     /// state does ([`App::made_counts`]).
     pub(crate) counts: (u64, u64),
+    /// The file words that each window's status bar showed last: the room that a file that is read keeps.
+    /// [`App::status_of`] is its writer.
+    pub(crate) status_words: BTreeMap<u64, crate::nav::FileStatus>,
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -178,6 +202,8 @@ pub struct App {
     pub(crate) chooser: crate::chooser::Chooser,
     /// The windows' open requests: [`crate::open`] writes them.
     pub(crate) opens: crate::open::Opens,
+    /// The threads of the opens and the file reads.
+    pub(crate) asks: crate::looks::Looks,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -213,8 +239,10 @@ pub enum WindowAct {
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
-    /// Put this text on the clipboard.
+    /// Put this text, a path, on the clipboard.
     Copy(String),
+    /// Put the text that the user selected in a file's view on the clipboard. A failure has the name of `edit.copy`.
+    CopyText(String),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -312,11 +340,11 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let looks = Background::new(pool.clone(), notices.clone());
         let clock = Arc::new(crate::displays::UiClock(pool.handle()));
         let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
+        welcome.set_home(stig::Env::process().home().map(PathBuf::from));
         // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
         let roots = recent.list(b).unwrap_or_else(|e| {
             tracing::warn!("the recent projects were not read: {e}");
@@ -367,6 +395,7 @@ impl App {
             hub_state,
             rows,
             counts: (0, 0),
+            status_words: BTreeMap::new(),
             workbench,
             chrome,
             views: models::view::Views::default(),
@@ -381,6 +410,7 @@ impl App {
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
             opens: Default::default(),
+            asks: Default::default(),
             welcome,
             palette,
             quick: Default::default(),
@@ -403,10 +433,10 @@ impl App {
             project: None,
             recent: Arc::new(recent),
             io,
-            looks,
             post,
             model: None,
             active_drag: None,
+            presses: BTreeMap::new(),
             link,
             ask: None,
             _index: Index::none(),
@@ -546,7 +576,15 @@ impl App {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         Ok(match Open::parse(&v)? {
             Open::Path(p) => self.ask_open(window, id, Wanted::Path(p)),
-            Open::Recent(i) => self.ask_open(window, id, Wanted::Recent(i)),
+            // the folder at that place now: the list moves when a folder opens, and the wait is for the folder
+            Open::Recent(i) => {
+                let wanted = match self.welcome.roots().get(i) {
+                    Some(root) => Wanted::Path(root.clone()),
+                    // a place that the page does not have: the file says what is there, or that nothing is
+                    None => Wanted::Recent(i),
+                };
+                self.ask_open(window, id, wanted)
+            }
             Open::Forget(root) => self.forget_recent(root),
         })
     }
@@ -689,6 +727,9 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::LookEnded(look) => {
+                    shown |= self.look_ended(*look);
+                }
                 Msg::Opened { flight, project } => {
                     shown |= self.open_answered(*flight, project) != Changed::Nothing;
                 }
@@ -713,8 +754,8 @@ impl App {
                     self.take_read();
                     shown = true;
                 }
-                Msg::Gone(told) => {
-                    self.welcome.set_gone(told);
+                Msg::Gone(root, gone) => {
+                    self.folder_looked(root, *gone);
                     shown = true;
                 }
                 Msg::Model(m) => self.model = Some(**m),
@@ -766,7 +807,7 @@ impl App {
                 // the file is made; a window that closed meanwhile opens nothing
                 Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
-                    let got = self.open_tab(*window, path, smidja::How::Pin);
+                    let got = self.open_for_user(*window, path, smidja::How::Pin);
                     shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
                         != Changed::Nothing;
                 }
@@ -886,9 +927,13 @@ impl App {
             Win {
                 size,
                 ack: None,
+                drawn_ack: None,
                 suspended: false,
                 dirty: false,
-                in_flight: false,
+                flight: Flight::Free,
+                recent_drawn: Vec::new(),
+                recent_seen: Vec::new(),
+                commits: 0,
                 configured: false,
                 maximised: false,
             },
@@ -909,14 +954,18 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
-        self.unsay_wait(id);
-        self.opens.window_closed(id);
+        self.end_open(id);
         self.end_composition(id);
+        self.end_view_drag(id);
+        self.presses.remove(&id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
         self.windows.remove(&id);
+        self.status_words.remove(&id);
         self.close_window_docs(id);
+        self.abandon_closed_reads();
+        self.say_held();
         if self.windows.is_empty() {
             Changed::Quit
         } else {
@@ -928,6 +977,17 @@ impl App {
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
+        }
+        // windows made again on a new connection: the old compositor's frame callbacks never come, and its configures
+        // are no longer to be acked (the editor does not get here today: `Disconnected` ends it)
+        if matches!(ev.event, ShellEvent::Reconnected) {
+            for w in self.windows.values_mut() {
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                }
+                w.ack = None;
+                w.drawn_ack = None;
+            }
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
@@ -974,6 +1034,9 @@ impl App {
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
+                    if let Some(got) = self.view_press(ev.window, at, ev.time_ns) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
@@ -1000,7 +1063,10 @@ impl App {
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
                 w.dirty |= self.docs.documents().hover(ev.window, None);
-                if let Some(key) = lykill::KeyEvent::from_skel(&k) {
+                // a held Enter activates nothing: each press of a row or a button is a press of the key
+                if let Some(key) = lykill::KeyEvent::from_skel(&k)
+                    && !(k.repeat != 0 && key.key == lykill::KeyCode::Named(lykill::Named::Enter))
+                {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);
@@ -1012,6 +1078,7 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: false,
+                        cursor: (t.cursor_begin, t.cursor_end),
                         enable: t.enable,
                     },
                 ));
@@ -1023,6 +1090,7 @@ impl App {
                     Input::Composed {
                         id: t.id,
                         commit: true,
+                        cursor: (t.cursor_begin, t.cursor_end),
                         enable: t.enable,
                     },
                 ));
@@ -1043,15 +1111,32 @@ impl App {
             ShellEvent::PointerLeave(_) => {
                 let gone = self.docs.documents().hover(ev.window, None);
                 w.dirty |= gone;
+                self.end_view_drag(ev.window);
                 gone
             }
+            // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the
+            // screen (presentation feedback is no such event: a compositor may discard it or send none)
+            ShellEvent::FrameReady => {
+                let dirty = w.dirty;
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                    let shown = w.commits;
+                    w.recent_seen.clone_from(&w.recent_drawn);
+                    self.docs.documents().shown(ev.window);
+                    let due = self.say_waits(ev.window, shown) || dirty;
+                    // a drag beyond a view's edge goes one step for each frame callback
+                    self.drag_tick(ev.window).redraws() || due
+                } else {
+                    w.flight == Flight::Free && dirty
+                }
+            }
+            // presentation feedback: statistics only, a compositor may discard it or send none
             ShellEvent::FrameDone(_) => {
-                w.in_flight = false;
                 if !self.presented {
                     self.presented = true;
                     trace(Trace::FirstPresented);
                 }
-                w.dirty
+                false
             }
             ShellEvent::Close => {
                 return Ok(match self.window_closed(ev.window) {
@@ -1070,6 +1155,13 @@ impl App {
         } else {
             Changed::Nothing
         })
+    }
+
+    /// Whether window OS has no frame on its way and none to draw.
+    pub(crate) fn idle(&self, os: u64) -> bool {
+        self.windows
+            .get(&os)
+            .is_some_and(|w| w.flight == Flight::Free && !w.dirty)
     }
 
     /// The block that a click at AT (window px) in window OS acts on.
@@ -1095,7 +1187,8 @@ impl App {
         self.dirty(os)
     }
 
-    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
+    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame (from
+    /// its submit until it is committed, and then until its frame callback when the commit asked for one, [`App::committed`]);
     /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
     /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
     /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
@@ -1109,32 +1202,64 @@ impl App {
         let ready: Vec<u64> = self
             .windows
             .iter()
-            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)
+            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && w.flight == Flight::Free)
             .map(|(&id, _)| id)
             .collect();
         ready.into_iter().find_map(|id| self.draw(b, id))
     }
 
-    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
-    /// frame of it until then, whatever changed.
+    /// Window ID asked for something after its frame COMMITS, and no frame since was given to the compositor.
+    fn unsaid(&self, id: u64, commits: u64) -> bool {
+        self.opens.unsaid(id, commits) || self.panes_unsaid(id, commits)
+    }
+
+    /// Window ID showed its frame SHOWN: what it asked before that frame and has no answer yet is said now ("Opening",
+    /// "Waiting for"). A fast answer is never preceded by the words. Whether anything is said now.
+    fn say_waits(&mut self, id: u64, shown: u64) -> bool {
+        let opens = self.opens.say(id, shown);
+        let tabs = self.say_tabs(id, shown);
+        if opens || tabs {
+            self.sync_chrome();
+            self.all_dirty();
+        }
+        opens || tabs
+    }
+
+    /// Window ID has a frame that is not committed, or one whose frame callback has not come ([`App::committed`] and
+    /// `FRAME_READY` clear it): [`App::commit`] draws no frame of it until then, whatever changed.
     pub fn frame_in_flight(&self, id: u64) -> bool {
-        self.windows.get(&id).is_some_and(|w| w.in_flight)
+        self.windows
+            .get(&id)
+            .is_some_and(|w| w.flight != Flight::Free)
     }
 
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).
     fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
         let scale = self.displays.scale(id).unwrap_or_default();
+        // a frame that an ask waits for must be shown, though nothing of the picture changed
+        let waited = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| self.unsaid(id, w.commits));
         let w = self.windows.get_mut(&id)?;
         w.dirty = false;
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
-        let commits = match self.frame_layers(b, id, size, scale, None) {
+        let mut commits = match self.frame_layers(b, id, size, scale, None) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("window {id} could not be drawn: {e}");
                 return None;
             }
         };
+        // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
+        // its new block
+        if (waited || self.docs.docs().focus_unseen(id))
+            && commits.iter().all(|c| c.damage.is_empty())
+            && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
+        {
+            content.damage.push(Rect::new(Px(0), Px(0), Px(1), Px(1)));
+        }
         // a floating layer commits its place each time (it is cheap, and a move has no scene)
         let idle = commits
             .iter()
@@ -1143,7 +1268,11 @@ impl App {
             return None;
         }
         if let Some(w) = self.windows.get_mut(&id) {
-            w.in_flight = true;
+            w.commits += 1;
+            w.recent_drawn = self.welcome.roots().to_vec();
+            w.flight = Flight::Composing;
+            // the picture answers the configure that it is drawn for; a later one is the next frame's
+            w.drawn_ack = w.ack.take().or(w.drawn_ack);
         }
         self.commits += 1;
         if self.commits == 1 {
@@ -1228,12 +1357,26 @@ impl App {
         self.frame_layers(b, id, size, scale, Some(theme))
     }
 
+    /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, and the
+    /// window waits for it ([`skel::shell::Window::commit`]). Without one, the window waits for nothing.
+    pub fn committed(&mut self, id: u64, asked: bool) {
+        if let Some(w) = self.windows.get_mut(&id)
+            && w.flight == Flight::Composing
+        {
+            w.flight = if asked { Flight::Shown } else { Flight::Free };
+            if !asked {
+                // nothing of the picture changed, so what it holds is on the screen already
+                w.recent_seen.clone_from(&w.recent_drawn);
+            }
+        }
+    }
+
     /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
     /// compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.dirty = true;
-            w.in_flight = false;
+            w.flight = Flight::Free;
         }
         // what the layers drew last is forgotten: the next frame's damage is the whole window
         self.docs.documents().repaint(id);
@@ -1244,8 +1387,8 @@ impl App {
         std::mem::take(&mut self.shell_acts)
     }
 
-    /// The configure the next frame of window `id` acks, taken.
+    /// The configure that the picture drawn last for window `id` acks, taken.
     pub fn take_ack(&mut self, id: u64) -> Option<u32> {
-        self.windows.get_mut(&id).and_then(|w| w.ack.take())
+        self.windows.get_mut(&id).and_then(|w| w.drawn_ack.take())
     }
 }

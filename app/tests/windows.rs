@@ -244,41 +244,207 @@ fn each_window_says_its_own_second_dialog() {
     .unwrap();
 }
 
-/// Proves: a path whose open still hangs is not asked a second time, from any window; when every thread that opens is
-/// taken, the next ask says that it waits.
+/// Turn the app until its project is ROOT: looks that hang are still on their threads, so nothing waits for every one.
+fn opened(app: &mut App, b: &saman::Blocking, want: &Path) {
+    let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+    while root(app).as_deref() != Some(want) {
+        assert!(stund::Instant::now() < bound, "the project never opened");
+        app.poll_hub(b).unwrap();
+        std::thread::yield_now();
+    }
+}
+
+/// Proves: each ask starts a look of its own, also of a path that hangs, and a window waits for its newest one only; a
+/// hung path never stops a good one.
 #[test]
-fn opens_that_hang_are_said_and_not_asked_twice() {
+fn each_ask_starts_its_own_look() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (p, q) = (
+            folder(b, &d.path().join("p")),
+            folder(b, &d.path().join("q")),
+        );
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        open(&mut app, A, &p);
+        reached(&gate);
+        open(&mut app, A, &p);
+        open(&mut app, B, &p);
+        assert_eq!(app.looks_now(), (3, 1, 0), "an ask joined another look");
+        app.press(A, "open.cancel", None);
+        assert_eq!(app.looks_now(), (3, 2, 0));
+        app.press(B, "open.cancel", None);
+        open(&mut app, B, &p);
+        app.window_closed(B);
+        assert_eq!(app.looks_now(), (4, 4, 0), "cancel and close abandon");
+        open(&mut app, A, &q);
+        opened(&mut app, b, &q);
+        drop(release);
+        settle(&mut app, b);
+        assert_eq!(app.looks_now(), (0, 0, 0));
+        assert_eq!(root(&app), Some(q), "an abandoned look changed the project");
+    })
+    .unwrap();
+}
+
+/// Proves: 32 abandoned looks may run; at that number a new ask waits with its notice until one ends, and a held ask
+/// that its window cancels is forgotten.
+#[test]
+fn at_the_limit_of_abandoned_looks_an_ask_waits_and_says_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (p, q) = (
+            folder(b, &d.path().join("p")),
+            folder(b, &d.path().join("q")),
+        );
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(gate.clone());
+        for _ in 0..32 {
+            open(&mut app, A, &p);
+            app.press(A, "open.cancel", None);
+        }
+        assert_eq!(app.looks_now(), (32, 32, 0));
+        assert_eq!(waiting(&app), 0);
+        open(&mut app, A, &q);
+        assert_eq!(app.looks_now(), (32, 32, 1));
+        assert_eq!(waiting(&app), 1, "nothing says that the open waits");
+        app.press(A, "open.cancel", None);
+        assert_eq!(app.looks_now(), (32, 32, 0), "a held ask was kept");
+        assert_eq!(waiting(&app), 0);
+        open(&mut app, A, &q);
+        open(&mut app, B, &q);
+        assert_eq!(waiting(&app), 2, "two windows share one notice");
+        drop(release);
+        opened(&mut app, b, &q);
+        settle(&mut app, b);
+        assert_eq!(app.looks_now(), (0, 0, 0));
+        assert_eq!(waiting(&app), 0, "the wait is said after it ended");
+    })
+    .unwrap();
+}
+
+/// Proves: the notice of a wait is there exactly while the window has a look that waits for a place: an open that ends
+/// does not take away a file read's notice, and a read that goes away takes its own.
+#[test]
+fn the_notice_of_a_wait_is_there_while_the_window_waits() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (p, q, r) = (
+            folder(b, &d.path().join("p")),
+            folder(b, &d.path().join("q")),
+            folder(b, &d.path().join("r")),
+        );
+        let (one, two) = (q.join("one.txt"), q.join("two.txt"));
+        eitri::fs::write(b, &one, "1\n").unwrap();
+        eitri::fs::write(b, &two, "2\n").unwrap();
+        let (held, soon) = (
+            Arc::new(eitri::fs::disk::slow(&p)),
+            Arc::new(eitri::fs::disk::slow(&r)),
+        );
+        let mut app = two_windows(b, &ex, d.path());
+        let release = Release(held.clone());
+        let release_soon = Release(soon.clone());
+        for path in std::iter::once(&r).chain(std::iter::repeat_n(&p, 31)) {
+            open(&mut app, A, path);
+            app.press(A, "open.cancel", None);
+        }
+        reached(&soon);
+        assert_eq!(app.looks_now(), (32, 32, 0));
+
+        // a held read that goes away with its tab takes its notice
+        app.pin_file_tab(A, &one).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (1, 1));
+        app.close_file_tab(A, &one).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (0, 0));
+        // an open that is cancelled leaves the notice of the window's held read
+        app.pin_file_tab(A, &one).unwrap();
+        open(&mut app, A, &q);
+        app.press(A, "open.cancel", None);
+        assert_eq!((app.looks_now().2, waiting(&app)), (1, 1));
+        // two held tabs, and both start when the number of abandoned looks goes below the limit
+        app.pin_file_tab(B, &two).unwrap();
+        assert_eq!((app.looks_now().2, waiting(&app)), (2, 2));
+        drop(release_soon);
+        let bound = stund::Instant::now() + std::time::Duration::from_secs(10);
+        while app.looks_now().2 != 0 {
+            assert!(stund::Instant::now() < bound, "no held read started");
+            app.poll_hub(b).unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            waiting(&app),
+            0,
+            "a read that started still says that it waits"
+        );
+        drop(release);
+        settle(&mut app, b);
+    })
+    .unwrap();
+}
+
+/// Proves: a window that closes abandons the reads of its files, and a new ask of a file reads it again.
+#[test]
+fn a_closed_window_abandons_its_reads() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let dir = folder(b, &d.path().join("dir"));
-        let files: Vec<PathBuf> = (0..6).map(|i| dir.join(format!("f{i}"))).collect();
-        for f in &files {
-            eitri::fs::write(b, f, "x").unwrap();
-        }
-        // the open of a file looks for `.git` in its folder: every open of these files hangs there
-        let gate = Arc::new(eitri::fs::disk::slow(&dir.join(".git")));
+        let hung = dir.join("hung.txt");
+        eitri::fs::write(b, &hung, "x\n").unwrap();
+        let gate = Arc::new(eitri::fs::disk::slow(&hung));
         let mut app = two_windows(b, &ex, d.path());
         let release = Release(gate.clone());
-        for f in &files[..4] {
-            open(&mut app, A, f);
-        }
+        app.pin_file_tab(B, &hung).unwrap();
         reached(&gate);
-        open(&mut app, B, &files[3]);
-        assert_eq!(
-            app.notices().len(),
-            0,
-            "a hung path was asked a second time"
-        );
-        open(&mut app, A, &files[4]);
-        assert_eq!(waiting(&app), 1, "nothing says that the open waits");
-        // another window's wait is a notice of its own
-        open(&mut app, B, &files[5]);
-        assert_eq!(waiting(&app), 2, "two windows share one notice");
+        assert_eq!(app.looks_now(), (1, 0, 0));
+        app.window_closed(B);
+        assert_eq!(app.looks_now(), (1, 1, 0));
+        app.pin_file_tab(A, &hung).unwrap();
+        assert_eq!(app.looks_now(), (2, 1, 0), "the new tab has no read");
         drop(release);
         settle(&mut app, b);
-        assert_eq!(waiting(&app), 0, "the wait is said after it ended");
-        assert_eq!(root(&app), Some(dir));
+    })
+    .unwrap();
+}
+
+/// Proves: the editor ends while the look of an open still hangs.
+#[test]
+fn the_app_ends_while_an_open_hangs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let p = folder(b, &d.path().join("p"));
+        let gate = Arc::new(eitri::fs::disk::slow(&p));
+        // made before the app: dropped after it, so the app ends while the look hangs
+        let _release = Release(gate.clone());
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, A, &p);
+        reached(&gate);
+        app.window_closed(A);
+        app.window_closed(B);
+        drop(app);
+    })
+    .unwrap();
+}
+
+/// Proves: a look that ends with no answer does not leave its window waiting or the count up, and the window is told.
+#[test]
+fn a_look_that_ends_with_no_answer_is_told() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let p = folder(b, &d.path().join("p"));
+        let mut app = two_windows(b, &ex, d.path());
+        app.lose_next_open();
+        open(&mut app, A, &p);
+        settle(&mut app, b);
+        assert_eq!(app.looks_now(), (0, 0, 0));
+        assert_eq!(app.notices().len(), 1);
     })
     .unwrap();
 }

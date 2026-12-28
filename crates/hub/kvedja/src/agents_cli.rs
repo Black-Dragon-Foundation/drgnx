@@ -624,6 +624,112 @@ fn answered(
     }
 }
 
+/// Whether FILE is in the overlay of this agent.
+fn held(c: &mut dyn Calls, kind: &str, file: &str) -> bool {
+    let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
+    c.call("tx/holds", asked, HOOK_SLICE)
+        .is_ok_and(|v| v["held"] == true)
+}
+
+/// The `worktree` and the path that `change` takes for the file of the answer A.
+fn written_as(a: CanAnswer) -> Option<(Option<String>, String)> {
+    let path = a.paths.into_iter().next()?;
+    Some((a.worktree, path))
+}
+
+/// The kind of the record whose mirror PATH is, as the hub says; none for no record or no answer.
+fn record_kind(c: &mut dyn Calls, path: &str) -> Option<String> {
+    c.call("records/mirror-kind", json!({"path": path}), HOOK_SLICE)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+}
+
+/// `pre-edit` of a file that is no record's mirror: refused when Hrafn holds it and `change` answers for it. CX then has
+/// the names that `change` takes. The last value says why the hub did not answer: the edit is then allowed.
+fn index_edit(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    cx: &mut Context,
+    input: &Value,
+) -> (hook::Verdict, Option<String>, Option<Unanswered>) {
+    let (mut v, mut out) = hook::decide_edit(input, cx);
+    if out.is_some()
+        && let Some(file) =
+            events::edited_path(input).map(|f| cx.norm(input["cwd"].as_str().unwrap_or("/"), &f))
+    {
+        cx.unheld = unheld_of(owed.b, c, cx, &[file]);
+        if !cx.unheld.is_empty() {
+            (v, out) = hook::decide_edit(input, cx);
+        }
+    }
+    if out.is_some() {
+        match answered(owed, c, kind, &v) {
+            Ok(found) => {
+                cx.writes = found.and_then(written_as);
+                (v, out) = hook::decide_edit(input, cx);
+            }
+            Err(why) => return (v, out, Some(why)),
+        }
+    }
+    (v, out, None)
+}
+
+/// The words of a refused shell write say what the edit hook does with an edit of each of FILES, those that the rule
+/// guards. A file in the overlay or a record's mirror refuses a write as it refuses an edit: that refusal is returned.
+/// Else the first file that the edit hook refuses names the `change` call, and when there is none the agent's own tools
+/// write. CWD is the command's folder; WRITES is false for a read, which is refused as it was.
+fn by_edit_hook(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    cx: &mut Context,
+    cwd: &str,
+    files: &[PathBuf],
+    writes: bool,
+) -> Option<Done> {
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
+    if writes && let Some(file) = files.iter().find(|f| held(c, kind, f)) {
+        let (v, out) = hook::overlay_refusal(file, cx);
+        return Some(Done::of(v, out));
+    }
+    // a hub that gives no mirrors leaves the question to `change`, which refuses a mirror itself
+    let mirrors = live_mirrors(c).unwrap_or_default();
+    let unheld = std::mem::take(&mut cx.unheld);
+    cx.edit_free = true;
+    for file in &files {
+        if matches!(record_kind(c, file).as_deref(), Some("memory" | "research")) {
+            continue;
+        }
+        let edit = json!({"tool_name": "Edit", "cwd": cwd, "tool_input": {"file_path": file}});
+        let (verdict, refusal) = events::guard(&edit, cx, &mirrors);
+        if refusal.is_some() {
+            if writes {
+                return Some(Done::of(verdict, refusal));
+            }
+            cx.mirror = Some(file.clone());
+            break;
+        }
+        let (_, refusal, why) = index_edit(owed, c, kind, cx, &edit);
+        if refusal.is_some() && why.is_none() {
+            cx.edit_free = false;
+            // a hub that names no path: the words are about this file, not about the command's first
+            if cx.writes.is_none() {
+                cx.writes = cx.root_of(file).and_then(|s| {
+                    let rel = Path::new(file).strip_prefix(&s.root).ok()?;
+                    Some((None, rel.display().to_string()))
+                });
+            }
+            break;
+        }
+    }
+    cx.unheld = unheld;
+    None
+}
+
 /// The refusal DONE, or an allow that names why.
 fn unanswerable(mut done: Done, why: Unanswered) -> Done {
     let (rule, fired) = match why {
@@ -809,6 +915,16 @@ fn handle_with(
                     (v, out) = hook::decide(input, &cx);
                 }
             }
+            // the words of a refused shell write are the edit hook's decision for its files
+            if out.is_some()
+                && matches!(v.rule.as_str(), "deny-heredoc" | "deny-edit" | "deny-read")
+            {
+                let writes = v.rule != "deny-read";
+                if let Some(done) = by_edit_hook(&owed, c, kind, &mut cx, cwd, &v.paths, writes) {
+                    return Ok(done);
+                }
+                (v, out) = hook::decide(input, &cx);
+            }
             let why = out
                 .is_some()
                 .then(|| answered(&owed, c, kind, &v).err())
@@ -878,25 +994,15 @@ fn handle_with(
                 ..Context::default()
             };
             // a file in the agent's overlay is written by `tx commit`: this outranks every other verdict
-            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f)) {
-                let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
-                if c.call("tx/holds", asked, HOOK_SLICE)
-                    .is_ok_and(|v| v["held"] == true)
-                {
-                    let (v, out) = hook::overlay_refusal(&file, &cx);
-                    return Ok(Done::of(v, out));
-                }
+            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f))
+                && held(c, kind, &file)
+            {
+                let (v, out) = hook::overlay_refusal(&file, &cx);
+                return Ok(Done::of(v, out));
             }
             // a write of a memory or research file becomes a record write, made by the hub as this agent
             if let Some(route) = events::route_of(input, &cx) {
-                let kind = c
-                    .call(
-                        "records/mirror-kind",
-                        json!({"path": route.path}),
-                        HOOK_SLICE,
-                    )
-                    .ok()
-                    .and_then(|v| v["kind"].as_str().map(str::to_owned));
+                let kind = record_kind(c, &route.path);
                 if matches!(kind.as_deref(), Some("memory" | "research")) {
                     let mut params = json!({
                         "op": "hook-write", "path": route.path, "content": route.content,
@@ -947,28 +1053,12 @@ fn handle_with(
             }
             // a file that the index holds is changed with `change`
             let mut full = context(b, c, env, kind, project)?;
-            let (mut v, mut out) = hook::decide_edit(input, &full);
-            if out.is_some()
-                && let Some(file) = events::edited_path(input).map(|f| full.norm(cwd, &f))
-            {
-                full.unheld = unheld_of(b, c, &full, &[file]);
-                if !full.unheld.is_empty() {
-                    (v, out) = hook::decide_edit(input, &full);
-                }
-            }
-            if out.is_some() {
-                match answered(&owed, c, kind, &v) {
-                    Ok(found) => {
-                        full.writes = found.and_then(|a| {
-                            let path = a.paths.into_iter().next()?;
-                            Some((a.worktree, path))
-                        });
-                        (v, out) = hook::decide_edit(input, &full);
-                    }
-                    Err(why) => return Ok(unanswerable(Done::of(v, out), why)),
-                }
-            }
-            Ok(Done::of(v, out))
+            let (v, out, why) = index_edit(&owed, c, kind, &mut full, input);
+            let done = Done::of(v, out);
+            Ok(match why {
+                Some(why) => unanswerable(done, why),
+                None => done,
+            })
         }
         HookEvent::SessionStart => {
             // the agent session joins its bridge first; a hub that cannot join changes nothing for the brief
@@ -1230,6 +1320,8 @@ fn context(
         exempt: Exempt::new(&globs)?,
         unheld: Vec::new(),
         writes: None,
+        edit_free: false,
+        mirror: None,
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",
@@ -1238,7 +1330,8 @@ fn context(
     })
 }
 
-/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`). A folder is
+/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`; an
+/// index that is not ready says `unknown`, and `agents/can-answer` then judges the refusal). A folder is
 /// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
 /// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(

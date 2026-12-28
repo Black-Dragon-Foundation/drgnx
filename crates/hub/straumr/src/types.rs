@@ -55,6 +55,8 @@ pub enum Delta {
     Privacy { projects: BTreeSet<String> },
     /// The plugins: plugins whose approval, switch or hash changed.
     Plugins { names: BTreeSet<String> },
+    /// The language packs (`packs/list`): packs whose state changed.
+    Packs { names: BTreeSet<String> },
     /// The runners' registry: runners added, removed or changed.
     Runners { names: BTreeSet<String> },
     /// The user's presence (the away flag): keys changed.
@@ -158,6 +160,7 @@ impl Delta {
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
             Delta::Plugins { names }
+            | Delta::Packs { names }
             | Delta::Runners { names }
             | Delta::Machines { names }
             | Delta::Services { names } => Some(names),
@@ -204,6 +207,7 @@ impl Delta {
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
+            | (Delta::Packs { names: a }, Delta::Packs { names: b })
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
             | (Delta::Machines { names: a }, Delta::Machines { names: b })
             | (Delta::Services { names: a }, Delta::Services { names: b })

@@ -15,6 +15,7 @@ use crate::view::ViewIn;
 
 use crate::block::{BlockId, InstanceId, Kind};
 use crate::host::Documents;
+use crate::input::Wanted;
 use crate::items::Emit;
 use crate::layout::pass::{MAX_PASSES, Pass, Root};
 use crate::layout::{Anchor, Hit, Placed};
@@ -106,19 +107,56 @@ impl Documents {
         }
         // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
         // formula whose reads did not change is not run)
-        // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one
-        if self.focused(window).is_none() {
-            let asking = mine
+        // a window with no focus, or with a given one, has it where the topmost document's first `autofocus` block puts it
+        // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
+        // entry: it is nowhere until a click or a key moves it
+        let over = self.inp.overlay.contains_key(&window);
+        // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
+        if !over && let Some(wanted) = self.inp.wanted.get(&window) {
+            let is = |b: BlockId| {
+                let Some(n) = self.tree.get(b) else {
+                    return false;
+                };
+                match wanted {
+                    Wanted::View(view) => view.get().is_some_and(|view| {
+                        matches!(&n.kind, Kind::View(v)
+                            if matches!(v.src, crate::view::Source::View(o) if o.key() == view.key()))
+                    }),
+                    Wanted::Field(group) => {
+                        matches!(n.kind, Kind::Input { .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
+                    Wanted::List(group) => {
+                        matches!(n.kind, Kind::Each { windowed: true, .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
+                }
+            };
+            let built = mine
                 .iter()
-                .rev()
                 .flat_map(|r| self.tree.subtree(r.block))
-                .find(|b| {
-                    self.tree.get(*b).is_some_and(|n| n.mods.autofocus) && self.focusable(*b)
-                });
-            if let Some(b) = asking {
-                self.inp.focus.insert(window, b);
+                .find(|b| is(*b) && self.focusable(*b));
+            if let Some(b) = built {
+                self.choose_block(window, b);
             }
         }
+        let held = self.inp.focus.get(&window).copied();
+        let follows = held.is_none_or(|f| f.given);
+        if follows
+            && (over || !self.inp.wanted.contains_key(&window))
+            && !held.is_some_and(|f| self.asks_for(f.block))
+            && let Some(block) =
+                self.asking(mine.iter().rev().flat_map(|r| self.tree.subtree(r.block)))
+        {
+            let given = true;
+            self.inp
+                .focus
+                .insert(window, crate::input::Focus { block, given });
+        }
+        match self.inp.focus.get(&window) {
+            Some(f) if f.given => self.inp.drawn.insert(window, f.block),
+            _ => self.inp.drawn.remove(&window),
+        };
         let focus = self.focused(window);
         // the selected row of each list: its block, and whether the list has the focus (the list itself, or a field of its
         // group: the palette's field keeps the focus while Up and Down move the list's selection)
@@ -182,8 +220,12 @@ impl Documents {
                 }
             }
         }
-        // the places and the items, from each root
-        let insts: HashSet<InstanceId> = roots.iter().copied().collect();
+        // the places and the items, from each root. Only this window's instances are placed anew: the places of another
+        // window's blocks stand, also when ROOTS names its instances
+        let insts: HashSet<InstanceId> = mine
+            .iter()
+            .filter_map(|r| self.tree.get(r.block).map(|n| n.key.instance))
+            .collect();
         let tree = &self.tree;
         self.lay.placed.retain(|b, _| {
             tree.get(*b)
@@ -204,11 +246,13 @@ impl Documents {
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
             linked: &self.inp.linked,
+            preedit: &self.inp.preedit,
             focus,
             caret: None,
             selected: &selected,
             hover: self.inp.hover.get(&window).copied(),
             dim: false,
+            stale: false,
         };
         let mut full = Rect::default();
         for r in &mine {

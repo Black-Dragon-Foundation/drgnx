@@ -80,21 +80,13 @@ fn labelled<'a>(body: &'a str, label: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Every `Task N` / `Task 22b` in S.
+/// Every `Task N` / `Task 22b` / `Task 0.1` in S.
 fn task_numbers(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = s;
-    while let Some(at) = rest.find("Task ") {
-        rest = &rest[at + 5..];
-        let n: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .collect();
-        if n.starts_with(|c: char| c.is_ascii_digit()) {
-            out.push(n);
-        }
-    }
-    out
+    s.match_indices("Task ")
+        .filter_map(|(at, word)| crate::md::task_number(&s[at + word.len()..]))
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn meta_of(t: &plan::TaskDoc) -> TaskMeta {
@@ -142,12 +134,15 @@ struct Out {
 }
 
 /// A piece's key before it is made unique: its role, then what names it in the file (a row's id, a task's number,
-/// a section's title, an item's first line).
+/// a section's title, an item's first line).  A task's number is taken up to its first dot: the records of `Task 0.1`
+/// were keyed as `task 0` (and `task 0 #2`), and an id is made from its key.
 fn piece_key(role: &str, title: Option<&str>, body: &str) -> String {
+    let first = || title.and_then(|t| t.split_whitespace().next());
     let name = match role {
         "head" | "rest" => return role.to_string(),
-        // `5 Do the thing` / `R6-KI-14 text`: the first word is the number or the id
-        "task" | "row" | "entry" => title.and_then(|t| t.split_whitespace().next()),
+        "task" => first().and_then(|n| n.split('.').next()),
+        // `R6-KI-14 text`: the first word is the id
+        "row" | "entry" => first(),
         _ => title.or_else(|| body.lines().find(|l| !l.trim().is_empty())),
     };
     match name.map(str::trim).filter(|n| !n.is_empty()) {

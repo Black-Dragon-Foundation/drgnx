@@ -77,7 +77,7 @@ fn generated_luau_binds_every_function() {
         // a function of the Luau API, under the package's versioned table and under the bare interface
         for path in [
             format!("drgnx.{iface}.{name}"),
-            format!("drgnx.api_v0_1_0.{iface}.{name}"),
+            format!("drgnx.api_v0_2_0.{iface}.{name}"),
         ] {
             h.exec(
                 common::user(),
@@ -93,12 +93,12 @@ fn generated_luau_binds_every_function() {
 fn the_exports_have_callers_in_both_hosts() {
     assert_eq!(
         sattr::generated::EXPORTS,
-        ["entry.init", "entry.run", "entry.answered"]
+        ["entry.init", "entry.run", "entry.event"]
     );
     // the callers exist by name: this fails to compile when the generator skips one
-    let _luau = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_init;
-    let _luau_run = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_run;
-    let _luau_answered = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_answered;
+    let _luau = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_init;
+    let _luau_run = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_run;
+    let _luau_event = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_event;
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn no_binding_is_written_by_hand() {
 
 #[test]
 fn the_api_version_is_the_package_version() {
-    assert_eq!(sattr::generated::API_VERSION, "0.1.0");
-    assert!(mal::PACKAGE.ends_with("@0.1.0"));
-    assert!(mal::WIT.contains("package drgnx:api@0.1.0;"));
+    assert_eq!(sattr::generated::API_VERSION, "0.2.0");
+    assert!(mal::PACKAGE.ends_with("@0.2.0"));
+    assert!(mal::WIT.contains("package drgnx:api@0.2.0;"));
 }

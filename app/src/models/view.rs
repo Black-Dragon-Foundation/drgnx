@@ -5,6 +5,7 @@
 //! [`Slot`] objects (the document builds again), and a change of a width is a new `ui.switch` key.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use smidja::{Draft, Focus, GroupId, Node, SideFold, WinId};
@@ -39,6 +40,15 @@ tafl::model! {
         pub right_header: Obj<DockHeader>,
         /// The window has no project: its centre is the start page, not the groups.
         pub welcome: bool,
+        /// The start page's recent row whose project the window opens now (its place from 1; 0: none).
+        pub opening_row: u64,
+        /// What the window opens now that is no recent row, for the start page's "Open folder…" (empty: nothing).
+        pub opening: String,
+        /// The recent row whose wait ended with the page still there (its place from 1; 0: none): the row that takes its
+        /// place takes the focus back.
+        pub back_row: u64,
+        /// The same for "Open folder…".
+        pub back_folder: bool,
         /// The rail of places (shown when the app declares two or more).
         pub rail: bool,
         pub left: bool,
@@ -86,6 +96,13 @@ pub struct ViewSpec {
     pub left_gen: u64,
     /// The window has no project (set by the caller of [`Views::sync`]; the draft does not hold it).
     pub welcome: bool,
+    /// The folder of the recent row that the window opens now (none: none, or what is no row), and the start page's
+    /// recent folders in their order: the places in [`WindowView`] come from these (set by the caller of
+    /// [`Views::sync`]).
+    pub opening_root: Option<PathBuf>,
+    pub recent: Vec<PathBuf>,
+    /// [`WindowView::opening`] (set by the caller of [`Views::sync`]).
+    pub opening: String,
     pub right: bool,
     pub right_folded: bool,
     pub right_width: u64,
@@ -148,6 +165,9 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         },
         left_gen: 0,
         welcome: false,
+        opening_root: None,
+        recent: Vec::new(),
+        opening: String::new(),
         right: win.right.visible,
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
@@ -169,10 +189,18 @@ pub struct ChromeObjs {
 }
 
 /// One window's view object and what it was last written from.
+/// The place of ROOT in the recent folders RECENT, from 1; 0 when it is none of them.
+fn place(recent: &[PathBuf], root: Option<&Path>) -> u64 {
+    root.and_then(|root| recent.iter().position(|r| r == root))
+        .map_or(0, |i| i as u64 + 1)
+}
+
 struct View {
     obj: Obj<WindowView>,
     read: Formula<WindowView>,
     spec: ViewSpec,
+    /// The folder of the recent row whose wait ended with the start page still there: its row takes the keys back.
+    back: Option<PathBuf>,
     /// The slab that holds the centre's [`Slot`] objects: a new tree is a new slab, and the old one is dropped with its
     /// objects (so a replaced tree leaves nothing behind).
     tree_slab: SlabId,
@@ -251,12 +279,16 @@ impl Views {
         {
             return false;
         }
-        let value = |center: Obj<Slot>, tree_gen: u64| WindowView {
+        let value = |center: Obj<Slot>, tree_gen: u64, back: (u64, bool)| WindowView {
             tree_gen,
             title: objs.title,
             status: objs.status,
             start: objs.start,
             welcome: spec.welcome,
+            opening_row: place(&spec.recent, spec.opening_root.as_deref()),
+            opening: spec.opening.clone(),
+            back_row: back.0,
+            back_folder: back.1,
             left_header: objs.left,
             right_header: objs.right,
             rail: spec.rail,
@@ -278,13 +310,23 @@ impl Views {
                 // the tree is made again only when it differs; the other fields are patched in place
                 let old = e.pull(v.read);
                 let replaced = v.spec.tree != spec.tree;
+                // the folder, not its place: the list changes while its row has the keys
+                v.back = match (&spec.opening_root, &v.spec.opening_root) {
+                    (None, None) => v.back.take(),
+                    (None, ended) => ended.clone(),
+                    (Some(_), _) => None,
+                };
+                let back_row = place(&spec.recent, v.back.as_deref());
+                let back_folder =
+                    spec.opening.is_empty() && (!old.opening.is_empty() || old.back_folder);
+                let back = (back_row, back_folder);
                 let new = if replaced {
                     let gen_ = old.tree_gen + 1;
                     let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, crumbs);
                     let old_slab = std::mem::replace(&mut v.tree_slab, slab);
-                    (value(center, gen_), Some(old_slab))
+                    (value(center, gen_, back), Some(old_slab))
                 } else {
-                    (value(old.center, old.tree_gen), None)
+                    (value(old.center, old.tree_gen, back), None)
                 };
                 e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new.0));
                 if let Some(old_slab) = new.1 {
@@ -298,7 +340,7 @@ impl Views {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
                 });
-                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0)));
+                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0, (0, false))));
                 let read = e.formula(slab, Stage::Formula, move |r| obj.get(r));
                 self.by_window.insert(
                     w,
@@ -306,6 +348,7 @@ impl Views {
                         obj,
                         read,
                         spec,
+                        back: None,
                         tree_slab,
                     },
                 );

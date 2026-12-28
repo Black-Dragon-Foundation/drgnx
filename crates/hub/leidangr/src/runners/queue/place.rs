@@ -2,7 +2,7 @@ use super::*;
 
 /// What a job refused for REASON needs of the machine's room, MiB: its free memory, or its ceiling for jobs. None: the
 /// refusal is not for room.
-fn room_need(reason: &WaitReason) -> Option<u64> {
+pub(super) fn room_need(reason: &WaitReason) -> Option<u64> {
     match reason {
         WaitReason::NoRoom { need_mib, .. } | WaitReason::OverCeiling { need_mib, .. } => {
             Some(*need_mib)
@@ -251,6 +251,10 @@ impl Queue {
             .map(|j| Self::forseti_job(j))
             .collect();
         let eff = Self::effective_in(st, &all);
+        st.disk_limit.ranks = all
+            .iter()
+            .map(|j| (j.id.clone(), forseti::ordered_priority(j, &eff, now)))
+            .collect();
         Self::tell_priorities(st, &eff);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
@@ -258,6 +262,7 @@ impl Queue {
             // jobs that all wait for others still ask for their artifacts now
             self.look_ahead(b, st, now);
             self.tell_runners(st, &[], now);
+            Self::note_disk_waits(st, now);
             return t;
         }
         // the writer is behind (M12): no new start is decided until it catches up; each queued job waits with the reason,
@@ -329,6 +334,7 @@ impl Queue {
             })
             .collect();
         self.tell_runners(st, &waiting, now);
+        Self::note_disk_waits(st, now);
         t
     }
 
@@ -546,6 +552,13 @@ impl Queue {
                 if st.attempts.stopping_on(&job.id.0, &c.name).is_some() {
                     continue;
                 }
+                // the disk limit holds it: a drain or free room there would not start it
+                let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
+                if q.place.forced_by.is_none()
+                    && ready.is_some_and(|rd| st.disk_limit_wait(job, &c.name, rd).is_some())
+                {
+                    continue;
+                }
                 can.insert(c.name.clone());
                 let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
                 if let Some(d) = ready.and_then(|r| r.disk)
@@ -684,13 +697,29 @@ impl Queue {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
-        let fit = forseti::control::fits(&est, min, &rd.state, free);
+        // a job that the runner admitted after its last state is on the machine, and that state does not count it
+        let state = if st.on_runner(name) > 0 {
+            rd.state.beside_a_job()
+        } else {
+            rd.state.clone()
+        };
+        let fit = forseti::control::fits(&est, min, &state, free);
+        // a job started past its soft holds is held by no limit of the disk
+        let forced = q.place.forced_by.is_some();
+        let limit = (r.pull.is_some() && !forced)
+            .then(|| st.disk_limit_wait(job, name, rd))
+            .flatten();
         match (fit, r.pull) {
+            // a job that the limit holds says so also while it lacks room: its memory is kept while it waits so
+            (Err(why), Some(_)) if limit.is_some() && room_need(&why).is_some() => limit,
             (Err(why), _) => Some(why),
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
             // MiB; 18969 MiB is free")
             (Ok(()), None) => Some(WaitReason::NoPull),
-            (Ok(()), Some(_)) => None,
+            (Ok(()), Some(_)) if forced => None,
+            (Ok(()), Some(_)) => {
+                limit.or_else(|| st.disk_memory_kept(job, &est, (&state, free), name, rd))
+            }
         }
     }
 
@@ -736,7 +765,13 @@ impl Queue {
             .and_then(|r| r.probe_facts.as_ref())
             .map_or(u32::MAX, |p| p.cores);
         let eff = effs.get(&job.id).copied().unwrap_or(job.own);
-        crate::runners::local::in_place((&job.id, eff), spec, &est, &rd.state, pulling, cores)
+        // the jobs that act in place are in no state of this machine's serve
+        let state = if st.on_runner(LOCAL) > 0 || !st.local_running(effs).is_empty() {
+            rd.state.beside_a_job()
+        } else {
+            rd.state.clone()
+        };
+        crate::runners::local::in_place((&job.id, eff), spec, &est, &state, pulling, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the

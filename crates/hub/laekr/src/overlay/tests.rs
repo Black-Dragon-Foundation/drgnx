@@ -845,7 +845,7 @@ fn a_text_typed_while_the_shell_is_read_stops_the_write() {
             )
             .await
             .unwrap();
-        let read = format!("echo >'{}'", d.path().join("read").display());
+        let read = format!("pwd >'{}'", d.path().join("read").display());
         let body = format!("{read}\nexec /bin/sh -c \"$4\"");
         let message = Some(("message".to_owned(), login(d.path(), &body).await));
         let dir = d.path().to_owned();
@@ -864,6 +864,9 @@ fn a_text_typed_while_the_shell_is_read_stops_the_write() {
             .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
         assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        // the shell was asked in the repository: a folder can have variables of its own
+        let folder = on_disk(d.path(), "read").await.unwrap();
+        assert_eq!(Path::new(folder.trim_end()), root);
     });
 }
 

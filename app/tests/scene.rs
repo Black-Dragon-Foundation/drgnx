@@ -152,6 +152,9 @@ fn a_start_or_explorer_scene_shows_its_state() {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(shown), "{name} does not say {shown}: {text}");
         }
+        // with the hub away the status bar says nothing about its index
+        let text = render(b, "explorer-away", 1, None).unwrap().facts["text"].to_string();
+        assert!(!text.contains("index idle"), "explorer-away: {text}");
     })
     .unwrap();
 }
@@ -166,6 +169,22 @@ fn a_file_scene_shows_the_text_of_its_file() {
         let rows = r.facts["rows"].to_string();
         assert!(rows.contains("//! The gateway"), "{rows}");
         assert!(rows.contains("    let mut gateway"), "{rows}");
+    })
+    .unwrap();
+}
+
+/// The scenes of the cursor show where their commands left it.
+#[test]
+fn the_scenes_of_the_cursor_show_it() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("file-select-dark", "Ln 6, Col 17"),
+            ("file-side-light", "Ln 30, Col "),
+            ("file-code-select-hc", "Ln 16, Col "),
+        ] {
+            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            assert!(text.contains(said), "{name}: {text}");
+        }
     })
     .unwrap();
 }
@@ -340,6 +359,22 @@ fn boxes(b: &saman::Blocking, name: &str) -> Vec<Bx> {
         .collect()
 }
 
+// Proves: the made-up open of a recent project is said on that project's row, not at "Open folder…".
+#[test]
+fn an_opening_recent_project_says_so_on_its_own_row() {
+    saman::entry(|b| {
+        for name in [
+            "start-opening-dark",
+            "start-opening-light",
+            "start-opening-hc",
+        ] {
+            let all = boxes(b, name);
+            let row = |said: &str| row_of(&all, text(&all, said));
+            assert_eq!(row("Opening\u{2026}"), row("aurora"), "{name}");
+        }
+    })
+    .unwrap();
+}
 /// The box of the text that reads TEXT.
 fn text(all: &[Bx], text: &str) -> usize {
     all.iter()

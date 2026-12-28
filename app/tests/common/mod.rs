@@ -9,8 +9,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use skel::event::{
-    ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
-    TextEv,
+    ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent, TextEv,
 };
 use skel::ime::Cause;
 
@@ -28,27 +27,29 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
     assert!(changed.redraws(), "a configure asks for a frame");
 }
 
-/// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window
+/// Every frame that is due now, each shown at once ([`shown`] answers in the same call, as the compositor does). The window
 /// must not wait for an earlier frame: [`App::commit`] draws nothing then, and a test that built on that would read a
 /// window that was never built again. It fails here, in words, instead. [`App::commit`] draws one window a call,
 /// whichever changed: each frame drawn on the way is shown too, for its own window.
 pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
     assert!(
         !app.frame_in_flight(id),
-        "window {id} still waits for its last frame: step a FrameDone (use `draw` for every frame of the test)"
+        "window {id} still waits for its last frame: call `shown` (use `draw` for every frame of the test)"
     );
+    // until no frame is left: showing one may ask for the next
+    let mut drawn = false;
     while let Some(frame) = app.commit(b) {
-        app.step(Record::new(
-            ShellEvent::FrameDone(FrameDoneEv::default()),
-            frame.window,
-            0,
-        ))
-        .expect("the frame done");
-        if frame.window == id {
-            return true;
-        }
+        shown(app, frame.window);
+        drawn |= frame.window == id;
     }
-    false
+    drawn
+}
+
+/// Window ID's submitted frame is committed and its frame callback came, as the run loop and the shell answer.
+pub fn shown(app: &mut App, id: u64) -> Changed {
+    app.committed(id, true);
+    app.step(Record::new(ShellEvent::FrameReady, id, 0))
+        .expect("the frame callback")
 }
 
 /// What the tests' desktop was asked, on this test's thread.
@@ -75,7 +76,9 @@ struct Recording;
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
         ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
-        if matches!(act, WindowAct::Copy(_)) && ASKED.with_borrow(|r| r.copy_fails) {
+        if matches!(act, WindowAct::Copy(_) | WindowAct::CopyText(_))
+            && ASKED.with_borrow(|r| r.copy_fails)
+        {
             return Err(villa::Error::refused("the clipboard is taken"));
         }
         Ok(())
@@ -132,6 +135,8 @@ pub fn compose_in(app: &mut App, b: &saman::Blocking, at: (u64, u32), commit: bo
     let ev = TextEv {
         id: named,
         len: u32::try_from(text.len()).expect("a short text"),
+        cursor_begin: i32::try_from(text.len()).expect("a short text"),
+        cursor_end: i32::try_from(text.len()).expect("a short text"),
         enable,
         ..TextEv::default()
     };
@@ -198,6 +203,11 @@ pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
 }
 
+/// The turn after the events, as the run loop runs it ([`App::turn`]), with no frame: a test that looks at the frames.
+pub fn turn_only(app: &mut App, b: &saman::Blocking) -> Changed {
+    app.turn(b, &mut Recording).expect("the turn")
+}
+
 /// The turn after the events, as the run loop runs it ([`App::turn`]), and the frame.
 pub fn turn(app: &mut App, b: &saman::Blocking, id: u64) -> Changed {
     let got = app.turn(b, &mut Recording).expect("the turn");
@@ -219,7 +229,12 @@ pub fn press(
 
 /// The user presses EV in window ID, and the turn runs. The key waits for the turn as `App::step` makes it wait (the
 /// shell's raw key is read by lykill only).
+/// The user sees the screen before he presses, so the frames that are due are shown first (a test of a key that comes
+/// sooner queues it and runs the turn).
 pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed {
+    if !app.frame_in_flight(id) {
+        draw(app, b, id);
+    }
     app.queue_key(id, ev);
     turn(app, b, id)
 }

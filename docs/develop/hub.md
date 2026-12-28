@@ -62,6 +62,7 @@ connection too, but not a `Host`: the rule does not check it.
 | `bok` | the Jupyter notebooks: the open notebooks and their events (`hub`, `book`), a kernel's process, sockets and connection file (`kernel`, `session`, `spec`, `wire`), the outputs, the tails and the kernel log; the hub reaches it as `notebook`, and the `notebook/*` methods (`notebook::rpc`) stay in `holl` | `draugr`, `eitri`, `eykt`, `hrafn`, `kall`, `las`, `saman`, `stig`, `stofn`, `villa`, `vitni` |
 | `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The search service asks the hub through `host::Host`, and the hub asks the search through `index::Index` ([The hub and its search](#the-hub-and-its-search)). The method handlers (`search::methods`, `search::Hub`) and the hash of a file's lines (`workbench`) are here too; the MCP backend (`holl::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `holl`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
 | `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); and the method handlers (`wire`, `agent`, `bisect_wire`, `fork_wire`, `heap_wire`, `origin_wire`, `runs_wire`). The hub reaches it as `debug`. Its `host::Host` is what the handlers ask the hub for: the matrix's answer to an agent's call, the editors' feed, `runInTerminal`'s terminals, a bisect's sealed jobs (it has no other way to start a program for a bisect) and the edit history (`host::History`); the hub's side is `holl/src/debug_hub.rs` | `annall`, `dromi`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `norn`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vor` |
+| `tulkr` | the client of language servers: JSON-RPC to one server over its stdio (`client`: every wait of a caller has a limit and the reader never waits for the writer; a request that its caller drops is cancelled; with an `Owner` it also answers the server's `workspace/configuration` and capability registrations, refuses `workspace/applyEdit`, and hands its notices to one reader, `notices`, with limits in number and in bytes), the ready rule as data and the status it gives (`ready`), places in the server's encoding (`place`) and the mock server of the tests (`mock`, feature `test-hooks`). It knows nothing of any language and starts no program. `skyggna`'s `lsp_command` is its caller, `holl` re-exports it as `servers` | `eykt`, `saman`, `stund`, `villa`, `annall`, `vor` |
 | `straumr` | the change bus (data-flow design §3, §8): a `Change` per commit `(store, instance_id, version, cause, delta)`, a bounded ring per store (by count and bytes, deltas joined per entity before any is dropped), a `Subscription` of cursors that resumes from them or gets one typed `Resync` (`behind`, `instance_changed`) naming the snapshot to pull, the cause rule (a change waits until its cause is applied, and resyncs on overflow), and lag and resync metrics. An owner publishes from its `transition`, after its commit, and never waits for a subscriber. The stores' versions, kept outcomes of `(actor, req)` commands and outbox are urdr's (`urdr::version`, `urdr::req`, `urdr::outbox`), in runtime.db and history.db | `saman`, `serde`, `tokio` |
 | `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Ports keep it below the hub: the hub's work graph, event feed, sessions' store and project table (`Hooks.{work, events, sessions, projects}`), `Hooks.cards` (`hostgrants::CardHub`: the loop that follows a job's proxy is here; the hub decides, posts the card and reads the grants) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). Its method handlers (`exec::methods`, `exec::check`, `runners::{methods, jobs, controls}`) reach the hub only through `host::Host` (which `holl::Front` implements); `holl` keeps what composes them: the runner's opening, the registry's making and first links, the sealed jobs' start, `log_watch` and `hostcards` (the hub's half of the host-port cards): each row asks for one answer (the worktree of a call, the matrix's verdict, one setting of the closed `HandlerSetting` list, the send mode judged and written in one call), a hub that does not answer is an error that no handler takes for a yes, and the handle of an ended call is refused. The job keys are the hub's object (`Host::job_keys`, `Hooks.keys`): the queue reads them and records where they went | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `hofr`, `jord`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
 | `hofr` | the protocol between the hub and its runners: the frames, their wire (`FrameReader`, `FrameWriter`) and `PROTO_VERSION`; pure, no file, process, thread or clock ([sleipnir.md](sleipnir.md#the-protocol)) | `forseti` |
@@ -464,25 +465,61 @@ started hub the timeout is a bound on the hub's SILENCE, not on the total time: 
 fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
 newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the files had when the hub was spawned, so
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
-a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
-a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. On a machine where no hub has run yet, `ensure`
+a phase that is silent for the whole bound fails the wait.
+
+Every wait here (for an update, for a lock, for the last hub's unit, for the started hub, for a stopping hub) names what
+it waits for (`kvedja::supervise::For`) and wakes on that thing's own event through `kvedja::supervise::Wake`:
+
+| Waits for | Event |
+|---|---|
+| the end of a process (the hub that holds the lock, the child that was started) | its pidfd |
+| the hub's files | a file made in the folder of the socket; a write into the lock's file (a new holder's pid, the `stopping` mark) or its close by the last program that holds it (Linux); a write to the hub's log |
+| the end of the hub's systemd unit | the user manager's `UnitRemoved` signal (`kvedja::unit_end`), after which the name is free. It is asked for on the user's bus: `$XDG_RUNTIME_DIR/bus`, then `DBUS_SESSION_BUS_ADDRESS`, which can name another bus. The manager's own socket (`systemd/private`) is not used: systemd calls it internal, and zbus refuses its signals (their sender is not a unique name). A dead address or a bus with no user manager on it is passed over, and the first one has nearly all of the time (5 s at most), as a manager can be busy. Nothing stops or signals the unit: the name can already be another client's hub |
+
+**The rule:** the event is heard before the look that the wait follows (`Wake::arm`) and for the whole wait, so what comes
+between the look and the wait is kept; a watch that is set later makes the caller look again first. The end of a unit is
+asked for only when `systemd-run` met the unit, and then `systemd-run` runs once more before the wait. A wait that no event
+can end is an error at once, never a sleep to the deadline: a lock that cannot be read (`stop` then says that it does not
+know whether the hub stopped, and exits 1).
+
+One wait has no event of its own: a unit that exists where no bus of the user's answers. `systemd-run` can still work there
+(it takes the manager's own socket), so the start is not refused: it says which buses failed and why, waits on the hub's
+files until the deadline, runs `systemd-run` once more there, and names the failed buses in its error.
+
+A lock whose pid names no process here is no proof that its hub ended: a hub that has just taken the lock has not written
+its pid yet, and a hub in another container has a pid of its own. `ensure` waits for the hub's files then, and names the
+pid when the time is up. `stop` calls a hub ended only when the lock's pid and start time named a running process before
+the hub was asked, that process is gone, and no hub answers on the main or the control socket.
+
+Two looks stay at a pace of 100 ms, because a lock (`flock`) that is let go
+raises no event for another process: the update's lock and gate after the update's process has ended, and the update's own
+wait for the hub's lock. A Mac's kqueue does not tell of a close, so there a hub's lock whose pid names no process has the
+same pace.
+
+On a machine where no hub has run yet, `ensure`
 makes the socket's folder and the log's folder first (mode 0700, as the hub does): a folder that is not there has no
-watch. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
-waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
-its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
+watch. The timeout is the one deadline (for the lock and update
+waits the total time, for the started hub the silence): the command's own bound, which no event says, and its error names
+what was waited for. Where the OS has neither pidfd nor inotify, the wait is a short bound.
+
+Each wait says what it was for, how often it woke and how it ended, in one line (`ensure wait: +SECONDS s to +SECONDS s
+…`); the newest lines are kept. When `ensure` succeeds the lines go to the
+hub's log (`note` on [the control socket](#the-control-plane): the log has one writer), and `drgnx update` shows them when
+the start of the new hub failed or took 5 s or more.
+
+A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
 lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. Only a
 lock that nobody holds lets `ensure` start a hub: a hub that holds it and answers is the one it uses, and one that holds
-it without an answer, or a lock that cannot be read, is waited out within the timeout and then named (exit 1), never a
+it without an answer is waited out within the timeout and then named (exit 1), never a
 reason for a second start. The lock itself is the guard: a hub that cannot take it exits 3. It prints the socket path and exits **0**;
 **1** when it could not start one (the reason, from the hub's log when the wait timed out, and the log's directory; `a
 hub is ending here (pid N)` when the stopping hub was still writing at the timeout). How the hub is started:
 
 | Where | How | Restarted |
 |---|---|---|
-| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
+| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the end of the unit and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
 | macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.drgnx-hub-HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
 | none (`RATATOSKR_SUPERVISOR=none`, containers, no user manager) | the binary starts itself: `serve --supervisor self` in a session of its own (`setsid`), stdio on `/dev/null`; every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable | no: a `restart` re-executes the binary instead |
 
@@ -505,7 +542,7 @@ in a command line. `systemd-run` and `launchctl` are the root-owned programs at 
 `drgnx stop [--timeout SECS]` (default 15) signals nothing unless the lock is
 really held:
 
-- **Ratatoskr's lock** (a file): `flock(LOCK_EX|LOCK_NB)` is tried first. If it succeeds nobody holds the lock (a stale
+- **Ratatoskr's lock** (a file): `flock(LOCK_SH|LOCK_NB)` is tried first (shared: two looks at once are not taken for a holder). If it succeeds nobody holds the lock (a stale
   file naming a live, reused pid, say): it prints `not running` and exits 0 without a signal. If it fails the hub is
   asked to `shutdown` as a user client, and `stop` waits for the hub to have stopped and prints `stopped Ratatoskr (pid
   N)`. **Stopped** means the hub serves no more: its socket is removed, its connections are closed and its lock file
@@ -1513,7 +1550,7 @@ to send its line; one that is late keeps its place until another client needs it
 command between its connect and its line. It checks the peer's uid. There is no `hello`. The table is the contract
 (`runstav::control`); the main socket never serves these methods, and the registry lists the main socket's methods only.
 
-The rows (six control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
+The rows (eight control methods and the two bridge tool ops: name, params, result and what each does) are `ROWS` in `crates/hub/runstav/src/control.rs`: the code is the source, and no copy is kept in this page.
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
@@ -1789,8 +1826,9 @@ is idle; an editor that reconnects fetches it again (`agents/get`). A closed or 
 process, `agents/list` shows it from its record and row, and a door brings it back (a send, a wake of a closed one,
 `agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
 one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
-`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
-after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
+`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` ends each launch N ms
+after its row has landed, before the agent is read;
+`RATATOSKR_TEST_START_RUN_DELAY_MS=N` does the same to a first start). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
 the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
 `exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
 was in flight is gone: a turn that was running, a pending permission or edit.
@@ -1838,13 +1876,25 @@ per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and 
 `life::transition` ends with `Row::keep(core)`, and the commit seals the row from the core the same way
 (`SessionCell::sealed`). So there is no core made from the row at a launch, no parked core, and no step that asks to
 copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
-process slot, the process's `State`, the core.
+process's `State`, the core; the process slot and the cell's record are leaves (under the slot only the host's handle
+and two clean-up counts are taken). What the hub calls in other crates under these locks does not come back into the
+row, the state or the core.
 
-**The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
-`ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
-exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+**The process slot has one writer.** `SessionCell::step` holds the row's lock, applies the event and then moves the
+slot as the row says (`slot_after`): the slot holds the process of launch E exactly while the row is `Live{E}`. So a
+launch lands its process in the slot in the step that makes the row `Live`, and a session that is closed, exited,
+detached or ended has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+Every event that can change the session's life goes through this step; a process's own `State` lock takes turn events
+only (the type has no other method). The user's and the hub's events go through the process in the slot, whatever
+handle the caller holds; a process's own stay with it. After the launch's row has landed, the launch asks whether its
+process is still in the slot (`serves`): if a kill, a stop or a swap took it, the launch ends and starts nothing.
 
-**A clean-up is never cut.** `Session::clean_up` runs its lists in a task of its own, and the caller waits for it. A
+**A process that leaves is cleaned up by the step's caller.** The step hands it back (`Leaving`), counted by the hub
+before the slot is empty, and the caller runs its lists. The process tells the open views what changed last. The
+session's next launch waits until those lists have ended (`SessionCell::left`; the log says when that takes long): the transcript it reads is written,
+and what ends by the session's id (asks, presence) cannot reach the new process.
+
+**A clean-up is never cut.** `Leaving::clean_up` runs the lists in a task of its own, and the caller waits for it. A
 caller that is cut (the hub's stop ends the task that ran a kill, for example when an outside manager's process ends
 and its workers stop) leaves the lists to run to their end. The hub counts the clean-ups that run, and `Hub::shutdown`
 waits for them: a session whose process has left its cell is no longer in the list of processes, but its network
@@ -2528,6 +2578,17 @@ terminals, tool calls that outlive their turn (a watcher, a workflow) and child 
 The choices about a session's turn are a pure core, `einherjar/src/session/turn_core.rs` (`TurnCore`). It has no I/O, clock
 or threads, and lives in the session's state under the same lock. The shell (`einherjar/src/session.rs`) feeds it every
 event and performs what it answers; the entries, steps and transcript stay with `State::apply` and the shell.
+
+A job's result says what became of it in the hub's log (`wake: at the session's cell`, `woke`): the turn that it
+started, or the holds, the turn or the missing process that it waits behind, or that the session had it already. When
+no core took it, the line is a warning (`wake: no core took it`), and the job's `wake` row stays, unless the session
+has ended: it is delivered again only at a gap in the job events or when the hub starts again. At the debug level, a turn logs each step before and
+at its send (`turn: taken`, `the history mark done`, `the tree done`, `sending`, `the transcript handed to its
+writer`, `the transcript on disk`, `the row kept`, `the prompt written`), so that a turn that never reached its agent
+shows the step that did not end.
+
+A user's Stop after the hub's own Stop of the same turn holds the queue for the user too, with no second cancel. A
+prompt that reached no agent when a new process launches waits at the front of the queue.
 
 - Events: `Send` (a prompt, with the profile's steer mode and `if_free`), `PromptDone` (cancelled or not),
   `PromptFailed` (closed or not), `Stop` (or the pause after a tool call), `Kill` (`agents/kill`, the hub ending, or
@@ -3802,7 +3863,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
-- `search/packs-reload {}` → whether the parser set changed: the lock, `active.toml` and the grammar libraries are read
+- `search/packs-reload {}` → whether the parser set changed: the lock, the installed packs and the grammar libraries are read
   again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
   makes that pass parse again). Nothing watches the packs: `drgnx packs install` calls this itself, and a hub not
   running reads them at start.
@@ -6093,9 +6154,54 @@ placement is what it was; with no history it is the static rule's.
 
 **The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
 a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
-and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
+and the facts from its result. The queue keeps none of the rows in memory. `Frame::Started` makes the
 row, the result fills it (a late one too), and every other end closes it: `Queue::apply` and the job's own end in
 the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
+
+**The disk limit** (`queue::disk_limit`). The hub offers a disk job to a runner only while fewer disk jobs of its priority
+or higher run there than the number that the runner's disk takes well (`forseti::disk_learn::learned`). A light job
+passes. The number is never under 6 (`forseti::disk_learn::LOWEST_LIMIT`), because with fewer at one time the jobs take
+longer in all (replay of 447 disk jobs, 2026-12-28: 366 s in the mean at 3, 242 s with no limit, 233 s at 6); a machine
+with no facts has 6, and the rule raises it over 6 with no upper bound. A machine where no disk job works always takes
+one. A job that was started past its soft holds is held by no limit. A runner job on this machine is under the limit of
+the runner `local`; a job that the hub starts in place has no row and no limit.
+
+- **One owner, one writer.** The number is a function of `jobs.db`: the rows of the last two days and the times that a disk
+  job waited for a place (the `meta` key `disk_waited`, which the queue writes when the set of machines with such a job
+  changes, and keeps for as long as the number reads). The store's writer computes it once when jobs end (not at the
+  result and again at the end), and once after a restart, and publishes it to the queue. The writer's ack of that batch
+  places again (no timer). There is no stored copy of the number, so it cannot be stale or lost. Until the first
+  computation after a start, each machine has 6.
+- **What holds a place.** A disk job from its offer to its end. A frozen job does no disk work and holds none; when it
+  goes on, more may run than the number, and then only new starts wait. No running job is stopped or paused for the limit.
+- **The priority.** Only the disk jobs of the same or a higher priority count, so a more urgent job does not wait for the
+  end of a lower one; more than the number may then run. The priority is the one that the pass orders by
+  (`forseti::ordered_priority`: the lifted one, or the job's own raised one step for each hour waited, never over P2), for
+  the waiting and the running jobs alike. So a job that waited long is not held for newer jobs of its rank. A priority
+  only rises, so a running job keeps counting against the jobs it went before; a P2 job can wait for an older lower job
+  that runs and has waited or run so long that it counts as P2.
+- **What a waiting job keeps.** While a more urgent disk job waits there for the limit or for room (its memory or the
+  machine's ceiling), one place counts as taken for a lower one (design section 5, the next place goes to the first of
+  the order). While it waits for the limit, its memory is kept too: a lower job waits (`DiskLimit { kept_mib }`) unless it
+  fits beside that need or ends within one look of the rule (`wall_p95` at most 60 s). The memory is kept for as long as
+  the limit holds the more urgent job, which can be most of a gate, not only until one job ends; part of it is unused
+  then. A machine where no disk job works is never held. While a job lacks room and the limit holds it, its reason stays
+  the limit.
+- **What is not built yet** (design sections 3 to 5): the hub does not look at a running job after 60 s, it does not
+  protect an urgent job while it waits for the disk, and it freezes no lower job to make a place. The first two need live
+  figures from the runner, which its state frames do not carry: a job's minutes come with its result. Two gaps of the
+  review stay open: a place can be kept on a machine that cannot take the waiting job, and a runner can make room for a
+  job that the hub holds.
+- **Why a job waits.** `WaitReason::DiskLimit { running, limit, kept_mib }`: `jobs why` and the machine's line say it. It
+  has no time box of its own, because the end of a job frees it.
+- **The minutes come with the result**, so a minute teaches only when the runs beside it have ended. The number follows
+  with this delay.
+- **No second check on the runner.** Each job on a runner starts from the hub's offer, so the runner admits what it is
+  offered.
+- **The switch.** `jobs.sizing.control.<dedicated|away|present>.disk-limit = false`, or the same under a machine's own
+  `control`. The recording goes on, and `jobs disk` says that the limit does not act.
+
+Tests: `queue::tests::disk_limit`.
 
 - **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
   judged later than the start whether it is a disk job. The result's `launched_at` says the true start.

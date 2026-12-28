@@ -1040,6 +1040,7 @@ impl Queue {
         };
         // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
         // own (the allocator design, 5.6, F9)
+        let waiters = st.disk_limit_waiters();
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
             let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
             if name != LOCAL {
@@ -1047,8 +1048,16 @@ impl Queue {
                 notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
             }
             notes.extend(notes_of(name));
-            let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
+            if let (Some(waiting), Some(limit)) = (
+                waiters.get(name),
+                rd.and_then(|rd| st.disk_limit_of(name, rd)),
+            ) {
+                notes.push(format!(
+                    "disk limit: {limit} disk jobs at one time; {waiting} jobs wait for it"
+                ));
+            }
+            let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             MachineLine {
                 name: name.to_string(),
                 free_mib: rd.map_or(0, |rd| rd.state.free_for_jobs_mib),

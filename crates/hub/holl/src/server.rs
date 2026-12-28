@@ -922,6 +922,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         front.settings.clone(),
     );
     crate::plugins::start(&front).await;
+    // a pack's operation that the last stop ended, and version folders that no record names
+    front.packs.open(env.clone()).await;
     phases.done("the plugins read");
     phases.starting("the gateway");
     front.core.runs.set_recovering(true);

@@ -28,6 +28,46 @@ const PLACES: &str = "A change of edit: {handle, lines: \"A-B\", new} replaces t
 {handle, new} (all of it), {handle, after: N, new}, {path, after: 0, new} and {path, create: true, new}. The handle is \
 that of a code answer; A, B and N are the file's line numbers. path:line and {path, lines} have no hash and are refused.";
 
+/// The forms of the string arguments, and what a tool's ops do where the name does not say it: (tool, ops, one line).
+const FORMS: &[(&str, &[&str], &str)] = &[
+    ("change", &["edit"], PLACES),
+    (
+        "change",
+        &["replace"],
+        "handles: a handle of a code answer (H:src/a.rs:3-9@…), path:line@hash (src/a.rs:12@1a2b3c) or path:all (every \
+         match in the file).",
+    ),
+    (
+        "change",
+        &["rename", "signature", "move"],
+        "def: the handle that code op=symbols or op=outline gave for the definition (H:src/a.rs#name:12-30@…), or \
+         path:line@hash of the line with its name (src/a.rs:12@1a2b3c); a handle of op=search is taken when its lines \
+         hold one definition and its #name, if it has one, is that definition. include, skip: path:line@hash, as a \
+         refusal lists them.",
+    ),
+    (
+        "change",
+        &["rename"],
+        "to of rename: the new name (`assist`).",
+    ),
+    (
+        "change",
+        &["move"],
+        "to of move: the file that takes the item (src/b.rs).",
+    ),
+    (
+        "change",
+        &["imports"],
+        "add, remove: [{path: the file, item: what follows `use`}], as {\"path\":\"src/a.rs\",\"item\":\"crate::b::C\"}.",
+    ),
+    (
+        "tx",
+        &["check"],
+        "check looks at the overlay only (the parse, the names, and the commands of workbench.format-command and \
+         workbench.file-rules-command) and runs no build and no test.",
+    ),
+];
+
 /// The ops of a workbench tool's schema: its own, and `help`.
 pub(super) fn with_help<'a>(ops: &[&'a str]) -> Vec<&'a str> {
     ops.iter().copied().chain([HELP]).collect()
@@ -100,10 +140,18 @@ fn help_of(tool: &str, ops: &[&str], only: Option<&str>) -> ToolResult {
     let mut lines = vec![format!(
         "{tool}: {{op, args}}; `*` marks a required argument."
     )];
-    // the places of `edit` are one of several forms, which the types of the schema cannot say
-    if tool == "change" && only.is_none_or(|n| n == "edit") {
-        lines.push(PLACES.to_owned());
-    }
+    // the forms of the strings, which the types of the schema cannot say: each once, for the ops that take it
+    lines.extend(
+        FORMS
+            .iter()
+            .filter(|(t, of, _)| {
+                *t == tool
+                    && ops
+                        .iter()
+                        .any(|op| only.is_none_or(|n| n == *op) && of.contains(op))
+            })
+            .map(|(.., words)| (*words).to_owned()),
+    );
     lines.extend(
         ops.iter()
             .filter(|op| only.is_none_or(|n| n == **op))
