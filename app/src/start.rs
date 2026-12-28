@@ -84,7 +84,7 @@ impl mynd::Present for Recent {
                     })
                     .width(mynd::Size::Fill(1.0))
                     .style(mynd::Style::Small)
-                    .cut();
+                    .cut_middle();
                     ui.when(
                         move |r| !it.missing(r) && !it.chord(r).is_empty(),
                         move |ui| {
@@ -129,8 +129,17 @@ pub fn after(roots: &[PathBuf], root: &Path, max: usize) -> Vec<PathBuf> {
     out
 }
 
-/// The rows ROOTS and GONE make.
-fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
+/// The folder ROOT as a row shows it: HOME in it is `~`.
+fn shown_path(root: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| root.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => root.to_string_lossy().into_owned(),
+    }
+}
+
+/// The rows ROOTS and GONE make, with HOME as `~` in their paths.
+fn rows_of(roots: &[PathBuf], gone: &[bool], home: Option<&Path>) -> Vec<Recent> {
     let first = (0..roots.len()).find(|i| !gone.get(*i).copied().unwrap_or(false));
     roots
         .iter()
@@ -141,10 +150,7 @@ fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
                 || r.to_string_lossy().into_owned(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            path: r
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            path: shown_path(r, home),
             chord: if i < KEYS {
                 (i + 1).to_string()
             } else {
@@ -165,6 +171,7 @@ pub struct Welcome {
     /// The roots the rows show, as the file last gave them, and which of them are gone.
     roots: Vec<PathBuf>,
     gone: Vec<bool>,
+    home: Option<PathBuf>,
     /// The folder each row object shows, as [`Welcome::sync`] last wrote it: a pressed row is read here at once, before
     /// the list can change its order.
     on_page: Rc<RefCell<Vec<(tafl::AnyObj, PathBuf)>>>,
@@ -213,6 +220,7 @@ impl Welcome {
             now,
             roots: Vec::new(),
             gone: Vec::new(),
+            home: None,
             on_page: Rc::default(),
             opens: Rc::default(),
             forgets: Rc::default(),
@@ -292,8 +300,11 @@ impl Welcome {
         self.gone = gone;
     }
 
-    /// The user's home folder: a row's path shows it as `~`.
-    pub fn set_home(&mut self, _home: Option<PathBuf>) {}
+    /// The user's home folder: a row's path shows it as `~`. A home that is the root of the file system, or none,
+    /// shortens nothing.
+    pub fn set_home(&mut self, home: Option<PathBuf>) {
+        self.home = home.filter(|h| h.parent().is_some());
+    }
     /// ROOT was opened: it is the newest. A folder that was gone stays so until a check says else; ROOT itself is here.
     pub fn remember(&mut self, root: &Path, max: usize) {
         let gone: Vec<&PathBuf> = self
@@ -382,7 +393,7 @@ impl Welcome {
         away: &str,
         gpu: &crate::embedder::Gpu,
     ) -> bool {
-        let want = rows_of(&self.roots, &self.gone);
+        let want = rows_of(&self.roots, &self.gone, self.home.as_deref());
         let have = self.rows(e);
         let now = self.state(e);
         let same_rows =

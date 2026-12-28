@@ -165,11 +165,14 @@ impl BlockRef<'_> {
     }
     /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
     pub fn cut_middle(&mut self) -> &mut Self {
-        self.mods(|m| m.cut = true)
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_middle = true;
+        })
     }
     /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
     pub fn stale(&mut self) -> &mut Self {
-        self.mods(|_| {})
+        self.mods(|m| m.stale = true)
     }
     /// A text that breaks into lines at its width.
     pub fn wrap(&mut self) -> &mut Self {
@@ -187,7 +190,7 @@ impl BlockRef<'_> {
     pub fn plain(&mut self) -> &mut Self {
         self.mods(|m| m.plain = true)
     }
-    /// The field is the head of its card: no ring of its own, except where the theme needs one (high contrast).
+    /// The field is the head of its card: no ring of its own, in any theme.
     pub fn head(&mut self) -> &mut Self {
         self.mods(|m| m.head = true)
     }

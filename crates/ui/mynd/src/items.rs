@@ -17,7 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, wrap_lines};
+use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -57,6 +57,8 @@ pub(crate) struct Emit<'a> {
     pub hover: Option<BlockId>,
     /// Whether the block being emitted is dimmed.
     pub dim: bool,
+    /// Whether what the block being emitted shows may be out of date.
+    pub stale: bool,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -112,7 +114,7 @@ impl Emit<'_> {
         // it stays in it)
         let outer = self.into;
         match kind {
-            Some(Kind::Card(Level::Overlay)) if outer.is_none() => {
+            Some(Kind::Card(Level::Overlay | Level::Modal)) if outer.is_none() => {
                 self.floats.push((b, Vec::new(), (0, 0)));
                 self.into = Some(self.floats.len() - 1);
             }
@@ -192,6 +194,11 @@ impl Emit<'_> {
     /// Whether B, or a block above it, is dimmed.
     fn dimmed(&self, b: BlockId) -> bool {
         self.above(b, |n, _| n.mods.dim)
+    }
+
+    /// Whether B, or a block above it, is stale.
+    fn staled(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.stale)
     }
 
     /// Whether B, or a block above it, is drawn on a selection's surface.
@@ -334,6 +341,7 @@ impl Emit<'_> {
         let off = self.disabled(b);
         let selected = self.selected_under(b);
         self.dim = self.dimmed(b);
+        self.stale = self.staled(b);
         // on a selection, high contrast has one ink (the selection's own); a key hint is muted, not subtle
         let hc = t.current_rings();
         let ink = |colour: Token| match colour {
@@ -423,6 +431,13 @@ impl Emit<'_> {
         match &n.kind {
             Kind::Card(level) => {
                 let (radius, shadow, blur, fall, ring) = match level {
+                    Level::Modal => (
+                        Token::RModal,
+                        Token::ShModal,
+                        Token::ShModalBlur,
+                        Token::ShModalY,
+                        Token::ShModalRing,
+                    ),
                     Level::Overlay => (
                         Token::RPop,
                         Token::ShPop,
@@ -439,15 +454,21 @@ impl Emit<'_> {
                     ),
                 };
                 let radius = t.metric(n.mods.round.unwrap_or(radius)).to_px_f32(s);
-                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge
-                let line = hairline(s) as i32;
+                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge.
+                // A modal's ring is as wide as the theme says (two in high contrast)
+                let wide = if *level == Level::Modal {
+                    u32::try_from(t.metric(Token::ShModalRingW).to_px(s).0.max(1)).unwrap_or(1)
+                } else {
+                    hairline(s)
+                };
+                let line = wide as i32;
                 let out = Rect::new(
                     Px(r.x - line),
                     Px(r.y - line),
                     Px(r.w + 2 * line),
                     Px(r.h + 2 * line),
                 );
-                let round = radius + hairline(s) as f32;
+                let round = radius + wide as f32;
                 let raised = *level != Level::InBuffer;
                 if raised {
                     self.push(Prim::Shadow {
@@ -471,7 +492,7 @@ impl Emit<'_> {
                         id: name.item(2),
                         rect: out,
                         radius: round,
-                        width: hairline(s),
+                        width: wide,
                         argb: t.colour(ring).to_argb(),
                     });
                 }
@@ -506,7 +527,12 @@ impl Emit<'_> {
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
                     // cached shaped line has, not by the sum of the rounded glyph advances
-                    let words = ellipsize(b2, self.fonts, role, text, r.w, s);
+                    let cut = if n.mods.cut_middle {
+                        ellipsize_middle
+                    } else {
+                        ellipsize
+                    };
+                    let words = cut(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
@@ -616,11 +642,9 @@ impl Emit<'_> {
                 let focused = self.focus == Some(b);
                 // a box around a plain field may show its focus already
                 let boxed = self.above(b, |m, _| m.mods.focus_within && m.mods.ring.is_some());
-                let ringed = if n.mods.head {
-                    focused && t.current_rings()
-                } else {
-                    !n.mods.plain || (focused && !boxed)
-                };
+                // the field that is the head of its card has none, in any theme: the caret and the line under it are
+                // the sign
+                let ringed = !n.mods.head && (!n.mods.plain || (focused && !boxed));
                 if ringed {
                     self.push(Prim::Ring {
                         id: name.item(0),
@@ -904,14 +928,23 @@ impl Emit<'_> {
     }
 
     /// COLOUR as the block being emitted draws it: a dimmed block's ink is the theme's faded colour (the look's
-    /// `.dim`), except in high contrast, where every text keeps its own.
+    /// `.dim`), except in high contrast, where every text keeps its own. A stale block's ink is as strong as the
+    /// alpha of the `stale` token says.
     fn ink(&self, colour: Token) -> u32 {
         let colour = if self.dim && !self.theme.current_rings() {
             Token::Faded
         } else {
             colour
         };
-        self.theme.colour(colour).to_argb()
+        let ink = self.theme.colour(colour).to_argb();
+        if !self.stale {
+            return ink;
+        }
+        // the colour is premultiplied: each channel takes the part, the alpha too
+        let part = self.theme.colour(Token::Stale).to_argb() >> 24;
+        [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
+            out | ((((ink >> shift) & 0xff) * part + 127) / 255) << shift
+        })
     }
 }
 

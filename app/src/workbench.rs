@@ -507,7 +507,12 @@ impl App {
             status: StatusBar {
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
-                index: if empty { String::new() } else { index },
+                // a hub that is away says nothing about its index: what is held may be out of date
+                index: if empty || !words.away.is_empty() {
+                    String::new()
+                } else {
+                    index
+                },
                 needs_you: attention,
                 cursor: file.cursor,
                 errors: self.counts.0,

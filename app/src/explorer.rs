@@ -76,6 +76,7 @@ tafl::model! {
         pub bar: u32,
         /// The hub is away: what the row says of git may be out of date, so its marks are weaker.
         pub stale: bool,
+        pub stale: bool,
     }
 }
 
@@ -188,14 +189,17 @@ pub(crate) fn file_icon(name: &str) -> &'static str {
     }
 }
 
-/// A git mark at the row's end: 12 px wide, centred, in the code font (the look's `.gm`).
-fn mark(ui: &mut mynd::Ui, text: &'static str, tone: mot::Token) {
-    ui.row(move |ui| {
+/// A git mark at the row's end: 12 px wide, centred, in the code font (the look's `.gm`); STALE: weaker.
+fn mark(ui: &mut mynd::Ui, text: &'static str, tone: mot::Token, stale: bool) {
+    let mut row = ui.row(move |ui| {
         ui.spacer();
         ui.label(text).style(mynd::Style::Mark).colour(tone);
         ui.spacer();
-    })
-    .width(Lp(mynd::kit::size::GIT_MARK));
+    });
+    row.width(Lp(mynd::kit::size::GIT_MARK));
+    if stale {
+        row.stale();
+    }
 }
 
 /// A git letter after a file's name, in the colour of its meaning (`window-dark.html`'s `gm` letters).
@@ -205,13 +209,14 @@ fn letter(
     marks: &'static [&'static str],
     text: &'static str,
     tone: mot::Token,
+    stale: bool,
 ) {
     ui.when(
         move |r| {
             let f = f.get(r);
             f.kind != "folder" && marks.contains(&f.git.as_str())
         },
-        move |ui| mark(ui, text, tone),
+        move |ui| mark(ui, text, tone, stale),
     );
 }
 
@@ -240,8 +245,9 @@ fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     .gap(Lp(size::TREE_GAP));
 }
 
-/// The row of one entry, one line; DIM for one that git ignores, HOLDS for a closed folder that holds the active file.
-fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: bool) {
+/// The row of one entry, one line; DIM for one that git ignores, HOLDS for a closed folder that holds the active file,
+/// STALE for marks that may be out of date.
+fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: bool, stale: bool) {
     use mot::Token as T;
     let mut row = ui.tree_row(move |ui| {
         ui.tree_lead(
@@ -331,14 +337,14 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
         // a folder that holds changes has a dot; a file has its letter
         ui.when(
             move |r| f.get(r).kind == "folder" && !f.get(r).git.is_empty(),
-            move |ui| mark(ui, "\u{25cf}", T::Warn),
+            move |ui| mark(ui, "\u{25cf}", T::Warn, stale),
         );
-        letter(ui, f, &["modified"], "M", T::Warn);
-        letter(ui, f, &["added"], "A", T::Ok);
-        letter(ui, f, &["untracked"], "U", T::Ok);
-        letter(ui, f, &["deleted"], "D", T::Error);
-        letter(ui, f, &["conflict"], "C", T::Error);
-        letter(ui, f, &["renamed"], "R", T::Info);
+        letter(ui, f, &["modified"], "M", T::Warn, stale);
+        letter(ui, f, &["added"], "A", T::Ok, stale);
+        letter(ui, f, &["untracked"], "U", T::Ok, stale);
+        letter(ui, f, &["deleted"], "D", T::Error, stale);
+        letter(ui, f, &["conflict"], "C", T::Error, stale);
+        letter(ui, f, &["renamed"], "R", T::Info, stale);
         ui.text(move |r| f.get(r).git_age).style(mynd::Style::Small);
     });
     // a click on the row runs the type's default command (the app takes it: `App::press`)
@@ -365,10 +371,12 @@ impl mynd::Present for File {
     /// its age); a note is an icon and a sentence in the tone of its state. An empty project folder is the kit's empty
     /// state instead.
     fn present(ui: &mut mynd::Ui, f: Obj<Self>) {
+        // the shape of the row, and on top of it whether its marks are stale
+        const STALE: u8 = 8;
         ui.switch(
             move |r| {
                 let f = f.get(r);
-                match (f.kind.as_str(), f.tone.as_str()) {
+                let shape = match (f.kind.as_str(), f.tone.as_str()) {
                     ("empty", _) => 1u8,
                     ("note", "error") => 2,
                     ("folder", _) if f.holds_open && f.git == "ignored" => 6,
@@ -377,9 +385,10 @@ impl mynd::Present for File {
                     ("file" | "folder", _) => 0,
                     // a note, a "more" row, a loading bar: a click on it does nothing
                     _ => 4,
-                }
+                };
+                shape | if f.stale { STALE } else { 0 }
             },
-            move |ui, shape| match *shape {
+            move |ui, state| match *state & !STALE {
                 1 => {
                     ui.empty_state(
                         "folder-open",
@@ -392,7 +401,10 @@ impl mynd::Present for File {
                     );
                 }
                 2 => refused(ui, f),
-                shape => tree_row(ui, f, (shape == 3 || shape == 6, shape >= 5), shape != 4),
+                shape => {
+                    let dim_holds = (shape == 3 || shape == 6, shape >= 5);
+                    tree_row(ui, f, dim_holds, shape != 4, *state & STALE != 0);
+                }
             },
         );
     }
@@ -988,6 +1000,10 @@ impl Explorer {
         let mut out = Vec::new();
         let q = self.query(e);
         self.walk(&q, &self.root, 0, &mut out);
+        // the hub is away: what each row says of git may be out of date
+        if !self.away.is_empty() {
+            out.iter_mut().for_each(|row| row.stale = true);
+        }
         out
     }
 

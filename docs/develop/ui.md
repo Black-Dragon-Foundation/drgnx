@@ -93,7 +93,9 @@ A scene fails when a part of the chrome could not be built: the picture would le
 errors and warnings in the status bar.
 A window with no project shows only the hub there. While a tab's file is read, the file's words in the bar (line,
 indent, encoding, line ending, language) keep their room and are not drawn (`unseen`), so no other part moves. An
-`input` that is the head of its card (`head`) has no ring of its own, except in high contrast.
+`input` that is the head of its card (`head`) has no ring of its own, in any theme: the caret and the line under it
+show where the keys are. A `text` with `cut` ends in an ellipsis where it does not fit; with `cut_middle` its middle
+goes and its end stays (a path). A block with `stale` draws its marks as strong as the `stale` token says.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
@@ -116,8 +118,8 @@ impl Present for File {
 - `Documents::present::<T>()` takes T's `Present` impl; `present_with` registers a form and a menu directly. A later
   registration of a type replaces the earlier one (a Luau overlay wins while it is loaded).
 - `ui.show(it)` and `ui.show_as(it, Form::Row)` build the object's presentation in a slab of its own. `Form` is
-  `Default`, `Row`, `Tab`, `Chip`, `Field`, `Gutter` or `Inline`; `Level` (`InBuffer`, `Raised`, `Overlay`) is the
-  look's elevation of a card.
+  `Default`, `Row`, `Tab`, `Chip`, `Field`, `Gutter` or `Inline`; `Level` (`InBuffer`, `Raised`, `Overlay`, `Modal`) is
+  the look's elevation of a card. A modal card (the palette) has the theme's `r-modal`, `sh-modal` and ring width.
 - `Documents::command::<T>(id, f)` is a typed command taking an `Obj<T>`; `command2::<T, U>` takes a T and a U (what
   a T dropped on a U runs). `Documents::run(e, id, args, origin)` runs one in a write transaction of its own.
 - For any block, `object(b)` is the object it shows (it or a block above it is a presentation or a list item),
@@ -135,7 +137,7 @@ instances. The host runs the engine's own frame (`tafl::Engine::frame`) first. T
    which rounds each edge on its own through `kvardi` (half away from zero), so the parts of a track sum to the track;
 3. places them, emits their display items (`items.rs`) and diffs them with the window's last items (`damage.rs`);
 4. gives the window's layer commits (`layers.rs`, the one store of what each layer drew last): the `Content` layer
-   (id 1) and one `Floating` layer per overlay card (`Level::Overlay`), which holds the card and everything inside it.
+   (id 1) and one `Floating` layer per overlay or modal card (`Level::Overlay`, `Level::Modal`), which holds the card and everything inside it.
    A card keeps its layer id while it shows, so a change under it never damages it. A layer's scene is `Some` only
    when an item of it changed, and its damage is exact; a new floating layer's damage is only its own items' reach,
    and a card that goes commits an empty scene over its old reach once.
@@ -559,7 +561,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   `file.show-all` lists it again with the method's most (20,000).
 - **States.** The first listing is three bars (one for a folder), with no animation: nothing moves while nothing changes.
   An empty project is the kit's empty state with its two actions (`file.new`, `file.open-folder`). A hub that is away
-  shows a chip and a notice under the head; the rows stay.
+  shows a chip and a notice under the head; the rows stay, their git marks weaker (`stale`), and the status bar says
+  nothing about the index.
+- **Keys.** `explorer.focus` shows the left dock of its window and gives the keys to its list; it has no key binding.
 - **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the empty state's buttons
   run `explorer.filter`, `explorer.toggle-changed`, `file.new`, `file.open-folder` and `file.show-all`. What asks the
   disk or the window (new file, open folder, rename, move) waits as an intent; `App::do_intents` runs it in the same

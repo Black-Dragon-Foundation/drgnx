@@ -31,7 +31,7 @@ const BTN_LEFT: u32 = 0x110;
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tafl::Engine;
@@ -340,6 +340,7 @@ impl App {
         let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
+        welcome.set_home(stig::Env::process().home().map(PathBuf::from));
         // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
         let roots = recent.list(b).unwrap_or_else(|e| {
             tracing::warn!("the recent projects were not read: {e}");

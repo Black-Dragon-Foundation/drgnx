@@ -226,18 +226,20 @@ pub struct Gateway {
 /// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
 /// path does not fit.
 fn start(app: &mut App, name: &str) {
-    let long =
-        "/projects/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
+    // a made-up home folder, so that the rows show it as `~`
+    let home = PathBuf::from("/people/dev");
+    let long = "src/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
     let first = if name == "start-long" {
-        PathBuf::from(long)
+        home.join(long)
     } else {
-        PathBuf::from("/projects").join("aurora")
+        home.join("src").join("aurora")
     };
     let roots = [
         first,
-        PathBuf::from("/projects").join("harbour-tools"),
+        home.join("src").join("harbour-tools"),
         PathBuf::from("/projects").join("old-notes"),
     ];
+    app.welcome.set_home(Some(home));
     app.welcome
         .set_recent(roots.to_vec(), vec![false, false, true]);
     // the scenes of an open on its way show the page of a ready desktop
