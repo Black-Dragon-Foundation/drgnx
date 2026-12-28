@@ -51,6 +51,12 @@ pub mod size {
     pub const FIELD: f32 = 28.0;
     pub const EMPTY_SIDE: f32 = 18.0;
     pub const EMPTY_TOP: f32 = 40.0;
+    /// A choice of several: the room around its parts and between them, a part's height and the room at its sides.
+    pub const CHOICE_GAP: f32 = 2.0;
+    pub const CHOICE_PART: f32 = 24.0;
+    pub const CHOICE_PAD: f32 = 10.0;
+    /// A switch, as wide and as high.
+    pub const SWITCH: (f32, f32) = (30.0, 18.0);
 }
 
 /// The text of a button and its room at each side; SMALL for the one of a notice or a strip.

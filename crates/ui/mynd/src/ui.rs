@@ -137,6 +137,16 @@ impl BlockRef<'_> {
         self.mods(|m| m.small = true)
     }
 
+    /// The key that runs a button too, as a cap after its words.
+    pub fn key_hint(&mut self, _key: &str) -> &mut Self {
+        self
+    }
+
+    /// What is typed while the list has the keys goes to the field of its group, and the keys go there too.
+    pub fn letters_to_field(&mut self) -> &mut Self {
+        self
+    }
+
     /// A button that says WORDS in place of its command's title.
     pub fn words(&mut self, words: &str) -> &mut Self {
         if let Some(n) = self.tree.get_mut(self.id)

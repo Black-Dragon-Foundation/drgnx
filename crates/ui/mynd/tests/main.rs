@@ -6,6 +6,7 @@
 mod common;
 
 mod build;
+mod control;
 mod graph;
 mod items;
 mod kit;

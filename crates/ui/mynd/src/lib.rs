@@ -9,6 +9,7 @@
 mod agent;
 mod block;
 mod commands;
+mod control;
 mod damage;
 mod drag;
 mod field;
