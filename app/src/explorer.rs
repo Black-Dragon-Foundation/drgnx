@@ -74,6 +74,8 @@ tafl::model! {
         pub tone: String,
         /// For a skeleton row: the width of its bar, logical px.
         pub bar: u32,
+        /// The hub is away: what the row says of git may be out of date, so its marks are weaker.
+        pub stale: bool,
     }
 }
 
@@ -101,6 +103,7 @@ impl File {
             git_age: String::new(),
             tone: String::new(),
             bar: 0,
+            stale: false,
         }
     }
 

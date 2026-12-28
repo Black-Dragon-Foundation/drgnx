@@ -279,6 +279,10 @@ pub(crate) struct Mods {
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.
     pub cut: bool,
+    /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
+    pub cut_middle: bool,
+    /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
+    pub stale: bool,
     /// A text that breaks into lines at its width.
     pub wrap: bool,
     /// A button that is the one action of its view: the accent's surface.

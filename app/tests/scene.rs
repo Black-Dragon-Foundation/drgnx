@@ -152,8 +152,10 @@ fn a_start_or_explorer_scene_shows_its_state() {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(shown), "{name} does not say {shown}: {text}");
         }
+        // with the hub away the status bar says nothing about its index
+        let text = render(b, "explorer-away", 1, None).unwrap().facts["text"].to_string();
+        assert!(!text.contains("index idle"), "explorer-away: {text}");
     })
-    .unwrap();
 }
 
 /// A `file` scene shows its source: the first line and a line with tabs, with or without colours.

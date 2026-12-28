@@ -57,6 +57,10 @@ kind = "colour"
 doc = "the text and icons of a dimmed row (a folder that is gone, an ignored file): weaker than a normal row, at least 4.5:1 on every surface and selection; high contrast does not dim and does not use it"
 
 [[token]]
+name = "stale"
+kind = "colour"
+doc = "how strong the marks of a row are that may be out of date (the hub is away): only the alpha is read; clear of dimming in high contrast (ff)"
+[[token]]
 name = "control"
 kind = "colour"
 doc = "the surface of a default button, a chip and other quiet controls (not a selection)"

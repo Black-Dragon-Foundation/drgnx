@@ -423,6 +423,7 @@ fn level(o: &Option<Table>) -> mlua::Result<Level> {
         None | Some("in-buffer") => Ok(Level::InBuffer),
         Some("raised") => Ok(Level::Raised),
         Some("overlay") => Ok(Level::Overlay),
+        Some("modal") => Ok(Level::Modal),
         Some(l) => Err(err(format!("there is no level `{l}`"))),
     }
 }

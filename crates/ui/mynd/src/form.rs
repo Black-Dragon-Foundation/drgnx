@@ -14,12 +14,13 @@ pub enum Form {
     Inline,
 }
 
-/// The look's elevations: in the buffer, raised (a card), an overlay (a popup or the palette).
+/// The look's elevations: in the buffer, raised (a card), an overlay (a popup), modal (the palette).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Level {
     InBuffer,
     Raised,
     Overlay,
+    Modal,
 }
 
 impl Level {
@@ -28,7 +29,7 @@ impl Level {
         match self {
             Level::InBuffer => mot::Token::Editor,
             Level::Raised => mot::Token::Panel,
-            Level::Overlay => mot::Token::Raised,
+            Level::Overlay | Level::Modal => mot::Token::Raised,
         }
     }
 }

@@ -349,6 +349,76 @@ fn a_dimmed_text_keeps_its_full_colour_in_high_contrast_only() {
     }
 }
 
+// Proves: the palette's card has the ring of the theme's modal width, and the field that is its head has no ring of
+// its own, also in high contrast and with the focus.
+#[test]
+fn a_modal_card_has_the_modal_ring_and_its_head_field_none() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            let q = ui.state("q", String::new());
+            ui.card(mynd::Level::Modal, move |ui| {
+                ui.input(q).head().label("Query").autofocus();
+            });
+        });
+        let ring = t.colour(Token::ShModalRing).to_argb();
+        let width = t.metric(Token::ShModalRingW).0 as u32;
+        assert_eq!(surfaces(&prims).1, [(ring, width)], "{theme}");
+    }
+}
+
+// Proves: a text that is cut in the middle keeps its first and its last letters, and is whole where it fits.
+#[test]
+fn a_text_cut_in_the_middle_keeps_its_end() {
+    const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
+    let (prims, _, _) = drawn(|ui| {
+        ui.row(|ui| {
+            ui.label(LONG).cut_middle();
+        })
+        .width(Lp(100.0));
+        ui.label("z");
+        ui.label("a");
+        ui.row(|ui| {
+            ui.label("aaz").cut_middle();
+        });
+    });
+    let drawn: Vec<Vec<u32>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => {
+                Some(run.glyphs.iter().map(|g| u32::from(g.key.glyph)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let (z, a) = (drawn[1][0], drawn[2][0]);
+    assert!(drawn[0].len() < LONG.len(), "cut by the clip: {drawn:?}");
+    assert_eq!(drawn[0].first(), Some(&a), "the start goes: {drawn:?}");
+    assert_eq!(drawn[0].last(), Some(&z), "the end goes: {drawn:?}");
+    assert_eq!(drawn[3], [a, a, z], "a name that fits is cut");
+}
+
+// Proves: the marks of a row that is stale are drawn at the look's strength (55 %), except in high contrast.
+#[test]
+fn a_stale_mark_is_weaker_except_in_high_contrast() {
+    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.row(|ui| {
+                ui.label("M").colour(Token::Warn);
+            })
+            .stale();
+        });
+        let whole = t.colour(Token::Warn).to_argb();
+        let drawn = runs(&prims)[0].2;
+        // premultiplied: each channel, the alpha too, is that part of the whole one
+        for shift in [24, 16, 8, 0] {
+            let was = (whole >> shift) & 0xff;
+            let want = if full { was } else { (was * 0x8c + 127) / 255 };
+            let got = (drawn >> shift) & 0xff;
+            assert!(got.abs_diff(want) <= 1, "{theme}: {drawn:#x} of {whole:#x}");
+        }
+    }
+}
+
 #[test]
 fn an_icon_button_has_no_surface_and_a_subtle_picture() {
     let (prims, _, t) = drawn(|ui| {

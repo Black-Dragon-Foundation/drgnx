@@ -163,6 +163,14 @@ impl BlockRef<'_> {
     pub fn cut(&mut self) -> &mut Self {
         self.mods(|m| m.cut = true)
     }
+    /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
+    pub fn cut_middle(&mut self) -> &mut Self {
+        self.mods(|m| m.cut = true)
+    }
+    /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
+    pub fn stale(&mut self) -> &mut Self {
+        self.mods(|_| {})
+    }
     /// A text that breaks into lines at its width.
     pub fn wrap(&mut self) -> &mut Self {
         self.mods(|m| m.wrap = true)

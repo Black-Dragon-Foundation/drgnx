@@ -1061,6 +1061,37 @@ fn after_esc_the_list_has_the_focus(b) {
     (stub, app, rt)
 }
 
+// Proves: `explorer.focus` gives the keys to the Explorer's list of its window, from a file's text and with the dock
+// hidden, which shows then.
+fn explorer_focus_gives_the_keys_to_the_explorer(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    for hidden in [false, true] {
+        let at = dir.path().join(if hidden { "hidden" } else { "shown" });
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        let (_stub, mut app, root) = opened(b, &rt, &at, tree(&[], &["a.rs", "b.rs"]));
+        app.pin_file_tab(1, &root.join("a.rs")).unwrap();
+        common::draw(&mut app, b, 1);
+        crate::pane::click_tab(&mut app, b, 1, "a.rs");
+        if hidden {
+            app.intent(1, |d, w| {
+                d.side(w, smidja::Region::Left, smidja::Vis::Hide, smidja::Origin::User)
+                    .map(|_| ())
+            })
+            .unwrap();
+            common::draw(&mut app, b, 1);
+        }
+        app.run_id(b, 1, "explorer.focus", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        assert_eq!(app.keys_in(1), None, "the text kept the keys, hidden {hidden}");
+        key_named(b, &mut app, lykill::Named::Down);
+        key_named(b, &mut app, lykill::Named::Enter);
+        assert!(tab_shows(&mut app, "b.rs"), "hidden {hidden}: {}", app.window_text(1));
+    }
+    ((), rt)
+}
+
 fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

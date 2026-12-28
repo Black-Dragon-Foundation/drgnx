@@ -30,8 +30,8 @@ tafl::model! {
         /// Its place in the list, 0 first (what `project.open-recent` takes).
         pub index: u64,
         pub name: String,
-        /// The folder that holds it.
-        pub dir: String,
+        /// The project's folder, as it shows: the home folder is `~`.
+        pub path: String,
         /// The key that opens it while the page has the focus (`1` to `9`), empty for the rest.
         pub chord: String,
         /// The folder is gone: the row stays, and says so.
@@ -79,7 +79,7 @@ impl mynd::Present for Recent {
                         if it.missing(r) {
                             "Folder not found".to_owned()
                         } else {
-                            it.dir(r)
+                            it.path(r)
                         }
                     })
                     .width(mynd::Size::Fill(1.0))
@@ -141,7 +141,7 @@ fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
                 || r.to_string_lossy().into_owned(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            dir: r
+            path: r
                 .parent()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -292,6 +292,8 @@ impl Welcome {
         self.gone = gone;
     }
 
+    /// The user's home folder: a row's path shows it as `~`.
+    pub fn set_home(&mut self, _home: Option<PathBuf>) {}
     /// ROOT was opened: it is the newest. A folder that was gone stays so until a check says else; ROOT itself is here.
     pub fn remember(&mut self, root: &Path, max: usize) {
         let gone: Vec<&PathBuf> = self

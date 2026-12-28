@@ -512,6 +512,80 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
     (app, rt)
 }
 
+// Proves: each command that the editor registers for a user is one that the app's one door of commands runs. The
+// list names those that only a click on their object runs, and the folds that no view has; a command that is neither
+// handled nor listed fails here, and so does a listed one that is handled now.
+fn every_registered_command_is_one_the_app_handles(b) {
+    const NOT_BY_NAME: [&str; 14] = [
+        "file.copy-path",
+        "file.move",
+        "file.preview",
+        "file.read-again",
+        "file.rename",
+        "file.reveal",
+        "file.show-all",
+        "file.stop-wait",
+        "fold.all",
+        "fold.none",
+        "fold.toggle",
+        "notices.dismiss",
+        "tab.activate",
+        "tab.close",
+    ];
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    let registry = bod::Registry::linked().unwrap();
+    let mut unhandled = Vec::new();
+    for command in registry.list() {
+        // an agent's command is run by `App::agent_ui`, with its grants
+        if command.exposure == bod::Exposure::Agent {
+            continue;
+        }
+        let id = command.id.0.as_str();
+        app.run_id(b, W, id, serde_json::Value::Null);
+        let key = format!("command:{id}");
+        let said = app.notices().window(0, 200).entries;
+        if said.iter().any(|n| {
+            n.notice.key.as_ref().is_some_and(|k| k.0 == key)
+                && n.notice.text.contains("cannot do this yet")
+        }) {
+            unhandled.push(id.to_owned());
+        }
+        crate::common::acts();
+        while crate::common::chooser().is_some() {}
+        key(&mut app, b, W, named(Named::Escape));
+    }
+    assert_eq!(unhandled, NOT_BY_NAME);
+    (app, rt)
+}
+
+fn the_palette_in_high_contrast_has_the_modal_ring(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    let theme = mot::Theme::builtin()
+        .into_iter()
+        .find(|t| t.name() == "high-contrast")
+        .unwrap();
+    key(&mut app, b, W, named(Named::F(1)));
+    let ring = theme.colour(mot::Token::ShModalRing).to_argb();
+    let rings: Vec<(u32, u32)> = app
+        .scene_frame(b, W, &theme)
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.scene.as_ref())
+        .flat_map(|s| s.layers.iter())
+        .flat_map(|p| p.prims.iter())
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Ring { argb, width, .. } => Some((*argb, *width)),
+            _ => None,
+        })
+        .collect();
+    assert!(rings.contains(&(ring, 2)), "{ring:#x}: {rings:x?}");
+    (app, rt)
+}
+
 fn the_windows_commands_of_the_palette_are_done_in_their_own_turn(b) {
     let rt = saman::Executor::new(1).unwrap();
     for (title, act) in [
