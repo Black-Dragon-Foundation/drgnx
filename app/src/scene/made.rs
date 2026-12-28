@@ -38,6 +38,9 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
         open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
         open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;
     }
+    if name.starts_with("file-select") {
+        open(app, "docs/notes.txt", NOTES, smidja::How::Pin)?;
+    }
     if let Some(state) = file_state(name) {
         show_state(app, state)?;
     }
@@ -104,6 +107,24 @@ pub(super) fn press_open_folder(b: &saman::Blocking, app: &mut App) -> villa::Re
     Ok(())
 }
 
+/// The commands that the scene NAME runs in the view of its file: a selection over several lines (`file-select-*`), or
+/// the cursor at the end of a line that is longer than the card (`file-side-*`), where the view moves to the side.
+pub(super) fn moves(name: &str) -> Vec<&'static str> {
+    if name.starts_with("file-select") {
+        // from the end of the first word, over the tabbed rows, to the end of the wide characters
+        let mut out = vec!["cursor.word-right"];
+        out.extend(["select.down"; 5]);
+        out.extend(["select.word-right"; 3]);
+        out
+    } else if name.starts_with("file-side") {
+        let mut out = vec!["cursor.down"; 29];
+        out.push("cursor.line-end");
+        out
+    } else {
+        Vec::new()
+    }
+}
+
 /// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).
 pub(super) fn file_state(name: &str) -> Option<&str> {
     let state = name.strip_prefix("file-")?.split('-').next()?;
@@ -155,6 +176,10 @@ fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Resul
 }
 
 const MANIFEST: &str = "[package]\nname = \"aurora\"\nversion = \"0.3.0\"\nedition = \"2024\"\n";
+
+/// The text of the `file-select` scenes: empty lines, tabs and wide characters.
+const NOTES: &str = "Replies that wait\n\n\tid\tsize\twaited\n\t7\t2 kB\t31 s\n\n\
+The sender of \u{8FD4}\u{4FE1} takes one reply at a time,\nso a slow client holds up only itself.\n";
 
 /// The source file of the `file` scenes: comments, strings, numbers, a line longer than the card and lines with tabs.
 const SOURCE: &str = r#"//! The gateway: one reply for each request, oldest first.

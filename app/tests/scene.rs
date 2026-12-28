@@ -170,6 +170,21 @@ fn a_file_scene_shows_the_text_of_its_file() {
     .unwrap();
 }
 
+/// The scenes of the cursor show where their commands left it.
+#[test]
+fn the_scenes_of_the_cursor_show_it() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("file-select-dark", "Ln 6, Col 17"),
+            ("file-side-light", "Ln 30, Col "),
+        ] {
+            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            assert!(text.contains(said), "{name}: {text}");
+        }
+    })
+    .unwrap();
+}
+
 /// Each approved state of a file's tab has its scene, and the scene shows the state.
 #[test]
 fn the_scenes_of_a_files_states_show_them() {
