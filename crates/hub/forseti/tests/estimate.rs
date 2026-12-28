@@ -1,7 +1,7 @@
 //! test-pattern: pure (D). The one estimate of a key per run mode (allocator design 5.2): memory p95 of the need peak,
 //! wall p50 and p95, CPU per wall second, the older-basis bound and the protected rule.
 
-use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, of};
+use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, UsualFrom, of};
 use forseti::history::{HistRow, MEM_BASIS, Reuse, RowSizing};
 use forseti::{Grant, Verdict};
 
@@ -349,6 +349,10 @@ fn cold(peaks: &[u64]) -> Vec<HistRow> {
 }
 
 fn beside(own: &[HistRow], near: &[&[HistRow]]) -> Option<u64> {
+    beside_from(own, near).map(|(usual, _)| usual)
+}
+
+fn beside_from(own: &[HistRow], near: &[&[HistRow]]) -> Option<(u64, UsualFrom)> {
     forseti::estimate::usual_beside(own, near, RunMode::Cold, &Default::default())
 }
 
@@ -358,7 +362,8 @@ fn beside(own: &[HistRow], near: &[&[HistRow]]) -> Option<u64> {
 fn a_key_with_few_runs_takes_its_usual_need_with_its_neighbours() {
     let (own, near) = (cold(&FEW), cold(&NEAR));
     assert_eq!(beside(&own, &[]), None, "five runs alone");
-    assert_eq!(beside(&own, &[&near]), Some(13_870));
+    let with = beside_from(&own, &[&near]);
+    assert_eq!(with, Some((13_870, UsualFrom::Near)));
     assert_eq!(beside(&cold(&[28_487]), &[&near]), Some(13_306), "one run");
     let far = cold(&[30_000; 20]);
     assert_eq!(
@@ -372,8 +377,8 @@ fn a_key_with_few_runs_takes_its_usual_need_with_its_neighbours() {
         "seven are not"
     );
     assert_eq!(
-        beside(&cold(&[9_000; 8]), &[&far]),
-        Some(9_000),
+        beside_from(&cold(&[9_000; 8]), &[&far]),
+        Some((9_000, UsualFrom::Own)),
         "its own only"
     );
 }
@@ -383,7 +388,8 @@ fn a_key_with_few_runs_takes_its_usual_need_with_its_neighbours() {
 #[test]
 fn the_neighbours_do_not_hide_a_tree_that_needs_more() {
     let near = cold(&NEAR);
-    assert_eq!(beside(&cold(&[28_000, 29_000]), &[&near]), Some(28_000));
+    let half = beside_from(&cold(&[28_000, 29_000]), &[&near]);
+    assert_eq!(half, Some((28_000, UsualFrom::Half)));
     let mut stopped = cold(&[27_000, 28_000, 29_000]);
     stopped.iter_mut().for_each(|r| r.disturbed = true);
     assert_eq!(beside(&stopped, &[&near]), Some(28_000), "paused runs");

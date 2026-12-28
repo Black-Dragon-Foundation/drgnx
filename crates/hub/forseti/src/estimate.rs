@@ -212,18 +212,33 @@ fn split(read: Vec<&HistRow>) -> (Vec<u64>, Vec<u64>) {
     )
 }
 
-/// The usual need of a key that has too few runs of its own for one ([`KeyEstimate::mem_usual_mib`]): the figure of its
-/// runs in MODE (OWN, its rows) together with those of the same stage on trees of a near size (NEAR: the rows of each
-/// key, the nearest size first), so that one large run is one run among many and never the normal case. A key of NEAR
-/// joins whole, and only while the runs are fewer than [`USUAL_RUNS`]. When the key has two runs or more, the figure is
-/// at least the one that half of them stay under: a tree that truly needs more is not hidden by its smaller neighbours.
-/// None: too few runs, also with the neighbours'. Rows of the other mode and of an older basis do not count.
+/// The runs that a usual need was read from, for the words of `jobs why`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsualFrom {
+    /// The key's own.
+    #[default]
+    Own,
+    /// The key's own and those of the same stage on trees of a near size.
+    Near,
+    /// Half of the key's own: that figure is over the one of all the near runs together.
+    Half,
+    /// Those of another key of the stage only: another tree size or selection.
+    Other,
+}
+
+/// The usual need of a key that has too few runs of its own for one ([`KeyEstimate::mem_usual_mib`]), and what it was
+/// read from: the figure of its runs in MODE (OWN, its rows) together with those of the same stage on trees of a near
+/// size (NEAR: the rows of each key, the nearest size first), so that one large run is one run among many and never the
+/// normal case. A key of NEAR joins whole, and only while the runs are fewer than [`USUAL_RUNS`]. When the key has two runs
+/// or more, the figure is at least the one that half of them stay under: a tree that truly needs more is not hidden by its
+/// smaller neighbours. None: too few runs, also with the neighbours'. Rows of the other mode and of an older basis do not
+/// count.
 pub fn usual_beside(
     own: &[HistRow],
     near: &[&[HistRow]],
     mode: RunMode,
     c: &crate::history::Counts,
-) -> Option<u64> {
+) -> Option<(u64, UsualFrom)> {
     let of_mode = |rows: &[HistRow]| {
         let all: Vec<&HistRow> = rows.iter().collect();
         let in_mode: Vec<&HistRow> = all
@@ -239,6 +254,7 @@ pub fn usual_beside(
     let (mut clean, mut lower) = of_mode(own);
     let mine = peaks(clean.clone(), &lower);
     let half = if mine.len() < 2 { 0 } else { rank(mine, 50) };
+    let mut from = UsualFrom::Own;
     for rows in near {
         if peaks(clean.clone(), &lower).len() >= USUAL_RUNS {
             break;
@@ -246,8 +262,14 @@ pub fn usual_beside(
         let (c, l) = of_mode(rows);
         clean.extend(c);
         lower.extend(l);
+        from = UsualFrom::Near;
     }
-    usual_of(clean, &lower).map(|u| u.max(half))
+    let usual = usual_of(clean, &lower)?;
+    Some(if half > usual {
+        (half, UsualFrom::Half)
+    } else {
+        (usual, from)
+    })
 }
 
 /// The usual need: the nearest-rank [`USUAL_PCT`] of the [`peaks`]. None: fewer than [`USUAL_RUNS`] of them, or no clean

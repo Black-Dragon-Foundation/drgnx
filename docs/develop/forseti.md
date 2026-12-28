@@ -261,15 +261,19 @@ a timer or a count of runs.
 - **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
   that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
   only when it is over the p75 of the clean ones. A key with fewer than 8 values reads the runs of the same stage, selection
-  and mode on trees of a near size on the machine together with its own, a whole key at a time and the nearest size first,
-  until 8 values are there (`estimate::usual_beside`, `forseti::near_size_keys`). So one large run is its p95 and never its
-  usual need (2026-12-28: one cold build of 28,487 MiB made each next build ask for the whole machine; its usual need is
-  13,870). With 2 runs or more of its own, the figure is at least the one that half of them stay under, so a tree that needs
-  more is not hidden by its smaller neighbours. Fewer than 8 values also with the neighbours, a protected job, a keyed job and a second try after an
-  when the machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the
-  difference to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it.
-- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, else the job's declared minimum. The
-  `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
+  and mode on trees of a near size (at most 2 buckets away: four times the size, or a quarter) on the machine together with
+  its own, a whole key at a time and the nearest size first, until 8 values are there (`estimate::usual_beside`,
+  `forseti::near_size_keys`). So one large run is its p95 and never its usual need (2026-12-28: one cold build of 28,487 MiB
+  made each next build ask for the whole machine; its usual need is 13,870). With 2 runs or more of its own, the figure is at
+  least the one that half of them stay under, so a tree that needs more is not hidden by its smaller neighbours. Fewer than
+  8 values also with the neighbours, a protected job, a keyed job and a second try after an `oom` have none.
+  `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one when the
+  machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the difference
+  to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it. `jobs why` says
+  which runs the figure was read from (`estimate::UsualFrom`), and reads a job that has no machine yet on the runner with
+  the most `pause_swap_mib`.
+- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, and at least the job's declared
+  minimum. The `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
   allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
   job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
   line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,

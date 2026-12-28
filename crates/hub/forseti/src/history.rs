@@ -260,15 +260,22 @@ pub fn sibling_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec
     found.into_iter().map(|(_, b, k)| (b, k)).collect()
 }
 
-/// The keys of ALL that are KEY's stage with the same selection class on a tree of another size, the nearest size first:
-/// the [`sibling_keys`] whose runs do the same work.
+/// How far the size of a tree may be from another's for its runs to say what usually is needed there, in buckets (each is
+/// twice the size of the one before it): a tree that grew far more does other work.
+const NEAR_BUCKETS: u8 = 2; // fixed: ratio — four times the size, or a quarter
+
+/// The keys of ALL that are KEY's stage with the same selection class on a tree of a near size ([`NEAR_BUCKETS`]), the
+/// nearest size first: the [`sibling_keys`] whose runs do the same work. None for a key that names no size.
 pub fn near_size_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
-    let class = |k: &str| k.split('\u{1f}').nth(4).map(str::to_string);
-    let own = class(key);
+    let part = |k: &str, n: usize| k.split('\u{1f}').nth(n).map(str::to_string);
+    let class = part(key, 4);
+    let Some(own) = part(key, 5).and_then(|b| b.parse::<u8>().ok()) else {
+        return vec![];
+    };
     sibling_keys(key, all)
         .into_iter()
+        .filter(|(bucket, k)| bucket.abs_diff(own) <= NEAR_BUCKETS && part(k, 4) == class)
         .map(|(_, k)| k)
-        .filter(|k| class(k) == own)
         .collect()
 }
 

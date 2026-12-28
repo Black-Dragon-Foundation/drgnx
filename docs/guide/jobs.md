@@ -294,12 +294,14 @@ paused job goes on under `under` percent, or after `look` windows in which the p
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`;
-on a machine that can pause a job, `need: about 12000 MiB (three of four such runs stay under it), up to 17000 MiB`;
+on a machine that can pause a job, `need: about 12000 MiB (three of four runs of its key stay under it), up to 17000 MiB`;
 or the job's declared minimum while there is no estimate), the `no rows` line while its key has no runs at all, the
 `warm mode` (earned when the key's newest 5 runs on the machine were all warm, `warm-hits`), and one `oom re-run` line
-for each attempt that ended `oom`. A stage whose tree crossed a size bucket has no runs under its new key: its figure
-is the one of the same stage on the nearest tree size on that machine, and its grant holds that figure. Until the new key
-has 8 runs, the larger memory figure of the two counts.
+for each attempt that ended `oom`. For a job that waits, the figures are those of the machine that can pause it, if there is
+one. A stage whose tree crossed a size bucket has no runs under its new key: its figure is the one of the same stage on the
+nearest tree size on that machine. Until the new key has 8 runs, its p95 is the larger one of the two, and its usual need is
+read from its own runs together with those on trees of near sizes (up to four times larger or smaller). So one large run does
+not make each later run ask for that much. The `need` line names the runs that the figure was read from.
 
 The keys `cold-runs`, `heavy-units`, `keep-warm` and `keep-for` are gone (the history keeps what the estimate reads):
 a table that still has one gets the answer of any key that is no sizing setting.

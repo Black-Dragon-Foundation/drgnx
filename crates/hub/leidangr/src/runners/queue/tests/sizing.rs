@@ -489,6 +489,64 @@ const BUILDS_NOW: [(u64, bool, bool); 28] = [
     (21_768, true, false),
 ];
 
+/// The build stage on a tree of size BUCKET.
+fn build_of(bucket: u8) -> JobSpec {
+    let mut spec = blank_spec("x1");
+    spec.suite = Some("build".into());
+    spec.derived.tree_bucket = Some(bucket);
+    spec
+}
+
+/// MACHINE's history gets RUNS (peak, warm, paused) of the build on a tree of size BUCKET, from the time FROM on.
+fn learn_builds(q: &Queue, machine: &str, bucket: u8, from: u64, runs: &[(u64, bool, bool)]) {
+    let key = forseti::history_key(&build_of(bucket));
+    let (machine, runs) = (machine.to_string(), runs.to_vec());
+    q.core(move |st| {
+        let settings = st.settings_of(&machine, None);
+        for (at, (peak, warm, paused)) in (from..).zip(runs) {
+            let row = HistRow {
+                key: key.clone(),
+                machine: machine.clone(),
+                grant: forseti::Grant {
+                    cores: 24,
+                    mem_cap_mib: 0,
+                    reserve_mib: 0,
+                },
+                wall_s: 300.0,
+                cpu_s: 1200.0,
+                mem_peak_mib: peak,
+                verdict: forseti::Verdict::Pass,
+                disturbed: paused,
+                at,
+                in_place: warm,
+                disk_gib: None,
+                io_mib: 0,
+                sz: forseti::RowSizing {
+                    reuse: if warm {
+                        forseti::history::Reuse::SameEpoch
+                    } else {
+                        forseti::history::Reuse::None
+                    },
+                    ..Default::default()
+                },
+            };
+            st.learn(row, &settings);
+        }
+    });
+}
+
+/// What the start of the build on a tree of size 6, changed by CHANGE, asks r1 for when r1 has swap: the reserve and its
+/// cache margin.
+fn build_need(q: &Queue, change: fn(&mut JobSpec), evictions: u32, oomed: bool) -> u64 {
+    let mut spec = build_of(6);
+    change(&mut spec);
+    q.core(move |st| {
+        let est = st.estimate_on(&spec, None, "r1", evictions, oomed);
+        let e = forseti::grant::reserve_mib(&est, spec.mem_mib.min, 73_728);
+        e + forseti::control::cache_margin(e)
+    })
+}
+
 /// [D] pure (the desktop, 2026-12-28 23:07: each build asked for 31,336 MiB, more than the machine has, because one cold
 /// run had used 28,487): the history as the desktop's store has it gives the usual need of the stage's cold runs at the
 /// first question, with nothing to clean up. The jobs that a pause cannot help, and one that declares more, keep the
@@ -499,58 +557,10 @@ fn one_large_run_in_the_history_does_not_make_each_build_ask_for_the_machine() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let of = |bucket: u8| {
-                let mut spec = blank_spec("x1");
-                spec.suite = Some("build".into());
-                spec.derived.tree_bucket = Some(bucket);
-                spec
-            };
-            let learn = |bucket: u8, from: u64, runs: Vec<(u64, bool, bool)>| {
-                let key = forseti::history_key(&of(bucket));
-                q.core(move |st| {
-                    let settings = st.settings_of("r1", None);
-                    for (at, (peak, warm, paused)) in (from..).zip(runs) {
-                        let row = HistRow {
-                            key: key.clone(),
-                            machine: "r1".into(),
-                            grant: forseti::Grant {
-                                cores: 24,
-                                mem_cap_mib: 0,
-                                reserve_mib: 0,
-                            },
-                            wall_s: 300.0,
-                            cpu_s: 1200.0,
-                            mem_peak_mib: peak,
-                            verdict: forseti::Verdict::Pass,
-                            disturbed: paused,
-                            at,
-                            in_place: warm,
-                            disk_gib: None,
-                            io_mib: 0,
-                            sz: forseti::RowSizing {
-                                reuse: if warm {
-                                    forseti::history::Reuse::SameEpoch
-                                } else {
-                                    forseti::history::Reuse::None
-                                },
-                                ..Default::default()
-                            },
-                        };
-                        st.learn(row, &settings);
-                    }
-                });
-            };
-            learn(5, 10, BUILDS_BEFORE.to_vec());
-            learn(6, 100, BUILDS_NOW.to_vec());
-            // what the start asks for on a machine with swap: the reserve and its cache margin
+            learn_builds(&q, "r1", 5, 10, &BUILDS_BEFORE);
+            learn_builds(&q, "r1", 6, 100, &BUILDS_NOW);
             let need = |change: fn(&mut JobSpec), evictions: u32, oomed: bool| {
-                let mut spec = of(6);
-                change(&mut spec);
-                q.core(move |st| {
-                    let est = st.estimate_on(&spec, None, "r1", evictions, oomed);
-                    let e = forseti::grant::reserve_mib(&est, spec.mem_mib.min, 73_728);
-                    e + forseti::control::cache_margin(e)
-                })
+                build_need(&q, change, evictions, oomed)
             };
             assert_eq!(need(|_| {}, 0, false), 15_257);
             let careful = 31_336;
@@ -559,8 +569,60 @@ fn one_large_run_in_the_history_does_not_make_each_build_ask_for_the_machine() {
             assert_eq!(need(|_| {}, 0, true), careful, "after an oom");
             assert_eq!(need(|s| s.mem_mib.min = 20_000, 0, false), 22_000);
             // the next warm run earns the warm mode, whose own runs are enough
-            learn(6, 200, vec![(9_000, true, false)]);
+            learn_builds(&q, "r1", 6, 200, &[(9_000, true, false)]);
             assert_eq!(need(|_| {}, 0, false), 11_571);
+        })
+    })
+    .unwrap();
+}
+
+/// [D] pure: the runs on trees of a near size count on their own machine only; the key's own runs count from every machine,
+/// as they do for its p95.
+#[test]
+fn the_neighbours_of_another_machine_do_not_count() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (q, _rx) = test_queue(b, one.path(), None, true);
+            learn_builds(&q, "r2", 5, 10, &BUILDS_BEFORE);
+            learn_builds(&q, "r1", 6, 100, &BUILDS_NOW);
+            assert_eq!(build_need(&q, |_| {}, 0, false), 31_336);
+            let (q, _rx) = test_queue(b, two.path(), None, true);
+            learn_builds(&q, "r1", 5, 10, &BUILDS_BEFORE);
+            learn_builds(&q, "r2", 6, 100, &BUILDS_NOW);
+            assert_eq!(build_need(&q, |_| {}, 0, false), 15_257);
+        })
+    })
+    .unwrap();
+}
+
+/// [D] pure (the desktop, 2026-12-29): `jobs why` of a job that waits, and so has no machine, reads the history of the
+/// runner that can pause it and names the need that an offer there carries, not the careful figure of this machine, which
+/// has no swap for a pause.
+#[test]
+fn jobs_why_of_a_waiting_job_names_the_need_on_the_runner_that_can_pause_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            for name in ["r0", "r1"] {
+                add(&q, name, 600);
+                hello_free(&q, name, true, 100, 100);
+            }
+            learn_builds(&q, "r1", 5, 10, &BUILDS_BEFORE);
+            learn_builds(&q, "r1", 6, 100, &BUILDS_NOW);
+            q.core(|st| {
+                let r = st.runners.get_mut("r1").and_then(|r| r.ready.as_mut());
+                r.expect("r1 said its state").state.pause_swap_mib = 73_728;
+            });
+            let mut waits = job("w1", Priority::P3, 64);
+            waits.spec.suite = Some("build".into());
+            waits.spec.derived.tree_bucket = Some(6);
+            q.submit_on_owner(waits, 300);
+            let lines = q.wait_lines_on_owner("w1", 300);
+            let words = "need: about 13870 MiB (three of four runs of this stage stay under it, on trees of this size and \
+                         of near sizes), up to 28487 MiB";
+            assert!(lines.iter().any(|l| l == words), "{lines:?}");
         })
     })
     .unwrap();
