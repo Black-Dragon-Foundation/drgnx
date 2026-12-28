@@ -9,7 +9,7 @@
 {"do": "connect", "conn": "s", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"gated\"", "within_ms": 30000}
-{"do": "spawn", "capture": "ls", "argv": ["/bin/sh", "-c", "ls $SOCKET_DIR/s"], "capture_stdout": {"regex": "^(\\S+)$", "name": "sid"}}
+{"do": "spawn", "capture": "ls", "argv": ["/bin/sh", "-c", "ls $SOCKET_DIR/s"], "capture_stdout": {"regex": "(\\S+)", "name": "sid"}}
 {"do": "send", "conn": "d", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "kept for later"}}}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from asession where sid = '$sid' and queue like '%kept for later%'", "rows": [[1]], "within_ms": 10000}
 {"do": "write_file", "path": "$ROOT/new-gate", "mode": "600", "text": "go\n"}
