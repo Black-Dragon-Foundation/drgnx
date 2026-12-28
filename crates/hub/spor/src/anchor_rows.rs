@@ -178,6 +178,28 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the rows at or after `from` in the journal of `doc` in `root`: the row that is put at `from` next is the
+    /// newest one. A journal that was made again starts at a lower place than the rows of the one before it.
+    pub fn drop_journal_bases_from(
+        &mut self,
+        root: &Path,
+        doc: DocId,
+        from: JournalPos,
+    ) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from journal_base where root = ?1 and doc = ?2 and (segment, offset) >= (?3, ?4)",
+                (
+                    root.to_string_lossy().as_ref(),
+                    doc.0 as i64,
+                    from.segment,
+                    from.offset as i64,
+                ),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
     /// The stream `s` took the file at `rel` from the disk: the text that a withheld row of it stood for is there now.
     /// The row stays as the place in the journal, with no version, so typing on it stays out of the stream.
     pub fn disk_taken(&mut self, s: StreamId, rel: &Path) -> villa::Result<()> {

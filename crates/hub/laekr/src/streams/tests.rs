@@ -1062,6 +1062,43 @@ fn a_worktree_leaves_a_private_file_as_it_is() {
             matches!(state, spor::WorktreeState::Materialised { .. }),
             "{state:?}"
         );
+        // the user is told that the change was not taken
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        let not_taken = told
+            .iter()
+            .any(|e| e.kind == "notice" && e.payload.contains("not-taken:src/key.rs"));
+        assert!(not_taken, "{told:?}");
+    })
+}
+
+/// A link in the worktree at a private file is not followed into the folder that takes its place.
+#[test]
+fn a_worktree_does_not_copy_what_a_link_at_a_private_file_leads_to() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, _, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        let at = svc.worktree_path(s).join("src");
+        eitri::fs::create_dir_all_async(&at).await.unwrap();
+        let other = d.path().join("other");
+        eitri::fs::write_async(&other, "other\n").await.unwrap();
+        eitri::fs::symlink_async(&other, at.join("key.rs"))
+            .await
+            .unwrap();
+        let got = svc.worktree(s, Need::Agent).await;
+        assert!(got.is_err(), "{got:?}");
+        let md = eitri::fs::symlink_metadata_async(at.join("key.rs"))
+            .await
+            .unwrap();
+        assert!(md.file_type().is_symlink(), "the folder stays as it is");
     })
 }
 

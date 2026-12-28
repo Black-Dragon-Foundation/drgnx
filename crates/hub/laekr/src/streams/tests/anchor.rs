@@ -1771,6 +1771,90 @@ case!(the_typing_in_a_private_file_tells_the_user_nothing, b, {
     assert!(!told.iter().any(|e| e.kind == "notice"), "{told:?}");
 });
 
+case!(the_disk_read_asks_about_the_file_that_a_link_leads_to, b, {
+    let mut p = proj("v0\n", b).await;
+    p.svc.set_hooks(Hooks {
+        private: Arc::new(|paths: Vec<PathBuf>| {
+            let word = |at: &PathBuf| match at.ends_with("held.key") {
+                true => Privacy::Denied,
+                false => Privacy::Ignored,
+            };
+            Ok(paths.iter().map(word).collect())
+        }),
+        ..Hooks::default()
+    });
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.text_method().await, Ok(Some("v0\nx".to_owned())));
+    for (name, reads) in [("plain.txt", true), ("held.key", false)] {
+        let other = p.dir.join(name);
+        eitri::fs::write(b, &other, "there\n").unwrap();
+        eitri::fs::remove_file(b, p.file()).unwrap();
+        eitri::fs::symlink(b, &other, p.file()).unwrap();
+        let got = p.text_method().await;
+        match reads {
+            true => assert_eq!(got, Ok(Some("there\n".to_owned()))),
+            false => assert!(
+                matches!(&got, Err(why) if why.contains("keeps no history")),
+                "{got:?}"
+            ),
+        }
+    }
+    // a file over the limit of a read is not read
+    eitri::fs::remove_file(b, p.file()).unwrap();
+    eitri::fs::write(b, p.file(), vec![b'a'; (64 << 20) + 1]).unwrap();
+    let got = p.text_method().await.map(|t| t.map(|t| t.len()));
+    assert!(
+        matches!(&got, Err(why) if why.contains("keeps no history")),
+        "{got:?}"
+    );
+});
+
+// a journal that was made again starts at a lower place than the rows of the one before it
+case!(a_row_of_an_older_journal_does_not_hide_a_withheld_one, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    let s = p.trunk;
+    let doc = p
+        .svc
+        .call(move |b, st| st.paths(b, s))
+        .await
+        .unwrap()
+        .unwrap()[Path::new("a.txt")];
+    let row = spor::JournalBase {
+        segment: 9,
+        offset: 0,
+        hash: hash("v0\n"),
+        stream: s,
+        stream_doc: doc,
+        anchor: Some(Version::default()),
+        why: None,
+        unsaved: false,
+        rel: Some(PathBuf::from("a.txt")),
+        replaces: None,
+    };
+    let (root, journal) = (p.root.clone(), p.doc());
+    p.svc
+        .call(move |_b, st| st.put_journal_base(&root, journal, &row))
+        .await
+        .unwrap()
+        .unwrap();
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    let bases = p.bases().await;
+    assert!(bases.iter().all(|r| r.segment != 9), "{bases:?}");
+    let got = p.text_method().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("Save the file")),
+        "{got:?}"
+    );
+});
+
 // the editor opened the private file and typed nothing: the typing after it is normal again stands on that opening
 case!(
     a_private_opening_with_no_typing_lets_no_later_typing_stand_on_an_older_text,

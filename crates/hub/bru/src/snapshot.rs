@@ -156,6 +156,9 @@ pub(crate) fn commit_of(
 }
 
 /// A commit whose tree is the files of stream `s`, byte for byte, with `parent` as its parent. No ref is touched.
+///
+/// No product code may call this yet: a private file that becomes normal again, or has no entry in `parent`, is not
+/// handled in all cases.
 pub fn snapshot(
     b: &saman::Blocking,
     repo: &gix::Repository,

@@ -112,8 +112,12 @@ the store drops the events it has by id. A job that panics on the store's thread
   that stands on such a row has no version and stays out, and it sets `unsaved`. A file that becomes private later
   keeps what the stream had; nothing of it is removed. The store never prunes such a row while no version stands
   after it; of those rows it keeps the newest one only, so typing does not make them grow.
+  After a change of `.gitignore` or of the deny list the stream's text does not come back by itself: open the file,
+  save it, or let an agent's take of the disk bring it. Until then it is "not known", and a new branch from the history
+  does not get the file.
   While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
-  `streams/text` of a trunk answers from the file on the disk, unless the file is denied or secret. It keeps no copy.
+  `streams/text` of a trunk answers from the file on the disk, unless the file, or the file that its links lead to, is
+  denied or secret. It keeps no copy.
   A walk over all the files of a stream (`Store::walk`, the one place) leaves such a file out and does not fail. To
   leave a file out is not to delete it or to empty it: a snapshot keeps the entry that the parent commit has, a
   restore and a take of a commit do not change the file, a worktree keeps the file that it has, its check takes

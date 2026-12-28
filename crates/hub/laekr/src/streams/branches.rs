@@ -218,8 +218,13 @@ pub(crate) fn seed_fork(
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
-        // the user asked for this: a refusal that says what to do, not a fault
         if st.not_known(doc)? {
+            // a saved private file has all of its text on the disk: the branch starts, and the file is left out
+            if !st.not_known_for_disk(doc)? {
+                tracing::info!(path = %path.display(), "streams: a new branch does not take a private file");
+                continue;
+            }
+            // the user asked for this: a refusal that says what to do, not a fault
             return Err(villa::Error::refused(format!(
                 "{}: the hub does not know the editor's text of this file, so no branch starts from it yet. Save the \
                  file in the editor, or choose in the strip above it, then start again.",

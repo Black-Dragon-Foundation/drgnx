@@ -2,6 +2,7 @@
 //! with one state (`spor::WorktreeState`, a row of the store) and one owner of that state: the store's `transition`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 
 use skra::{StreamId, WriterId};
@@ -158,13 +159,22 @@ fn place(
         }
         staged.sync(b)?;
     }
-    // a left-out file that the folder has already keeps its bytes in the one that takes its place
+    // a left-out file that the folder has already keeps its bytes in the one that takes its place. No link is followed:
+    // one could lead to a file that nobody may copy, so the folder stays as it is then
     for path in now.left_out.iter().filter(|p| plain(p)) {
-        match eitri::fs::read(b, dir.join(path)) {
-            Ok(bytes) => staged.put(b, path, Some(&bytes))?,
+        match eitri::fs::symlink_metadata(b, dir.join(path)) {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         }
+        let folder = eitri::fs::open(b, dir)?;
+        let bytes = eitri::read_regular(b, folder.as_fd(), path, 64 << 20).map_err(|e| {
+            villa::Error::refused(format!(
+                "{}: the worktree cannot be made again with this file: {e}",
+                path.display()
+            ))
+        })?;
+        staged.put(b, path, Some(&bytes))?;
         staged.sync(b)?;
     }
     staged.publish(b)?;
@@ -313,6 +323,18 @@ pub(super) fn check_inner(
         if !plain(rel) || einherjar::pair::disk::is_temporary(rel) {
             continue;
         }
+        // a file that a walk leaves out is never read and never put back: the store has no text to put
+        if st.left_out(b2, s, rel)? {
+            st.notice(
+                s,
+                &format!("not-taken:{}", rel.display()),
+                &format!(
+                    "A change of {} in a worktree was not taken: the hub keeps no text of this file.",
+                    rel.display()
+                ),
+            )?;
+            continue;
+        }
         let abs = dir.join(rel);
         let disk = match eitri::fs::read(b2, &abs) {
             Ok(b) => Some(b),
@@ -322,10 +344,6 @@ pub(super) fn check_inner(
                 continue;
             }
         };
-        // a file that a walk leaves out is never put back: the store has no text to put
-        if st.left_out(b2, s, rel)? {
-            continue;
-        }
         let current = st.text(b2, s, rel)?;
         if disk == current {
             continue;

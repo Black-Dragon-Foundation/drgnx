@@ -5,6 +5,7 @@
 //! `transition` keeps the outcome with the change, and a repeat of the key answers the first outcome.
 
 use std::collections::BTreeSet;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -354,7 +355,8 @@ impl Service {
     }
 
     /// The file at REL (from the top of the checkout) of the checkout of BRANCH as it is on the disk now; none when it is
-    /// gone. A denied or secret file is read by nobody, and the store gets no copy of the text.
+    /// gone. A denied or secret file is read by nobody, under this name or under the one that its links lead to, and the
+    /// store gets no copy of the text.
     async fn disk_text(
         &self,
         branch: spor::RepoBranch,
@@ -369,16 +371,25 @@ impl Service {
                 .find(|root| super::sessions::repo_branch(b, root, &branch.name) == branch)
                 .ok_or_else(refused)?;
             let file = bru::Top::of(b, root).join(&rel);
+            let true_path = match eitri::fs::canonicalize(b, &file) {
+                Ok(at) => at,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(refused()),
+            };
             // asked anew: the lists can have changed since the hub kept the text out
-            let word = (hooks.private)(vec![file.clone()])?.first().copied();
-            if !matches!(word, Some(Privacy::Normal | Privacy::Ignored)) {
+            let words = (hooks.private)(vec![file, true_path.clone()])?;
+            let may = |w: &Privacy| matches!(w, Privacy::Normal | Privacy::Ignored);
+            if words.len() != 2 || !words.iter().all(may) {
                 return Err(refused());
             }
-            match eitri::fs::read(b, &file) {
-                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(refused()),
-            }
+            let (Some(folder), Some(name)) = (true_path.parent(), true_path.file_name()) else {
+                return Err(refused());
+            };
+            // no link is followed here: the bytes are of the file that was asked about
+            let folder = eitri::fs::open(b, folder).map_err(|_| refused())?;
+            let bytes = eitri::read_regular(b, folder.as_fd(), Path::new(name), 64 << 20)
+                .map_err(|_| refused())?;
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
         })
         .await?
     }

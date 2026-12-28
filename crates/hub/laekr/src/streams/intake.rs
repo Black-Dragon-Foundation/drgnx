@@ -314,6 +314,8 @@ fn withhold(
         Err(_) => true,
     };
     let place = (from.segment, from.offset);
+    // no row stands after the new one, or the reads would not see it
+    st.drop_journal_bases_from(p.root, doc, from)?;
     let s = kept_out(b, st, p, news, place, why.clone(), unsaved)?;
     let mut bad = Vec::new();
     if news.events.iter().any(|e| is_text(&e.op)) {
