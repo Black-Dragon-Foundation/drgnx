@@ -97,6 +97,39 @@ fn a_light_job_passes_a_full_disk_limit() {
     });
 }
 
+// [D] a frozen job does no disk work: its place is free while it stands. When it goes on, more run than the number, and
+// a new job waits until fewer do; nothing that runs waits, so nothing jams
+#[test]
+fn a_frozen_job_holds_no_place() {
+    with_r1(|q| async move {
+        three_run(&q);
+        q.submit_on_owner(of_project("x1", "p1"), 101);
+        assert_eq!(offered(&q, 101), None);
+        let r = current(&q, "x2");
+        super::frozen_move::froze(&q, &r, 102);
+        assert_eq!(offered(&q, 102).as_deref(), Some("r1"));
+        let x1 = current(&q, "x1");
+        admitted(&q, "r1", &x1, 256, 103);
+        started(&q, "r1", &x1, 103);
+        let thaw = Frame::Thawed { r, frozen_ms: 1000 };
+        frame(&q, "r1", thaw, 104);
+        q.submit_on_owner(of_project("x5", "p5"), 104);
+        let at = |now| {
+            pull_now(&q, "r1", now);
+            q.tick(now);
+            q.row_on_owner("x5").unwrap().machine
+        };
+        assert_eq!(at(104), None);
+        let full = |running| forseti::WaitReason::DiskLimit { running, limit: 3 };
+        assert_eq!(waits(&q, "x5"), [full(4)]);
+        ends(&q, "x3", 105);
+        assert_eq!(at(105), None);
+        assert_eq!(waits(&q, "x5"), [full(3)]);
+        ends(&q, "x4", 106);
+        assert_eq!(at(106).as_deref(), Some("r1"));
+    });
+}
+
 // [D] the setting of the machine's kind switches the limit off, and the job starts
 #[test]
 fn the_setting_switches_the_limit_off() {
@@ -110,19 +143,40 @@ fn the_setting_switches_the_limit_off() {
     });
 }
 
+/// Three disk runs on r1 in which the disk was not full and one job waited for a place: the number goes up to 4.
+const THREE_RUNS_THAT_WAITED: &str = "insert into rq_disk(job, attempt, machine, priority, started, ended, disk_job, \
+     by_hand, late, facts, read_mib, written_mib, minutes) select id.column1, 1, 'r1', 3, 0, 360, 1, 0, 0, 1, 250, 250, \
+     '[[120,60000,3000,50,50,300,0,0,0],[180,60000,3000,50,50,300,0,0,0],[240,60000,3000,50,50,300,0,0,0],\
+     [300,60000,3000,50,50,300,0,0,0],[360,60000,3000,50,50,300,0,0,0]]' from (values ('a'), ('b'), ('c')) id; \
+     insert or replace into meta(key, value) values ('disk_waited', '{\"r1\":[[90,350]]}')";
+
+// [D] a number that the store's writer just computed asks for a placement by itself: the writer's ack is the event
+#[test]
+fn a_number_that_moved_asks_for_a_placement() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            change(&q, THREE_RUNS_THAT_WAITED).await;
+            q.settle_owner(true);
+            let hold = q.pause_writer(b);
+            q.core(|st| Queue::publish_disk_limits(st, 2000));
+            // the pass for what the call itself wrote is made while the writer is held
+            q.settle_owner(true);
+            assert!(!q.core(|st| st.wake.any()), "nothing asks for a pass");
+            hold.release();
+            q.flush().await;
+            assert!(q.core(|st| st.wake.any()), "the writer's ack asks for one");
+        })
+    })
+    .unwrap();
+}
+
 // [D] the number is computed from the runs and the times of waiting that jobs.db has: a restart reads the same
 #[test]
 fn the_number_comes_from_the_file() {
     with_r1(|q| async move {
-        change(
-            &q,
-            "insert into rq_disk(job, attempt, machine, priority, started, ended, disk_job, by_hand, late, facts, \
-             read_mib, written_mib, minutes) select id.column1, 1, 'r1', 3, 0, 360, 1, 0, 0, 1, 250, 250, \
-             '[[120,60000,3000,50,50,300,0,0,0],[180,60000,3000,50,50,300,0,0,0],[240,60000,3000,50,50,300,0,0,0],\
-             [300,60000,3000,50,50,300,0,0,0],[360,60000,3000,50,50,300,0,0,0]]' from (values ('a'), ('b'), ('c')) id; \
-             insert or replace into meta(key, value) values ('disk_waited', '{\"r1\":[[90,350]]}')",
-        )
-        .await;
+        change(&q, THREE_RUNS_THAT_WAITED).await;
         assert_eq!(
             q.core(|st| st.disk_limit.number("r1")),
             3,

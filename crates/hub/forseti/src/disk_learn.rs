@@ -4,8 +4,6 @@
 //!
 //! **This module only computes.** The hub applies the number to its offers (`leidangr`'s `queue/disk_limit.rs`, its one
 //! writer); no module here starts or holds a job.
-//!
-
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -133,6 +131,8 @@ pub struct Rule {
     /// The limit is never under this: with fewer disk jobs at one time the jobs take much longer (measured).
     pub floor: u32,
     /// A job is a disk job from this much on, MiB.
+    pub disk_mib: u64,
+    /// How many of the last runs of a key say it.
     pub rows: usize,
     /// Under this many jobs that only wait, for `low_looks` looks, the limit goes up.
     pub low: f64,
@@ -369,12 +369,6 @@ struct Counted<'a> {
     from: u64,
 }
 
-impl Counted<'_> {
-    fn at(&self, at: u64) -> bool {
-        self.from < at && self.run.end() >= at
-    }
-}
-
 fn counted<'a>(runs: &'a [Run], rule: &Rule) -> Vec<Counted<'a>> {
     runs.iter()
         .filter_map(|run| run.counts_from(rule).map(|from| Counted { run, from }))
@@ -390,15 +384,27 @@ pub fn looks(runs: &[Run], rule: &Rule) -> Vec<Look> {
             minutes.entry(m.at).or_default().push((&r.job, *m));
         }
     }
+    // the disk jobs that run at a minute are carried from minute to minute, so each run enters once and leaves once:
+    // the hub computes this on its store's writer
+    let mut by_from: Vec<usize> = (0..disk.len()).collect();
+    by_from.sort_by_key(|i| disk[*i].from);
+    let mut next = by_from.into_iter().peekable();
+    let mut running: BTreeSet<usize> = BTreeSet::new();
     minutes
         .into_iter()
-        .map(|(at, of)| look(at, &of, &disk, rule))
+        .map(|(at, of)| {
+            while let Some(i) = next.next_if(|i| disk[*i].from < at) {
+                running.insert(i);
+            }
+            running.retain(|i| disk[*i].run.end() >= at);
+            let here: Vec<&Counted> = running.iter().map(|i| &disk[*i]).collect();
+            look(at, &of, &here, rule)
+        })
         .collect()
 }
 
-fn look(at: u64, of: &[(&str, Minute)], disk: &[Counted<'_>], rule: &Rule) -> Look {
+fn look(at: u64, of: &[(&str, Minute)], here: &[&Counted<'_>], rule: &Rule) -> Look {
     let share = |m: &Minute| m.wait_ms as f64 / m.ms.max(1) as f64;
-    let here: Vec<&Counted> = disk.iter().filter(|c| c.at(at)).collect();
     let minute = |job: &str| of.iter().find(|(j, _)| *j == job).map(|(_, m)| m);
     // a run that has minutes may lack this one: the runner saw it later than it started, or its count was full
     let missing = here.iter().any(|c| minute(&c.run.job).is_none());

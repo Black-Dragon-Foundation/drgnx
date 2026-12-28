@@ -6141,8 +6141,13 @@ place has no row and no limit.
 - **One owner, one writer.** The number is a function of `jobs.db`: the rows of the last two days and the times that a disk
   job waited for a place (the `meta` key `disk_waited`, which the queue writes when the set of machines with such a job
   changes). The store's writer computes it after each result and each end of a job, and once after a restart, and publishes
-  it to the queue. The next ack then places again (no timer). There is no stored copy of the number, so it cannot be stale
-  or lost. Until the first computation after a start, each machine has 3.
+  it to the queue. The writer's ack of that batch places again (no timer). There is no stored copy of the number, so it
+  cannot be stale or lost. Until the first computation after a start, each machine has 3.
+- **What holds a place.** A disk job from its offer to its end. A frozen job does no disk work and holds none; when it
+  goes on, more may run than the number, and then only new starts wait. No running job is stopped or paused for the limit.
+- **What is not built yet** (design sections 3 and 4): the hub does not look at a running job after 60 s, and it does not
+  protect an urgent job when it waits for the disk. A job's minutes come with its result, so both need live figures from
+  the runner, which its state frames do not carry.
 - **Why a job waits.** `WaitReason::DiskLimit { running, limit }`: `jobs why` and the machine's line say it. It has no time
   box of its own, because the end of a job frees it.
 - **The minutes come with the result**, so a minute teaches only when the runs beside it have ended. The number follows

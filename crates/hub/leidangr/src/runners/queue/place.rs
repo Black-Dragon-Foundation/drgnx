@@ -710,6 +710,7 @@ impl Queue {
             (Ok(()), Some(_)) => st.disk_limit_wait(&job.spec, name, rd),
         }
     }
+
     /// Whether in-place JOB (QJOB in the store; EFFS the effective priorities) may start on this machine now: by
     /// count when the machine admits by count, else on this machine's serve: its last `state` (none yet: it waits
     /// for one), its disk, and the one room formula on that frame with its standing pull

@@ -91,12 +91,14 @@ impl Core {
         disk_learn::is_disk_job(&io, &Rule::default())
     }
 
-    /// How many disk jobs are on runner MACHINE (offered, running, detached or stopping there).
+    /// How many disk jobs work on runner MACHINE (offered, running, detached or stopping there). A frozen job does no disk
+    /// work and holds no place; when it goes on, more may run than the number, and only new starts wait then.
     fn disk_jobs_on(&self, machine: &str) -> u32 {
         let live = self.store.live_arcs();
-        let on = live
-            .iter()
-            .filter(|j| j.phase.runner() == Some(machine) && !is_canary(&j.id));
+        let on = live.iter().filter(|j| {
+            let frozen = matches!(j.phase, Phase::Frozen { .. });
+            !frozen && j.phase.runner() == Some(machine) && !is_canary(&j.id)
+        });
         on.filter(|j| self.is_disk_job_on(&j.spec, machine)).count() as u32
     }
 
