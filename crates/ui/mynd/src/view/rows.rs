@@ -1021,7 +1021,6 @@ pub(super) fn thumb_offset(room: i32, top: u64, last: u64) -> i32 {
 
 /// How high the scroll bar's thumb is on a TRACK of px, for a view of ROWS of TOTAL rows: not under LEAST. The draw and
 /// the pointer use this one rule.
-
 fn thumb_high(track: i32, least: i32, rows: u64, total: u64) -> i32 {
     let part = (track as u64 * rows / total.max(1)) as i32;
     part.clamp(least.min(track), track)
