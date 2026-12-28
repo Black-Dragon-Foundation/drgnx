@@ -299,7 +299,7 @@ pub(crate) fn put_text(out: &mut Vec<u8>, s: &str) {
     put_bytes(out, s.as_bytes());
 }
 
-fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
+pub(crate) fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt;
     put_bytes(out, p.as_os_str().as_bytes());
 }
@@ -581,7 +581,10 @@ pub(crate) struct Reader<'a> {
     i: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Reader<'a> {
+        Reader { b, i: 0 }
+    }
     pub(crate) fn u8(&mut self) -> Option<u8> {
         let v = *self.b.get(self.i)?;
         self.i += 1;
@@ -669,7 +672,7 @@ impl Reader<'_> {
         }
     }
 
-    fn path(&mut self) -> Option<PathBuf> {
+    pub(crate) fn path(&mut self) -> Option<PathBuf> {
         use std::os::unix::ffi::OsStringExt;
         Some(PathBuf::from(std::ffi::OsString::from_vec(self.bytes()?)))
     }
