@@ -165,6 +165,13 @@ mod tests {
         );
     }
 
+    /// A picture never takes more than half of the cores.
+    #[test]
+    fn a_small_machine_keeps_half_of_its_cores() {
+        let most = [1, 2, 3, 4, 6, 8, 32].map(|cores| Painters::for_cores(cores).most);
+        assert_eq!(most, [1, 1, 1, 2, 3, 4, 4]);
+    }
+
     #[test]
     fn each_thread_is_worth_its_share() {
         let threads = |cost| {

@@ -59,6 +59,10 @@ impl Painters {
     /// and a picture never waits for the slowest cores alone (a slow one takes fewer bands).
     pub fn of_machine() -> Painters {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        Painters::for_cores(cores)
+    }
+
+    fn for_cores(cores: usize) -> Painters {
         Painters::up_to((cores / 2).min(MOST))
     }
 

@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -678,14 +678,18 @@ fn the_window_that_waits_longest_is_painted_first() {
 }
 
 /// Scenes whose painters are three, and the band at which one of them breaks (0: none does).
-fn brittle() -> (Scenes, Arc<AtomicUsize>) {
-    let at = Arc::new(AtomicUsize::new(0));
+fn brittle() -> (Scenes, Arc<Mutex<usize>>) {
+    let at = Arc::new(Mutex::new(0usize));
     let breaks = Arc::clone(&at);
     let mut scenes = Scenes::new(0xff20_2020);
     scenes.set_painters(Painters::exactly(3).at_band(move |_| {
-        let one_less = |left: usize| left.checked_sub(1);
-        let left = breaks.fetch_update(Ordering::SeqCst, Ordering::SeqCst, one_less);
-        assert!(left != Ok(1), "a band is broken");
+        let left = {
+            let mut at = saman::lock(&breaks);
+            let left = *at;
+            *at = left.saturating_sub(1);
+            left
+        };
+        assert!(left != 1, "a band is broken");
     }));
     (scenes, at)
 }
@@ -701,7 +705,7 @@ fn tall_frame() -> Frame {
 #[test]
 fn a_panic_in_a_band_ends_the_picture_and_not_the_raster() {
     let (scenes, at) = brittle();
-    at.store(2, Ordering::SeqCst);
+    *saman::lock(&at) = 2;
     let raster = Raster::start(scenes).unwrap();
     let first = leases((64, 32));
     let memory = first.memory();
@@ -729,12 +733,12 @@ fn a_panic_in_a_band_ends_the_picture_and_not_the_raster() {
 fn a_second_panic_goes_on() {
     saman::entry(|b| {
         let (mut scenes, at) = brittle();
-        at.store(1, Ordering::SeqCst);
+        *saman::lock(&at) = 1;
         let mut target = leases((64, 32));
         let e = scenes.compose(b, &tall_frame(), &mut target);
         let e = e.expect_err("a band panicked");
         assert!(format!("{e:?}").contains("a band is broken"), "{e:?}");
-        at.store(1, Ordering::SeqCst);
+        *saman::lock(&at) = 1;
         let again = saman::crew::caught(|| scenes.compose(b, &tall_frame(), &mut target));
         assert_eq!(
             again.err().map(|p| p.to_string()),

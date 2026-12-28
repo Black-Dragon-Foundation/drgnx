@@ -129,6 +129,10 @@ fn a_panic_ends_the_call_and_not_the_crew() {
                     panic!("a part is broken");
                 }
                 broken.wait(1);
+                // time for the call to end too early, if it does not wait for this part
+                for _ in 0..20_000 {
+                    std::thread::yield_now();
+                }
                 through.fetch_add(1, Ordering::SeqCst);
             })
             .expect_err("a part panicked");
