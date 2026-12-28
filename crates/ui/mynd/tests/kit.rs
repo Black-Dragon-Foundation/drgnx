@@ -195,7 +195,12 @@ fn drawn_in(
         let i = docs
             .open(&mut e, "one", Args::new(), at(400.0, 600.0))
             .expect("open");
-        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        // every layer: a popup or a modal card floats, in a layer of its own
+        let prims = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i])
+            .iter()
+            .filter_map(|c| c.scene.as_ref())
+            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter().cloned()))
+            .collect();
         let boxes = docs.boxes(docs.root(i).expect("a root"));
         (prims, boxes, w.theme)
     })
@@ -375,23 +380,6 @@ fn a_dimmed_text_is_faded_and_on_a_selection_high_contrast_keeps_its_ink() {
     }
 }
 
-/// The contrast ratio of two opaque colours.
-fn contrast(a: u32, b: u32) -> f32 {
-    let light = |argb: u32| {
-        let channel = |shift: u32| {
-            let c = ((argb >> shift) & 0xff) as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    };
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
 // Proves: the palette's card has the ring of the theme's modal width, and the field that is its head has no ring of
 // its own, also in high contrast and with the focus.
 #[test]
@@ -424,10 +412,13 @@ fn a_text_cut_in_the_middle_keeps_its_end() {
             ui.label("aaz").cut_middle();
         });
     });
+    // a glyph's key holds its subpixel place above its 16 bits of glyph
     let drawn: Vec<Vec<u32>> = prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Text { run, .. } => Some(run.glyphs.iter().map(|g| g.key.glyph).collect()),
+            Prim::Text { run, .. } => {
+                Some(run.glyphs.iter().map(|g| g.key.glyph & 0xffff).collect())
+            }
             _ => None,
         })
         .collect();
