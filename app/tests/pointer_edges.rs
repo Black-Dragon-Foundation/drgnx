@@ -251,8 +251,8 @@ impl Rig<'_> {
                 1 => ((thumb.x, thumb.y + thumb.h - 1), true),
                 2 => ((thumb.x, thumb.y - 2), false),
                 3 => ((thumb.x, thumb.y + thumb.h + 1), false),
-                4 => ((right - strip, thumb.y - 40), false),
-                _ => ((right - strip - 1, thumb.y - 40), true),
+                4 => ((right - strip + 1, thumb.y - 40), false),
+                _ => ((right - strip - 2, thumb.y - 40), true),
             };
             let was = self.tops();
             let at = self.inside(x);

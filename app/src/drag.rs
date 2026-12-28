@@ -5,7 +5,7 @@
 //! press: the view moves with the pointer, and the release runs nothing. [`App::pointer_press`], [`App::view_press`],
 //! [`App::pointer_move`] and [`App::pointer_release`] are the whole path. There is one drag at a time, here.
 
-use kvardi::Lp;
+use kvardi::{Lp, WindowPos};
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
 use smidja::{
@@ -41,36 +41,24 @@ enum Held {
         view: Obj<ViewModel>,
         n: u64,
         grip: Grip,
-        at: (f32, f32),
+        at: WindowPos,
     },
 }
 
 /// The last press on a file's text in a window: what tells a double or a triple press.
 pub(crate) struct Press {
     time_ns: u64,
-    at: (f32, f32),
+    at: WindowPos,
     count: u32,
 }
 
-/// Two presses this close in time and place are one gesture.
+/// Two presses this close in time and place (the window's logical px) are one gesture.
 const DOUBLE_NS: u64 = 500_000_000;
-const DOUBLE_PX: f32 = 4.0;
+const DOUBLE_PX: f64 = 4.0;
 
 impl App {
-    /// The pointer's px in the window's units, as the documents' logical px.
-    pub(crate) fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
-        let k = self.pointer_per_lp(os);
-        (Lp(at.0 / k), Lp(at.1 / k))
-    }
-
-    /// How many pointer px one logical px of the documents is (the zoom over the output's scale).
-    fn pointer_per_lp(&self, os: u64) -> f32 {
-        let s = self.displays.scale(os).unwrap_or_default();
-        s.effective() / s.output
-    }
-
     /// What the documents of window OS found at the pointer AT.
-    fn over(&mut self, os: u64, at: (f32, f32)) -> Over {
+    fn over(&mut self, os: u64, at: WindowPos) -> Over {
         let lp = self.lp_at(os, at);
         let docs = self.docs.docs();
         let snap = self.workbench.snapshot(&mut self.engine);
@@ -102,7 +90,8 @@ impl App {
         // A group's presentation is its tab strip: the body under it holds no block of the group, so the card the
         // pointer is in names the group there.
         let group = named.or_else(|| {
-            let (x, y) = (at.0.round() as i32, at.1.round() as i32);
+            let (x, y) = self.scale_of(os).pixel(at);
+            let (x, y) = (x.0, y.0);
             self.card_rects(os).cards.iter().find_map(|c| match c.key {
                 CardId::Group(g)
                     if x >= c.rect.x
@@ -125,12 +114,13 @@ impl App {
         Over { group, tab, zone }
     }
 
-    /// Where the cards of window OS are, in pointer px: a dock's card says which region it is (its tag).
+    /// Where the cards of window OS are, in device px, as they are painted: a dock's card says which region it is (its
+    /// tag).
     fn card_rects(&mut self, os: u64) -> Cards {
-        let k = self.pointer_per_lp(os);
-        let size = self.windows.get(&os).map_or((0, 0), |w| w.size);
+        let scale = self.scale_of(os);
+        let size = self.size_px(os).unwrap_or_default();
         let mut out = Cards {
-            scale: k,
+            scale: scale.effective(),
             width: size.0,
             height: size.1,
             cards: Vec::new(),
@@ -140,7 +130,6 @@ impl App {
             return out;
         };
         let snap = self.workbench.snapshot(&mut self.engine);
-        let px = |v: Lp| (v.0 * k).round() as i32;
         for card in docs.find(root, "card") {
             let Some(p) = docs.placed(card) else { continue };
             let group = docs
@@ -155,13 +144,14 @@ impl App {
                 (_, Some(g)) => CardId::Group(GroupId(g)),
                 _ => continue,
             };
+            let r = p.rect.to_px(&scale);
             out.cards.push(Card {
                 key: id,
                 rect: smidja::Rect {
-                    x: px(p.rect.x),
-                    y: px(p.rect.y),
-                    w: px(p.rect.w),
-                    h: px(p.rect.h),
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
                 },
             });
         }
@@ -169,7 +159,7 @@ impl App {
     }
 
     /// The primary button went down at AT in window OS: a press on a tab or a divider may become a drag.
-    pub fn pointer_press(&mut self, os: u64, at: (f32, f32)) {
+    pub fn pointer_press(&mut self, os: u64, at: WindowPos) {
         self.active_drag = None;
         // the palette lies over the window: nothing under it is dragged
         if self.palette.at == Some(os) {
@@ -180,8 +170,8 @@ impl App {
         let cards = self.card_rects(os);
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = smidja::WorkbenchRead::read(&snap);
-        let (x, y) = (at.0.round() as i32, at.1.round() as i32);
-        if let Some(drag) = draft.drag_begin(w, &cards, &over, x, y) {
+        let (x, y) = self.scale_of(os).pixel(at);
+        if let Some(drag) = draft.drag_begin(w, &cards, &over, x.0, y.0) {
             self.active_drag = Some(Active {
                 os,
                 held: Held::Workbench(drag),
@@ -191,7 +181,7 @@ impl App {
 
     /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the
     /// release is no click. None when AT is on no view (the click's path takes it).
-    pub(crate) fn view_press(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> Option<Changed> {
+    pub(crate) fn view_press(&mut self, os: u64, at: WindowPos, time_ns: u64) -> Option<Changed> {
         if self.palette.at == Some(os) || self.docs.docs().picking().is_some() {
             return None;
         }
@@ -227,13 +217,13 @@ impl App {
 
     /// Which press in a row the press at AT in window OS is: 1, 2 or 3, and 1 again. A press with no time (the
     /// compositor gave none) is always a first one.
-    fn press_count(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> u32 {
+    fn press_count(&mut self, os: u64, at: WindowPos, time_ns: u64) -> u32 {
         let count = match self.presses.get(&os) {
             Some(p)
                 if time_ns != 0
                     && time_ns.saturating_sub(p.time_ns) <= DOUBLE_NS
-                    && (at.0 - p.at.0).abs() <= DOUBLE_PX
-                    && (at.1 - p.at.1).abs() <= DOUBLE_PX =>
+                    && (at.x - p.at.x).abs() <= DOUBLE_PX
+                    && (at.y - p.at.y).abs() <= DOUBLE_PX =>
             {
                 p.count % 3 + 1
             }
@@ -254,6 +244,12 @@ impl App {
         }
     }
 
+    /// Whether the pointer of window OS holds a scroll bar's thumb (the random tests look at it).
+    #[doc(hidden)]
+    pub fn holds_thumb(&self, os: u64) -> bool {
+        matches!(&self.active_drag, Some(a) if a.os == os && matches!(a.held, Held::Thumb { .. }))
+    }
+
     /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window
     /// is closed.
     pub(crate) fn end_view_drag(&mut self, os: u64) {
@@ -265,7 +261,7 @@ impl App {
 
     /// The pointer moved to AT: a live divider resize applies at once (one per call), and a held thumb moves its view.
     /// Only the state moves: the next frame draws all the moves that came before it.
-    pub fn pointer_move(&mut self, os: u64, at: (f32, f32)) -> Changed {
+    pub fn pointer_move(&mut self, os: u64, at: WindowPos) -> Changed {
         // the hover link: the markup pane decorates the line of the block under the pointer (`App::hover_link`)
         self.hover = self.hover_site(os, at);
         // the row or button under the pointer gets the hover surface
@@ -287,7 +283,8 @@ impl App {
                 let cards = self.card_rects(os);
                 let snap = self.workbench.snapshot(&mut self.engine);
                 let draft = smidja::WorkbenchRead::read(&snap);
-                drag.motion(&draft, &cards, at.0.round() as i32, at.1.round() as i32);
+                let (x, y) = self.scale_of(os).pixel(at);
+                drag.motion(&draft, &cards, x.0, y.0);
                 let live = drag.take_live();
                 self.active_drag = Some(a);
                 match live {
@@ -357,7 +354,7 @@ impl App {
 
     /// The primary button went up at AT: the drag ends in its one command. True in the answer's `Changed` when a drag
     /// started (the release is no click then).
-    pub fn pointer_release(&mut self, os: u64, at: (f32, f32)) -> Option<Changed> {
+    pub fn pointer_release(&mut self, os: u64, at: WindowPos) -> Option<Changed> {
         let a = self.active_drag.take()?;
         if a.os != os {
             return None;
@@ -373,13 +370,8 @@ impl App {
         let cards = self.card_rects(os);
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = smidja::WorkbenchRead::read(&snap);
-        let cmd = drag.end(
-            &draft,
-            &cards,
-            &over,
-            at.0.round() as i32,
-            at.1.round() as i32,
-        );
+        let (x, y) = self.scale_of(os).pixel(at);
+        let cmd = drag.end(&draft, &cards, &over, x.0, y.0);
         Some(match cmd {
             Some(c) => self.run_drop(os, &c),
             None => Changed::Nothing,

@@ -16,6 +16,10 @@ A length that is not a pixel count (a blur's sigma) is `Lp::to_px_f32(&Scale)`, 
 rules (Glitnir's edge snapping, which floors and snaps outward) multiplies through `kvardi::device_f64(logical, scale)`;
 that rounding is the open question of moving it into `kvardi`.
 
+**The pointer goes the other way**, also only through `kvardi`: the shell's `DevicePos` becomes a `WindowPos`
+(`Scale::window_pos`), and `Scale::lp_at` gives the logical place of the device pixel that the pointer is in, so that
+`to_px` and the hit test agree on every edge (see [the window and the pointer](../ui.md#the-window-its-frames-and-the-pointer)).
+
 **Four levels of zoom, and the display's own scale.** `Scale { output, app, window, pane, panel }` and
 `Scale::effective()` is their product. Each zoom is kept between `MIN_ZOOM` and `MAX_ZOOM`.
 

@@ -235,8 +235,7 @@ fn run(app: &mut App, b: &saman::Blocking, id: u64, command: &str) {
     common::turn_only(app, b);
 }
 
-/// A point in the upper left part of the pane R. At scale 2 it is in the pane whether the app reads the pointer's place as
-/// device px, which the shell gives, or as logical px.
+/// A point in the upper left part of the pane R.
 fn inside(r: LpRect) -> (f32, f32) {
     (r.x.0 + 40.0, r.y.0 + 60.0)
 }

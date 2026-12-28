@@ -382,9 +382,11 @@ impl Documents {
     /// with its middle, to the pointer. How far under the thumb's top the pointer is.
     fn hold_thumb(&mut self, v: Obj<ViewModel>, y: Lp) -> Option<f32> {
         let (_, seen) = self.seen(v.key())?;
-        let top = self.top_line(v)? as f32;
-        let last = seen.total.saturating_sub(seen.rows).max(1) as f32;
-        let under = y.0 - seen.y - (seen.height - seen.thumb) * top.min(last) / last;
+        let top = self.top_line(v)? as u64;
+        let last = seen.total.saturating_sub(seen.rows);
+        // where the thumb is painted: at a whole device px
+        let room = ((seen.height - seen.thumb) / seen.px).round() as i32;
+        let under = y.0 - seen.y - super::rows::thumb_offset(room, top, last) as f32 * seen.px;
         if under >= 0.0 && under < seen.thumb {
             return Some(under);
         }

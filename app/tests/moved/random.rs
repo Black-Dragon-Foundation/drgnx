@@ -5,7 +5,7 @@
 use super::*;
 
 /// What a random step does; one that stands here more often is taken more often.
-const CHANGES: [&str; 25] = [
+const CHANGES: [&str; 27] = [
     "view.scroll-down",
     "view.scroll-down",
     "view.scroll-up",
@@ -23,6 +23,8 @@ const CHANGES: [&str; 25] = [
     "click",
     "hover",
     "bar",
+    "bar",
+    "bar",
     "notice",
     "palette",
     "resize",
@@ -32,6 +34,9 @@ const CHANGES: [&str; 25] = [
     "zoom",
     "lost",
 ];
+
+/// What [`change`] says when its press on a scroll bar took hold of the thumb.
+const HELD: &str = "bar held";
 
 /// One random change of window ID, with no frame; what it was. FILES are the files that its tabs can show.
 fn change(
@@ -69,6 +74,7 @@ fn change(
                 pointer_at((x, y), scale, state)
             };
             let (from, to) = (at(NHSHELL_BUTTON_PRESSED), at(0));
+            let mut held = false;
             for ev in [
                 ShellEvent::PointerMotion(from),
                 ShellEvent::Button(from),
@@ -76,8 +82,12 @@ fn change(
                 ShellEvent::Button(to),
             ] {
                 app.step(Record::new(ev, id, 0)).unwrap();
+                held |= app.holds_thumb(id);
             }
             common::turn_only(app, b);
+            if held {
+                return HELD;
+            }
         }
         "down" | "shift+down" | "shift+end" | "end" | "home" => keys(app, b, id, what),
         "notice" => {
@@ -152,7 +162,7 @@ fn two_windows(
 #[test]
 fn changes_that_join_in_one_picture_equal_a_full_one() {
     saman::entry(|b| {
-        let (mut moves, mut mixed) = (0, 0);
+        let (mut moves, mut mixed, mut held) = (0, 0, 0);
         for (seed, scale120) in [(11, 150), (13, 210)] {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -171,6 +181,8 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
                 for _ in 0..1 + dice.roll(2) {
                     what.push(change(&mut app, b, &mut dice, id, &files));
                 }
+                // window 2 is the one at the output scale: its bar must be met there
+                held += usize::from(id == 2 && what.contains(&HELD));
                 let n = what.len();
                 let what = format!("scale {scale120}, step {step}, window {id}, {what:?}");
                 for got in p.settle(&mut app, b, &what) {
@@ -184,6 +196,7 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
             drop((stub, app, rt));
         }
         assert!(moves > 10 && mixed > 5, "{moves} moves, {mixed} joined");
+        assert!(held > 0, "no press took the thumb in the scaled window");
     })
     .unwrap();
 }

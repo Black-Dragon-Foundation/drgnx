@@ -122,6 +122,58 @@ impl Scale {
     }
 }
 
+/// A place in a window in device px: what the shell gives for the pointer.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct DevicePos {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A place in a window in the window's logical px, before any zoom. It stays true when the window moves to a display of
+/// another scale.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct WindowPos {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// How far before a pixel's centre the place that a pixel stands for lies, so that a length that rounds up at a half
+/// (see [`Lp::to_px`]) still holds that pixel.
+const BEFORE_CENTRE: f64 = 1.0 / 512.0;
+
+impl Scale {
+    /// The pointer's place from the shell, as the window keeps it.
+    pub fn window_pos(&self, at: DevicePos) -> WindowPos {
+        let out = f64::from(self.output);
+        WindowPos {
+            x: at.x / out,
+            y: at.y / out,
+        }
+    }
+
+    /// The device pixel that AT is in.
+    pub fn pixel(&self, at: WindowPos) -> (Px, Px) {
+        // a place that went through `window_pos` may come back a hair under its pixel
+        let px = |v: f64| Px((v * f64::from(self.output) + BEFORE_CENTRE).floor() as i32);
+        (px(at.x), px(at.y))
+    }
+
+    /// The logical place of this scale that the pixel at AT stands for. A rectangle that [`Lp::to_px`] paints over that
+    /// pixel holds the place, and no other does: what is under the pointer is what is painted there.
+    pub fn lp_at(&self, at: WindowPos) -> (Lp, Lp) {
+        let (x, y) = self.pixel(at);
+        let lp = |p: Px| {
+            Lp(((f64::from(p.0) + 0.5 - BEFORE_CENTRE) / f64::from(self.effective())) as f32)
+        };
+        (lp(x), lp(y))
+    }
+
+    /// A length of the window's logical px (a touchpad's scroll) as a logical length of this scale.
+    pub fn lp_len(&self, len: f64) -> Lp {
+        Lp((len * f64::from(self.output) / f64::from(self.effective())) as f32)
+    }
+}
+
 /// A logical length (in f64) as device pixels at SCALE, unrounded: the one place a length meets a scale for geometry
 /// that rounds by its own rules (Glitnir's edge snapping).
 pub fn device_f64(logical: f64, scale: f64) -> f64 {

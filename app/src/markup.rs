@@ -84,9 +84,9 @@ impl App {
         }
     }
 
-    /// The Luau module and line that built the block under the pointer AT (pointer px) in OS window OS: what the hover
-    /// link tells the markup tab to highlight. None over a block that Rust code built, or over nothing.
-    pub fn hover_site(&self, os: u64, at: (f32, f32)) -> Option<mynd::Site> {
+    /// The Luau module and line that built the block under the pointer AT in OS window OS: what the hover link tells
+    /// the markup tab to highlight. None over a block that Rust code built, or over nothing.
+    pub fn hover_site(&self, os: u64, at: kvardi::WindowPos) -> Option<mynd::Site> {
         self.docs.docs().site_at(os, self.lp_at(os, at))
     }
 

@@ -288,7 +288,7 @@ fn the_hover_is_on_the_block_under_the_pointer() {
                 .unwrap();
             common::draw(&mut app, b, W);
             scaled(&mut app, b, W, (120, steps));
-            // a block of the chrome, found at the output scale 1
+            // a block of the chrome, found at the output scale 1, where device px are the window's
             let (p, site) = (0..80)
                 .flat_map(|y| (0..120).map(move |x| (x as f32 * 10.0, y as f32 * 10.0 + 5.0)))
                 .find_map(|p| {
@@ -298,7 +298,7 @@ fn the_hover_is_on_the_block_under_the_pointer() {
                 })
                 .expect("a block of the chrome");
             motion(&mut app, W, (-50.0, -50.0));
-            scaled(&mut app, b, W, (scale120, 0));
+            scaled(&mut app, b, W, (scale120, steps));
             let at = device(&app, W, p);
             motion(&mut app, W, at);
             assert_eq!(app.hover_link(), Some(&site), "scale {scale120}, at {p:?}");
