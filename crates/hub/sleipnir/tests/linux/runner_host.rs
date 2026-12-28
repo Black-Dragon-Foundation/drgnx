@@ -313,7 +313,6 @@ fn unit_req(name: &str, id: &str, log: &Path, argv: Vec<String>) -> unit::UnitRe
         id: id.into(),
         attempt: 1,
         slice: slices::job_slice(ROOT, id).unwrap(),
-        runtime_max_s: 600,
         log: log.to_path_buf(),
         env: vec![],
         argv,

@@ -436,7 +436,7 @@ into each ancestor's `cgroup.subtree_control` from the user manager down, then t
 
 Each attempt is a transient user service in its job slice: `unit::start(UnitReq)` runs `systemd-run --user --collect`
 with `OOMScoreAdjust=900`, `OOMPolicy=kill`, `MemorySwapMax=0` for a keyed job only (`UnitReq::keyed`: its keys never
-reach swap; any other job may swap, approved by the user 2026-12-21), `RuntimeMaxSec` and `StandardOutput=append:` /
+reach swap; any other job may swap, approved by the user 2026-12-21), no `RuntimeMaxSec` and `StandardOutput=append:` /
 `StandardError=append:` the attempt's log, optionally `BindsTo=` another unit. The unit outlives its starter (the
 runner's `serve`, jobq's daemon, a dropped link), and nothing passes through a pipe that could break. Its environment
 (`--setenv`) is visible in `systemctl show`, so no secret ever goes there. `stop`, `active` and `list(prefix)` read and
@@ -2304,9 +2304,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
   (`jobexec::time_box`), the progress guard skips while the job is frozen and starts again at a thaw, and the hub's box
   grows by the `frozen_ms` of `thawed`. The user's pause counts the same (`Control::held`, `paused_since_ms`): two jobs
-  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). systemd counts the frozen
-  time too, so job-exec moves its unit's `RuntimeMaxSec` with the box (`EXTEND_TIMEOUT_USEC` through `NotifyAccess=main`,
-  `unit::extend`).
+  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). No other program holds a
+  limit on the job's time ("The owner of a job's time").
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
@@ -2444,7 +2443,7 @@ slice `drgnx-runner-work-<run id>.slice` (the attempt's own), which gets `Memory
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = the grant's cores (`forseti::grant::grant_for`) in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
-`RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
+no time limit of systemd ("The owner of a job's time"). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
 one also its key mounts and `drgnx-key exec` (its spec's key names, each into the variable of that name), and one
 with `net_hosts` its proxy, the hosts written to `net-allow` and checked first ("The job helper", "Keys"). What can't
 start (no image, a parser it doesn't know, an allow-list entry that is never reached, a bundle without `drgnx-key` or
@@ -2456,9 +2455,26 @@ frames. The hub sends no pins (a pin names an address on the hub machine's netwo
 the job helper's proxy pins nothing.
 
 **Logs** are read from the attempt's log file by offset, never from a pipe: a new attempt streams from 0, and after a
-reconnect the hub sends `attach {r, log_offset}` with where its own copy ends. When the attempt has its
+reconnect the hub sends `attach {r, log_offset}` with where its own copy ends. The hub sends the same `attach` once to an
+attempt that was silent for its whole time box. `serve` answers for a started attempt that has not ended: `active` with no
+CPU use, or, when its time box ended more than 60 s ago, the end of the attempt ("The owner of a job's time"). When the attempt has its
 `result.json` and its log is all sent, `serve` sends what comes back (below), its rows (`row`) and `finished` with
 `result.json`, cleans up and sends `ready`.
+
+**The owner of a job's time** is its job-exec, alone (`jobexec::time_box`: the job's limit and all the time that it was
+paused, by the controller or by the user). Its unit has no `RuntimeMaxSec`: systemd counts the paused time, and a reload of
+its manager forgets a limit that was made longer (the desktop, 2026-12-28: a paused build was ended so). What ends the job when
+job-exec does not:
+
+- *job-exec is gone* (killed, crashed): the end of its unit is an event. `serve` ends the attempt (`infra: killed`), and the
+  cleanup of that end removes its containers and its slice.
+- *job-exec hangs:* the hub's ask comes when nothing was heard of the attempt for its time box. If the box ended more than 60 s ago
+  (`act::past_box`, `UNIT_SLACK_S`), `serve` writes the verdict `Timeout` and stops the attempt's slice, job-exec with it
+  (`Ctx::end_hung`). A log that still grows moves the ask, and an ask that comes before that time is answered with `active`,
+  so such an end can need a second ask.
+- *`serve` and the link are gone too:* the hub ends the attempt after its ask, and the next `serve` reads the folder.
+
+The start and the box are read on the wall clock, so the time that a machine was suspended counts as run time here.
 
 **What comes back** (`sync::returned`, `Serve::give_back`), for a job whose spec has `writes_tree` (the hub sets it
 when the job declares `writes` or `outputs`): `changes` reads the private copy against `base/` and writes a git patch
@@ -2571,7 +2587,7 @@ deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list de
 | Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
 | Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again | the list says `frozen` with the figures: the same |
 | Serve restart (the runner's process) | the freeze stands; the list says `frozen` | the freeze stands: the new controller reads the record and thaws it by its own rule |
-| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
+| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user, and its runner's `active` answers the hub's ask | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
 | Calm memory | nothing: only `jobs resume` | the runner's thaw, then `thawed` |
 | A fail after it | the job's own | the job runs once more, exempt from the retry limits and no fail (`transition::freeze_rerun`) |
 

@@ -742,6 +742,16 @@ fn box_left_s(l: &Live, now_ms: u64) -> u64 {
         .max(1)
 }
 
+/// Whether the time box of started attempt L ended at NOW_MS so long ago that its job-exec, which ends the job at the box,
+/// must hang. A paused job is never there: its box grows with the pause.
+pub(super) fn past_box(l: &Live, now_ms: u64) -> bool {
+    let limit = jobexec::time_box(l.meta.spec.timeout_s, &l.control, now_ms)
+        + std::time::Duration::from_secs(jord::linux::unit::UNIT_SLACK_S);
+    l.meta
+        .started()
+        .is_some_and(|s| std::time::Duration::from_millis(now_ms.saturating_sub(s * 1000)) > limit)
+}
+
 /// Says a step of an act that failed and that the act does without.
 fn note_err<E: std::fmt::Display>(what: &str, r: Result<(), E>) {
     if let Err(e) = r {

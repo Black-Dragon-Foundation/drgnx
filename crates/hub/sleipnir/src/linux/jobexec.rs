@@ -20,7 +20,7 @@ use jord::linux::podman::{self, DEADLINE_ENV};
 use jord::linux::probe::CgroupStat;
 use jord::linux::progress::{self, GuardLimits, Tracker};
 use jord::linux::psi;
-use jord::linux::{run, slices, unit};
+use jord::linux::{run, slices};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -334,7 +334,8 @@ impl Control {
 }
 
 /// The time box of a job with a limit of TIMEOUT_S seconds whose record is CTL, at NOW_MS: frozen time is not run time,
-/// so the box grows by all the time it was frozen (the allocator design, 5.3.5).
+/// so the box grows by all the time it was frozen (the allocator design, 5.3.5). job-exec is the one owner of the job's
+/// time: it ends the job at this box. `serve` reads the box only to see that job-exec did not.
 pub fn time_box(timeout_s: u64, ctl: &Control, now_ms: u64) -> Duration {
     Duration::from_secs(timeout_s.max(1)) + Duration::from_millis(ctl.frozen_total_ms(now_ms))
 }
@@ -800,8 +801,6 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let mut next = period;
     // the frozen time of the last thaw the guard was started again for
     let mut thawed_ms = Control::read(b, dir).frozen_ms;
-    // where systemd ends the unit, in the job's run time ([`unit_end`])
-    let mut unit_ends = Duration::from_secs(spec.timeout_s + unit::UNIT_SLACK_S);
     // the setup ends here: the command starts (or never will)
     rows.push(phases::row(name::SETUP, &setup_lap));
     let command_lap = stund::Lap::start();
@@ -903,11 +902,6 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         break;
                     }
                     let at = t0.elapsed();
-                    // systemd's own limit on the unit counts the frozen time: it is moved with the box
-                    if let Some(end) = unit_end(boxed, spec.timeout_s, unit_ends) {
-                        unit_ends = end;
-                        unit::extend(end.saturating_sub(at));
-                    }
                     if !ctl.held() && ctl.frozen_ms != thawed_ms {
                         // a thaw: the guard starts again from now, so the frozen time is no stall
                         thawed_ms = ctl.frozen_ms;
@@ -1284,16 +1278,6 @@ fn judge_run(
         disturbed,
         log: spec.log.display().to_string(),
     }
-}
-
-/// The new end of the unit (`RuntimeMaxSec`, in the job's run time) when the time box BOXED of a job with a limit of
-/// TIMEOUT_S seconds has grown by frozen time: the slack past the box, as at the unit's start. None while the end TOLD last
-/// is at most half the slack short of it (one word to systemd for each half minute of a freeze), and for a job never
-/// frozen.
-fn unit_end(boxed: Duration, timeout_s: u64, told: Duration) -> Option<Duration> {
-    let slack = Duration::from_secs(unit::UNIT_SLACK_S);
-    (boxed > Duration::from_secs(timeout_s.max(1)) && told < boxed + slack / 2)
-        .then(|| boxed + slack)
 }
 
 /// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
@@ -1887,20 +1871,37 @@ mod tests {
         assert_eq!(time_box(600, &c, 9_000_000), Duration::from_secs(720));
     }
 
-    /// [D] pure: systemd's limit on the unit is 60 s past the box, so a long freeze moves it with the box; a job never
-    /// frozen sends no word, and a freeze one word for each half of the slack.
+    /// [D] The record of an attempt that runs while the runner is updated: what the runner before this one wrote (2026-12-28)
+    /// reads as it was, frozen or paused by the user. A record that this one writes has the names that the older job-exec
+    /// reads, and no other, so the way back works too.
     #[test]
-    fn the_units_own_limit_moves_with_the_box_of_a_frozen_job() {
-        let s = Duration::from_secs;
-        assert_eq!(unit_end(s(600), 600, s(660)), None);
-        assert_eq!(
-            unit_end(s(620), 600, s(660)),
-            None,
-            "half the slack is left"
-        );
-        assert_eq!(unit_end(s(640), 600, s(660)), Some(s(700)));
-        assert_eq!(unit_end(s(660), 600, s(700)), None);
-        assert_eq!(unit_end(s(7200), 600, s(700)), Some(s(7260)));
+    fn the_record_of_the_runner_before_reads_and_goes_back() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let frozen = serde_json::json!({
+                "freezes": 6, "acted": 7, "slowed": true, "frozen_since_ms": 1_000_000, "frozen_ms": 120_000,
+                "signal": "mem-full-work", "pct": 12, "need_mib": 4501, "for_prio": "P1", "disk_mbs": 180,
+                "killed": false, "cool_until_ms": 0, "prio": "P3"
+            });
+            let paused = serde_json::json!({
+                "freezes": 0, "acted": 0, "slowed": false, "frozen_since_ms": null, "frozen_ms": 120_000,
+                "signal": null, "pct": 0, "need_mib": 0, "killed": false, "cool_until_ms": 0,
+                "by_user": "you", "paused_since_ms": 1_000_000
+            });
+            for old in [frozen, paused] {
+                let file = d.path().join(CONTROL);
+                eitri::replace_file(b, &file, old.to_string().as_bytes()).unwrap();
+                let read = Control::read(b, d.path());
+                assert!(read.held(), "{read:?}");
+                // 600 s of its own, 120 s of the pauses before and 30 s of this one
+                assert_eq!(time_box(600, &read, 1_030_000), Duration::from_secs(750));
+                read.write(b, d.path()).unwrap();
+                let text = eitri::fs::read_to_string(b, &file).unwrap();
+                let new: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(new, old);
+            }
+        })
+        .unwrap();
     }
 
     const MIB: u64 = 1024 * 1024;
