@@ -37,6 +37,7 @@
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `--gate-new FILE`, `--gate-close FILE` | `session/new`, `session/close` answered only once FILE exists (the scenario's handshake; `gated` in the log says it waits) |
 //! | `--no-close` (Antigravity CLI) | the session capabilities lack `close`, and `session/close` is not found |
 //! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
@@ -44,7 +45,7 @@
 //!
 //! `--script FILE`: its non-empty lines are programs (a literal `\n` in a line is a line break: several words); the n-th prompt of the process runs line n (a prompt after
 //! the last line runs its own words).  `--log FILE`: JSONL of `{"initialize"|"session/new"|"session/fork"|
-//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"kimi"|"dsh"|"ran": ...}`.
+//! "session/load"|"session/resume"|"session/close"|"gated"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"kimi"|"dsh"|"ran": ...}`.
 //! Kimi Code's and DeepSeek Harness's `provider:WHAT ARG` tools ask or run as their locks say (`kimi.rs`, `dsh.rs`).  `--llm URL`: each turn first
 //! POSTs a small JSON body to URL (a `ratatoskr-mock llm`), so its log counts one request per turn; `--llm env` POSTs
 //! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer); `--llm
@@ -595,6 +596,17 @@ impl Agent {
             return;
         };
         let reply = |result: Value| send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+        let gate = match method.as_str() {
+            "session/new" => flag(&self.argv, "--gate-new"),
+            "session/close" => flag(&self.argv, "--gate-close"),
+            _ => None,
+        };
+        if let Some(path) = gate {
+            self.log("gated", json!({"method": method}));
+            while !eitri::fs::present(b, std::path::Path::new(&path)) {
+                self.sleep(b, "", Duration::from_millis(50));
+            }
+        }
         match method.as_str() {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {

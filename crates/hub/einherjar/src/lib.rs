@@ -178,16 +178,9 @@ impl Hub {
         self.db.get()
     }
 
-    /// S serves its sid from now on, its cell in the table, unless the cell has a newer launch of it (a launch of an
-    /// older epoch that lands late is not the session's).  Whoever waits on the cell looks again.
-    pub fn insert(&self, s: Arc<Session>) {
-        let cell = s.cell().clone();
-        self.insert_cell(cell.clone());
-        cell.install(s);
-    }
-
-    /// CELL is its session's in the table from now on (a new session's, with or without a process).
-    pub fn insert_cell(&self, cell: Arc<session::SessionCell>) {
+    /// CELL is its session's in the table from now on, in place of any other.
+    #[cfg(test)]
+    pub(crate) fn insert_cell(&self, cell: Arc<session::SessionCell>) {
         lock(&self.cells).insert(cell.id.clone(), cell);
     }
 
@@ -412,6 +405,12 @@ impl Hub {
     }
 
     /// A clean-up that runs from now until the answer drops.
+    /// How many clean-ups run now: for the rows that look at it.
+    #[cfg(feature = "test-support")]
+    pub fn cleanups_running(&self) -> usize {
+        *self.cleanups.0.borrow()
+    }
+
     pub(crate) fn cleaning(&self) -> Cleaning {
         self.cleanups.0.send_modify(|n| *n += 1);
         Cleaning(self.cleanups.0.clone())

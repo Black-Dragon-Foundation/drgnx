@@ -385,6 +385,26 @@ fn a_kill_during_a_resume_leaves_no_process() {
     })
 }
 
+/// A step that takes a process out of its cell has counted its clean-up before it returns: a hub's end that finds no
+/// process in the cell waits for it.
+#[test]
+fn a_step_that_takes_the_process_has_counted_its_clean_up() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        let cell = agents.find_cell(&sid).unwrap();
+        assert_eq!(agents.cleanups_running(), 0);
+        cell.end_by_looking(life::Event::Kill, Going::Killed, || {
+            assert!(cell.process().is_none(), "the process left");
+            assert_eq!(agents.cleanups_running(), 1);
+        })
+        .await;
+        assert_eq!(agents.cleanups_running(), 0);
+        fx.front.end_now().await;
+    })
+}
+
 /// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
 async fn resumes(fx: &Fx) -> usize {
     fx.logged("a.log", "session/resume").await.len()

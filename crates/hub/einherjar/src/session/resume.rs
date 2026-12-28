@@ -364,6 +364,9 @@ impl SessionCell {
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
         let mut epoch = epoch;
+        // the process that left is gone first: its transcript written, its asks ended by the session's id (which would
+        // end the restore begun below too)
+        self.left().await;
         // the session is being restored from here, whatever door launched it (a restart's row, a send, a wake, a retry):
         // its socket serves while the launch runs, and what it writes before the attempt restores its ask is held for
         // that ask, not dropped. Every attempt that succeeds restores it; when none does, nothing will (NoRestore)
@@ -384,7 +387,7 @@ impl SessionCell {
             let fx = self.apply(life::Event::LaunchFailed { epoch, why });
             self.commit(None).await;
             // a first start that failed ends the session (no process ran: its own list only)
-            self.clean_up(&fx, Going::Exited).await;
+            self.clean_up(&fx, None, Going::Exited).await;
             match life::launch_epoch(&fx) {
                 Some(next) => epoch = next,
                 None => return failed(err),
@@ -640,10 +643,8 @@ impl SessionCell {
                 format!("session {sid} ended while it launched"),
             )));
         };
-        // the row is `Live` from `landed`: the process serves the cell from the same step.  A wake or a send that comes
-        // while the row is written finds this process, which starts its turn; a cell with no process drops the turn
-        // its core decided, and the prompt is lost.
-        s.cell().install(s.clone());
+        // the row is `Live` from `landed`, and the process is in the cell's slot from the same step: a wake or a send
+        // that comes while the row is written reaches it
         // the user held its wheel when the hub ended: still held, from the same snapshot
         if lock(&s.state).core().wheel().is_some() {
             s.pair.hold(&sid, true);
@@ -654,15 +655,21 @@ impl SessionCell {
             lock(&s.state).step_begin(StepClass::JobWait, None);
         }
         s.commit().await;
-        // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the session is back in the hub's table that late after its
-        // agent has resumed or loaded, as when the machine is loaded (a restart serves while it brings the sessions back)
+        // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the launch ends that late after its row has landed
+        // (before the agent is read and its first turn sent), as when the machine is loaded
         #[cfg(feature = "test-hooks")]
         if let Some(ms) =
             stig::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(Duration::from_millis(ms)).await;
         }
-        hub.insert(s.clone());
+        // after the row has landed: a kill, a stop or a swap meanwhile took the process, and cleans it up
+        if !s.cell().serves(&s) {
+            return Err(Failed::Gone(internal(format!(
+                "session {} ended while it launched",
+                s.id
+            ))));
+        }
         super::spawn::follow_folder(front, &s);
         crate::stall::spawn("session:run", s.clone().run(rx, done));
         // what the launch decided (its first turn), now that the session serves its sid; then the wait on its jobs

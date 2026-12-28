@@ -391,14 +391,14 @@ impl State {
     /// and the step the user waited in ends; the shell replies to them ([`Session::perform`]).  A turn that starts
     /// gets its entry and its first step here too.
     pub(super) fn turn_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
-        self.life_step(row, life::Event::Turn(ev))
+        self.take_step(row, life::Event::Turn(ev))
     }
 
     /// EV, something this process did (its answer, a tool call's end, its prompt on its way), stamped with its epoch:
     /// the row takes it only while it runs this process ([`life::Event::Proc`]).
     pub(super) fn proc_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
         let epoch = self.epoch;
-        self.life_step(row, life::Event::Proc { epoch, ev })
+        self.take_step(row, life::Event::Proc { epoch, ev })
     }
 
     /// EV applied to ROW (the cell's, locked before this `State`: [`Session::locked`]) by the session's one writer
@@ -406,7 +406,17 @@ impl State {
     /// [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.  The step of a
     /// process that is not the one the row runs now (an older launch's) changes nothing: its own events (its exit, its
     /// close) need the row to run it, and the others never reach a newer process through an older object.
-    pub(super) fn life_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
+    pub(super) fn life_step(
+        &mut self,
+        _: super::cell::ByCell,
+        row: &mut life::Row,
+        ev: life::Event,
+    ) -> Stepped {
+        self.take_step(row, ev)
+    }
+
+    /// The step of [`State::life_step`], for it and the turn's own.
+    fn take_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
         let running = life::process(&row.life);
         let own = matches!(
             ev,

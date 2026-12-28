@@ -1824,8 +1824,9 @@ is idle; an editor that reconnects fetches it again (`agents/get`). A closed or 
 process, `agents/list` shows it from its record and row, and a door brings it back (a send, a wake of a closed one,
 `agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
 one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
-`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
-after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
+`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` ends each launch N ms
+after its row has landed, before the agent is read;
+`RATATOSKR_TEST_START_RUN_DELAY_MS=N` does the same to a first start). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
 the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
 `exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
 was in flight is gone: a turn that was running, a pending permission or edit.
@@ -1873,13 +1874,25 @@ per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and 
 `life::transition` ends with `Row::keep(core)`, and the commit seals the row from the core the same way
 (`SessionCell::sealed`). So there is no core made from the row at a launch, no parked core, and no step that asks to
 copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
-process slot, the process's `State`, the core.
+process's `State`, the core; the process slot and the cell's record are leaves (under the slot only the host's handle
+and two clean-up counts are taken). What the hub calls in other crates under these locks does not come back into the
+row, the state or the core.
 
-**The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
-`ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
-exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+**The process slot has one writer.** `SessionCell::step` holds the row's lock, applies the event and then moves the
+slot as the row says (`slot_after`): the slot holds the process of launch E exactly while the row is `Live{E}`. So a
+launch lands its process in the slot in the step that makes the row `Live`, and a session that is closed, exited,
+detached or ended has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+Every event that can change the session's life goes through this step; a process's own `State` lock takes turn events
+only (the type has no other method). The user's and the hub's events go through the process in the slot, whatever
+handle the caller holds; a process's own stay with it. After the launch's row has landed, the launch asks whether its
+process is still in the slot (`serves`): if a kill, a stop or a swap took it, the launch ends and starts nothing.
 
-**A clean-up is never cut.** `Session::clean_up` runs its lists in a task of its own, and the caller waits for it. A
+**A process that leaves is cleaned up by the step's caller.** The step hands it back (`Leaving`), counted by the hub
+before the slot is empty, and the caller runs its lists. The process tells the open views what changed last. The
+session's next launch waits until those lists have ended (`SessionCell::left`; the log says when that takes long): the transcript it reads is written,
+and what ends by the session's id (asks, presence) cannot reach the new process.
+
+**A clean-up is never cut.** `Leaving::clean_up` runs the lists in a task of its own, and the caller waits for it. A
 caller that is cut (the hub's stop ends the task that ran a kill, for example when an outside manager's process ends
 and its workers stop) leaves the lists to run to their end. The hub counts the clean-ups that run, and `Hub::shutdown`
 waits for them: a session whose process has left its cell is no longer in the list of processes, but its network
