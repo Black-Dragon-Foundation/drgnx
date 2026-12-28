@@ -479,8 +479,15 @@ impl<'a> Pass<'a> {
                 Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
             }
             Kind::Button { .. } => {
-                let w = self.measure(b2, TextRole::Button, &text) + 2.0 * crate::kit::size::S3;
-                Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(crate::kit::size::BUTTON)))
+                let small = tree.get(b).is_some_and(|n| n.mods.small);
+                let (role, pad) = crate::kit::button_text(small);
+                let h = if small {
+                    crate::kit::size::BUTTON_SMALL
+                } else {
+                    crate::kit::size::BUTTON
+                };
+                let w = self.measure(b2, role, &text) + 2.0 * pad;
+                Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {
                 let h = self.line(b2, TextRole::Ui) + PAD;

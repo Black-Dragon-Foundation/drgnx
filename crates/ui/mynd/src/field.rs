@@ -32,9 +32,12 @@ impl Documents {
             .map(|(_, r)| *r)
     }
 
-    /// Field B's composition is over: nothing of it stays.
+    /// The composition in B, a field or a view, is over: nothing of it stays.
     pub fn drop_preedit(&mut self, b: BlockId) {
         self.inp.preedit.remove(&b);
+        if let Some(v) = self.view_at_block(b) {
+            self.drop_composing(v);
+        }
     }
 
     /// How many fields hold a composition (a test reads it).

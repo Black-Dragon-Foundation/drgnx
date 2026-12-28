@@ -256,6 +256,8 @@ pub(crate) struct Mods {
     /// The block's own surface (a colour token), its ring (a colour token) and its corner radius (a metric token).
     pub fill: Option<mot::Token>,
     pub ring: Option<mot::Token>,
+    /// The ring's width (logical px), when it is not a hairline.
+    pub ring_width: Option<f32>,
     /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
     /// the theme has `rings = "current"` (high contrast): the look's `currentColor` ring on a tinted item.
     pub ring_current: bool,
@@ -287,6 +289,10 @@ pub(crate) struct Mods {
     pub wrap: bool,
     /// A button that is the one action of its view: the accent's surface.
     pub primary: bool,
+    /// The small button of a notice or a strip.
+    pub small: bool,
+    /// An icon button that is a dot until the pointer is on it or on what holds it.
+    pub rest_dot: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.
     pub disabled: bool,
     /// The state the block is drawn in whatever the pointer and the focus say (a picture of the kit).

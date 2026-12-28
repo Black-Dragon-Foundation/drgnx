@@ -377,11 +377,14 @@ impl Emit<'_> {
             // a field's box shows the focus of the field in it
             let within =
                 n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
+            let width = n.mods.ring_width.map_or(hairline(s), |w| {
+                u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
+            });
             self.push(Prim::Ring {
                 id: name.item(4),
                 rect: r,
                 radius,
-                width: hairline(s),
+                width,
                 argb: t.colour(if within { Token::Focus } else { ring }).to_argb(),
             });
             if n.mods.lifted {
@@ -624,19 +627,39 @@ impl Emit<'_> {
                     }
                 }
                 match icon {
+                    // a dot in the button's place until the pointer is on what the button is in, or the keys are on it
+                    Some(_)
+                        if n.mods.rest_dot
+                            && !hovered
+                            && !focused
+                            && !self.above(b, |_, id| self.hover == Some(id)) =>
+                    {
+                        let side = Lp(crate::kit::size::DOT).to_px(s).0;
+                        self.push(Prim::Quad {
+                            id: name.item(1),
+                            rect: Rect::new(
+                                Px(r.x + (r.w - side) / 2),
+                                Px(r.y + (r.h - side) / 2),
+                                Px(side),
+                                Px(side),
+                            ),
+                            radius: side as f32 / 2.0,
+                            fill: self.ink(ink(Token::Muted)),
+                        });
+                    }
                     Some(i) => {
                         let side = n.mods.glyph.unwrap_or(ICON);
                         self.icon(name.item(1), i.0, side, r, fg);
                     }
                     None => {
-                        let pad = Lp(crate::kit::size::S3).to_px(s).0;
+                        let (role, pad) = crate::kit::button_text(n.mods.small);
                         self.text(
                             b2,
                             name.item(1),
-                            (TextRole::Button, fg),
+                            (role, fg),
                             text,
                             Placed { r, clip },
-                            pad,
+                            Lp(pad).to_px(s).0,
                         )?;
                     }
                 }

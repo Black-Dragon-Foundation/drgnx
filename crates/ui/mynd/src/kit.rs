@@ -25,6 +25,10 @@ pub mod size {
     pub const SECTION: f32 = 24.0;
     pub const KEY: f32 = 18.0;
     pub const BUTTON: f32 = 26.0;
+    /// The button of a notice or a strip.
+    pub const BUTTON_SMALL: f32 = 22.0;
+    /// The dot of a file that is not saved, and the ring of a closed folder that holds one.
+    pub const DOT: f32 = 7.0;
     /// A tree row's room at its ends, the room between its parts, one level's indent and its chevron column.
     pub const TREE_PAD: f32 = 6.0;
     pub const TREE_GAP: f32 = 6.0;
@@ -45,6 +49,15 @@ pub mod size {
     pub const FIELD: f32 = 28.0;
     pub const EMPTY_SIDE: f32 = 18.0;
     pub const EMPTY_TOP: f32 = 40.0;
+}
+
+/// The text of a button and its room at each side; SMALL for the one of a notice or a strip.
+pub(crate) fn button_text(small: bool) -> (stafr::Role, f32) {
+    if small {
+        (stafr::Role::Small, size::S2)
+    } else {
+        (stafr::Role::Button, size::S3)
+    }
 }
 
 /// A state a part is drawn in whatever the pointer and the focus say: a picture of the kit shows each.

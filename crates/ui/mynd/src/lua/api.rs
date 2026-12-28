@@ -282,6 +282,23 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.flat();
                 }
             }
+            // a button: the small one, other words than its command's title, and a dot in the place of its icon
+            "small" => {
+                if truthy(&v) {
+                    b.small();
+                }
+            }
+            "words" => {
+                b.words(&s()?);
+            }
+            "rest_dot" => {
+                if truthy(&v) {
+                    b.rest_dot();
+                }
+            }
+            "ring_width" => {
+                b.ring_width(num(&v).ok_or_else(|| err("`ring_width` is a number"))? as f32);
+            }
             "fill" => {
                 b.fill(token(&v)?);
             }

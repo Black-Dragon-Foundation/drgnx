@@ -418,6 +418,22 @@ impl Documents {
         Documents::with_text(Texts::over(store))
     }
 
+    /// New documents over the text of OLD: its store with the user's writer, and the saves on their way with what they
+    /// wake. The views of OLD are gone; no text is.
+    pub fn succeed(old: &mut Documents) -> Documents {
+        let store = old.text.store.clone();
+        let mut text = Texts::over(store.clone());
+        text.spare = std::mem::take(&mut old.text.spare);
+        for p in std::mem::take(&mut old.text.panes).into_values() {
+            store.remove_view(p.n);
+            text.spare.push(p.obj);
+        }
+        text.names = std::mem::take(&mut old.text.names);
+        text.saves = std::mem::take(&mut old.text.saves);
+        text.save_wake = old.text.save_wake.clone();
+        Documents::with_text(text)
+    }
+
     /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the version of
     /// the last change taken (all of them after a lag the bus could not serve: a resync names the store's version).
     /// Never waits.

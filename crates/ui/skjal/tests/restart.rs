@@ -368,7 +368,7 @@ fn the_journals_name_the_files_with_unsaved_text() {
                 .is_empty(),
             "no folder yet"
         );
-        let mut open = |name: &str| {
+        let open = |name: &str| {
             let path = file(b, &sb, name, "hello");
             let mut d = Document::open_bytes(&path, b"hello", None).with_journal_root(root.clone());
             d.edit(b, ME, ins(0, "x")).expect("typing");

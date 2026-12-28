@@ -3,10 +3,9 @@
 //! both edit through it, and neither waits on the other's thread.
 //!
 //! - **One writer.** [`DocStore::edit`] (and the excerpts' edits, through the same body), `DocStore::step` for what the
-//!   user types and [`DocStore::undo`] edit the
-//!   the bus. One edit runs at a time (the writer's turn, a `saman::Serial`); the state's lock is held for each short
-//!   step (the document takes a piece with the views over it, the publish), never for the journal's disk waits. Nothing
-//!   else edits a document.
+//!   user types and [`DocStore::undo`] change a document and publish the change on the bus. One edit runs at a time (the
+//!   writer's turn, a `saman::Serial`); the state's lock is held for each short step (the document takes a piece with the
+//!   views over it, the publish), never for the journal's disk waits. Nothing else edits a document.
 //! - **One version, on the bus.** Each edit is one more version of the store `docs`, published under the lock, so the
 //!   versions are strictly ordered and the bus gets them in order. A publish never waits: a full ring joins or drops
 //!   its oldest entries. The UI follows the bus (`Documents::follow`, which never waits) and gives each view model

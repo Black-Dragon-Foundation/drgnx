@@ -132,6 +132,27 @@ impl BlockRef<'_> {
         self.mods(|m| m.primary = true)
     }
 
+    /// The small button of a notice or a strip.
+    pub fn small(&mut self) -> &mut Self {
+        self.mods(|m| m.small = true)
+    }
+
+    /// A button that says WORDS in place of its command's title.
+    pub fn words(&mut self, words: &str) -> &mut Self {
+        if let Some(n) = self.tree.get_mut(self.id)
+            && let Kind::Button { label, .. } = &mut n.kind
+        {
+            *label = words.to_owned();
+        }
+        self
+    }
+
+    /// An icon button that is a dot until the pointer is on it or on what holds it, or the keys are on it (the close
+    /// button of a tab whose file is not saved).
+    pub fn rest_dot(&mut self) -> &mut Self {
+        self.mods(|m| m.rest_dot = true)
+    }
+
     /// The block does nothing now: what it holds is drawn disabled and a click runs nothing.
     pub fn disabled(&mut self) -> &mut Self {
         self.mods(|m| m.disabled = true)
@@ -185,6 +206,10 @@ impl BlockRef<'_> {
     /// The block's ring: a colour token (one hairline).
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
+    }
+    /// The ring is LP wide, not a hairline.
+    pub fn ring_width(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.ring_width = Some(lp))
     }
     /// The field draws no ring of its own.
     pub fn plain(&mut self) -> &mut Self {

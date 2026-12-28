@@ -911,7 +911,8 @@ fn a_view_scrolls_by_lines_pages_and_the_wheel_and_stops_at_its_ends() {
         assert!(docs.scroll_view(v, ScrollBy::Pages(1)));
         assert_eq!(docs.top_line(v), Some(rows - 1));
         assert!(docs.scroll_view(v, ScrollBy::Bottom));
-        assert_eq!(docs.top_line(v), Some(100 - rows));
+        // the empty line after the last newline is one more, because this file takes text
+        assert_eq!(docs.top_line(v), Some(101 - rows));
         assert!(!docs.scroll_view(v, ScrollBy::Lines(1)), "below the end");
         assert!(docs.scroll_view(v, ScrollBy::Top));
         assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::Rows(3.0)));
@@ -934,7 +935,8 @@ fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
         assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
         docs.click_focus(&mut e, 1, (Lp(794.0), Lp(598.0)));
         let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
-        assert_eq!(docs.top_line(v), Some(100 - rows));
+        // the empty line after the last newline is one more, because this file takes text
+        assert_eq!(docs.top_line(v), Some(101 - rows));
         assert_eq!(
             docs.view_cursor(v),
             Some((3, 0)),
