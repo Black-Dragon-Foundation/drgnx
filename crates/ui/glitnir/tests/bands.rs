@@ -680,6 +680,39 @@ fn the_oldest_page_goes() {
     }
 }
 
+/// A picture has two icons, and there is no room for the second one: it does not take the page of the first one, which no
+/// picture read for a long time.
+#[test]
+fn an_icon_that_is_made_leaves_the_others_of_its_picture() {
+    let mut a = Atlases::default();
+    let old = glitnir::icon::key("minus", 24, 1.0);
+    let new = glitnir::icon::key("minus", PAGE / 2 - 1, 1.0);
+    assert!(glitnir::icon::ensure(&mut a, &old));
+    // two large masks beside the icon, and four on each other page: no page has room for one more
+    for n in 100..114 {
+        assert!(a.a8.get_or_insert(key(n), || Some(large(9))).is_some());
+    }
+    assert_eq!((a.a8.pages(), a.a8.evictions()), (PAGES, 0));
+    let icon = |id, x, key| Prim::Sprite {
+        id,
+        at: (x, 0),
+        key,
+        tint: INK,
+    };
+    let mut px = vec![BG; 64 * 16];
+    let mut t = Target {
+        px: &mut px,
+        w: 64,
+        h: 16,
+        stride: 64,
+        origin: (0, 0),
+    };
+    let list = [icon(1, 0, old), icon(2, 30, new)];
+    let work = compose(&list, &mut a, rect(0, 0, 64, 16), &mut t);
+    assert_eq!((a.a8.evictions(), work.missing), (1, 0));
+    assert!(a.a8.contains(&old) && a.a8.contains(&new));
+}
+
 /// The places that the layout found are not used after their page went, nor in another atlas: the masks are looked up
 /// again, and one that is gone is missing.
 #[test]
