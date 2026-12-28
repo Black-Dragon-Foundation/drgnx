@@ -556,7 +556,11 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
         near("the tile's left edge", x, 702.0);
         near("the tile's width", w, 732.0);
         let all = boxes(b, name);
-        let of = |words: &str| &all[text(&all, words)];
+        // the words, or the button that has them
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x.text == words);
+            found.unwrap_or_else(|| panic!("no {words}"))
+        };
         // the middle of a line of text
         for (words, middle) in [
             ("All projects", 129.5),
@@ -653,6 +657,25 @@ fn the_scenes_of_the_clipboard_show_their_states() {
         // a low tile has no text of the piece below its list
         let low = rows("clipboard-low-dark");
         assert_eq!(low.matches(first).count(), 1, "{low}");
+        // the text below the list has the colours of its language in each state, not only the file beside it
+        let dark = mot::Theme::builtin()
+            .into_iter()
+            .find(|t| t.name() == "dark")
+            .expect("the dark theme");
+        let keyword = dark.colour(mot::Token::Kw).to_argb();
+        for name in [
+            "clipboard-dark",
+            "clipboard-full-dark",
+            "clipboard-alone-dark",
+        ] {
+            let r = render(b, name, 1, None).unwrap();
+            let cards = r.facts["cards"].as_array().expect("the cards");
+            let at = |k: &str| cards.last().expect("a card")[k].as_u64().expect(k) as usize;
+            let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
+            let wide = usize::try_from(r.size.0).expect("a width");
+            let found = (y..y + h).any(|y| r.px[y * wide + x..][..w].contains(&keyword));
+            assert!(found, "{name}: the text has no colours");
+        }
     })
     .unwrap();
 }

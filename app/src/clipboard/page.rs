@@ -479,17 +479,17 @@ fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
                             let icon = *icon;
                             ui.icon(move |_| mynd::Icon(icon))
                                 .width(Lp(size::CHEVRON))
-                                .colour(T::Subtle);
+                                .colour(T::Subtle)
+                                .strong_selected();
                             let mut text = ui.text(move |r| it.text(r));
                             text.width(Size::Fill(1.0)).cut().marks(marks);
                             if !named {
-                                text.style(Style::Code);
+                                text.style(Style::ListCode);
                             }
                             if *gone {
-                                text.colour(T::Muted);
+                                text.colour(T::Muted).strong_selected();
                                 ui.label("Bring back")
-                                    .style(Style::Label)
-                                    .colour(T::Accent)
+                                    .style(Style::Link)
                                     .press("clipboard.bring-back", Some(it.erase()));
                             }
                         },
@@ -507,33 +507,43 @@ fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     .width(Size::Fill(1.0));
 }
 
-/// How many lines, from where and when.
+/// How many lines, from where and when. Without columns, what is empty takes no room.
 fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     let origin = move |ui: &mut Ui, width: Option<f32>| {
         let mut b = ui.text(move |r| it.origin(r));
-        b.style(Style::Small).cut();
+        b.style(Style::Small).strong_selected().cut();
         if let Some(w) = width {
             b.width(Lp(w));
         }
     };
+    let time = move |ui: &mut Ui| {
+        ui.row(move |ui| {
+            ui.spacer();
+            ui.text(move |r| it.time(r))
+                .style(Style::Small)
+                .colour(T::Subtle)
+                .strong_selected();
+        })
+        .width(Lp(TIME));
+    };
     if columns {
         ui.text(move |r| it.lines(r))
             .style(Style::Small)
+            .strong_selected()
             .width(Lp(LINES));
         origin(ui, Some(ORIGIN));
+        time(ui);
     } else {
         ui.switch(
-            move |r| it.long(r),
-            move |ui, long| origin(ui, long.then_some(ORIGIN_MOST)),
+            move |r| (!it.origin(r).is_empty(), it.long(r)),
+            move |ui, (shows, long)| {
+                if *shows {
+                    origin(ui, long.then_some(ORIGIN_MOST));
+                }
+            },
         );
+        ui.when(move |r| !it.time(r).is_empty(), time);
     }
-    ui.row(move |ui| {
-        ui.spacer();
-        ui.text(move |r| it.time(r))
-            .style(Style::Small)
-            .colour(T::Subtle);
-    })
-    .width(Lp(TIME));
 }
 
 /// The text of the piece and where it is from. BELOW the list it is as high as its lines, else it takes what there is.
@@ -591,8 +601,7 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
                     move |r| p.place(r),
                     move |ui| {
                         ui.label("Show the place")
-                            .style(Style::Small)
-                            .colour(T::Accent)
+                            .style(Style::LinkSmall)
                             .press("clipboard.show-place", None);
                         ui.when(
                             move |r| !p.place_key(r).is_empty(),
@@ -622,12 +631,13 @@ fn none(ui: &mut Ui, p: Obj<Page>) {
         ui.spacer();
         for more in [false, true] {
             ui.row(move |ui| {
+                ui.spacer();
                 ui.text(move |r| if more { p.none_more(r) } else { p.none(r) })
                     .style(Style::Label)
                     .colour(if more { T::Subtle } else { T::Muted })
                     .role(Role::Status)
-                    .width(Size::Fill(1.0))
-                    .wrap();
+                    .cut();
+                ui.spacer();
             })
             .pad(Pad::xy(SIDE, 0.0))
             .width(Size::Fill(1.0));
@@ -650,6 +660,12 @@ fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
                 .height(Lp(size::STATE_ICON))
                 .colour(T::Subtle);
             ui.spacer();
+        })
+        .pad(Pad {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 6.0,
         });
         ui.row(|ui| {
             ui.spacer();
@@ -659,6 +675,7 @@ fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
         ui.row(|ui| {
             ui.spacer();
             ui.label("What you copy, cut or delete comes here.")
+                .style(Style::Label)
                 .colour(T::Muted)
                 .cut();
             ui.spacer();
@@ -679,7 +696,7 @@ fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
                 })
                 .pad(Pad {
                     left: SIDE,
-                    top: 18.0,
+                    top: 26.0,
                     right: SIDE,
                     bottom: 0.0,
                 })
@@ -688,7 +705,7 @@ fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
         );
         ui.spacer();
     })
-    .gap(Lp(size::S2))
+    .gap(Lp(size::S1))
     .width(Size::Fill(1.0))
     .height(Size::Fill(1.0));
 }
@@ -702,6 +719,7 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
         ui.column(move |ui| {
             ui.label(WORDS).width(Size::Fill(1.0)).wrap();
             ui.text(move |r| p.desktop(r))
+                .style(Style::Label)
                 .colour(T::Muted)
                 .width(Size::Fill(1.0))
                 .wrap();
@@ -721,7 +739,7 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
 fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks: &str) {
     if !asks.is_empty() {
         let (asks, tag) = (asks.to_owned(), tag.to_owned());
-        foot_row(ui, move |ui| {
+        foot_row(ui, SIDE, move |ui| {
             ui.label(&asks)
                 .role(Role::Alert)
                 .width(Size::Fill(1.0))
@@ -737,7 +755,7 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks
     }
     if narrow && more {
         let tag = tag.to_owned();
-        foot_row(ui, move |ui| {
+        foot_row(ui, size::S2, move |ui| {
             ui.command_button("clipboard.copy")
                 .words("Copy")
                 .flat()
@@ -757,7 +775,7 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks
         });
     }
     let tag = tag.to_owned();
-    foot_row(ui, move |ui| {
+    foot_row(ui, size::S2, move |ui| {
         if narrow {
             ui.spacer();
             ui.icon_button(mynd::Icon("ellipsis"), "More", "clipboard.more")
@@ -779,10 +797,11 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks
     });
 }
 
-fn foot_row(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+/// The row of the foot. LEFT is its room at the left: a flat button there has room of its own.
+fn foot_row(ui: &mut Ui, left: f32, f: impl FnOnce(&mut Ui)) {
     ui.row(f)
         .pad(Pad {
-            left: size::S2,
+            left,
             top: 0.0,
             right: SIDE,
             bottom: 0.0,

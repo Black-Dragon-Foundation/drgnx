@@ -14,7 +14,7 @@ use skra::{DocId, EventId, Trouble, WriterId};
 use smidja::{Region, Side, Vis};
 
 use super::made::{open_typed, ready};
-use super::{WINDOW, colour, parsed};
+use super::{WINDOW, colour, coloured};
 use crate::clipboard::owner::{Made, NotKept};
 use crate::clipboard::rows::Row;
 use crate::frame::App;
@@ -334,8 +334,8 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
         ],
         "nodeleted" | "nocopied" | "nooutside" | "nohere" | "undo" => Vec::new(),
         "secret" | "large" => down(3),
-        "asked" | "ignored" | "failed" | "medium" => down(4),
-        "narrow" | "open" => down(7),
+        "asked" | "ignored" | "failed" | "medium" | "open" => down(4),
+        "narrow" => down(7),
         "text" => {
             let mut out = down(5);
             out.push(key(Named::Tab));
@@ -382,7 +382,7 @@ pub(super) fn draw(
             .set_override(b, "clipboard.outside", on, None, "scene")?;
     }
     let beside = !matches!(scene, "empty" | "on" | "alone");
-    let mut parses = None;
+    let parses;
     let mut file_view = None;
     if beside {
         let file = format!("{ROOT}/src/gateway.rs");
@@ -419,6 +419,9 @@ pub(super) fn draw(
             }
         }
         app.note_targets();
+    } else {
+        // the text below the list has colours without a file too
+        parses = colour(b, app, theme)?;
     }
     app.clip_command(b, WINDOW, "clipboard.open")?;
     if beside {
@@ -471,33 +474,8 @@ pub(super) fn draw(
     }
     show(b, app, theme)?;
     show(b, app, theme)?;
-    // the deleted function has colours in the Clipboard and in the preview
-    let other = [
-        "narrow",
-        "open",
-        "medium",
-        "nohit",
-        "deletednohit",
-        "nocopied",
-        "nooutside",
-        "nohere",
-        "nodeleted",
-        "secret",
-        "large",
-        "asked",
-        "ignored",
-        "failed",
-        "asks",
-        "many",
-    ];
-    if let Some(parses) = parses.filter(|_| !other.contains(&scene)) {
-        let n = match scene {
-            "low" => 1,
-            // the text of the file too, after its edit
-            "undo" => 3,
-            _ => 2,
-        };
-        parsed(&parses, n);
+    if let Some(parses) = parses {
+        coloured(b, app, theme, &parses)?;
     }
     Ok(())
 }

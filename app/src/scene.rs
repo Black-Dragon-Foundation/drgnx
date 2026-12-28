@@ -584,8 +584,8 @@ pub fn render(
     Ok(Rendered { size, px, facts })
 }
 
-/// The colours of a `file` or `clipboard` scene: the grammars are loaded, a frame starts the parse of the text, and the
-/// parse is waited for. The next parses are told there. With no grammars the text stays plain.
+/// The colours of a `file` or `clipboard` scene: the grammars are loaded, and the frames are drawn until the colours of
+/// each text are there. The next parses are told there. With no grammars the text stays plain.
 fn colour(
     b: &saman::Blocking,
     app: &mut App,
@@ -599,15 +599,25 @@ fn colour(
     if !app.load_grammars_now(b, &env, wake)? {
         return Ok(None);
     }
-    app.scene_frame(b, WINDOW, theme)?;
-    parsed(&rx, 1);
+    coloured(b, app, theme, &rx)?;
     Ok(Some(rx))
 }
 
-/// Waits until PARSES said N times that a parse is done (5 s at most).
-fn parsed(parses: &mpsc::Receiver<()>, n: usize) {
+/// Draws frames until no text and no preview waits for its colours; PARSES says that one came (5 s at most).
+fn coloured(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    parses: &mpsc::Receiver<()>,
+) -> villa::Result<()> {
     let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-    for _ in 0..n {
+    loop {
+        // a frame takes what came, also when nothing else changed
+        app.docs.documents().repaint(WINDOW);
+        app.scene_frame(b, WINDOW, theme)?;
+        if !app.docs.docs().colours_wait() || stund::Instant::now() >= deadline {
+            return Ok(());
+        }
         while parses.try_recv().is_err() && stund::Instant::now() < deadline {
             stund::sleep_blocking(std::time::Duration::from_millis(10));
         }
