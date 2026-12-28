@@ -279,17 +279,22 @@ fn a_number_that_moved_asks_for_a_placement() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let asks = |q: &Queue| q.core(|st| st.wake.any());
-            let computed = async |q: &Queue| {
+            // the owner computes with its writer held and every wake dropped: the writer's ack is the one event after
+            let asks = async |q: &Queue| {
                 q.settle_owner(true);
-                q.core(|st| Queue::publish_disk_limits(st, 2000));
-                q.flush().await;
+                let hold = q.pause_writer(b);
+                q.mail.tell(Msg::Ask(Box::new(|_, _, st| {
+                    st.disk_limit.due = Some(2000);
+                    st.wake = crate::runners::queue::wake::Wake::NONE;
+                })));
+                q.job_on_owner("none");
+                hold.release();
+                q.settle_owner(false);
+                q.core(|st| st.wake.any())
             };
-            computed(&q).await;
-            assert!(!asks(&q), "no run, no number moved");
+            assert!(!asks(&q).await, "no run, no number moved");
             change(&q, runs_that_waited()).await;
-            computed(&q).await;
-            assert!(asks(&q), "the writer's ack asks for a pass");
+            assert!(asks(&q).await, "the writer's ack asks for a pass");
         })
     })
     .unwrap();
