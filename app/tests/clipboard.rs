@@ -371,6 +371,8 @@ fn bring_back_works_until_the_view_closes_and_writes_nothing_before() {
             "another window's view did not"
         );
 
+        let other = Act::BringBack { id, os: WINDOW + 1 };
+        assert_eq!(bench.pieces.take(other), None, "nor can it bring it back");
         let back = bench.pieces.take(Act::BringBack { id, os: WINDOW });
         assert!(back.is_some_and(|new| new != id), "it is a new piece");
         assert_eq!(bench.texts(), ["third-text", "second-text", "first-text"]);

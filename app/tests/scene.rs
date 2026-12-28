@@ -104,7 +104,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 {
                     3
                 } else if name.starts_with("clipboard")
-                    && !["clipboard-empty", "clipboard-alone"]
+                    && !["clipboard-empty", "clipboard-on", "clipboard-alone"]
                         .iter()
                         .any(|p| name.starts_with(p))
                 {
@@ -604,6 +604,13 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-other-dark", "another drgnx has it."),
             ("clipboard-alone-dark", "Copy"),
             ("clipboard-many-dark", "let slot_999"),
+            ("clipboard-on-dark", "Nothing here yet"),
+            ("clipboard-nodeleted-dark", "Nothing deleted yet."),
+            ("clipboard-newer-dark", "a newer drgnx wrote it."),
+            ("clipboard-ignored-dark", "git ignores this file"),
+            ("clipboard-open-dark", "From outside"),
+            ("clipboard-open-dark", "Show the place"),
+            ("clipboard-medium-dark", "This project"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");

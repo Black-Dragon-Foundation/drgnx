@@ -159,5 +159,7 @@ a piece are `user_only` in the agent API.
 **The scenes** (`drgnx scene`, `app/src/scene/clipboard.rs`) make the pieces by hand (`Pieces::hold_made`) and give the view
 real keys. `clipboard-<theme>`, `-narrow-`, `-empty-` and `-deleted-` (the keys on a filter) are in each theme. One theme
 has a search with marked words, the text in the place of the list (`text`), and each state: `nohit`, `secret`, `large`,
-`asked` (not known yet if the file is private), `failed` (could not be deleted), `asks` (a pinned piece), `full` (the disk),
-`other` (another drgnx has the log), `alone` (no text for a paste) and `many` (1,000 pieces).
+`asked` (not known yet if the file is private), `ignored` (git ignores the file), `failed` (could not be deleted), `asks` (a
+pinned piece), `full` (the disk), `other` (another drgnx has the log), `newer` (a newer drgnx wrote it), `alone` (no text for
+a paste), `many` (1,000 pieces), `on` (empty, with the switch for outside copies on), `nodeleted` (a filter with no row),
+`open` (a narrow tile with its filters and its `…` open) and `medium` (450 wide: two rows of choices).

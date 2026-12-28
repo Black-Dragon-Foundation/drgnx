@@ -257,7 +257,7 @@ fn made(scene: &str) -> Made {
     };
     let of = |n| PieceId([n; 16]);
     match scene {
-        "empty" => return Made::default(),
+        "empty" | "on" => return Made::default(),
         "many" => {
             return Made {
                 pieces: thousand(),
@@ -283,11 +283,11 @@ fn made(scene: &str) -> Made {
         }
         "secret" => out.not_kept = Some(NotKept::Secret),
         "large" => out.not_kept = Some(NotKept::TooLarge { bytes: 40 << 20 }),
-        "asked" => {
+        "asked" | "ignored" => {
             for p in out.pieces.iter_mut().filter(|p| p.id == of(STORE_PATH)) {
                 p.keep = Keep::Memory;
             }
-            out.asked = Some(of(STORE_PATH));
+            out.asked = (scene == "asked").then(|| of(STORE_PATH));
         }
         "failed" => {
             let why = "You do not have permission to write in this folder";
@@ -295,6 +295,8 @@ fn made(scene: &str) -> Made {
         }
         "full" => out.no_disk = Some(NoDisk::Trouble(Trouble::DiskFull)),
         "other" => out.no_disk = Some(NoDisk::OtherProgram),
+        "newer" => out.no_disk = Some(NoDisk::Newer { version: 2 }),
+        "nodeleted" => out.left.clear(),
         _ => {}
     }
     out
@@ -307,7 +309,7 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
     match scene {
         "search" => "ret".chars().map(KeyEvent::ch).collect(),
         "nohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
-        "empty" | "many" | "asks" => Vec::new(),
+        "empty" | "on" | "many" | "asks" => Vec::new(),
         // back over the projects to the filters
         "deleted" => vec![
             KeyEvent {
@@ -316,9 +318,10 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
             };
             2
         ],
+        "nodeleted" => Vec::new(),
         "secret" | "large" => down(3),
-        "asked" | "failed" => down(4),
-        "narrow" => down(7),
+        "asked" | "ignored" | "failed" | "medium" => down(4),
+        "narrow" | "open" => down(7),
         "text" => {
             let mut out = down(5);
             out.push(key(Named::Tab));
@@ -358,7 +361,13 @@ pub(super) fn draw(
     .map_err(refused)?;
     app.pieces.hold_made(WINDOW, made(scene));
     app.clip.desktop = "GNOME".to_owned();
-    let beside = !matches!(scene, "empty" | "alone");
+    if scene == "on" {
+        // for this picture only: no file and no hub has it
+        let on = serde_json::json!(true);
+        app.settings()
+            .set_override(b, "clipboard.outside", on, None, "scene")?;
+    }
+    let beside = !matches!(scene, "empty" | "on" | "alone");
     let mut parses = None;
     if beside {
         let file = format!("{ROOT}/src/gateway.rs");
@@ -380,8 +389,11 @@ pub(super) fn draw(
     if beside {
         let group = app.group_ids(WINDOW).first().copied();
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
-        let narrow = matches!(scene, "narrow" | "text");
-        let wide = if narrow { 400.0 } else { 732.0 };
+        let wide = match scene {
+            "narrow" | "text" | "open" => 400.0,
+            "medium" => 450.0,
+            _ => 732.0,
+        };
         app.intent(WINDOW, |d, w| {
             d.split(group, Side::Right, smidja::Origin::User)?;
             d.resize_split(w, &[], &[1422.0 - wide, wide], smidja::Origin::User)
@@ -390,7 +402,7 @@ pub(super) fn draw(
     }
     // the list is there after the first frame, and has the keys
     show(b, app, theme)?;
-    if scene == "deleted" {
+    if matches!(scene, "deleted" | "nodeleted") {
         app.clip_command(b, WINDOW, "clipboard.filter-deleted")?;
         show(b, app, theme)?;
     }
@@ -398,14 +410,30 @@ pub(super) fn draw(
         app.key(b, WINDOW, key);
         app.sync_clipboard(b);
     }
-    if scene == "asks" {
-        app.clip_command(b, WINDOW, "clipboard.delete")?;
+    let last: &[&str] = match scene {
+        "asks" => &["clipboard.delete"],
+        "open" => &["clipboard.filters", "clipboard.more"],
+        _ => &[],
+    };
+    for id in last {
+        app.clip_command(b, WINDOW, id)?;
     }
     show(b, app, theme)?;
     show(b, app, theme)?;
     // the deleted function has colours in the Clipboard and in the preview
     let other = [
-        "narrow", "nohit", "secret", "large", "asked", "failed", "asks", "many",
+        "narrow",
+        "open",
+        "medium",
+        "nohit",
+        "nodeleted",
+        "secret",
+        "large",
+        "asked",
+        "ignored",
+        "failed",
+        "asks",
+        "many",
     ];
     if let Some(parses) = parses.filter(|_| !other.contains(&scene)) {
         parsed(&parses, 2);
