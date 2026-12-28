@@ -230,7 +230,6 @@ impl View {
             core,
             filter: Filter::All,
             here: false,
-            here: false,
             opened: true,
             filters_open: false,
             text_open: false,

@@ -144,7 +144,8 @@ touches the clipboard. When the last tab of a file closes, its undo steps go, so
 `Pieces` (`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a
 private word of the hub leaves nothing, and when that word comes later, what the file left goes.
 
-**The selection is an id, not a row number,** so a new piece does not move it.
+**The selection is an id, not a row number,** so a new piece does not move it. Only while the text of another program is
+still read after the open, and the user did nothing yet, the newest row is selected (`View::opened`).
 
 **The preview** in the target is no change of its text (`mynd::Documents::show_preview`). When the text at its place changed
 since, Enter pastes nothing and the view says so.
@@ -154,3 +155,9 @@ came before a key is done before it.
 
 **Privacy.** No type of the page is exposed to Luau, no command of the view is one for agents, and the rows and the text of
 a piece are `user_only` in the agent API.
+
+**The scenes** (`drgnx scene`, `app/src/scene/clipboard.rs`) make the pieces by hand (`Pieces::hold_made`) and give the view
+real keys. `clipboard-<theme>`, `-narrow-`, `-empty-` and `-deleted-` (the keys on a filter) are in each theme. One theme
+has a search with marked words, the text in the place of the list (`text`), and each state: `nohit`, `secret`, `large`,
+`asked` (not known yet if the file is private), `failed` (could not be deleted), `asks` (a pinned piece), `full` (the disk),
+`other` (another drgnx has the log), `alone` (no text for a paste) and `many` (1,000 pieces).

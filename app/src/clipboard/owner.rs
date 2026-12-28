@@ -508,6 +508,37 @@ impl Pieces {
             }
         }
     }
+
+    /// The pieces are MADE, and their thread does not know of them: a made-up state of a picture. The view of window OS
+    /// deleted the ones that are gone.
+    pub(crate) fn hold_made(&mut self, os: u64, made: Made) {
+        self.kept = made.pieces;
+        self.left = made.left;
+        let back = made.gone.into_iter();
+        self.back = back.map(|piece| Back { os, piece }).collect();
+        self.failed = made.failed.into_iter().collect();
+        self.asked = made.asked.into_iter().collect();
+        self.no_disk = made.no_disk;
+        self.not_kept = made.not_kept;
+        self.paused = made.paused;
+        self.revision += 1;
+    }
+}
+
+/// A made-up state of the pieces ([`Pieces::hold_made`]).
+#[derive(Default)]
+pub(crate) struct Made {
+    /// The oldest use first.
+    pub pieces: Vec<Piece>,
+    pub left: Vec<Row>,
+    pub gone: Vec<Piece>,
+    /// The piece that could not be deleted, and why.
+    pub failed: Option<(PieceId, String)>,
+    /// The piece whose file is perhaps private.
+    pub asked: Option<PieceId>,
+    pub no_disk: Option<NoDisk>,
+    pub not_kept: Option<NotKept>,
+    pub paused: bool,
 }
 
 /// The thread that has the log.

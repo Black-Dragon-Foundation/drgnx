@@ -103,6 +103,12 @@ fn renders_at_s1_and_s2(n: usize) {
                     .any(|p| name.starts_with(p))
                 {
                     3
+                } else if name.starts_with("clipboard")
+                    && !["clipboard-empty", "clipboard-alone"]
+                        .iter()
+                        .any(|p| name.starts_with(p))
+                {
+                    2
                 } else {
                     1
                 };
@@ -111,7 +117,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 let g = 6 * m;
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
-                if shown > 1 {
+                if shown > 2 {
                     assert_eq!(at(0, "w"), 248 * m);
                 }
                 for i in 1..shown {
@@ -312,7 +318,7 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
 }
 
 /// The made-up scenes: what they show is set by hand.
-const MADE: [&str; 19] = [
+const MADE: [&str; 24] = [
     "start-ready",
     "start-light",
     "start-hc",
@@ -332,6 +338,11 @@ const MADE: [&str; 19] = [
     "explorer-paused",
     "explorer-more",
     "explorer-changed",
+    "clipboard-dark",
+    "clipboard-narrow-dark",
+    "clipboard-empty-light",
+    "clipboard-deleted-hc",
+    "clipboard-many-dark",
 ];
 
 /// A placed block of a scene's facts.
@@ -523,6 +534,86 @@ fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
     let c = &facts["cards"][n];
     let v = |k: &str| c[k].as_f64().expect(k);
     (v("x"), v("y"), v("w"), v("h"))
+}
+
+/// The Clipboard beside a file: each part where the approved picture (`p1b`) has it, in a window of 1440 by 900.
+#[test]
+fn the_clipboard_has_its_parts_where_the_picture_has_them() {
+    saman::entry(|b| {
+        let name = "clipboard-dark";
+        let (x, _, w, _) = card(b, name, 1);
+        near("the tile's left edge", x, 702.0);
+        near("the tile's width", w, 732.0);
+        let all = boxes(b, name);
+        let of = |words: &str| &all[text(&all, words)];
+        // the middle of a line of text
+        for (words, middle) in [
+            ("All projects", 129.5),
+            ("Pinned", 166.0),
+            ("licence header", 193.0),
+            ("Today", 272.0),
+            ("store_path", 325.0),
+            ("cargo nextest run -p skjal --no-fail-fast", 403.0),
+            ("Yesterday", 508.0),
+            ("Show the place", 810.0),
+            ("Paste into gateway.rs", 853.0),
+        ] {
+            let line = of(words);
+            near(words, line.y + line.h / 2.0, middle);
+        }
+        for (words, left) in [
+            ("licence header", 738.0),
+            ("2 lines", 1142.0),
+            ("Firefox", 1202.0),
+            ("Today", 716.0),
+        ] {
+            near(words, of(words).x, left);
+        }
+        let time = of("14:36");
+        near("the time's right edge", time.x + time.w, 1420.0);
+    })
+    .unwrap();
+}
+
+/// Each state of the Clipboard has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_clipboard_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("clipboard-dark", "Deleted from gateway.rs, line 120"),
+            ("clipboard-narrow-dark", "Bring back"),
+            ("clipboard-narrow-dark", "Nothing new is kept now."),
+            ("clipboard-empty-light", "Nothing here yet"),
+            ("clipboard-empty-light", "On this desktop (GNOME)"),
+            ("clipboard-deleted-hc", "config.rs:88"),
+            ("clipboard-search-light", "retry_after(&headers)"),
+            ("clipboard-text-dark", "Deleted from gateway.rs, line 120"),
+            (
+                "clipboard-nohit-dark",
+                "No piece has \u{201c}ledgr\u{201d}.",
+            ),
+            ("clipboard-secret-dark", "Secret text \u{b7} not kept"),
+            ("clipboard-large-dark", "40 MB \u{b7} too large to keep"),
+            ("clipboard-asked-dark", "Not on the disk yet"),
+            ("clipboard-failed-dark", "Could not delete: "),
+            (
+                "clipboard-asks-dark",
+                "Delete \u{201c}licence header\u{201d}?",
+            ),
+            ("clipboard-full-dark", "the disk is full."),
+            ("clipboard-other-dark", "another drgnx has it."),
+            ("clipboard-alone-dark", "Copy"),
+            ("clipboard-many-dark", "let slot_999"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name}: {text}");
+        }
+        // the deleted function shows below the list and as a preview in the file
+        let rows = render(b, "clipboard-dark", 1, None).unwrap().facts["rows"].to_string();
+        assert_eq!(rows.matches("fn retry_after(").count(), 2, "{rows}");
+    })
+    .unwrap();
 }
 
 /// The tab strip is 34 px high and its tabs, 30 px high, stand on its lower edge (the look's `.tabs`).
