@@ -340,6 +340,23 @@ fn boxes(app: &mut App) -> Vec<Value> {
         .collect()
 }
 
+/// The scene of NAME and the theme, when it ends with one.
+fn state_and_theme(name: &str) -> Option<(&str, &str)> {
+    let (state, theme) = name.rsplit_once('-')?;
+    matches!(theme, "dark" | "light" | "hc").then_some((state, theme))
+}
+
+/// The theme that the scene NAME shows; none when there is no such scene. A scene whose name ends with a theme is there in
+/// the other themes too: `clipboard-nohit-light` is `clipboard-nohit-dark` in the light theme.
+fn theme_of(name: &str) -> Option<&str> {
+    if let Some(scene) = SCENES.iter().find(|s| s.0 == name) {
+        return Some(scene.1);
+    }
+    let (state, theme) = state_and_theme(name)?;
+    let mut all = SCENES.iter().filter_map(|s| state_and_theme(s.0));
+    all.any(|s| s.0 == state).then_some(theme)
+}
+
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
@@ -347,7 +364,7 @@ pub fn render(
     scale: u32,
     theme: Option<&str>,
 ) -> villa::Result<Rendered> {
-    let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
+    let Some(own) = theme_of(name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
             "There is no scene {name}: the scenes are {}.",

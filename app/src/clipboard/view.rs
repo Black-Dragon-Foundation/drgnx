@@ -405,6 +405,16 @@ impl Views {
             text: Rc::new(Cell::new(None)),
         }
     }
+
+    /// The deletions of the open texts are from TIME_MS, for a picture that is the same at each time of the day.
+    pub(crate) fn hold_deletions_at(&mut self, time_ms: u64) {
+        for text in self.texts.values_mut() {
+            for row in &mut text.rows {
+                row.time_ms = time_ms;
+            }
+        }
+        self.deletions += 1;
+    }
 }
 
 impl App {

@@ -443,6 +443,9 @@ pub(super) fn draw(
         // the file is low now too, and has the whole preview
         app.docs.documents().scroll_view(view, ScrollBy::Lines(10));
     }
+    if scene == "undo" {
+        app.clip.hold_deletions_at(at((0, 14, 40)));
+    }
     let filter = match scene {
         "deleted" | "nodeleted" | "deletednohit" | "undo" => Some("clipboard.filter-deleted"),
         "nocopied" => Some("clipboard.filter-copied"),

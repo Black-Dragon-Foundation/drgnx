@@ -320,6 +320,10 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
         );
         assert!(Args::parse(os(&["scene", "a", "--out", "x", "--scale", "3"])).is_err());
         assert!(render(b, "no-such-scene", 1, None).is_err());
+        assert!(render(b, "no-such-dark", 1, None).is_err());
+        // a scene is there in the other themes too
+        let other = render(b, "clipboard-nohit-hc", 1, None).unwrap();
+        assert_eq!(other.facts["theme"], "high-contrast");
     })
     .unwrap();
 }
@@ -629,6 +633,8 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 "clipboard-undo-dark",
                 "This text is in the undo steps of gateway.rs.",
             ),
+            // the time of the picture, not of now
+            ("clipboard-undo-dark", "today 14:40"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");
