@@ -667,7 +667,7 @@ impl<'a> Pass<'a> {
 
     /// A strip: an icon, words and buttons. All on one line, the buttons at the right, when they fit; else the buttons go
     /// below the words, at the left, on as many lines as they need, and the words have what the icon leaves. A button is
-    /// never cut.
+    /// never cut. A text after the words is one that must be read: it goes to a line of its own under them.
     fn strip(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
         use crate::kit::size;
         let p = pad_of(self.tree, b);
@@ -683,11 +683,17 @@ impl<'a> Pass<'a> {
             let w = given(self.sizing(*k));
             sizes.push(self.lay(b2, *k, Cons { w, h: None }));
         }
-        let wide = |s: &[(f32, f32)]| {
-            s.iter().map(|s| s.0).sum::<f32>() + gap * s.len().saturating_sub(1) as f32
-        };
-        let head = kids.len().min(2);
-        let whole = wide(&sizes);
+        let own = kids.get(2).and_then(|k| self.tree.get(*k));
+        let own = own.is_some_and(|n| matches!(n.kind, Kind::Text { .. }));
+        let head = kids.len().min(if own { 3 } else { 2 });
+        // the room after a part
+        let after = |i: usize| if own && i == 1 { size::S1 } else { gap };
+        let whole = (0..sizes.len())
+            .map(|i| {
+                let gap = if i + 1 < sizes.len() { after(i) } else { 0.0 };
+                sizes[i].0 + gap
+            })
+            .sum::<f32>();
         let mut at = Vec::with_capacity(kids.len());
         let high = if room.is_none_or(|room| whole <= room) {
             let tall = sizes.iter().map(|s| s.1).fold(size::HEAD, f32::max);
@@ -697,21 +703,26 @@ impl<'a> Pass<'a> {
                     x += room.map_or(0.0, |room| room - whole);
                 }
                 at.push((p.left + x, (tall - s.1) / 2.0));
-                x += s.0 + gap;
+                x += s.0 + after(i);
             }
             tall
         } else {
             let room = room.unwrap_or(whole);
             // the words, in what is before them on their line
-            if let Some(words) = head.checked_sub(1) {
-                let before: f32 = sizes[..words].iter().map(|s| s.0 + gap).sum();
+            let before = sizes.first().map_or(0.0, |s| s.0 + gap);
+            for (size, k) in sizes.iter_mut().zip(&kids).take(head).skip(1) {
                 let w = Some((room - before).max(0.0));
-                sizes[words] = self.lay(b2, kids[words], Cons { w, h: None });
+                *size = self.lay(b2, *k, Cons { w, h: None });
             }
             let tall = |s: &[(f32, f32)]| s.iter().map(|s| s.1).fold(0.0f32, f32::max);
-            let (mut x, mut y, mut line) = (0.0, size::STRIP_PAD, tall(&sizes[..head]));
+            let first = &sizes[..head.min(2)];
+            let (mut x, mut y, mut line) = (0.0, size::STRIP_PAD, tall(first));
             for (i, s) in sizes.iter().enumerate() {
-                if i == head || (i > head && x + s.0 > room) {
+                if own && i == 2 {
+                    x = before;
+                    y += line + size::S1;
+                    line = s.1;
+                } else if i == head || (i > head && x + s.0 > room) {
                     x = 0.0;
                     y += line + size::S1;
                     line = tall(&sizes[i..]);

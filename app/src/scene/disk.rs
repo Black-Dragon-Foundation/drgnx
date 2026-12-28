@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use stund::Local;
 
 /// The scenes of this file, by the word after `file-`.
-const SCENES: [&str; 20] = [
+const SCENES: [&str; 21] = [
+    "narrow",
     "came",
     "seen",
     "branch",
@@ -143,7 +144,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         "came" | "seen" => mine(b, app, name, REPLIES, (7, 20, " came in"))?,
         "kept" | "beside" => open_typed(b, app, name, BASE, TYPED)?,
         // the file was empty: no merge of two new texts is possible
-        "whole" => mine(b, app, name, "", (0, 0, "// What waits for the gateway."))?,
+        "whole" | "narrow" => mine(b, app, name, "", (0, 0, "// What waits for the gateway."))?,
         _ => mine(b, app, name, BASE, TYPED)?,
     }
     let branch = match scene {
@@ -160,6 +161,11 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
                 let docs = app.docs.documents();
                 docs.goto_line(&mut app.engine, view, 5, 1);
             }
+            to_first_group(app)?;
+        }
+        "narrow" => {
+            app.close_file_tab(WINDOW, &at("src/main.rs"))?;
+            app.split_file_tab(WINDOW, &at(name))?;
             to_first_group(app)?;
         }
         // a file that is different there, and one that is not there

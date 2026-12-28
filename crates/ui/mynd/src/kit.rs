@@ -190,7 +190,8 @@ impl Ui<'_> {
     }
 
     /// A strip over a text: what happened and what the user can do about it. F puts an icon, one block of words and then
-    /// the buttons.
+    /// the buttons. A text between the words and the buttons is one that must be read: it gets a line of its own when the
+    /// strip is too narrow, and it never goes.
     pub fn strip(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
         b.pad(Pad::xy(size::S3, 0.0))

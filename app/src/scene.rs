@@ -38,11 +38,11 @@ use std::process::ExitCode;
 /// and saving, and `file-pasting` a paste that waits for its text. A file that changed on the disk (`scene/disk.rs`):
 /// `file-came` and `file-seen` have the lines that came in, `file-branch`, `file-absent`, `file-names`, `file-changed`,
 /// `file-gone`, `file-nottext`, `file-noread`, `file-nosave`, `file-stripkeys`, `file-notsaved` (after a save that wrote
-/// nothing) and `file-whole` (no merge is possible) a strip, `file-compare` and `file-yours` the compare view, `file-told`
-/// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
-/// `file-beside` the notice of a text that a save set aside. A `kit` scene is every part of the kit in every state, with its
-/// name.
-pub const SCENES: [(&str, &str); 199] = [
+/// nothing), `file-whole` (no merge is possible) and `file-narrow` (that in two panes) a strip, `file-compare` and
+/// `file-yours` the compare view, `file-told` and `file-several` the notice of files that do not show, `file-asks` their
+/// list, `file-kept` the list of kept texts, and `file-beside` the notice of a text that a save set aside. A `kit` scene is
+/// every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 202] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -223,6 +223,9 @@ pub const SCENES: [(&str, &str); 199] = [
     ("file-whole-dark", "dark"),
     ("file-whole-light", "light"),
     ("file-whole-hc", "high-contrast"),
+    ("file-narrow-dark", "dark"),
+    ("file-narrow-light", "light"),
+    ("file-narrow-hc", "high-contrast"),
     ("file-told-dark", "dark"),
     ("file-told-light", "light"),
     ("file-told-hc", "high-contrast"),

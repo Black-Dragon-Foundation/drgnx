@@ -65,7 +65,7 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
-| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it |
+| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it goes to a row under the words, and never away. A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
 (12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `small-code` (the code font, 12 px) and `mark` (the code font, 11 px 600).

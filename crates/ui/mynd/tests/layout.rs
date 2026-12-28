@@ -339,25 +339,34 @@ fn tabs_have_a_most_width_and_share_a_row_that_is_too_narrow() {
 
 /// The strip of the pictures in a pane WIDE wide: where its icon, its words and its buttons are, and its height.
 fn strip_at(b: &saman::Blocking, wide: f32, name: &'static str) -> (Vec<(String, LpRect)>, f32) {
+    strip_of(b, wide, move |ui| {
+        ui.label("!").width(Lp(14.0));
+        ui.row(|ui| {
+            ui.label(name).share(0.45);
+            ui.label("is different on");
+            ui.label("feature/of-the-new-branch.").cut();
+            ui.label("The unsaved text is from main.").drop_order(1);
+        })
+        .gap(Lp(4.0));
+        for words in ["Compare", "Keep my text", "Show the file"] {
+            ui.command_button("test.none").small().words(words);
+        }
+    })
+}
+
+/// [`strip_at`] for a strip of the PARTS.
+fn strip_of(
+    b: &saman::Blocking,
+    wide: f32,
+    parts: impl Fn(&mut mynd::Ui) + 'static,
+) -> (Vec<(String, LpRect)>, f32) {
     let (_sb, mut e) = engine();
     let mut w = win("dark");
     let mut docs = Documents::new();
     let strip = slot();
     let out = strip.clone();
     docs.register("strip", move |ui, _| {
-        let it = ui.strip(|ui| {
-            ui.label("!").width(Lp(14.0));
-            ui.row(|ui| {
-                ui.label(name).share(0.45);
-                ui.label("is different on");
-                ui.label("feature/of-the-new-branch.").cut();
-                ui.label("The unsaved text is from main.").drop_order(1);
-            })
-            .gap(Lp(4.0));
-            for words in ["Compare", "Keep my text", "Show the file"] {
-                ui.command_button("test.none").small().words(words);
-            }
-        });
+        let it = ui.strip(|ui| parts(ui));
         out.set(Some(it.id()));
         Ok(())
     });
@@ -429,6 +438,47 @@ fn a_long_name_has_at_most_its_share_of_a_strip_that_is_too_narrow() {
         let (all, high) = strip_at(b, 1600.0, name);
         assert_eq!(high, 34.0);
         assert!(box_of(&all, "companion").expect("the name").w.0 > share);
+    })
+    .unwrap();
+}
+
+/// A sentence that warns of a choice is there in each width: on the one line, else on lines of its own, never cut.
+#[test]
+fn a_text_after_the_words_of_a_strip_gets_a_line_of_its_own_and_never_goes() {
+    saman::entry(|b| {
+        let warns = "No merge is possible: your text would replace all of it.";
+        let at = |wide: f32| {
+            let (all, high) = strip_of(b, wide, move |ui| {
+                ui.label("!").width(Lp(14.0));
+                ui.row(|ui| {
+                    ui.label("gateway.rs").share(0.45);
+                    ui.label("changed on disk.");
+                })
+                .gap(Lp(4.0));
+                ui.label(warns).wrap();
+                for words in ["See both", "Keep all of mine"] {
+                    ui.command_button("test.none").small().words(words);
+                }
+            });
+            let of =
+                |words: &str| box_of(&all, words).unwrap_or_else(|| panic!("{words}: {all:?}"));
+            (of("gateway.rs"), of("No merge"), of("See both"), high)
+        };
+        let (name, warning, button, high) = at(1000.0);
+        assert_eq!(high, 34.0);
+        assert_eq!(warning.y, name.y);
+        assert!(button.x.0 > warning.x.0 + warning.w.0);
+        // one line of its own, then two, with the buttons below
+        let line = warning.h.0;
+        for (wide, lines) in [(500.0, 1.0), (300.0, 2.0)] {
+            let (name, warning, button, high) = at(wide);
+            assert_eq!(warning.x, name.x, "{wide}");
+            assert_eq!(warning.y.0, name.y.0 + name.h.0 + 4.0, "{wide}");
+            assert!((warning.h.0 - lines * line).abs() < 0.01, "{warning:?}");
+            assert!(warning.x.0 + warning.w.0 <= wide - 11.99, "{warning:?}");
+            assert_eq!(button.y.0, warning.y.0 + warning.h.0 + 4.0, "{wide}");
+            assert_eq!(high, button.y.0 + 28.0, "{wide}");
+        }
     })
     .unwrap();
 }

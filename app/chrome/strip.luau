@@ -37,11 +37,15 @@ ui.present("Strip", function(ui, s)
         ui.when(function() return s.branch ~= "" end, function(ui)
           ui.text(function() return s.branch end, { style = "medium", colour = "fg", cut = true })
         end)
-        -- why a save failed, or why a choice takes the whole text, is what the strip is there for: it is cut, and does not go
+        -- why a save failed is what the strip is there for: it is cut, and does not go
         local rest = { style = "label", colour = "muted" }
-        if ask == "save" or ask == "whole" then rest.cut = true else rest.drop = 1 end
-        ui.text(function() return s.rest end, rest)
+        if ask == "save" then rest.cut = true else rest.drop = 1 end
+        if ask ~= "whole" then ui.text(function() return s.rest end, rest) end
       end)
+      -- the warning before a choice that takes the whole text: a row of its own in a narrow pane, and never cut
+      if ask == "whole" then
+        ui.text(function() return s.rest end, { style = "label", colour = "muted", wrap = true })
+      end
       for i, b in ipairs(buttons) do
         ui.button(b[1], s, { small = true, quiet = i > 1, words = b[2], cap = i == 1 and buttons.cap and "↵" or nil })
       end

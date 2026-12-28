@@ -310,7 +310,7 @@ button (`notices.dismiss`).
   to the text (`App::leave_strip`). A character that is typed in the strip goes into the text, and the keys with it
   (`App::field_input`).
 - **A narrow pane.** `ui.strip` gives way in a fixed order: the buttons go to a second row, the second sentence goes, then the
-  names end in an ellipsis. A button is never cut.
+  names end in an ellipsis. A button is never cut. The warning that no merge is possible has a row of its own there.
 - **The compare view** (`app/src/pane/compare.rs`) takes the place of the text in one tab. Its rows are made off the UI thread
   and are of the texts of now: `App::sync_compares` asks again when a text is another one. A change shows one line before it
   and two after it. A line shows 2,000 characters at most, and a view 5,000 rows.
