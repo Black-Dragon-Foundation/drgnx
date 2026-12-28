@@ -950,6 +950,7 @@ impl App {
         self.end_chooser(id);
         self.end_open(id);
         self.end_composition(id);
+        self.end_view_drag(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -1026,6 +1027,9 @@ impl App {
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
+                    if let Some(got) = self.view_press(ev.window, at) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
@@ -1100,6 +1104,7 @@ impl App {
             ShellEvent::PointerLeave(_) => {
                 let gone = self.docs.documents().hover(ev.window, None);
                 w.dirty |= gone;
+                self.end_view_drag(ev.window);
                 gone
             }
             // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the

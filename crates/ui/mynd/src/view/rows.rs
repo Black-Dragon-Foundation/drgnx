@@ -343,6 +343,11 @@ impl Emit<'_> {
                 cursor,
             });
         }
+        let thumb = if bar > 0 && total > fit {
+            thumb_high(r.h, Lp(THUMB_LEAST).to_px(s).0, fit, total)
+        } else {
+            0
+        };
         p.seen = Some(Seen {
             rows: fit,
             total,
@@ -351,6 +356,8 @@ impl Emit<'_> {
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
             width: r.w as f32 / eff,
+            height: r.h as f32 / eff,
+            thumb: thumb as f32 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
         let p = &*p;
@@ -581,9 +588,7 @@ impl Emit<'_> {
         }
         if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
-            let least = Lp(THUMB_LEAST).to_px(s).0.min(track.h);
-            let part = |rows: u64| (track.h as u64 * rows / total) as i32;
-            let high = part(fit).clamp(least, track.h);
+            let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
             let room = track.h - high;
             let last = total - fit;
             let top = top.min(last);
@@ -852,6 +857,13 @@ fn colour_of(d: Deco) -> Token {
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
     }
+}
+
+/// How high the scroll bar's thumb is on a TRACK of px, for a view of ROWS of TOTAL rows: not under LEAST. The draw and
+/// the pointer use this one rule.
+fn thumb_high(track: i32, least: i32, rows: u64, total: u64) -> i32 {
+    let part = (track as u64 * rows / total.max(1)) as i32;
+    part.clamp(least.min(track), track)
 }
 
 /// Where the row ROW is, when the row TOP is at Y and a row is LH high. A row very far from the top is far out of the

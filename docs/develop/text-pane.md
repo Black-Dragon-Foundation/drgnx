@@ -1,8 +1,7 @@
 # The text pane
 
 A file's tab shows the file's text with line numbers and syntax colour. The user can only read it: open a file, scroll it,
-go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing, saving and a drag of the
-scroll bar come later.
+go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing and saving come later.
 
 ## Who owns what
 
@@ -51,9 +50,20 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
 clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
 
-A press in the text puts the cursor at the nearest character. A press on the scroll bar shows that part of the file;
-the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
-they scroll. A key that would change the text says that the file is read only, one time for each tab.
+A press in the text puts the cursor at the nearest character. A file that fits its view has no scroll bar. The cursor
+does not move with the arrow keys: they scroll. A key that would change the text says that the file is read only, one
+time for each tab.
+
+## The scroll bar
+
+A press on the thumb takes it where the pointer is: nothing moves. A press on the bar beside the thumb puts the middle
+of the thumb under the pointer at once, and holds it. While the button is down the view follows the pointer, also
+outside the window: the thumb stays at its end. The release runs nothing else.
+
+The drag is one kind of the app's one drag (`App::view_press`, `app/src/drag.rs`). The thumb's size and place are the
+rule of the draw (`thumb_high`, `crates/ui/mynd/src/view/rows.rs`). The drag only moves the view's scroll; the next
+frame draws all the moves that came before it. It ends at the release, when the pointer leaves the window (no release
+comes then), when the window closes, and when the view closes (its tab closed or turned to another file).
 
 The text of a view with line numbers ends 12 px before the edge of its card, also when the file has no scroll bar. The
 thumb lies in that strip. The surface of a whole line (the line of the cursor) goes on to the edge. A wrap, a press and

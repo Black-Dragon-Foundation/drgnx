@@ -340,8 +340,8 @@ impl Documents {
         Some(map.to_buffer(buf, DisplayPoint { row, col }))
     }
 
-    /// A primary press at AT on view block B: on its scroll bar the view jumps there, else the cursor goes to the
-    /// character under the pointer. Whether B is a view.
+    /// A primary press at AT on view block B: on its scroll bar the thumb comes under the pointer, else the cursor goes
+    /// to the character under the pointer. Whether B is a view.
     pub(crate) fn view_click(&mut self, e: &mut Engine, b: BlockId, at: (Lp, Lp)) -> bool {
         let Some(v) = self.view_at_block(b) else {
             return false;
@@ -351,15 +351,56 @@ impl Documents {
         };
         self.end_target(v);
         if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
-            // the thumb's middle goes where the pointer is
-            let height = seen.rows as f32 * seen.line_h;
-            let part = ((at.1.0 - seen.y) / height.max(1.0)).clamp(0.0, 1.0);
-            let line = (part * seen.total as f32 - seen.rows as f32 / 2.0).round();
-            self.scroll_top(v, line as i64);
+            self.hold_thumb(v, at.1);
         } else if let Some(c) = self.view_char_at(v, at) {
             self.put_cursor(e, v, c);
         }
         true
+    }
+
+    /// A press of the primary button at AT in window WINDOW on the scroll bar of a view: the view has the focus, the
+    /// thumb is held, and it comes under the pointer when the press was beside it. The view, and how far under the
+    /// thumb's top the pointer holds it ([`Documents::drag_thumb`]); none when AT is on no scroll bar.
+    pub fn press_bar(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, f32)> {
+        let hit = self.hit(window, at)?;
+        let block = hit.blocks.iter().copied().find(|b| self.focusable(*b))?;
+        let v = self.view_at_block(block)?;
+        let (_, seen) = self.seen(v.key())?;
+        seen.bar_x.filter(|x| at.0.0 >= *x)?;
+        self.inp.wanted.remove(&window);
+        self.choose_block(window, block);
+        self.end_target(v);
+        Some((v, self.hold_thumb(v, at.1)?))
+    }
+
+    /// The pointer at the height Y (window logical px) takes hold of view V's thumb; a thumb that is not there comes,
+    /// with its middle, to the pointer. How far under the thumb's top the pointer is.
+    fn hold_thumb(&mut self, v: Obj<ViewModel>, y: Lp) -> Option<f32> {
+        let (_, seen) = self.seen(v.key())?;
+        let top = self.top_line(v)? as f32;
+        let last = seen.total.saturating_sub(seen.rows).max(1) as f32;
+        let under = y.0 - seen.y - (seen.height - seen.thumb) * top.min(last) / last;
+        if under >= 0.0 && under < seen.thumb {
+            return Some(under);
+        }
+        let grab = seen.thumb / 2.0;
+        self.drag_thumb(v, grab, y);
+        Some(grab)
+    }
+
+    /// View V's thumb is held GRAB under its top by a pointer at the height Y (window logical px); whether the view
+    /// moved. The pointer may be anywhere, outside the window too: the thumb stays at its end.
+    pub fn drag_thumb(&mut self, v: Obj<ViewModel>, grab: f32, y: Lp) -> bool {
+        let Some((_, seen)) = self.seen(v.key()) else {
+            return false;
+        };
+        let room = seen.height - seen.thumb;
+        if room <= 0.0 {
+            return false;
+        }
+        let last = seen.total.saturating_sub(seen.rows) as f32;
+        let line = ((y.0 - seen.y - grab) / room * last).round();
+        self.scroll_top(v, line as i64)
     }
 }
 
