@@ -21,6 +21,7 @@ mod keys;
 mod kwin;
 mod markup;
 mod models;
+mod moved;
 mod no_c_abi;
 mod palette;
 mod pane;

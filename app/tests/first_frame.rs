@@ -309,7 +309,7 @@ pub(crate) mod live_frame_path {
         }
 
         /// The output's pixels now: premultiplied ARGB, rows packed.
-        fn snapshot(&self, b: &saman::Blocking) -> Vec<u32> {
+        pub(crate) fn snapshot(&self, b: &saman::Blocking) -> Vec<u32> {
             let path = self.dir.path().join("snap.bgra");
             self.control(
                 b,

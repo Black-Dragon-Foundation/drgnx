@@ -439,6 +439,17 @@ impl Emit<'_> {
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
         let top = map.row_of_line(view.scroll.top_line);
+        // the strip of the scroll bar stays out: its thumb goes the other way
+        let area = Rect::new(Px(whole.x), Px(r.y), Px(gutter + r.w), Px(r.h));
+        self.stands.push(crate::layers::Stand {
+            name,
+            pane,
+            area: area.intersect(&clip),
+            line: lh,
+            at: i64::try_from(top)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(i64::from(lh)),
+        });
         let y_of = |row: u64| row_y(r.y, row, top, lh);
         let shown = |row: u64| {
             let y = y_of(row);

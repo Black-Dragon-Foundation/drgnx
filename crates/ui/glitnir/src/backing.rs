@@ -256,4 +256,54 @@ mod tests {
             }
         }
     }
+
+    /// A scene of one translucent quad over the whole of a 64 x 48 window.
+    fn glass() -> Arc<Committed> {
+        let all = Rect::new(Px(0), Px(0), Px(64), Px(48));
+        Committed::one(
+            all,
+            vec![Prim::Quad {
+                id: 1,
+                rect: all,
+                radius: 0.0,
+                fill: 0x8040_2010,
+            }],
+        )
+    }
+
+    #[test]
+    fn a_pixel_that_two_damages_hold_is_painted_once() {
+        let mut full = Backing::new(64, 48);
+        full.compose(Some(&glass()), BG);
+        let mut b = Backing::new(64, 48);
+        b.compose(Some(&glass()), BG);
+        b.damage(Rect::new(Px(0), Px(0), Px(20), Px(20)));
+        b.damage(Rect::new(Px(10), Px(10), Px(20), Px(20)));
+        let area = b.compose(Some(&glass()), BG);
+        assert!(
+            b.snapshot() == full.snapshot(),
+            "a translucent quad was laid twice"
+        );
+        assert_eq!(area, 2 * 20 * 20 - 10 * 10);
+    }
+
+    /// Damage that was not painted before the scroll and that is only partly in the band: the part in the band goes with
+    /// the content, the other part stays.
+    #[test]
+    fn damage_over_the_edge_of_the_band_is_painted_in_both_places() {
+        let band = Rect::new(Px(0), Px(10), Px(64), Px(30));
+        let mut b = Backing::new(64, 48);
+        b.compose(Some(&glass()), BG);
+        // these rows are not right yet: they wait for the next compose
+        b.px[4 * 64..16 * 64].fill(0xffff_0000);
+        b.damage(Rect::new(Px(0), Px(4), Px(64), Px(12)));
+        b.scroll(Px(8), band);
+        b.compose(Some(&glass()), BG);
+        let mut full = Backing::new(64, 48);
+        full.compose(Some(&glass()), BG);
+        assert!(
+            b.snapshot() == full.snapshot(),
+            "rows that were damaged before the scroll stayed as they were"
+        );
+    }
 }

@@ -132,6 +132,8 @@ struct Took {
     raster: Duration,
     /// The UI thread again: the copy into the window's buffer and the commit.
     show: Duration,
+    /// The pages that the raster took new from the system. A count, not a time.
+    faults: u64,
 }
 
 impl Took {
@@ -144,14 +146,22 @@ impl Took {
     }
 }
 
+/// The pages that this thread took new from the system so far.
+fn faults(b: &saman::Blocking) -> u64 {
+    let stat = eitri::fs::read_sys_to_string(b, "/proc", "thread-self/stat").unwrap();
+    // the name (field 2) may hold blanks: the fields are counted from its end; the count is field 10
+    let (_, rest) = stat.rsplit_once(')').unwrap();
+    rest.split_whitespace().nth(7).unwrap().parse().unwrap()
+}
+
 /// A window on a recorder's display, driven as the run loop drives it, but with the raster on this thread: each part of
 /// a picture is timed by itself, and nothing else runs meanwhile.
-struct Screen {
-    rec: Recorder,
+pub(crate) struct Screen {
+    pub(crate) rec: Recorder,
     shell: Native,
     scenes: Scenes,
-    backings: Backings,
-    id: u64,
+    pub(crate) backings: Backings,
+    pub(crate) id: u64,
 }
 
 impl Screen {
@@ -219,7 +229,7 @@ impl Screen {
 
     /// APP's next picture, when it has one: composed, copied and committed, then shown by the compositor. The time of
     /// the UI thread's part counts from START; the wait for the compositor is in none of the times.
-    fn picture(
+    pub(crate) fn picture(
         &mut self,
         b: &saman::Blocking,
         app: &mut App,
@@ -228,9 +238,11 @@ impl Screen {
         let frame = app.commit(b)?;
         let size = app.size_px(frame.window).unwrap();
         let build = start.elapsed();
+        let before = faults(b);
         let t = stund::Instant::now();
         let pic = self.scenes.compose(b, &mut self.backings, &frame, size);
         let raster = t.elapsed();
+        let faults = faults(b) - before;
         let t = stund::Instant::now();
         let shown = present(&mut self.shell, app, &pic)
             .unwrap()
@@ -253,8 +265,19 @@ impl Screen {
             build,
             raster,
             show,
+            faults,
         };
         Some((took, work))
+    }
+
+    /// The next picture, for a test that asks for no time.
+    pub(crate) fn next(&mut self, b: &saman::Blocking, app: &mut App) -> Option<Work> {
+        self.picture(b, app, stund::Instant::now())
+            .map(|(_, work)| work)
+    }
+
+    pub(crate) fn close(self) {
+        self.shell.backend().close();
     }
 }
 
@@ -265,20 +288,22 @@ fn middle_and_p99(times: &[Took], of: impl Fn(&Took) -> Duration) -> (Duration, 
     (all[all.len() / 2], all[all.len() * 99 / 100])
 }
 
-/// The times of 500 pictures that each scroll a long source file by one line in a 4K window; the numbers are said on
-/// stdout, with the work of the last picture.
-fn scroll_frames(b: &saman::Blocking) -> Vec<Took> {
-    let rt = pool();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("long.rs");
+/// An editor over the project DIR that shows a long source file in a window of SIZE.
+pub(crate) fn long_file(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    size: (i32, i32),
+) -> (Wire, App, Screen) {
+    let file = dir.join("long.rs");
     let text: String = (0..100_000)
         .map(|i| format!("    let value_{i} = call(\"text\", {i}); // a comment\n"))
         .collect();
     eitri::fs::write(b, &file, &text).unwrap();
-    let stub = Wire::start(&rt);
+    let stub = Wire::start(rt);
     stub.hold("explorer/list");
-    let mut app = app_without_window(b, &rt, dir.path(), stub.socket());
-    let mut screen = Screen::open(b, &mut app, (3840, 2160));
+    let mut app = app_without_window(b, rt, dir, stub.socket());
+    let mut screen = Screen::open(b, &mut app, size);
     let id = screen.id;
     app.open_now(b, &file).unwrap();
     app.open_named_file(id).unwrap();
@@ -291,8 +316,18 @@ fn scroll_frames(b: &saman::Blocking) -> Vec<Took> {
         screen.pump(&mut app);
         app.poll_hub(b).unwrap();
     }
+    (stub, app, screen)
+}
+
+/// What N pictures that each scroll a long source file by one line in a 4K window took; the numbers are said on stdout,
+/// with the work of the last picture.
+fn scroll_frames(b: &saman::Blocking, n: usize) -> Vec<Took> {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
+    let id = screen.id;
     let mut work = Work::default();
-    let times: Vec<Took> = (0..500)
+    let times: Vec<Took> = (0..n)
         .map(|_| {
             let start = stund::Instant::now();
             app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
@@ -320,16 +355,45 @@ fn scroll_frames(b: &saman::Blocking) -> Vec<Took> {
         times.len()
     ))
     .unwrap();
-    screen.shell.backend().close();
-    drop((screen, stub, app));
+    annall::cli_out(&format!(
+        "scroll at 4K: new pages for each raster: middle {}",
+        middle_faults(&times)
+    ))
+    .unwrap();
+    screen.close();
+    drop((stub, app));
     times
+}
+
+fn middle_faults(times: &[Took]) -> u64 {
+    let mut all: Vec<u64> = times.iter().map(|t| t.faults).collect();
+    all.sort_unstable();
+    all[all.len() / 2]
+}
+
+/// The memory of a picture is there already when the next one is made, also in the second window that a process opens and
+/// on another thread. A picture at 4K is 8,100 pages: to take them new for each picture costs more than to paint it.
+#[test]
+fn a_picture_takes_no_new_memory() {
+    let twice = |b: &saman::Blocking| [scroll_frames(b, 9), scroll_frames(b, 9)];
+    saman::entry(|b| {
+        let mut runs = Vec::from(twice(b));
+        let other = saman::spawn_thread("test:raster", move |b| twice(b)).unwrap();
+        runs.extend(saman::join(b, other).unwrap());
+        let pages: Vec<u64> = runs.iter().map(|r| middle_faults(r)).collect();
+        assert!(
+            pages.iter().all(|p| *p < 1000),
+            "new pages for each picture, by window: {pages:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "timing: a quiet desktop"]
 fn scroll_p99_under_8_3ms_at_4k() {
     saman::entry(|b| {
-        let (_, p99) = middle_and_p99(&scroll_frames(b), Took::whole);
+        let (_, p99) = middle_and_p99(&scroll_frames(b, 500), Took::whole);
         assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
     })
     .unwrap();
@@ -339,7 +403,7 @@ fn scroll_p99_under_8_3ms_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn ui_thread_work_per_scroll_frame_under_2ms() {
     saman::entry(|b| {
-        let (middle, _) = middle_and_p99(&scroll_frames(b), Took::ui);
+        let (middle, _) = middle_and_p99(&scroll_frames(b, 500), Took::ui);
         assert!(middle < Duration::from_millis(2), "{middle:?}");
     })
     .unwrap();

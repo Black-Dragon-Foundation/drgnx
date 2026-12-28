@@ -241,6 +241,7 @@ impl Documents {
             scale: &scale,
             out: Vec::new(),
             floats: Vec::new(),
+            stands: Vec::new(),
             into: None,
             text: &mut self.text,
             views: &views,
@@ -264,12 +265,12 @@ impl Documents {
             };
             emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
-        let (base, floats, caret) = (emit.out, emit.floats, emit.caret);
+        let (base, floats, stands, caret) = (emit.out, emit.floats, emit.stands, emit.caret);
         match caret {
             Some(c) => self.lay.carets.insert(window, c),
             None => self.lay.carets.remove(&window),
         };
-        let commits = self.lay.layers.commits(window, base, floats, full);
+        let commits = self.lay.layers.commits(window, base, floats, stands, full);
         if commits.iter().any(|c| !c.damage.is_empty()) {
             self.lay.counters.frames += 1;
         }

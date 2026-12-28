@@ -159,6 +159,9 @@ impl Compose for Scenes {
         size: (i32, i32),
     ) -> Composed {
         let b = backings.ensure(frame.window, size.0, size.1);
+        for m in frame.layers.iter().flat_map(|l| &l.moves) {
+            b.scroll(m.dy, m.band);
+        }
         for l in &frame.layers {
             if let Some(s) = &l.scene {
                 self.scenes.insert((frame.window, l.id), Arc::clone(s));
@@ -359,6 +362,7 @@ fn carry_damage(old: Frame, new: &mut Frame) {
                     n.scene = o.scene;
                 }
                 n.damage.extend(o.damage);
+                n.moves.splice(0..0, o.moves);
             }
             None => new.layers.push(o),
         }

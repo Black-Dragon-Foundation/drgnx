@@ -6,7 +6,7 @@ use drgnx::frame::App;
 use drgnx::raster::{Compose, Composed, Raster, Scenes, Units};
 use glitnir::backing::Backings;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
+use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps, Move};
 use glitnir::prim::Work;
 use kvardi::Px;
 use skel::event::{ConfigureEv, Record, ShellEvent};
@@ -33,8 +33,8 @@ fn configure(serial: u32) -> Record {
     )
 }
 
-/// Each frame the raster took: its scale generation and damage.
-type Took = Arc<Mutex<VecDeque<(u64, Vec<Rect>)>>>;
+/// Each frame the raster took: its scale generation, damage and moves.
+type Took = Arc<Mutex<VecDeque<(u64, Vec<Rect>, Vec<Move>)>>>;
 
 /// A raster that reports each frame it takes, then waits until the test opens its gate (or ends: a closed gate lets
 /// the raster go).
@@ -53,7 +53,8 @@ impl Compose for Gated {
         size: (i32, i32),
     ) -> Composed {
         let damage: Vec<Rect> = f.layers.iter().flat_map(|l| l.damage.clone()).collect();
-        saman::lock(&self.took).push_back((f.scale_gen, damage.clone()));
+        let moves = f.layers.iter().flat_map(|l| l.moves.clone()).collect();
+        saman::lock(&self.took).push_back((f.scale_gen, damage.clone(), moves));
         // after the test's end nobody listens
         self.signal.write_all(&[1]).unwrap_or_default();
         let mut b = [0u8; 1];
@@ -78,7 +79,7 @@ struct Probe {
 
 impl Probe {
     /// The next frame the raster took, waiting for it.
-    fn next(&mut self) -> (u64, Vec<Rect>) {
+    fn next(&mut self) -> (u64, Vec<Rect>, Vec<Move>) {
         saman::ui::wait_readable(&[self.signal.as_fd()]).unwrap();
         let mut b = [0u8; 1];
         assert_eq!(self.signal.read(&mut b).unwrap(), 1);
@@ -170,6 +171,7 @@ fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
             kind: LayerKind::Root,
             scene: Some(glitnir::committed::Committed::one(all, prims)),
             damage: vec![all],
+            moves: Vec::new(),
             props: LayerProps::default(),
         }],
     }
@@ -334,6 +336,7 @@ fn a_newer_snapshot_replaces_a_queued_one() {
             kind: LayerKind::Root,
             scene: None,
             damage: vec![Rect::new(Px(0), Px(y), Px(8), Px(1))],
+            moves: Vec::new(),
             props: LayerProps::default(),
         }],
     };
@@ -343,7 +346,7 @@ fn a_newer_snapshot_replaces_a_queued_one() {
     raster.submit(frame(1, 1), (8, 8));
     raster.submit(frame(2, 2), (8, 8));
     probe.open();
-    let (scale_gen, damage) = probe.next();
+    let (scale_gen, damage, _) = probe.next();
     assert_eq!(scale_gen, 2, "the newest waiting frame is composed next");
     // what the replaced frame owed is composed with it
     assert_eq!(
@@ -353,4 +356,73 @@ fn a_newer_snapshot_replaces_a_queued_one() {
             Rect::new(Px(0), Px(1), Px(8), Px(1))
         ]
     );
+}
+
+/// A frame of window W that moves BAND by DY rows and damages the rows from DAMAGED on, two of them.
+fn moved_frame(scale_gen: u64, band: Rect, dy: i32, damaged: i32) -> Frame {
+    Frame {
+        window: W,
+        scale_gen,
+        layers: vec![LayerCommit {
+            id: LayerId(1),
+            kind: LayerKind::Content,
+            scene: None,
+            damage: vec![Rect::new(Px(0), Px(damaged), Px(8), Px(2))],
+            moves: vec![Move { band, dy: Px(dy) }],
+            props: LayerProps::default(),
+        }],
+    }
+}
+
+/// What the raster composes when A and then B wait behind a frame that it is busy with.
+fn waited(a: Frame, b: Frame) -> (Vec<Rect>, Vec<Move>) {
+    let (raster, mut probe) = gated();
+    raster.submit(quads_frame(Vec::new()), (8, 40));
+    probe.next();
+    raster.submit(a, (8, 40));
+    raster.submit(b, (8, 40));
+    probe.open();
+    let (_, damage, moves) = probe.next();
+    (damage, moves)
+}
+
+/// Whether DAMAGE holds each row of BAND from FROM to TO, whole.
+fn holds_rows(damage: &[Rect], band: Rect, from: i32, to: i32) -> bool {
+    (from..to).all(|y| {
+        let row = Rect::new(Px(band.x), Px(y), Px(band.w), Px(1));
+        damage.iter().any(|d| d.intersect(&row) == row)
+    })
+}
+
+const BAND: Rect = Rect::new(Px(0), Px(4), Px(8), Px(30));
+
+/// Two scrolls of one view that wait together are one move of the sum, and the lines that the first one owes are painted
+/// where the second one takes them.
+#[test]
+fn two_waiting_scrolls_are_one_move() {
+    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(3, BAND, -2, 32));
+    let sum = Move {
+        band: BAND,
+        dy: Px(-4),
+    };
+    assert_eq!(moves, vec![sum]);
+    assert!(holds_rows(&damage, BAND, 30, 34), "{damage:?}");
+}
+
+/// The window went to a display of another scale while a scroll waited: nothing of the old picture is moved, and all of
+/// its band is painted.
+#[test]
+fn a_new_scale_drops_the_move() {
+    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(4, BAND, -2, 32));
+    assert_eq!(moves, Vec::new());
+    assert!(holds_rows(&damage, BAND, 4, 34), "{damage:?}");
+}
+
+/// Two moves whose bands overlap and are not the same have no sum: both bands are painted.
+#[test]
+fn moves_of_two_bands_that_overlap_are_painted() {
+    let half = Rect::new(Px(0), Px(20), Px(8), Px(18));
+    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(3, half, 3, 20));
+    assert_eq!(moves, Vec::new());
+    assert!(holds_rows(&damage, BAND, 4, 38), "{damage:?}");
 }

@@ -35,6 +35,8 @@ pub(crate) struct Emit<'a> {
     /// Each floating layer's items, in drawing order (`crate::layers`): an overlay card's, or a `place`d child's. Each
     /// with its origin (device px): its items are in its own coordinates, so a move is the layer's position only.
     pub floats: Vec<Float>,
+    /// Where the text of each view that the walk drew stands: what a scroll is known by (`crate::layers`).
+    pub stands: Vec<crate::layers::Stand>,
     /// The float the walk is inside, else `None` (the content layer).
     pub into: Option<usize>,
     /// The documents' text, which the view blocks draw (and record what they drew in).
