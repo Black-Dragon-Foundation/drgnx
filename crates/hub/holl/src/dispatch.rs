@@ -390,15 +390,17 @@ pub(crate) mod tests {
         );
     }
 
-    /// The lines of SOURCE that bind what the params of VARIANT hold.
+    /// The lines of SOURCE that bind what the params of VARIANT hold. A call that the hub makes itself (`ask(Params::…`)
+    /// builds them and reads nothing.
     fn readers(variant: &str, source: &str) -> Vec<usize> {
         let binding = format!("Params::{variant}(");
         source
             .lines()
             .enumerate()
             .filter(|(_, line)| {
-                line.match_indices(&binding)
-                    .any(|(at, _)| !line[at + binding.len()..].starts_with("_)"))
+                line.match_indices(&binding).any(|(at, _)| {
+                    !line[at + binding.len()..].starts_with("_)") && !line[..at].ends_with(".ask(")
+                })
             })
             .map(|(n, _)| n + 1)
             .collect()
@@ -420,7 +422,8 @@ pub(crate) mod tests {
     /// that read them would be skipped.
     #[test]
     fn no_hub_code_reads_the_params_of_a_routed_row() {
-        let text = "Params::SearchRead(p) => gate(p),\n Params::SearchRead(_) => {}\nParams::SearchReadX(p)";
+        let text = "Params::SearchRead(p) => gate(p),\n Params::SearchRead(_) => {}\nParams::SearchReadX(p)\n\
+                    index.ask(Params::SearchRead(Empty {}))";
         assert_eq!(readers("SearchRead", text), [1]);
         saman::entry(|b| {
             let mut files = Vec::new();

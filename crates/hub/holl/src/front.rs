@@ -119,6 +119,7 @@ pub struct Front {
     pub notebooks: crate::notebook::rpc::Hub,
     /// The folders each connection watches for the Explorer ([`crate::explorer`]).
     pub explorer: crate::explorer::Dirs,
+    pub(crate) packs: Arc<crate::packs::Packs>,
     /// Test hooks (`--test-ignore-shutdown`): `shutdown` is answered and ignored, so `stop` reaches its signal.
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
@@ -298,6 +299,7 @@ impl Front {
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
             explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
+            packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
@@ -1580,6 +1582,16 @@ impl Front {
             | Params::WorkFileAt(_)
             | Params::AgentsResume(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
+            // the language packs (`packs/*`)
+            p @ (Params::PacksList(_)
+            | Params::PacksAdd(_)
+            | Params::PacksInstall(_)
+            | Params::PacksRemove(_)
+            | Params::PacksMissing(_)) => arm!(
+                crate::packs::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

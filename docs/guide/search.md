@@ -141,7 +141,9 @@ not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repo
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
 words and vectors still answer, but an empty answer of these three says "not known: this hub has no grammar for rust", and
-`drgnx doctor` prints `pack rust not built` for each one missing. Build them once with `drgnx packs install` (it needs
+`drgnx doctor` prints `pack rust not built` for each one missing. `drgnx packs list` shows each pack and where it stands, `drgnx packs install NAME` builds one, `drgnx packs remove NAME`
+takes one out, and `drgnx packs add FOLDER` or `drgnx packs add https://…@COMMIT` brings a pack of another person: it shows
+what the pack would fetch and compile, and asks before it does. Build the hub's grammars once with `drgnx packs install` (it needs
 git, the network and a C compiler, and takes a few minutes). It tells a running hub to read them (no restart); a hub that is
 not running reads them when it starts. The index parses its files again by itself; nothing needs an edit.
 

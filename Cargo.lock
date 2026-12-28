@@ -3274,8 +3274,10 @@ name = "gleipnir"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "base64 0.23.1",
  "draugr",
  "eitri",
+ "hulda",
  "insta",
  "landlock",
  "libc",
@@ -7354,6 +7356,7 @@ dependencies = [
  "draugr",
  "eitri",
  "libloading",
+ "proptest",
  "regex",
  "saman",
  "serde",

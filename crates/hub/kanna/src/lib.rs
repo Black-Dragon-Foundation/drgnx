@@ -10,12 +10,16 @@
 //! `ratatoskr browser-host` ([`host`], Linux only) is the other end: the process inside a session's sandbox that runs
 //! Chromium over its pipe for the hub ([`host_main`]). [`broker`] is the hub's side: the agent's websocket on the
 //! session's `cdp.sock`, brokered to that host.
+//!
+//! [`recipe`] is the installer of every other pinned program (the debugger's adapters; the language packs), on the same
+//! download.
 
 pub mod broker;
 #[cfg(target_os = "linux")]
 pub mod host;
 pub mod install;
 pub mod nevers;
+pub mod recipe;
 pub mod resolve;
 
 // the hub's modules these files were written against, from the crates they moved to

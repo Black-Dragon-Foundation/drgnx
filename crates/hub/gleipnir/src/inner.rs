@@ -999,6 +999,7 @@ mod linux {
             ("RLIMIT_DATA", libc::RLIMIT_DATA as i64, r.data),
             ("RLIMIT_CPU", libc::RLIMIT_CPU as i64, r.cpu_seconds),
             ("RLIMIT_NOFILE", libc::RLIMIT_NOFILE as i64, r.open_files),
+            ("RLIMIT_FSIZE", libc::RLIMIT_FSIZE as i64, r.file_size),
         ] {
             if let Some(v) = v {
                 set(name, resource, v)?;

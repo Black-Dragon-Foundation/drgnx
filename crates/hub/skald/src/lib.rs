@@ -17,14 +17,18 @@
 pub mod builtin;
 pub mod check;
 pub mod dir;
+pub mod fetch;
 pub mod highlights;
+pub mod installed;
 pub mod job;
 pub mod lock;
 pub mod manifest;
+pub mod operate;
 #[cfg(test)]
 mod read_tests;
 pub mod registry;
 pub mod reserved;
+pub mod state;
 
 pub use check::{Claims, Problem, ProblemKind, Source, check};
 pub use dir::{Report, check_dir};

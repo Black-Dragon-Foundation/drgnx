@@ -78,9 +78,10 @@ fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
         skald::registry::from_lock(&eitri::fs::read(b, &lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
-            .find(|e| e.name == name)
+            .find(|e| e.name() == name)
             .unwrap_or_else(|| panic!("{name} is not in the lock"))
-            .lib
+            .lib()
+            .to_path_buf()
     };
     let sha = skald::job::file_sha256(b, &path).unwrap();
     (path, sha)
@@ -435,6 +436,155 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
             worker.chunk(b, "a.cs", false, "class A {}", BUDGET),
             Err(WorkerError::Dead(_))
         ));
+    })
+    .unwrap();
+}
+
+/// git in DIR with a fixed identity and no user or system config.
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let off = std::ffi::OsStr::new("/dev/null");
+    let fixed = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let spec = draugr::Spec {
+        program: "git".into(),
+        args: fixed
+            .iter()
+            .chain(args)
+            .map(std::ffi::OsString::from)
+            .collect(),
+        env: draugr::env::build(
+            &["PATH"],
+            &[],
+            &[("GIT_CONFIG_GLOBAL", off), ("GIT_CONFIG_SYSTEM", off)],
+        ),
+        cwd: Some(dir.to_path_buf()),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let out = draugr::run(b, spec, Duration::from_secs(60)).unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The job's run of the JSON grammar from a repository of the fixture's `parser.c` with EXTRA appended, in the sandbox.
+fn build_in_sandbox(
+    b: &saman::Blocking,
+    fx: &Fx,
+    name: &str,
+    extra: &str,
+) -> Result<Vec<skald::job::Staged>, skald::job::JobError> {
+    let repo = fx.p(name);
+    let src = repo.join("src");
+    eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
+    eitri::fs::copy(b, fixture.join("parser.c"), src.join("parser.c")).unwrap();
+    for header in eitri::fs::read_dir(b, fixture.join("tree_sitter")).unwrap() {
+        let header = header.unwrap();
+        eitri::fs::copy(
+            b,
+            header.path(),
+            src.join("tree_sitter").join(header.file_name()),
+        )
+        .unwrap();
+    }
+    let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
+    c.push_str(extra);
+    eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
+    git(b, &repo, &["init", "-q"]);
+    git(b, &repo, &["add", "."]);
+    git(b, &repo, &["commit", "-q", "-m", "json"]);
+    let unit = skald::job::Unit {
+        name: "json".into(),
+        repo: repo.display().to_string(),
+        commit: git(b, &repo, &["rev-parse", "HEAD"]),
+        tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
+        src: "src".into(),
+    };
+    // read from a sources folder: a fetch takes a public https address only
+    let sources = fx.p(&format!("t/sources-{name}"));
+    skald::job::copy_tree(b, &repo, &sources.join("json").join(&unit.commit)).unwrap();
+    let mut opts = sandboxed_job(b, fx, name);
+    opts.sources = Some(sources);
+    skald::job::run(b, &[unit], &[], &opts)
+}
+
+/// The pack job's options with each child under the sandbox, its staging folder the test's NAME.
+fn sandboxed_job(b: &saman::Blocking, fx: &Fx, name: &str) -> skald::job::Options {
+    skald::job::Options::new(
+        fx.p(&format!("t/staging-{name}")),
+        14,
+        holl::parse_worker::check_launch_on(launcher(b, fx)),
+        holl::parse_worker::build_launch_on(launcher(b, fx)),
+        holl::parse_worker::fetch_launch_on(launcher(b, fx)),
+    )
+}
+
+/// A few lines of a grammar's source can ask for a very large object: the compiler's child writes no file over the limit.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_fill_the_disk() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = build_in_sandbox(b, &fx, "huge", "\n__asm__(\".zero 0x40000000\");\n");
+        assert!(
+            matches!(got, Err(skald::job::JobError::Build(_))),
+            "{got:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// git runs in the sandbox and reaches its repository through the fetch's own proxy alone: a host on a private address
+/// is refused there, and the error says so. No network is used.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_fetch_of_a_private_host_is_refused() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = skald::job::pin(
+            b,
+            "https://10.0.0.1/repo",
+            &"0".repeat(40),
+            "src",
+            &sandboxed_job(b, &fx, "private"),
+        );
+        assert!(
+            matches!(&got, Err(skald::job::JobError::Fetch(m)) if m.contains("private address")),
+            "{got:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too. The same
+/// source without the include builds there, so the refusal is the include's.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_include_a_file_of_the_user() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let control = build_in_sandbox(b, &fx, "control", "\n");
+        assert!(control.is_ok(), "the control does not build: {control:?}");
+        let secret = fx.p("home/secret.h");
+        eitri::fs::write(b, &secret, "static const int drgnx_secret = 1;\n").unwrap();
+        let got = build_in_sandbox(
+            b,
+            &fx,
+            "reads",
+            &format!("\n#include \"{}\"\n", secret.display()),
+        );
+        assert!(
+            matches!(&got, Err(skald::job::JobError::Build(m)) if m.contains("secret.h")),
+            "the compiler read a file of the user: {got:?}"
+        );
     })
     .unwrap();
 }

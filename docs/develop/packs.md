@@ -77,17 +77,36 @@ bad arguments. Fetching, building and loading grammars, and compiling the querie
 `skald::job` builds what a manifest pins (`packs sync --builtin` and `packs install` drive it):
 
 1. **Fetch** each grammar at its `commit`: `git fetch --depth 1 REPO COMMIT`, else a full fetch, then a detached
-   checkout and a check that `HEAD` is the commit. Git runs with no user or system config, no prompts and no hooks.
+   checkout and a check that `HEAD` is the commit. `REPO` is a public `https` address with no user name or password.
+   git runs in its own child of this binary (`packs fetch`, `muninn::parse_worker::fetch_launch`), in the sandbox
+   (full tier only; where it refuses, nothing is fetched):
+   - no user or system config, no template, no prompt, no hook, no submodule, no credential helper, `https` alone,
+     and a redirect fails the fetch ("the address moved"). It always checks the server's certificate;
+   - it writes one private folder, and its network is one socket, to a proxy of this one fetch that reaches the
+     repository's host and port alone. A host on a private address is refused. The user's `https_proxy` and
+     `no_proxy`, read by the command that starts the fetch, chain that proxy (see [gleipnir.md](gleipnir.md)); the
+     proxy's user name and password never reach the sandbox. A fetch that the proxy stopped says why.
+     `SSL_CERT_FILE` and `SSL_CERT_DIR` are shown to it;
+   - at most 1 GiB comes over the network. Before the checkout, the tree is measured from git's objects: at most
+     2 GiB in 100000 files. No one file may pass 2 GiB (Linux). `.git` is removed before the tree is used.
 2. **Tree hash.** `tree_sha256` is the sha256 over the sorted lines `MODE PATH sha256(blob)` (one per file, `MODE`
    `100644` or `100755`, a top-level `.git` left out) of the tree. A symlink or any non-regular file is refused. It
-   depends on neither git's SHA-1 nor `git archive`.
+   depends on neither git's SHA-1 nor `git archive`. A name that is not UTF-8 or holds a newline or a `\`, and two
+   names that differ only in case, are refused.
 3. **Build** `parser.c` (plus `scanner.c` or `scanner.cc`) from the grammar's `src` folder into
    `libtree-sitter-LANG.so` (`.dylib` on macOS) with the `cc` crate, with target and host set explicitly because
-   there is no Cargo build-script environment at runtime.
+   there is no Cargo build-script environment at runtime. The compiler runs in its own child of this binary
+   (`packs build`, `muninn::parse_worker::build_launch`), in the sandbox: a source may include any file that it names.
+   It reads a copy of the whole source tree, writes one private folder, has no network, has 8 GiB of address space and
+   512 open files and at most 512 MiB in any one file on Linux, and its process group ends after 10 minutes. The parent
+   takes the library only when it is a regular file of at most 512 MiB, on each system. What the compiler says is shown
+   with no control characters. It needs a C compiler in `/usr/bin` or `/bin`. A source folder (`--sources`) is copied first,
+   then hashed and built from the copy. Where the sandbox refuses, nothing is compiled.
 4. **Load check.** The library is opened, `tree_sitter_LANG` is found, and its ABI must be at least the floor
    (`Options::min_abi`: 14 in `packs sync --builtin` and `packs install`, the registry's own floor
    `skald::registry::MIN_ABI`). The library's sha256 is recorded as the lock's `lib_sha256`, a local
-   integrity check (`verify_lib`) the hub and the editor's loader repeat; it is not reproducible across compilers.
+   integrity check that the registry repeats when the hub or the editor loads the library; it is not reproducible across
+   compilers.
 5. **Queries.** Every query file of the pack is compiled against its grammar, so a node the grammar lacks fails the
    job, not a buffer.
 6. **Stage.** Work happens in a folder of the staging folder that is always removed. Only when every unit passed are
@@ -101,6 +120,8 @@ The test fixture is the vendored tree-sitter-json grammar (MIT) in a throwaway g
 ```
 drgnx packs sync --builtin OUT [--sources DIR] [PACK…]
 drgnx packs load-check LIB NAME MIN_ABI [FILE=PATH]…
+drgnx packs build NAME TREE SRC OUT
+drgnx packs fetch REPO COMMIT DEST
 drgnx packs pin REPO COMMIT [--src DIR]
 ```
 
@@ -118,13 +139,15 @@ drgnx packs pin REPO COMMIT [--src DIR]
   sandbox, and both the job's work folder of an install and the installed libraries are in it, so the child reads copies
   in `<tmp>/drgnx-grammar-UID/`, which are removed when it ends (a temporary folder mounted `noexec` cannot serve: the
   load fails there). The library is never loaded in the
-  caller's own process. `skald::job::Options` requires the launcher (`check_launch`); only skald's tests give a plain
-  one (`plain_launch_for_tests`, feature `test-support`).
+  caller's own process. `skald::job::Options` requires the three launchers (`check_launch`, `build_launch`,
+  `fetch_launch`); only skald's tests give plain ones (`plain_launch_for_tests`, `plain_build_for_tests`,
+  `plain_fetch_for_tests`, feature `test-support`, which also lets git read a local folder). `build` is the
+  compiler's child and `fetch` is git's; `sync`, `install` and `pin` start them, a user does not.
 - `pin` fetches a grammar at a commit and prints the `repo`, `commit`, `tree_sha256` and `src` lines of its
   `[[grammars]]` entry, and the ABI its `parser.c` declares (a comment line). A commit with no `src/parser.c` is
   refused (Swift's and SQL's `main` have none).
 
-## Installed packs: the lock and `active.toml`
+## Installed packs: the lock and the records
 
 The built-in packs are the folders of `packs/`. What is installed is in the lock, `<config>/drgnx.lock.toml`. Its one
 owner is `skald::lock`: `packs install` is its one writer (`skald::lock::write`, atomic), and the hub, the doctor and the
@@ -145,11 +168,46 @@ commit = "18b0515f…"
 lib_sha256 = "…"
 ```
 
-`<state>/packs/active.toml` names the fetched packs a hub chunks with a worker (`skald::registry::active_from`):
-`schema = 1` and one `[[packs]]` per pack with its `name`, its `manifest` file and the folders of its built grammars
-(`grammars = [{ lang = "LANG", dir = "DIR" }]`). A pack with no `manifest` is refused. Its writer is the extensions system's install of a fetched pack, which is not built yet; until
-then no code writes the file, and a missing file means no fetched pack (the hub chunks with the built-in packs only).
-The lock's `[[packs]]` rows wait for the same writer.
+**Which libraries the hub and the editor open.** To load a grammar library is to run its code. So the registry opens a
+row of the lock only when its `name` and `commit` are a pin that this binary ships (`skald::builtin::ships`). Each other
+row is `Missing::NotShipped`, and the files read as text. A row of the lock is made only from a
+`skald::builtin::ShippedUnit`. Only two sandboxed children open any other library: the load check and the parse worker.
+
+An installed pack of another person has one record, `<data>/packs/NAME/source.toml` (`skald::installed`). Its files and
+libraries are in the version folder beside it, `<data>/packs/NAME/TREE/`, named by the pack's tree hash and never changed
+once the record names it. The record is written last, with an atomic rename, so it never names a version that is not all
+there. It holds where the pack came from (`folder` with its `path`, or `git` with its `address` and `commit`), the name of
+its `highlights.scm` when it has one, and each grammar's `name`, `commit`, `tree_sha256`, `lib_sha256` and `abi`. A record
+of another schema or with a key it does not have leaves the pack out, and the log says why. Such a pack writes no row
+into the lock and nothing into `<data>/grammars/`. The command that writes records (`packs add`) is not built yet, so no
+pack of another person is installed. The lock's `[[packs]]` rows wait for it too.
+
+**The states of a pack** are `skald::state::State` and change only through `skald::state::transition`: `Absent`, `Asked`
+(the source is here and the user is asked about its tree), `Working` (fetch, build or release), `Installed`, `Failed` and
+`Removed`. A yes names the tree that was shown, and each operation has a number, so a late answer of an old operation
+changes nothing. An installed version stays while another is fetched, asked about or built, and after a failure or a
+stop. A restart ends `Asked` and `Working` as `Failed` (interrupted).
+
+## The hub: one owner of the states
+
+`holl::packs` owns them. What a pack is at rest is read from the disk at each question: the lock for a shipped pack
+(`skald::operate::shipped_state`), the record for a pack of another person. In memory is only what is under way, what waits
+for the yes and what failed; each change goes through `transition` and is one change of the bus store `packs`. A stop of
+the hub therefore loses a failure, and keeps `Failed (interrupted)` for an operation by the staged source that it leaves
+in `<data>/packs/.staging/`. At its start the hub removes that folder, and from each pack's folder every version that the
+record does not name, unless a process has a file of it mapped (`skald::operate::clear`). A pack whose record does not
+read keeps everything.
+
+The methods are `packs/list`, `packs/add`, `packs/install`, `packs/remove` and `packs/missing`, all for the user's
+connection alone. `add`, `install` and `remove` answer when their work ends. The work is a task of its own, so a caller
+that goes away does not stop it. One fetch or build runs at a time. After a change the search reads the packs again
+(`search/packs-reload`). `packs/missing {project}` names the shipped packs that the project's files need and that are not
+installed. The files are the names that the search has of the folder (`hrafn::rank::names`): with git, the tracked and
+the not ignored ones; without git, the ones on the disk.
+
+A shipped pack with no grammar is installed from the start. A removal of a shipped pack puts its name in the lock's
+`removed_packs` and drops the rows of its grammars, except of a grammar that another installed pack has too; the libraries
+stay on the disk.
 
 ## Migrating the build before packs
 
@@ -247,8 +305,10 @@ start.
 c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
-as it is, before anything is built. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
-hub, which reads the lock, `active.toml` and the libraries again and takes the new parser set (nothing watches them; the
+as it is, before anything is built. The lock is read again just before the write, under a file lock
+(`drgnx.lock.toml.lock`), so two installs at the same time keep the grammars of both. A library is copied under a
+temporary name and then renamed, so a running drgnx keeps the bytes of the library that it has open. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
+hub, which reads the lock, the installed packs and the libraries again and takes the new parser set (nothing watches them; the
 reload is explicit). Until it has run, code files read as text. A pack in the
 lock's `removed_packs` is skipped by a plain `install`, and `drgnx doctor` says `pack X removed by you; ratatoskr
 packs install X to get it back`; installing it by name forgets the record.
@@ -261,7 +321,9 @@ and a hub restart, symbols, outlines and references come without an edit.
 **Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
 job (`drgnx packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
-those two variables. An unchanged set of pins reuses the folder; a pin change builds a new one. Run it in a container
+those two variables, in a test build only (feature `test-grammars` of `skald`, which the `test-hooks` of `ratatoskr`
+and `muninn` turn on; a released binary reads the lock of the config folder and nothing else). An unchanged set of pins
+reuses the folder; a pin change builds a new one. Run it in a container
 (it needs network, git and a C compiler); `chunk_golden.rs` and the other Hrafn goldens run on these libraries, so a
 golden that changes points at a pin or ABI mismatch between a pack and its mode's pin, not at the loader.
 
@@ -323,9 +385,9 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   tries on load to write beside itself and in `/etc`, `/usr` and `/var/tmp`, to read a secret file and to connect to a TCP
   port and a Unix socket the test serves, gets nowhere (its control, started plainly, reaches them). A `/var/tmp` write
   succeeds inside the sandbox and goes to a private tmpfs; the test checks the outside for files; a 2 GiB `mmap` fails.
-- **Where the packs come from.** At start the hub reads `<state>/packs/active.toml` and the lock (`parse_worker::fetched`):
+- **Where the packs come from.** At start the hub reads the records of the installed packs (`parse_worker::fetched`):
   the installed packs the built-in set lacks, with `hrafn.chunks` (and `queries/tags.scm` unless `hrafn.tags` says another),
-  a built library the lock hashes. The language stamp includes each one (library hash, extensions, queries), so installing,
+  a built library that the record hashes. The language stamp includes each one (library hash, extensions, queries), so installing,
   updating or removing a pack parses a project's files again.
 - **Tests.** `test/packs/hub-grammars.sh` also builds three fixture grammars from the JSON grammar: `loopy` (spins on the
   first token), `crashy` (faults on it) and `probe`; `hrafn_parse.rs` starts the real worker (equals the in-process

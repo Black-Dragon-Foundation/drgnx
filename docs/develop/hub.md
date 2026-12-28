@@ -3862,7 +3862,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
-- `search/packs-reload {}` → whether the parser set changed: the lock, `active.toml` and the grammar libraries are read
+- `search/packs-reload {}` → whether the parser set changed: the lock, the installed packs and the grammar libraries are read
   again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
   makes that pass parse again). Nothing watches the packs: `drgnx packs install` calls this itself, and a hub not
   running reads them at start.

@@ -1,5 +1,5 @@
 //! The built-in packs' manifests, compiled in (`packs/NAME/pack.toml`): what the hub reads for its own languages without
-//! `active.toml` (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
+//! an install (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
 //! packs are read from disk.
 
 use crate::manifest::{Manifest, read};
@@ -66,6 +66,50 @@ pub fn manifests() -> &'static [Manifest] {
 /// The built-in manifest named NAME.
 pub fn get(name: &str) -> Option<&'static Manifest> {
     manifests().iter().find(|m| m.pack == name)
+}
+
+/// The grammar pins of earlier releases (name, commit, tree hash): a library built at one of them is still opened until
+/// it is built again, and nothing new is made from them. A pin with a known fault leaves the list. There is no release
+/// yet, so it is empty.
+const EARLIER: &[(&str, &str, &str)] = &[];
+
+/// Whether the grammar NAME at COMMIT is a pin of this binary, of a shipped pack or of an earlier release. Only such a
+/// library is opened outside a sandbox.
+pub fn ships(name: &str, commit: &str) -> bool {
+    manifests()
+        .iter()
+        .flat_map(|m| &m.grammars)
+        .any(|g| g.name == name && g.commit.as_deref() == Some(commit))
+        || EARLIER.iter().any(|(n, c, _)| *n == name && *c == commit)
+}
+
+/// A grammar that a built-in pack pins, ready for the pack job: the one thing a `[[grammars]]` row of the lock is made
+/// from, and made only here.
+pub struct ShippedUnit(crate::job::Unit);
+
+impl ShippedUnit {
+    pub fn unit(&self) -> &crate::job::Unit {
+        &self.0
+    }
+}
+
+/// The pinned grammars of the built-in pack PACK (none for a pack that pins none), or `None` when no pack has the name.
+pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
+    let m = get(pack)?;
+    Some(
+        m.grammars
+            .iter()
+            .filter_map(|g| {
+                Some(ShippedUnit(crate::job::Unit {
+                    name: g.name.clone(),
+                    repo: g.repo.clone()?,
+                    commit: g.commit.clone()?,
+                    tree_sha256: g.tree_sha256.clone()?,
+                    src: g.src.clone().unwrap_or_else(|| "src".into()),
+                }))
+            })
+            .collect(),
+    )
 }
 
 /// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.

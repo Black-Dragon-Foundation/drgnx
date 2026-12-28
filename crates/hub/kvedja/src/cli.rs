@@ -50,6 +50,7 @@ pub const USAGE: &str = "usage: drgnx [PATH] [--wait]   (open the editor; it ret
     \x20      drgnx jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
     \x20      drgnx packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      drgnx packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      drgnx packs list [--json] | add FOLDER|ADDRESS[@COMMIT] [--yes] | remove NAME   (language packs, through the hub)\n\
     \x20      drgnx packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      drgnx plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      drgnx services restart NAME   (start a process of the hub again)\n\

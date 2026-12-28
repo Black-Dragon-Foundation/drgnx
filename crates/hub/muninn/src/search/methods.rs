@@ -2502,7 +2502,7 @@ impl Hub {
         Ok(gone)
     }
 
-    /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set
+    /// `search/packs-reload`: the lock, the installed packs and the grammar libraries read again, and the hub's parser set
     /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
     /// set parses differently: each store's language stamp then differs, so its next pass parses its files again. The hub's
     /// own parsers are loaded again before the answer too.

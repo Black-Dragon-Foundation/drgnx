@@ -559,6 +559,8 @@ mod tests {
             want.extend(["say/end", "say/revise", "say/start"]);
             // the plugins': an approval and a switch-off change what the hub may run
             want.extend(["plugins/approve", "plugins/disable"]);
+            // the packs': a pack comes, is built or goes, and the lock says so
+            want.extend(["packs/add", "packs/install", "packs/remove"]);
             // one hunk staged in git's index
             want.extend(["git/stage-hunk"]);
             // a model installed from a folder (its install row, and the files placed)

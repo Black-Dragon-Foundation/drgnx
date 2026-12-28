@@ -23,7 +23,7 @@ urdr = { path = "../urdr", version = "0.1.0" }  # the records' transactions and 
 norn = { path = "../norn", version = "0.1.0" }  # the runs' and hypotheses' records
 kall ={ path = "../kall", version = "0.1.0" }  # the editors' feed: Sink, Delivery
 las = { path = "../las", version = "0.1.0" }  # what a restore into a tree may touch
-kanna = { path = "../kanna", version = "0.1.0" }  # the adapters' downloads (install::fetch)
+kanna = { path = "../kanna", version = "0.1.0" }  # the one installer (recipe): the adapters' installs
 dromi = { path = "../dromi", version = "0.1.0" }  # a sealed fork's sandbox
 runstav = { path = "../runstav", version = "0.1.0" }
 vor = { path = "../vor", version = "0.1.0" }  # the Debug Adapter Protocol's client
