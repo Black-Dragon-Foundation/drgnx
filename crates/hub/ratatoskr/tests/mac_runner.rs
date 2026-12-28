@@ -182,6 +182,7 @@ impl Hub {
                 exec_root: dir.join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir),
                 store: dir.join("runtime.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             },
         );

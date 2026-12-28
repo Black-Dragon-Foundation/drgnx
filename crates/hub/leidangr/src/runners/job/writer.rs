@@ -282,10 +282,11 @@ pub(super) struct Started {
 impl Writer {
     /// The urdr store of the `jobs.db` at PATH on DISKS (the hub's), and what its first write found: the file's state, read
     /// and its epoch written in one transaction on the store thread. Refused (`Conflict`) while another writer of the file
-    /// lives (the store's lease).
+    /// lives (the store's lease), and when the file MUST_EXIST and does not.
     pub(super) fn start(
         b: &saman::Blocking,
         path: &Path,
+        must_exist: bool,
         disks: &urdr::disk::Disks,
     ) -> villa::Result<(Writer, Started)> {
         let shared = Arc::new(Shared::default());
@@ -325,6 +326,7 @@ impl Writer {
         let spec = urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+            must_exist,
             schema: Some(&crate::jobs_db::SCHEMA),
         };
         let (store, handle) =
@@ -1189,6 +1191,33 @@ mod tests {
             });
             disks.hold_open(false);
             saman::join(b, opening).unwrap().unwrap();
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a jobs.db that must be there is not made at the first open, and not at an open after its store has ended
+    #[test]
+    fn a_job_store_that_must_exist_is_not_made_again() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            let disks = urdr::disk::Disks::default();
+            assert!(Store::open_writer_at(b, &path, true, &disks).is_err());
+            assert!(!eitri::fs::present(b, &path), "the first open");
+            let mut made = Store::open_writer(b, &path).unwrap();
+            assert!(made.close(b, super::super::store::CLOSE_BOUND).is_end());
+            drop(made);
+
+            let mut s = Store::open_writer_at(b, &path, true, &disks).unwrap();
+            assert!(s.close(b, super::super::store::CLOSE_BOUND).is_end());
+            let away = dir.path().join("away.db");
+            eitri::rename_file(b, &path, &away).unwrap();
+            assert!(s.reopen(b).is_err());
+            let ended = s.ended().expect("the store has ended");
+            assert!(Store::open_writer_after(b, &path, &ended, &disks).is_err());
+            assert!(!eitri::fs::present(b, &path), "an open again");
+            eitri::rename_file(b, &away, &path).unwrap();
+            s.reopen(b).unwrap();
         })
         .unwrap();
     }

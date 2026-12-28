@@ -39,8 +39,8 @@ the only write connection; nothing else in the process writes it, and no request
 The graph writer is that store's caller: it gives the store its opening rule, its group limit and its publish hook,
 and runs each request as a body of one group.
 
-- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600, then
-  opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
+- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600 (or refuses
+  it, when `WriterOpts::must_exist` says that it must be there), then opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
   rather than left in free pages. Its sync thread copies the log back; `work.db` is a member of the hub's `Disks`
   (`WriterOpts::disks`), and `pressure_watch()` is its disk's level.
 - **A post is a write nobody waits for.** `WriterHandle::post` (`CoordDb::post`, the front's `Writer::post`) queues a
@@ -420,7 +420,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
   in the free pages, and the space goes back at the next start. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
-- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
+- **Outside the file.** `kept_copies_in(data)` lists every regular file under `<data>/backup/` (the dated
   copies) and every file under `<data>/export/`; `holding(files, needles)`
   is the byte search over them (a file that cannot be read is listed). `redact(path, needles, marker)` rewrites a
   file (a session transcript) without the needles, through a `.tmp` and a rename, keeping its mode.
@@ -550,8 +550,8 @@ the store; the user's commands write them (call 8; question 5).
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
-  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies(work_db, wanted)`
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
+  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
   {delete_copies}` (user only) calls it, which the revoke and deny commands send after
   asking, with the copies the first answer named. It must be the same command run: once excised, the values are

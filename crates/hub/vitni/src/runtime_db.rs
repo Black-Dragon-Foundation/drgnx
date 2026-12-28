@@ -28,6 +28,8 @@
 //! events) were here until step 12; they are in `jobs.db` ([`crate::jobs_db`]) since, with the rows of the general tables
 //! whose store is `jobs`.
 
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 /// The number runtime.db's chain starts at: the tables below, then the general ones (outbox, version, req), made as one
@@ -117,17 +119,29 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     open_on(b, hub_dir, &urdr::disk::Disks::default())
 }
 
 /// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_on(
     b: &saman::Blocking,
     hub_dir: &Path,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let path = hub_dir.join("runtime.db");
+    open_at(b, &Stores::under(hub_dir), disks)
+}
+
+/// Open `runtime.db` where STORES has it ([`Stores::to_open`]), on its own store thread, with the store on DISKS
+/// (the hub's: one pressure for each disk of its stores).
+pub fn open_at(
+    b: &saman::Blocking,
+    stores: &Stores,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = stores.to_open(b, Kind::Runtime)?;
     let spec = || urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite {
@@ -135,6 +149,7 @@ pub fn open_on(
             // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
             // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
         },
+        must_exist: stores.must_exist(),
         schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| match e {

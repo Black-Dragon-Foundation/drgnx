@@ -29,9 +29,11 @@ mod settings;
 #[cfg(all(test, feature = "test-hooks"))]
 mod tests;
 
+#[cfg(test)]
+pub use compose::composed;
 #[cfg(all(test, feature = "test-hooks"))]
 use compose::{Jobs, compose};
-pub use compose::{NEEDS, composed};
+pub use compose::{NEEDS, composed_at, hub_of};
 
 /// The bound of a question to the hub that only reads. A call that writes has none: it ends with the link. The ones that
 /// are sent again (the end of a check, the end of a job) stay in the job store until the hub has answered for them.

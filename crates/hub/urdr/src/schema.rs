@@ -205,6 +205,8 @@ pub enum RefuseWhy {
     NotOurs(i32),
     /// A source store that a rebuild would empty, at hub start (design §9.3): `update` or `store reset` decides.
     WouldLoseData(RebuildWhy),
+    /// The file at the path must be there with its tables ([`Cfg::must_exist`]), and is missing or empty.
+    Missing(std::path::PathBuf),
 }
 
 impl Opened {
@@ -226,6 +228,8 @@ pub struct Cfg {
     pub file_mode: u32,
     /// How long an open waits for a file another connection holds ([`crate::Error::Busy`] after it).
     pub busy: std::time::Duration,
+    /// A file that is missing or empty is refused ([`RefuseWhy::Missing`]), not made.
+    pub must_exist: bool,
 }
 
 /// The wait of an open for a file another connection holds.
@@ -236,6 +240,7 @@ impl Default for Cfg {
         Cfg {
             file_mode: 0o600,
             busy: BUSY,
+            must_exist: false,
         }
     }
 }
@@ -260,6 +265,17 @@ pub fn open_with(
     cfg: Cfg,
 ) -> Result<(Option<Connection>, Opened)> {
     run::open_with(b, s, path, install, cfg)
+}
+
+/// PATH is a file of S that must be there, and its owner did not open it because NEEDED (the file, or one beside it) is
+/// missing or empty: the outcome of this process's install says so ([`outcomes`]), as an open with [`Cfg::must_exist`] does.
+pub fn missing(s: &Schema, path: &Path, needed: &Path) {
+    run::refuse_missing(s, path, needed, &install(path));
+}
+
+/// Whether the file at PATH is missing or has no tables. Read-only.
+pub(crate) fn holds_nothing(b: &saman::Blocking, path: &Path) -> Result<bool> {
+    Ok(policy::probe(b, path)?.holds_nothing())
 }
 
 /// The schema S at its target on CONN, an empty database (a fixture's, a unit test's, a file put in place while the hub

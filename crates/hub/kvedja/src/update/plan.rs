@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use runstav::paths::{self, Env};
+use runstav::stores::{Kind, Stores};
 use serde::{Deserialize, Serialize};
 use urdr::schema::{Action, Class, Place, Root, Schema};
 
@@ -151,17 +152,51 @@ fn expand(b: &saman::Blocking, base: &Path, pattern: &str) -> Vec<PathBuf> {
     found
 }
 
-/// Where a file kind's files are under ENV: its one file (even when it is not made yet), or each file its pattern
-/// finds.
+/// [`files_at`] where ENV has the stores.
+#[cfg(any(test, feature = "test-support"))]
 pub fn files_of(b: &saman::Blocking, env: &Env, s: &Schema) -> Vec<PathBuf> {
-    let base = |root: Root| match root {
+    files_at(
+        b,
+        env,
+        &Stores::of(env).expect("the numbers of the stores"),
+        s,
+    )
+}
+
+/// Where a file kind's files are under ENV, with the kept ones where STORES has them: its one file (even when it is not
+/// made yet), or each file its pattern finds.
+pub fn files_at(b: &saman::Blocking, env: &Env, stores: &Stores, s: &Schema) -> Vec<PathBuf> {
+    match s.place {
+        Place::One(..) => one_file(env, stores, s).into_iter().collect(),
+        Place::Pattern(root, pattern) => expand(b, &base(env, root), pattern),
+    }
+}
+
+fn base(env: &Env, root: Root) -> PathBuf {
+    match root {
         Root::Data => paths::data_dir(env),
         Root::State => paths::state_dir(env),
-    };
-    match s.place {
-        Place::One(root, rel) => vec![base(root).join(rel)],
-        Place::Pattern(root, pattern) => expand(b, &base(root), pattern),
     }
+}
+
+/// The store of [`Stores`] that S is the schema of; none for a store that has no number.
+fn kept(s: &Schema) -> Option<Kind> {
+    match s.place {
+        Place::One(root, rel) => Kind::placed(root == Root::Data, rel),
+        Place::Pattern(..) => None,
+    }
+}
+
+/// The one file of S under ENV, also when it is not made yet; none for a kind with a file for each project. A store whose
+/// folder has a number is where STORES has it.
+pub fn one_file(env: &Env, stores: &Stores, s: &Schema) -> Option<PathBuf> {
+    let Place::One(root, rel) = s.place else {
+        return None;
+    };
+    Some(match kept(s) {
+        Some(kind) => stores.file(kind),
+        None => base(env, root).join(rel),
+    })
 }
 
 /// The free bytes of the file system that holds DIR (0 when it cannot be read).
@@ -192,9 +227,10 @@ pub fn plan_with(
     free: &dyn Fn(&Path) -> u64,
     extra_bytes: u64,
 ) -> villa::Result<StorePlan> {
+    let stores = Stores::of(env)?;
     let mut rows = Vec::new();
     for s in schemas {
-        for path in files_of(b, env, s) {
+        for path in files_at(b, env, &stores, s) {
             let r = urdr::schema::plan(b, s, &path)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             let (act, steps) = match r.action {
@@ -328,7 +364,7 @@ pub struct Applied {
 }
 
 /// Open every file of SCHEMAS under ENV as the update does, the backups in `<data>/backup/pre-COMMIT/`: the user's answer
-/// is ACCEPT_LOSS. A refused file is left as it is.
+/// is ACCEPT_LOSS. A refused file is left as it is. With a state file, a kept store that is missing is an error.
 pub fn apply_with(
     b: &saman::Blocking,
     env: &Env,
@@ -343,12 +379,21 @@ pub fn apply_with(
         log: urdr::schema::Log::default(),
     };
     let mut out = Vec::new();
+    let stores = Stores::of(env)?;
+    // with a state file, each kept store must be there: looked at before the first one is opened
+    for kind in schemas.iter().filter_map(|s| kept(s)) {
+        stores.to_open(b, kind)?;
+    }
     for s in schemas {
-        for path in files_of(b, env, s) {
-            if !eitri::fs::present(b, &path) {
+        let cfg = urdr::schema::Cfg {
+            must_exist: kept(s).is_some() && stores.must_exist(),
+            ..urdr::schema::Cfg::default()
+        };
+        for path in files_at(b, env, &stores, s) {
+            if !cfg.must_exist && !eitri::fs::present(b, &path) {
                 continue;
             }
-            let (conn, opened) = urdr::schema::open(b, s, &path, &install)
+            let (conn, opened) = urdr::schema::open_with(b, s, &path, &install, cfg)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             drop(conn);
             // the hub is down and this is the one connection: a migrated file is compacted (a step's deletes free its

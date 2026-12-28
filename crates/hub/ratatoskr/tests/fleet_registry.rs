@@ -93,6 +93,7 @@ async fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
             exec_root: dir.path().to_path_buf(),
             local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
             store: dir.path().join("runtime.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );

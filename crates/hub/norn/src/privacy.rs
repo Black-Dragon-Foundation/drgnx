@@ -51,8 +51,8 @@ pub struct PrivacyReport {
     /// Entries the hard tier or the shape rules rejected.
     pub ignored: Vec<String>,
     pub excised: u64,
-    /// The backups and set-aside copies ([`deletable_copies`]) that still hold an excised value: listed, never
-    /// deleted here; the user's revoke command deletes them after asking ([`delete_copies`]).
+    /// The backups and set-aside copies ([`deletable_copies_in`]) that still hold an excised value: listed, never
+    /// deleted here; the user's revoke command deletes them after asking ([`delete_copies_in`]).
     pub backups_holding: Vec<PathBuf>,
     /// The exports that still hold one: the user's own files, only listed.
     #[serde(default)]
@@ -427,13 +427,15 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
         // the byte search reads every backup and export: on a blocking class, never on a runtime worker
+        let data = writer.data().to_path_buf();
+        #[cfg(test)]
         let db = writer.path().to_path_buf();
         let (deletable, holding) = saman::blocking::FS
             .run("privacy-copies", move |b| {
                 #[cfg(test)]
                 tests::hooks::copies(&db);
-                let holding = excise::holding(b, &excise::kept_copies(b, &db), &needles);
-                (deletable_copies(b, &db), holding)
+                let holding = excise::holding(b, &excise::kept_copies_in(b, &data), &needles);
+                (deletable_copies_in(b, &data), holding)
             })
             .await?;
         for f in holding {
@@ -469,26 +471,36 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     Ok(report)
 }
 
-/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
-pub fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
-    let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
-    excise::kept_copies(b, work_db)
+/// The copies in the data folder DATA that a revoke may delete: [`excise::kept_copies_in`] (the backups) without the
+/// exports, which are the user's own files.
+pub fn deletable_copies_in(b: &saman::Blocking, data: &Path) -> Vec<PathBuf> {
+    let export = data.join("export");
+    excise::kept_copies_in(b, data)
         .into_iter()
         .filter(|p| !p.starts_with(&export))
         .collect()
 }
 
-/// Delete the copies of WANTED that are [`deletable_copies`] of WORK_DB (anything else is left alone); those
+/// [`deletable_copies_in`] the folder of WORK_DB.
+#[cfg(test)]
+fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+    deletable_copies_in(b, work_db.parent().unwrap())
+}
+
+/// [`delete_copies_in`] the folder of WORK_DB.
+#[cfg(test)]
+fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+    delete_copies_in(b, work_db.parent().unwrap(), wanted)
+}
+
+/// Delete the copies of WANTED that are [`deletable_copies_in`] the data folder DATA (anything else is left alone); those
 /// deleted. Only for the user's own confirmed request (`graph/privacy {delete_copies}`); [`apply`] and [`tick`]
 /// never delete: a change of the opt-in file by anything else must not cost a backup.
 /// A name counts only when it is absolute with no `.` or `..`, is itself a regular file (not a link), resolves
-/// (`canonicalize`) inside WORK_DB's resolved folder, and is one of the copies as listed.
-pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+/// (`canonicalize`) inside the resolved data folder, and is one of the copies as listed.
+pub fn delete_copies_in(b: &saman::Blocking, data: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
     use std::path::Component;
-    let Some(data) = work_db
-        .parent()
-        .and_then(|d| eitri::fs::canonicalize(b, d).ok())
-    else {
+    let Ok(real_data) = eitri::fs::canonicalize(b, data) else {
         return Vec::new();
     };
     let safe = |p: &PathBuf| {
@@ -496,11 +508,11 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
             && p.components()
                 .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
             && eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file())
-            && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&data))
+            && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&real_data))
     };
     let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
     let mut gone = Vec::new();
-    for f in deletable_copies(b, work_db) {
+    for f in deletable_copies_in(b, data) {
         if !wanted.contains(&&f) {
             continue;
         }

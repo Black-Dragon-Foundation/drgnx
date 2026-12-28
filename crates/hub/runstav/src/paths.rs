@@ -150,10 +150,10 @@ pub fn state_dir(env: &Env) -> PathBuf {
 /// The folder of the editor's journals for the project at ROOT: `<state>/hub/streams/journals/<key>`, a pure function of
 /// the state folder and ROOT, so the editor and the hub name one folder with no call between them.
 pub fn journal_dir(env: &Env, root: &Path) -> PathBuf {
-    journal_dir_in(&state_dir(env).join("hub").join("streams"), root)
+    journal_dir_in(&crate::stores::streams_home(env), root)
 }
 
-/// [`journal_dir`] under the streams folder STREAMS (`<state>/hub/streams`): the hub's streams service holds that folder,
+/// [`journal_dir`] under the streams folder STREAMS ([`crate::stores::Stores::streams_home`]): the hub's streams service holds it,
 /// and names the journals' folder with this one function.
 pub fn journal_dir_in(streams: &Path, root: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};

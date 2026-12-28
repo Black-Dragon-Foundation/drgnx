@@ -97,18 +97,14 @@ fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), Str
             known.join(", ")
         ));
     };
-    match s.place {
-        urdr::schema::Place::One(root, rel) => {
-            let base = match root {
-                urdr::schema::Root::Data => paths::data_dir(env),
-                urdr::schema::Root::State => paths::state_dir(env),
-            };
-            Ok((s, base.join(rel)))
-        }
-        urdr::schema::Place::Pattern(..) => Err(format!(
-            "store {name}: one file for each project; this command takes a store with one file"
-        )),
-    }
+    let stores = runstav::stores::Stores::of(env).map_err(|e| e.to_string())?;
+    crate::update::plan::one_file(env, &stores, s)
+        .map(|file| (s, file))
+        .ok_or_else(|| {
+            format!(
+                "store {name}: one file for each project; this command takes a store with one file"
+            )
+        })
 }
 
 /// An error line on stderr and exit 1.

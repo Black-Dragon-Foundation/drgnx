@@ -147,14 +147,6 @@ async fn door(tools: &Coord) -> Result<(GraphStore, Looked), Error> {
     Ok((g, looked))
 }
 
-/// `<data>`: work.db's folder.
-fn data_dir(g: &GraphStore) -> PathBuf {
-    g.writer
-        .path()
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-}
-
 /// DIRS resolved to projects (git), on a blocking thread; an error naming git when it cannot answer for one.
 async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     if dirs.is_empty() {
@@ -999,9 +991,9 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
+    let (data, kept_needles) = (writer.data().to_path_buf(), rep.needles.clone());
     let holding = crate::clock::blocking(move |b| {
-        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+        excise::holding(b, &excise::kept_copies_in(b, &data), &kept_needles)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
@@ -2035,7 +2027,7 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
     let judged = looked.search();
     let dir = match &p.out {
         Some(o) => PathBuf::from(o.as_str()),
-        None => data_dir(&g).join("export"),
+        None => g.writer.data().join("export"),
     };
     let project = match p.project {
         Some(name) => {
@@ -2127,7 +2119,7 @@ pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
 /// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
 pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
     let policy = backup_policy(hub);
-    let dir = data_dir(g).join("backup");
+    let dir = g.writer.data().join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()
         .take(10)
@@ -2224,8 +2216,8 @@ async fn privacy(
     let removed = if wanted.is_empty() {
         Vec::new()
     } else {
-        let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
+        let data = g.writer.data().to_path_buf();
+        crate::clock::blocking(move |b| norn::privacy::delete_copies_in(b, &data, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };

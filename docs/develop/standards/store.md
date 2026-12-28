@@ -8,7 +8,7 @@ the read lane, the checkpoint, the hold of background writes) is in
 Owner: `urdr`. Conformance: `crates/hub/urdr/tests/conformance.rs`. The owner is the `owner` of the `store` row in
 `standards.toml`; no path is written in the scanner. `no-sqlite-open`, `no-raw-connection`, `no-pragma` and
 `no-sqlite-dep` skip the owner's crate (it is the crate that opens, holds and tunes a connection); `one-writer`,
-`one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
+`one-door`, `store-path` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
 finding.
 
 ## The store map
@@ -42,6 +42,41 @@ restart = "queued jobs are kept; running attempts end as lost and are requeued b
 A table that several stores name (`meta`, which `urdr::schema` makes in every store) may be written from the writer
 modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
 a module from naming another store's file, so a writer module has no connection to another store's `meta`.
+
+## One owner of the paths
+
+The folder of a kept store has a number, so that an update can give one store a new folder and leave the old one as it is.
+`runstav::stores` is the one owner of these paths (`[store_paths]` in `standards.toml`):
+
+- `Stores::of(env)`, or `Stores::at(data, hub, numbers)` for folders by their true names, is where the stores of an install
+  are. `file(kind)` is the database, `folder(kind)` the folder that holds it.
+- Number 0 is the place that the store always had. Another number is `stores/<name>.<number>/`, beside it. Every install
+  uses number 0 for each store.
+- The older folder of a store stays, as the way back. A process that does not know the numbers would open it and write into
+  it. So there are no paths without `Numbers`, and `Numbers` has no default. `Numbers::WITHOUT_STATE_FILE` is the one named
+  value of an install that has no state file.
+- The hub reads the numbers once, at its start, and gives them to its processes in their start arguments
+  (`drgnx service NAME DIR SOCKET STORES`). A process that gets no numbers, or not all of them, does not start.
+- An open asks `Stores::to_open(kind)`. With no state file, the open may make the store. With a state file, a store that is
+  missing or empty is an error with its path, and nothing is made; the streams must have their `seal.key` too.
+- The open itself has the same rule: each opener gives `Stores::must_exist()` to `StoreSpec::must_exist` (`work.db` through
+  `WriterOpts::must_exist` and `norn::schema::open_rule_of`). A file that is missing, has 0 bytes or has no tables is refused
+  (`RefuseWhy::Missing`) at the first open and at each open again, also when it goes away while the hub runs. Put the file
+  back, and the next write opens it. `status` (`store.stores`) and the doctor name the file; for the streams they name the
+  file or the key. The store step of an update has the rule too, for all kept stores before it opens the first one. Only the
+  user's own `drgnx store reset` makes such a file again.
+- The openers take a `Stores` (`runtime_db::open_at`, `jobs_db::make_at`, `spor` through `laekr::streams::Places`). The
+  forms that take a folder (`open`, `open_on`, `make`, `Stores::under`) are number 0 in that folder. Only the `test-support`
+  feature builds them.
+- The data folder is not the folder of `work.db`: `WriterHandle::data` is where its backups and exports are.
+- The streams are a folder. Its journals and worktrees are not of the store: they stay in `Stores::streams_home`
+  (`<state>/hub/streams`) at every number, because the editor finds its journals with no hub and git holds the paths of the
+  worktrees.
+
+The rule `store-path` refuses a path that another file builds. It also refuses `Stores::at`, `Stores::of` and the makers of
+`Numbers` (`makers`) outside a short list of files (`made_in`): the start of the hub, the start of its processes, and the
+commands. `copies_in` are the files that give such a name to a copy in a folder of its own. A schema's `place` is a fact of the schema, and a test holds
+each one equal to the owner's number 0. The derived stores (`code/`, `vectors/`, the history indexes) have no number.
 
 ## Records
 
@@ -92,6 +127,7 @@ row that names a missing key is refused, not kept as an orphan. The bundled SQLi
 |---|---|
 | `one-writer` | SQL that writes a table (`insert`, `replace`, `update`, `delete`, `create`, `alter`, `drop`) outside its store's writer or schema modules; a table no store names; SQL built at run time outside a writer; a raw graph write of a lifecycle kind outside its writer |
 | `one-door` | a store's database file name (`db`), or the folder of its files (`dir`: `.join("code")`, `.join("vectors")`), outside its owner's modules |
+| `store-path` | a call (`join`, `push`, `with_file_name`, `set_file_name`) that puts the file or the folder of a store of `[store_paths]` on a path, by a literal or by a listed constant (`names`), outside the paths' owner: also in the store's own modules |
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
@@ -235,7 +271,7 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
-  yet (its folder is not there) starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
+  yet (its folder is not there), or must be there and is not (`StoreSpec::must_exist`), starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
   `<path>: cannot open: <why>`, and each group (or `open_again`) tries the lease and the open again (a failed try
   keeps the state with its newest reason).
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file

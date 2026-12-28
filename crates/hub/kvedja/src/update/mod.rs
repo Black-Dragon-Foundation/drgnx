@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::paths::Env;
+use runstav::stores::{Kind, Stores};
 use serde_json::Value;
 
 use crate::lock::HoldError;
@@ -362,10 +363,15 @@ fn back_up(
 }
 
 /// The allow-lists the current files of kind FILE at PATH hold, to carry over a restore: the file's own table, and for
-/// `runtime.db` those of the `jobs.db` beside it too (the lists live there since runtime.db's step 12; a list in both is
+/// `runtime.db` those of the `jobs.db` of ENV too (the lists live there since runtime.db's step 12; a list in both is
 /// jobs.db's). A list that cannot be read is carried empty and is among the bad rows: nothing on it counts, so the
 /// restored file does not get an older list of its key for it. A file of another kind holds none.
-fn allow_to_carry(b: &saman::Blocking, file: &str, path: &Path) -> Option<villa::Result<Carried>> {
+fn allow_to_carry(
+    b: &saman::Blocking,
+    env: &Env,
+    file: &str,
+    path: &Path,
+) -> Option<villa::Result<Carried>> {
     use leidangr::runners::job::Store;
     let runtime = file == vitni::runtime_db::SCHEMA.file;
     if !runtime && file != leidangr::jobs_db::SCHEMA.file {
@@ -374,7 +380,7 @@ fn allow_to_carry(b: &saman::Blocking, file: &str, path: &Path) -> Option<villa:
     let read = || -> villa::Result<Carried> {
         let mut files = vec![path.to_path_buf()];
         if runtime {
-            files.push(path.with_file_name(leidangr::jobs_db::SCHEMA.file));
+            files.push(Stores::of(env)?.file(Kind::Jobs));
         }
         let mut all = Carried::default();
         for file in files {
@@ -428,6 +434,7 @@ impl PutBack {
 /// and the next build that knows its number reads the whole log.
 fn restore_all(
     b: &saman::Blocking,
+    env: &Env,
     plan: &StorePlan,
     layout: &Layout,
     commit: &str,
@@ -443,7 +450,7 @@ fn restore_all(
             said.lines.push(format!("WARNING: {}", guard::STREAMS_OFF));
             continue;
         }
-        let kept = allow_to_carry(b, &r.file, &r.path);
+        let kept = allow_to_carry(b, env, &r.file, &r.path);
         urdr::schema::restore(b, &snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         said.lines.push(format!(
@@ -1140,7 +1147,7 @@ impl After<'_> {
     /// again.
     fn unwind(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
         // no hub ran since this update's own copy, so the event log is still the one that the copy names
-        match restore_all(b, self.plan, self.layout, self.commit, false) {
+        match restore_all(b, self.env, self.plan, self.layout, self.commit, false) {
             Ok(said) => said.say(self.host),
             Err(e) => self
                 .host
@@ -1206,7 +1213,7 @@ impl After<'_> {
                 format!("{why}; and the old version cannot be made current: {e}"),
             );
         }
-        match restore_all(b, self.plan, self.layout, self.commit, true) {
+        match restore_all(b, self.env, self.plan, self.layout, self.commit, true) {
             Ok(said) => said.say(host),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
@@ -1543,7 +1550,7 @@ fn back(
         };
         return refused(Step::Stop, 1, format!("{e}{next}"));
     }
-    let said = match restore_all(b, &plan, layout, &cur_m.commit, true) {
+    let said = match restore_all(b, env, &plan, layout, &cur_m.commit, true) {
         Ok(said) => said,
         Err(e) => {
             if was_running {

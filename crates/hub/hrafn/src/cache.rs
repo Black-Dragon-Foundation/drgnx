@@ -275,6 +275,7 @@ impl VectorCache {
                 mode: Mode::ReadOnly {
                     readers: urdr::READERS,
                 },
+                must_exist: false,
                 schema: None,
             },
         )?;
@@ -317,6 +318,7 @@ impl VectorCache {
         let spec = || StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&CACHE_SCHEMA),
         };
         // the store takes the file's one lease (urdr's): a writer in another process refuses it, naming its PID

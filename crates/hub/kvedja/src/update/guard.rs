@@ -50,8 +50,9 @@ impl fmt::Display for InUse {
 /// socket the program serves; a lease's file that nobody holds counts for nothing. A derived store is made again from its
 /// source, so it is not asked.
 pub fn in_use(b: &saman::Blocking, env: &Env, schemas: &[&Schema]) -> villa::Result<Option<InUse>> {
+    let stores = runstav::stores::Stores::of(env)?;
     for s in schemas.iter().filter(|s| s.class != Class::Derived) {
-        for file in super::plan::files_of(b, env, s) {
+        for file in super::plan::files_at(b, env, &stores, s) {
             let held = urdr::lease_holder(b, &file).map_err(|e| {
                 villa::Error::io(format!(
                     "cannot tell whether {} is in use: {e}",

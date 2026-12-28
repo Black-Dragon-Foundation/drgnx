@@ -622,10 +622,11 @@ restarts, with one WARN in the log and one `notice` event
 
 ### Services
 
-A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET`, started by the
-hub (`holl::services`). There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
+A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET STORES`, started by the
+hub (`holl::services`). `STORES` is the folder number of each store, as the hub read it at its start
+([One owner of the paths](standards/store.md#one-owner-of-the-paths)); without it the process does not start. There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
 (`runners`, [The hub and its jobs](#the-hub-and-its-jobs)). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the
-place of that service.
+place of that service, and `DRGNX_TEST_STORE_NUMBERS` gives the hub and the commands the numbers of the stores.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
@@ -5570,7 +5571,7 @@ the reason names the table, the key, the value and the ways back.
   with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never
   read as a panic.
 - **One writer per file, by type.** The urdr store holds the file's lease (`jobs.db.writer`) until its connection is
-  closed. `Store::open_writer_on` refuses a file whose lease is held, in this process or another (`Conflict`), and
+  closed. `Store::open_writer_at` refuses a file whose lease is held, in this process or another (`Conflict`), and
   `Store::reopen(&mut self)` refuses while its own store has not ended. So a second writer cannot exist, also not after
   a failed close: a `Stuck` store keeps its lease.
 - **The stop and the rebuild.** No wait without a bound, and no lie at the bound:
@@ -6850,8 +6851,10 @@ commit, an entry and an end; a report makes no order); `runners::local::` [D] (l
 ## Streams (`laekr::streams`)
 
 The hub owns the machine's store of streams (`spor`, [Streams](streams.md)) through one service on one OS thread
-(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. `streams::start` runs at hub start; it
-starts the service in `<state>/hub/streams`, gives it the hooks that read the graph (the task's `files` list, and a note
+(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. The store has a folder of its own (`Places::store`: the file, the
+segments, `seal.key`); the journals and the worktrees are in `Places::home`, also when the store's folder has a number
+(`runstav::stores`). `streams::start` runs at hub start; it
+starts the service, gives it the hooks that read the graph (the task's `files` list, and a note
 on the task for a write outside it) and adds `StreamsSource` to the disk register.
 
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,

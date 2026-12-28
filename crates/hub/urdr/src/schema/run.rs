@@ -136,6 +136,17 @@ fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<C
     Ok(conn)
 }
 
+/// The file at PATH of S must be there, and NEEDED (the file, or one beside it) is missing or empty: refused, and the
+/// install's record says it.
+pub(super) fn refuse_missing(s: &Schema, path: &Path, needed: &Path, install: &Install) -> Opened {
+    let refused = Opened::Refused {
+        found: 0,
+        why: RefuseWhy::Missing(needed.to_path_buf()),
+    };
+    report(s, path, install, None, &refused);
+    refused
+}
+
 pub(super) fn open_with(
     b: &saman::Blocking,
     s: &Schema,
@@ -150,6 +161,9 @@ pub(super) fn open_with(
             Probe::Found { number, .. } => Some(*number),
             _ => None,
         };
+        if cfg.must_exist && probe.holds_nothing() {
+            return Ok((None, refuse_missing(s, path, path, install)));
+        }
         let decision = policy::decide(s, &probe, install.by);
         let c = Ctx {
             s,

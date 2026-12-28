@@ -38,6 +38,7 @@ use crate::sandbox;
 use gleipnir::Tier;
 use gleipnir::check::Check;
 use runstav::paths::{self, Env};
+use runstav::stores::Stores;
 use serde_json::{Value, json};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -508,10 +509,10 @@ use stund::parse_rfc3339;
 /// `null` where the file system has no such flag. NOCOW is set when a derived store's file is made, so a file made before
 /// that stays copy-on-write (`false`) until the store is made again (`ratatoskr store reset`). Source and live stores keep
 /// copy-on-write and are not listed.
-fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
+fn derived_nocow(b: &saman::Blocking, env: &Env, stores: &Stores) -> Vec<Value> {
     let mut out = Vec::new();
     for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
-        for path in crate::update::plan::files_of(b, env, s) {
+        for path in crate::update::plan::files_at(b, env, stores, s) {
             // a file that is not made yet has no flag to tell
             let Ok(flag) = eitri::nocow_of(b, &path) else {
                 continue;
@@ -527,8 +528,14 @@ fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
 fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
-    let data = paths::data_dir(env);
-    let work = data.join(urdr::graph::WORK_DB);
+    let stores = match Stores::of(env) {
+        Ok(stores) => stores,
+        Err(e) => {
+            v["store"]["warnings"] = json!([format!("the stores were not looked at: {e}")]);
+            return;
+        }
+    };
+    let (data, work) = (stores.data(), stores.file(runstav::stores::Kind::Work));
     if v.get("store").is_none() && !eitri::fs::present(b2, &work) {
         return;
     }
@@ -536,7 +543,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
         v["store"] = json!({});
     }
     let mut warnings: Vec<String> = Vec::new();
-    v["store"]["nocow"] = json!(derived_nocow(b2, env));
+    v["store"]["nocow"] = json!(derived_nocow(b2, env, &stores));
     // the WAL
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
@@ -701,6 +708,10 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
             "refused" if newer_streams(file, why) => out.push_str(&format!(
                 "\n{file}: made by a newer version (found {from}, this binary reads {to}): {}",
                 kvedja::update::guard::STREAMS_OFF
+            )),
+            "refused" if why.starts_with("Missing(") => out.push_str(&format!(
+                "\n{file}: the file, or a file that it needs, is missing or empty ({why}); it must be there, so it is not \
+                 made again. Put it back and start the hub again, or `drgnx update --back` restores the older install"
             )),
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
@@ -2162,6 +2173,36 @@ mod tests {
         );
         assert!(t.contains("code.db: migrated from 13 to 14"), "{t}");
         assert_eq!(outcome_lines(&[]), "");
+    }
+
+    /// A store that must be there and is not: the line names the file that is missing, and never the command that would
+    /// make an empty store in its place.
+    #[test]
+    fn a_missing_store_is_named_and_no_reset_is_offered() {
+        let why = urdr::schema::RefuseWhy::Missing("/d/stores/streams.2/seal.key".into());
+        let rows = json!([{"file": "streams.db", "outcome": "refused", "from": null, "to": 6, "why": format!("{why:?}")}]);
+        let t = outcome_lines(rows.as_array().unwrap());
+        assert!(t.contains("/d/stores/streams.2/seal.key"), "{t}");
+        assert!(t.contains("missing or empty"), "{t}");
+        assert!(t.contains("drgnx update --back"), "{t}");
+        assert!(!t.contains("store reset"), "{t}");
+    }
+
+    // the update, `store` and the hub agree on where a store is: each schema of a kept store gives the place of number 0
+    #[test]
+    fn every_kept_store_has_its_place_from_the_owner_of_the_paths() {
+        use runstav::stores::Kind;
+        use urdr::schema::{Class, Place, Root};
+        let mut kinds: Vec<Kind> = urdr::schema::all()
+            .filter(|s| s.class != Class::Derived)
+            .map(|s| match s.place {
+                Place::One(root, rel) => Kind::placed(root == Root::Data, rel)
+                    .unwrap_or_else(|| panic!("{} has no kind in runstav::stores", s.file)),
+                Place::Pattern(..) => panic!("{}: a kept store is one file", s.file),
+            })
+            .collect();
+        kinds.sort();
+        assert_eq!(kinds, Kind::ALL);
     }
 
     // after a roll back the streams' store is newer than the hub: a reset or a way back would cost the history of edits, so

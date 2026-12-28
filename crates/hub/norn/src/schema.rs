@@ -322,6 +322,13 @@ inventory::submit!(urdr::schema::Registered(&CHAIN));
 
 /// The text a refused work.db gives (the writer's `NotReady` text, and `doctor`'s): what was found and the fix.
 fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
+    if let urdr::schema::RefuseWhy::Missing(path) = why {
+        return format!(
+            "work.db is missing or empty ({}); it must be there, so it is not made again. Put the file back, or \
+             `drgnx update --back` restores the older install",
+            path.display()
+        );
+    }
     format!(
         "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \
          `drgnx update --back` restores the older install; `drgnx store reset work.db` backs it up and makes it again"
@@ -335,6 +342,12 @@ pub fn open_rule(b: &saman::Blocking, path: &Path) -> OpenRule {
     open_rule_with(b, path, &urdr::schema::install(path))
 }
 
+/// [`open_rule`] for a `work.db` that MUST_EXIST: a missing or empty file is refused, now and at each open again (the
+/// writer of the file takes the same `WriterOpts::must_exist`).
+pub fn open_rule_of(b: &saman::Blocking, path: &Path, must_exist: bool) -> OpenRule {
+    rule_of(b, path, &urdr::schema::install(path), must_exist)
+}
+
 /// [`open_rule`] under INSTALL (who opens the file, and where the snapshots go): `ratatoskr update` and the tests that
 /// rebuild a source store.
 pub fn open_rule_with(
@@ -342,11 +355,20 @@ pub fn open_rule_with(
     path: &Path,
     install: &urdr::schema::Install,
 ) -> OpenRule {
+    rule_of(b, path, install, false)
+}
+
+fn rule_of(
+    b: &saman::Blocking,
+    path: &Path,
+    install: &urdr::schema::Install,
+    must_exist: bool,
+) -> OpenRule {
     // run now (the refusal is known before the writer opens the file); a file that cannot be opened yet (its folder is
     // not there) is tried again at the next call of the rule
-    let first = manage(b, path, install);
+    let first = manage(b, path, install, must_exist);
     let opened: Arc<std::sync::Mutex<Option<urdr::schema::Opened>>> =
-        Arc::new(std::sync::Mutex::new(first.ok()));
+        Arc::new(std::sync::Mutex::new(first.ok().filter(|o| !missing(o))));
     let (path, install) = (path.to_path_buf(), install.clone());
     let managing = saman::Serial::new();
     Arc::new(
@@ -355,7 +377,13 @@ pub fn open_rule_with(
             // the schema manager's open is one step at a time (`managing`); `opened` is locked to look and to set it
             let pending = saman::lock(&opened).is_none();
             if pending {
-                match manage(b, &path, &install) {
+                match manage(b, &path, &install, must_exist) {
+                    // looked at again at the next call: the file may be put back
+                    Ok(urdr::schema::Opened::Refused { found, why })
+                        if matches!(why, urdr::schema::RefuseWhy::Missing(_)) =>
+                    {
+                        return OpenOutcome::NotReady(refused_text(found, &why));
+                    }
                     Ok(o) => *saman::lock(&opened) = Some(o),
                     Err(e) => {
                         return OpenOutcome::NotReady(format!(
@@ -373,9 +401,20 @@ pub fn open_rule_with(
             };
             match refused {
                 Some(text) => OpenOutcome::NotReady(text),
-                None => open(b, conn),
+                None => open(b, conn, must_exist),
             }
         },
+    )
+}
+
+/// Whether OPENED is the refusal of a file that must be there and is not.
+fn missing(opened: &urdr::schema::Opened) -> bool {
+    matches!(
+        opened,
+        urdr::schema::Opened::Refused {
+            why: urdr::schema::RefuseWhy::Missing(_),
+            ..
+        }
     )
 }
 
@@ -384,9 +423,11 @@ fn manage(
     b: &saman::Blocking,
     path: &Path,
     install: &urdr::schema::Install,
+    must_exist: bool,
 ) -> Result<urdr::schema::Opened, String> {
     let cfg = urdr::schema::Cfg {
         file_mode: 0o600,
+        must_exist,
         ..urdr::schema::Cfg::default()
     };
     urdr::schema::open_with(b, &CHAIN, path, install, cfg)
@@ -397,11 +438,16 @@ fn manage(
         .map_err(|e| e.to_string())
 }
 
-fn open(b: &saman::Blocking, conn: &mut Connection) -> OpenOutcome {
+fn open(b: &saman::Blocking, conn: &mut Connection, must_exist: bool) -> OpenOutcome {
     let tables: i64 = match conn.query_row("select count(*) from sqlite_master", [], |r| r.get(0)) {
         Ok(n) => n,
         Err(e) => return OpenOutcome::NotReady(format!("work.db cannot be read: {e}")),
     };
+    if tables == 0 && must_exist {
+        return OpenOutcome::NotReady(
+            "work.db is empty: it must be there, so it is not made again".into(),
+        );
+    }
     if tables == 0 {
         return match make(conn) {
             Ok(()) => OpenOutcome::Ready { schema: SCHEMA },
@@ -916,6 +962,46 @@ mod tests {
             );
             assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
             assert_eq!(urdr::meta(&conn, "rebuilt").unwrap(), None);
+        })
+        .unwrap();
+    }
+
+    /// A `work.db` that must be there: the rule refuses a missing and an empty one and makes nothing, for the writer too; it
+    /// takes the file that is put at the place later.
+    #[test]
+    fn a_work_db_that_must_exist_is_refused_until_it_is_there() {
+        saman::entry(|b| {
+            for empty in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                if empty {
+                    eitri::fs::write(b, &file, "").unwrap();
+                }
+                let before = eitri::fs::read(b, &file).ok();
+                let rule = open_rule_of(b, &file, true);
+                let opts = urdr::graph::WriterOpts {
+                    must_exist: true,
+                    ..urdr::graph::WriterOpts::default()
+                };
+                let (writer, handle) =
+                    urdr::graph::Writer::spawn(b, &file, opts, rule.clone()).unwrap();
+                let state = handle.state();
+                assert!(matches!(state, urdr::StoreState::NotReady(_)), "{state:?}");
+                writer.shutdown();
+                assert!(eitri::fs::read(b, &file).ok() == before, "nothing is made");
+                let mut conn = urdr::open_memory().unwrap();
+                let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
+                    panic!("a missing work.db is not ready");
+                };
+                assert!(text.contains("missing or empty"), "{text}");
+                assert!(eitri::fs::read(b, &file).ok() == before, "nothing is made");
+                make_file(b, &file).unwrap();
+                let mut conn = urdr::open_fixture(&file).unwrap();
+                assert_eq!(
+                    rule(b, &mut conn, &file),
+                    OpenOutcome::Ready { schema: SCHEMA }
+                );
+            }
         })
         .unwrap();
     }

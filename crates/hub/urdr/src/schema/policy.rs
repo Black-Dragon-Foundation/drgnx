@@ -96,10 +96,21 @@ pub(super) fn record(
     from: Option<u32>,
     opened: &super::Opened,
 ) {
+    let mut all = saman::lock(&log.0);
     if matches!(opened, super::Opened::Fresh | super::Opened::Current) {
+        // a file that was missing and is there again is no longer refused
+        all.retain(|o| {
+            o.path != path
+                || !matches!(
+                    o.opened,
+                    super::Opened::Refused {
+                        why: RefuseWhy::Missing(_),
+                        ..
+                    }
+                )
+        });
         return;
     }
-    let mut all = saman::lock(&log.0);
     all.retain(|o| o.path != path);
     all.push(Outcome {
         file: s.file,
@@ -121,6 +132,13 @@ pub(super) enum Probe {
         number: u32,
     },
     Unreadable(String),
+}
+
+impl Probe {
+    /// No file, or one with no tables: what an open makes, unless the file must be there.
+    pub(super) fn holds_nothing(&self) -> bool {
+        matches!(self, Probe::Missing | Probe::Empty)
+    }
 }
 
 /// A file that is not a database, or is corrupt, is `Unreadable` (a table row). Any other failure (a lock, an I/O error,
