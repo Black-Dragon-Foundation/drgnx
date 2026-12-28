@@ -233,11 +233,17 @@ mod window {
             Recorder { _child: child, dir }
         }
 
-        fn control(&self, b: &saman::Blocking, req: &str) -> String {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
-            writeln!(s, "{req}").unwrap();
+        /// The reply to REQ, whatever it says.
+        fn ask(&self, b: &saman::Blocking, req: &str) -> std::io::Result<String> {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control"))?;
+            writeln!(s, "{req}")?;
             let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
+            BufReader::new(s).read_line(&mut line)?;
+            Ok(line)
+        }
+
+        fn control(&self, b: &saman::Blocking, req: &str) -> String {
+            let line = self.ask(b, req).unwrap();
             assert!(line.contains("\"ok\":true"), "{req}: {line}");
             line
         }
@@ -254,19 +260,23 @@ mod window {
                 .collect()
         }
 
-        /// Wait until `n` toplevel commits with a buffer are in the log: the recorder answers when the n-th is there (its
-        /// `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only ends
-        /// a run whose editor never starts.
-        fn wait_buffer_commits(&self, b: &saman::Blocking, n: usize) {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
-            writeln!(
-                s,
-                r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":{}}}"#,
-                HANG.as_millis()
+        /// The recorder's reply once `n` toplevel commits with a buffer are in the log: it answers when the n-th is there
+        /// (its `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only
+        /// ends a run whose editor never starts.
+        fn buffer_commits(&self, b: &saman::Blocking, n: usize) -> String {
+            self.ask(
+                b,
+                &format!(
+                    r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":{}}}"#,
+                    HANG.as_millis()
+                ),
             )
-            .unwrap();
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
+            .unwrap()
+        }
+
+        /// Wait until `n` toplevel commits with a buffer are in the log ([`Recorder::buffer_commits`]).
+        fn wait_buffer_commits(&self, b: &saman::Blocking, n: usize) {
+            let line = self.buffer_commits(b, n);
             assert!(
                 line.contains("\"ok\":true"),
                 "the editor never committed a frame: {line}"
@@ -298,6 +308,55 @@ mod window {
         given.extend_from_slice(args);
         raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx-editor")), &given, &all)
             .expect("spawn drgnx")
+    }
+
+    /// What a row that waited in vain prints: the editor's threads and their states (a zombie: the editor is dead), its
+    /// stderr, the end of its log, and what the recorder has: the frame callbacks that wait, and the last commits.
+    fn evidence(
+        b: &saman::Blocking,
+        rec: &Recorder,
+        ed: &raun::proc::TestChild,
+        home: &Path,
+    ) -> String {
+        let last = |lines: Vec<String>| lines[lines.len().saturating_sub(20)..].join("\n");
+        let threads: Vec<String> = eitri::fs::read_dir(b, format!("/proc/{}/task", ed.pid()))
+            .map(|tasks| {
+                tasks
+                    .flatten()
+                    .filter_map(|t| eitri::fs::read(b, t.path().join("status")).ok())
+                    .map(|status| {
+                        String::from_utf8_lossy(&status)
+                            .lines()
+                            .filter(|l| l.starts_with("Name:") || l.starts_with("State:"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let log = eitri::read_string(b, &home.join(".local/state/drgnx/log/drgnx.log"), 1 << 24)
+            .map_or_else(
+                |e| format!("{e:?}"),
+                |text| last(text.lines().map(str::to_string).collect()),
+            );
+        let waits = rec
+            .ask(b, r#"{"cmd":"outstanding"}"#)
+            .unwrap_or_else(|e| e.to_string());
+        let commits = rec.ask(b, r#"{"cmd":"log"}"#).map_or_else(
+            |e| e.to_string(),
+            |reply| {
+                let log: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
+                let commits = log["commits"].as_array().into_iter().flatten();
+                last(commits.map(|c| c.to_string()).collect())
+            },
+        );
+        format!(
+            "\n== the editor's threads ({} of them)\n{}\n== its stderr\n{}\n== its log\n{log}\n== the recorder waits \
+             for\n{waits}\n== its last commits\n{commits}\n",
+            threads.len(),
+            threads.join("\n"),
+            ed.stderr_tail(),
+        )
     }
 
     /// Close the editor's window and wait for it to end (its log is flushed then).
@@ -578,7 +637,15 @@ mod window {
             eitri::fs::create_dir_all(b, &config).unwrap();
             eitri::fs::write(b, config.join("settings.toml"), "render.gpu = \"always\"\n").unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
-            rec.wait_buffer_commits(b, 1);
+            let drawn = |n: usize| {
+                let reply = rec.buffer_commits(b, n);
+                assert!(
+                    reply.contains("\"ok\":true"),
+                    "the editor never committed frame {n}: {reply}{}",
+                    evidence(b, &rec, &ed, home.path())
+                );
+            };
+            drawn(1);
             // two more frames: the device the first one asked for draws them once it is awake
             for (n, size) in [(2, "[800,600]"), (3, "[640,480]")] {
                 rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
@@ -588,7 +655,7 @@ mod window {
                         r#"{{"cmd":"configure","surface":"focused","size":{size},"states":[]}}"#
                     ),
                 );
-                rec.wait_buffer_commits(b, n);
+                drawn(n);
             }
             close(b, &rec, ed);
             let cache = home.path().join(".cache");
@@ -917,6 +984,31 @@ mod window {
             asked_again(b, &rec, 2);
             shows_and_draws(b, &rec, serial);
             assert_eq!(rec.buffers(b), 2, "the first frame and the last size's");
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
+
+    /// Proves: the answer to the first frame's own callback frees the window, also when the window has asked again
+    /// meanwhile. A configure that comes together with that answer makes the order: the UI thread takes the configure and
+    /// asks again before the reader thread takes the answer.
+    #[test]
+    fn a_window_draws_when_its_callback_is_answered_after_it_asked_again() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(b, 1);
+            let serial = resize(b, &rec, (800, 600));
+            asked_again(b, &rec, 2);
+            rec.control(
+                b,
+                r#"{"cmd":"present","advance_ns":16666667,"callbacks":1}"#,
+            );
+            rec.control(
+                b,
+                &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":10000}}"#),
+            );
             close(b, &rec, ed);
         })
         .unwrap();
