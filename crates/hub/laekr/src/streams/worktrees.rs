@@ -160,7 +160,11 @@ pub(super) fn record_back(
     for (file, why) in done {
         let outcome = match why {
             None => {
-                if let Some(bytes) = &file.current {
+                // the stream can have another text since the write began: the old one is then not taken back into it,
+                // and the next look at the file puts the new one there
+                if let Some(bytes) = &file.current
+                    && st.text(b, s, &file.rel)?.as_ref() == Some(bytes)
+                {
                     wrote(b, st, s, dir, &file.rel, bytes)?;
                 }
                 "the file was put back".to_owned()
