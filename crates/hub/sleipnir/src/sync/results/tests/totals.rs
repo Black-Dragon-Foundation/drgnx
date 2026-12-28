@@ -7,7 +7,7 @@ use std::time::Duration;
 use forseti::disk::freed::ours;
 use forseti::disk::policy::DiskPolicy;
 use forseti::disk::real::Rates;
-use forseti::disk::state::{Event, ItemState};
+use forseti::disk::state::Event;
 use proptest::prelude::*;
 
 use super::depth::{NAMES, job, tree};
@@ -37,9 +37,17 @@ impl stund::Provider for NoTime {
 impl Case<'_> {
     /// The bytes of the files that the builds made and that are on the disk, each one once.
     fn real(&self) -> u64 {
+        self.real_but(&[])
+    }
+
+    /// [`Case::real`] with no look into the folders WRITES.
+    fn real_but(&self, writes: &[PathBuf]) -> u64 {
         let (mut seen, mut sum) = (BTreeSet::new(), 0);
         let mut dirs = vec![self.root.path().join(PARTS)];
         while let Some(dir) = dirs.pop() {
+            if writes.contains(&dir) {
+                continue;
+            }
             let all = eitri::fs::read_dir(self.b, &dir).map(|d| d.flatten().collect::<Vec<_>>());
             for e in all.unwrap_or_default() {
                 let m = eitri::fs::symlink_metadata(self.b, e.path()).unwrap();
@@ -76,7 +84,12 @@ impl Case<'_> {
 
     /// The rule of these rows, after WHAT.
     fn not_too_low(&self, what: &str) {
-        let real = self.real();
+        self.not_too_low_but(&[], what);
+    }
+
+    /// [`Case::not_too_low`], but for the files in the folders WRITES.
+    fn not_too_low_but(&self, writes: &[PathBuf], what: &str) {
+        let real = self.real_but(writes);
         if let Some(total) = self.judged() {
             let items = self.reg().items();
             assert!(total >= real, "{what}: {total} of {real}: {items:?}");
@@ -307,6 +320,254 @@ fn the_name_of_a_folder_in_the_trash_is_not_given_again() {
     .unwrap();
 }
 
+// [D] (the third review of the flat folder, 2026-12-28) A read of a part began while its build wrote, and ended after the build. Its
+// size is that of the half part, so it does not go on record, whatever the end of the build was.
+#[test]
+fn a_size_read_while_the_build_wrote_is_not_kept_after_its_end() {
+    saman::entry(|b| {
+        let endings = [Ending::Passed, Ending::Red, Ending::Cut];
+        for (n, ending) in endings.into_iter().enumerate() {
+            let c = Case::with_depth(b, stacking(64), 8);
+            let s = c.start(&job(0), &tree(0), &Want::Build).unwrap();
+            let own = item_id(&s.own.0);
+            let mut reg = c.reg();
+            let read = reg.read_sizes(b, LONG);
+            c.write(&s, "a", &"x".repeat(BODY as usize));
+            c.end(s, ending, &tree(0));
+            reg.keep_sizes(b, read).unwrap();
+            assert!(c.reg().unread().contains(&own), "{n}");
+            c.read_all();
+            assert!(c.judged().is_some(), "{n}");
+            c.not_too_low(&format!("ending {n}"));
+        }
+    })
+    .unwrap();
+}
+
+// [D] (the same review) The end of a job that only read a result: it wrote in its own part too.
+#[test]
+fn a_size_read_while_a_reader_wrote_is_not_kept_after_its_end() {
+    saman::entry(|b| {
+        let c = Case::with_depth(b, stacking(64), 8);
+        c.line(0, 1);
+        let s = c.over("t", &job(0), &tree(0)).unwrap();
+        let own = item_id(&s.own.0);
+        let read = c.reg().read_sizes(b, LONG);
+        c.write(&s, "a", &"x".repeat(BODY as usize));
+        assert!(!c.end(s, Ending::Passed, &tree(0)));
+        c.reg().keep_sizes(b, read).unwrap();
+        assert!(c.reg().unread().contains(&own));
+    })
+    .unwrap();
+}
+
+// [D] (the same day) The runner died, and the jobs ended with no record of it. The start of the runner makes the size of all that
+// a job may have written in unknown; a closed part keeps its size.
+#[test]
+fn the_start_of_the_runner_reads_what_jobs_wrote_in_again() {
+    saman::entry(|b| {
+        let c = Case::with_depth(b, stacking(64), 8);
+        c.line(0, 1);
+        let builds = c.start(&job(1), &tree(1), &Want::Build).unwrap();
+        let reads = c.over("t", &job(0), &tree(0)).unwrap();
+        let mut want = BTreeSet::from([&builds, &reads].map(|s| item_id(&s.own.0)));
+        let mut reg = c.reg();
+        for (id, kind) in [
+            ("slots/x", ItemKind::Slot),
+            ("slots-target/x", ItemKind::BuildDir),
+            ("cache/x", ItemKind::Cache),
+            ("jobs/x", ItemKind::JobFolder),
+        ] {
+            put(b, &c.root.path().join(id).join("one"), "1");
+            reg.add(b, item(id, kind), Path::new(id)).unwrap();
+            want.insert(id.to_string());
+        }
+        c.read_all();
+        assert!(c.reg().unread().is_empty(), "the setup");
+        drop((builds, reads));
+        guard::restart(b, &mut c.reg());
+        assert_eq!(c.reg().unread(), want);
+    })
+    .unwrap();
+}
+
+// [D] (the same day) The end of a build could not be written, and its part cannot be removed yet: it is read again.
+#[test]
+fn a_build_with_no_recorded_end_whose_part_stays_is_read_again() {
+    saman::entry(|b| {
+        let c = Case::with_depth(b, stacking(64), 8);
+        let s = c.start(&job(0), &tree(0), &Want::Build).unwrap();
+        let own = item_id(&s.own.0);
+        c.read_all();
+        c.write(&s, "a", &"x".repeat(BODY as usize));
+        drop(s);
+        // no folder can move to the trash
+        put(b, &c.root.path().join("trash"), "a file");
+        assert!(c.sweep().failed, "the setup");
+        assert!(c.reg().unread().contains(&own));
+    })
+    .unwrap();
+}
+
+// [D] (the third review) The parts under a flat folder that could not be read go: only the flat folder has their files now, so it
+// is read again.
+#[test]
+fn an_unreadable_flat_folder_is_read_again_when_a_part_under_it_goes() {
+    saman::entry(|b| {
+        let c = joined(b);
+        while c.read_too_long() > 0 {}
+        c.read_all();
+        c.not_too_low("the setup");
+        for part in ["b00.1.target", "b01.1.target"] {
+            let id = item_id(part);
+            guard::remove_one(b, &mut c.reg(), &id, &evict(&id), &|_| Ok(())).unwrap();
+        }
+        let flat = item_id("b01.1.target.flat1");
+        assert!(c.reg().unread().contains(&flat));
+        c.read_all();
+        assert!(c.judged().is_some());
+        c.not_too_low("the parts are gone");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) Two reads at one time: one could not read the flat folder and is on record first. The other one took the
+// files of the flat folder out of the parts' sizes, so these are not kept.
+#[test]
+fn the_sizes_that_go_by_a_flat_folder_are_kept_only_with_its_own() {
+    saman::entry(|b| {
+        let c = joined(b);
+        while c.read_too_long() > 0 {}
+        c.read_all();
+        let parts = ["b00.1.target", "b01.1.target"].map(item_id);
+        let mut reg = c.reg();
+        for id in parts.iter().chain([&item_id("b01.1.target.flat1")]) {
+            reg.transition(b, id, Change::Measuring, epoch_s()).unwrap();
+        }
+        let read = reg.read_sizes(b, LONG);
+        assert_eq!(c.read_too_long(), 1, "the flat folder is the first");
+        reg.keep_sizes(b, read).unwrap();
+        let unread = c.reg().unread();
+        assert!(parts.iter().all(|p| unread.contains(p)), "{unread:?}");
+        c.read_all();
+        c.not_too_low("the end");
+    })
+    .unwrap();
+}
+
+/// A read of an item of KIND begins, then its folder grows and EVENT is told to the register, then the read ends. The item after
+/// that.
+fn met(
+    b: &saman::Blocking,
+    (kind, making): (ItemKind, bool),
+    event: impl Fn(&mut Register, &str, &Change),
+) -> DiskItem {
+    let c = Case::new(b, stacking(8));
+    let (id, mut reg) = ("outputs/x", c.reg());
+    let add = Change::Add {
+        item: item(id, kind),
+        rel: id.into(),
+        making,
+    };
+    reg.transition(b, id, add.clone(), 1).unwrap();
+    put(b, &c.root.path().join(id).join("one"), "1");
+    let read = reg.read_sizes(b, LONG);
+    assert_eq!(read.len(), 1, "the setup");
+    let body = "x".repeat(BODY as usize);
+    put(b, &c.root.path().join(id).join("two"), &body);
+    event(&mut reg, id, &add);
+    reg.keep_sizes(b, read).unwrap();
+    reg.get(id).unwrap().0
+}
+
+// [D] (the same review) An item that was forgotten and made again has no size from before.
+#[test]
+fn a_size_read_before_an_item_was_made_again_is_not_kept() {
+    saman::entry(|b| {
+        let i = met(b, (ItemKind::Output, false), |reg, id, add| {
+            reg.remove(b, id).unwrap();
+            reg.transition(b, id, add.clone(), 2).unwrap();
+        });
+        assert!(!i.sizing.settled(), "{i:?}");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) A build starts to write in a folder that has an item.
+#[test]
+fn a_size_read_before_a_build_took_the_folder_is_not_kept() {
+    saman::entry(|b| {
+        let i = met(b, (ItemKind::Output, false), |reg, id, add| {
+            reg.transition(b, id, add.clone(), 2).unwrap();
+        });
+        assert!(!i.sizing.settled(), "{i:?}");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) A job uses a folder that jobs write in.
+#[test]
+fn a_size_read_before_a_job_used_the_folder_is_not_kept() {
+    saman::entry(|b| {
+        let i = met(b, (ItemKind::Cache, false), |reg, id, _| {
+            reg.touch(b, id, 2).unwrap();
+        });
+        assert!(!i.sizing.settled(), "{i:?}");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) The folder of an item is whole only when it is made.
+#[test]
+fn a_size_read_while_an_item_was_made_is_not_kept() {
+    saman::entry(|b| {
+        let i = met(b, (ItemKind::Artifact, true), |reg, id, _| {
+            let made = Change::State(Event::Made);
+            reg.transition(b, id, made, 2).unwrap();
+        });
+        assert!(!i.sizing.settled(), "{i:?}");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) The files move to the trash while a read walks the path that they leave. A size that is on record stays: the
+// same files are in the trash.
+#[test]
+fn a_size_read_while_the_files_went_to_the_trash_is_not_kept() {
+    saman::entry(|b| {
+        let to_trash = |reg: &mut Register, id: &str| {
+            for e in [Event::Plan(evict(id)), Event::Renamed("trash/1".into())] {
+                reg.transition(b, id, Change::State(e), 2).unwrap();
+            }
+        };
+        let i = met(b, (ItemKind::Output, false), |reg, id, _| to_trash(reg, id));
+        assert!(!i.sizing.settled(), "{i:?}");
+        let i = met(b, (ItemKind::Output, false), |reg, id, _| {
+            reg.measure(b, LONG);
+            to_trash(reg, id);
+        });
+        assert!(i.sizing.settled() && i.bytes >= BODY, "{i:?}");
+    })
+    .unwrap();
+}
+
+// [D] (the same review) The size that the maker of an item says stands, not one that was read while it was made.
+#[test]
+fn the_size_that_the_maker_says_stands() {
+    saman::entry(|b| {
+        let i = met(b, (ItemKind::Artifact, true), |reg, id, _| {
+            let size = crate::sync::register::Size {
+                bytes: 7,
+                shared: 0,
+                sizing: Default::default(),
+            };
+            reg.transition(b, id, Change::Sized(size), 2).unwrap();
+        });
+        assert!(i.sizing.settled() && i.bytes == 7, "{i:?}");
+    })
+    .unwrap();
+}
+
 /// A rule of the units that cannot be read: a join by it fails after its links are made.
 fn bad_rule() -> PruneDecl {
     PruneDecl {
@@ -400,24 +661,31 @@ impl Case<'_> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(48))]
 
-    // [P] (the same review) Builds, joins, joins that fail, removals of any part, reads of one size, and sizes that were read
-    // before the last step: at no point does the plan go by a total under what the disk holds, whatever `serve` opens the
-    // register (each step opens it again, as a restart does). With every size read, each file counts once.
+    // [P] (the same review, and the third one) Builds, builds that write while others go on, joins, joins that fail, removals of
+    // any part, a flat folder that cannot be read, reads of sizes, and a runner that starts again while its builds live, or after
+    // they ended with no record of it. OVER: a read that began before the step ends after it, so each event is met by a read on
+    // its way; steps 10 and 11 keep one over several steps. At no point does the plan go by a total under what the disk holds,
+    // whatever `serve` opens the register (each step opens it again, as a restart does). With every size read, each file counts
+    // once.
     #[test]
     fn no_step_makes_the_total_that_the_plan_uses_too_low(
-        steps in prop::collection::vec((0u8..14, any::<u8>()), 1..24),
+        steps in prop::collection::vec((0u8..20, any::<u8>(), any::<bool>()), 1..28),
     ) {
         saman::entry(|b| {
             let mut c = Case::with_depth(b, stacking(64), 3);
             let (mut n, mut early) = (0, None);
-            for (step, pick) in steps {
+            let mut open: Vec<(usize, Start)> = vec![];
+            let body = "x".repeat(BODY as usize);
+            for (step, pick, over) in steps {
+                let pick = usize::from(pick);
+                let on_its_way = over.then(|| c.reg().read_sizes(b, LONG));
                 match step {
                     0..=4 if n < NAMES.len() => {
                         // the rule of the units of this one cannot be read, so its join fails
                         c.prune = (step == 0).then(bad_rule);
-                        c.line(n, usize::from(pick % 3));
+                        c.line(n, pick % 3);
                         n += 1;
                     }
                     5..=7 => {
@@ -425,33 +693,61 @@ proptest! {
                         c.join(3, &BTreeSet::new());
                     }
                     8 => {
-                        let mut reg = c.reg();
-                        let all = reg.states();
-                        let kept = |s: &ItemState| matches!(s, ItemState::Kept { .. });
-                        let ids: Vec<String> =
-                            all.into_iter().filter(|(_, s)| kept(s)).map(|(id, _)| id).collect();
-                        if let Some(id) = ids.get(usize::from(pick) % ids.len().max(1)) {
-                            guard::remove_one(b, &mut reg, id, &evict(id), &|_| Ok(())).unwrap();
-                        }
+                        c.removed(pick, 0);
                     }
                     9 => {
                         c.sweep();
                     }
                     10 => early = Some(c.reg().read_sizes(b, Duration::ZERO)),
-                    _ => match early.take() {
-                        Some(read) => {
+                    11 => {
+                        if let Some(read) = early.take() {
                             c.reg().keep_sizes(b, read).unwrap();
                         }
-                        None => {
-                            c.reg().measure(b, Duration::ZERO);
+                    }
+                    12 | 13 if n < NAMES.len() => {
+                        c.prune = None;
+                        let s = c.start(&job(n), &tree(n), &Want::Build).unwrap();
+                        c.write(&s, NAMES[n], &body);
+                        open.push((n, s));
+                        n += 1;
+                    }
+                    14..=16 if !open.is_empty() => {
+                        let (of, s) = open.swap_remove(pick / 3 % open.len());
+                        c.write(&s, "again", &body);
+                        let how = [Ending::Passed, Ending::Red, Ending::Cut][pick % 3];
+                        c.end(s, how, &tree(of));
+                    }
+                    17 => {
+                        c.read_too_long();
+                    }
+                    18 => {
+                        for (_, s) in &open {
+                            c.write(s, "again", &body);
                         }
-                    },
+                        if pick % 2 == 0 {
+                            // the builds ended while the runner was down: nothing recorded it
+                            open.clear();
+                        }
+                        guard::restart(b, &mut c.reg());
+                    }
+                    _ => {
+                        c.reg().measure(b, Duration::ZERO);
+                    }
                 }
-                c.not_too_low(&format!("step {step}"));
+                if let Some(read) = on_its_way {
+                    c.reg().keep_sizes(b, read).unwrap();
+                }
+                // the size of a part that a build still writes is that of its last read
+                let writes: Vec<PathBuf> = open.iter().map(|(_, s)| s.files()).collect();
+                c.not_too_low_but(&writes, &format!("step {step}"));
+            }
+            for (of, s) in open {
+                c.end(s, Ending::Passed, &tree(of));
             }
             c.sweep();
             c.read_all();
             c.not_too_low("the end");
+            assert!(c.reg().unread().is_empty(), "{:?}", c.reg().unread());
             let parts = c.root.path().join(PARTS);
             let mut seen = eitri::FilesSeen::default();
             let disk = eitri::tree_blocks_once(b, &parts, &|| false, &mut seen).unwrap().bytes;
