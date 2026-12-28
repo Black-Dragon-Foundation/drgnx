@@ -707,6 +707,26 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     (stub, app, rt)
 }
 
+// Proves: the second line of a notice is set in the size of the approved picture (12 px, on lines of 16; the caption
+// size that it had stands on lines of 15).
+fn a_notices_second_line_has_the_size_of_the_approved_picture(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    eitri::fs::remove_file(b, &file).unwrap();
+    said(b, &rt, &mut app, "was deleted.");
+    let text = app.notices().window(0, 50).entries[0].notice.text.clone();
+    let boxes = app.notice_boxes(1);
+    let line = boxes
+        .iter()
+        .find(|x| x.kind == "text" && x.text == text)
+        .expect("the notice's text")
+        .rect;
+    assert_eq!(line.h.0 % 16.0, 0.0, "{line:?}");
+    (stub, app, rt)
+}
+
 fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
