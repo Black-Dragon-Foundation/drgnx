@@ -42,7 +42,7 @@ fn huge(b: &saman::Blocking, dir: &Path) -> PathBuf {
 
 /// The resident memory of this process, bytes.
 fn resident(b: &saman::Blocking) -> u64 {
-    let status = eitri::fs::read_sys_to_string(b, "/proc/self", "status").unwrap();
+    let status = eitri::fs::read_sys_to_string(b, "/proc", "/proc/self/status").unwrap();
     let kib = status
         .lines()
         .find_map(|l| l.strip_prefix("VmRSS:"))
@@ -148,7 +148,7 @@ impl Took {
 
 /// The pages that this thread took new from the system so far.
 fn faults(b: &saman::Blocking) -> u64 {
-    let stat = eitri::fs::read_sys_to_string(b, "/proc/thread-self", "stat").unwrap();
+    let stat = eitri::fs::read_sys_to_string(b, "/proc", "/proc/thread-self/stat").unwrap();
     // the name (field 2) may hold blanks: the fields are counted from its end; the count is field 10
     let (_, rest) = stat.rsplit_once(')').unwrap();
     rest.split_whitespace().nth(7).unwrap().parse().unwrap()
