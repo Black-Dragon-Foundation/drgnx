@@ -2,7 +2,6 @@
 //! ([`glitnir::pool`], [`glitnir::paint`]). It has no picture of its own: it writes pixels through the leases that come with
 //! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
 //! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
-//! painted: a frame that was laid out at an older scale than one already seen for its window, a frame that still waited
 //! when a newer one of its window came (latest wins), and a frame whose paint panicked. Only a closed window's waiting frame
 //! has none: its buffers went with the window. The UI thread hands a frame over and goes on ([`Raster::submit`] never waits
 //! on a compose), and the raster's wake descriptor turns readable for its wait when there is an answer.
