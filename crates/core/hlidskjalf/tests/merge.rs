@@ -3,8 +3,8 @@
 //!
 //! test-pattern: pure (D) over strings; an edit is applied to a string and the text compared.
 
-use hlidskjalf::compare::{Hunk, compare};
-use hlidskjalf::merge3::{Region, Side, conflicts, merge3, take};
+use hlidskjalf::compare::{Hunk, compare, compare_within};
+use hlidskjalf::merge3::{Region, Side, conflicts, merge3, merge3_within, take};
 use vefr::Edit;
 
 /// An ASCII text with the edit applied (a char is a byte).
@@ -87,6 +87,76 @@ fn lines_in_another_order_still_give_hunks_that_make_the_text() {
     // a carriage return ends no line
     let (a, b) = ("one\rtwo\nthree\n", "one\rTWO\nthree\n");
     assert_eq!(compare(a, b), [Hunk { a: 0..1, b: 0..1 }]);
+}
+
+/// Every text of at most LINES lines of the words `a`, `b` and `c`.
+fn texts(lines: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..lines {
+        let end = out.len();
+        for i in from..end {
+            for word in ["a\n", "b\n", "c\n"] {
+                let longer = format!("{}{word}", out[i]);
+                out.push(longer);
+            }
+        }
+        from = end;
+    }
+    out
+}
+
+#[test]
+fn the_hunks_have_no_more_lines_than_the_shortest_script() {
+    let changed = |hunks: &[Hunk]| -> usize { hunks.iter().map(|h| h.a.len() + h.b.len()).sum() };
+    let all = texts(5);
+    for a in &all {
+        for b in &all {
+            let got = compare(a, b);
+            assert_eq!(after(a, b, &got), *b, "{a:?} to {b:?}: {got:?}");
+            let diff = similar::TextDiff::from_lines(a.as_str(), b.as_str());
+            let least = diff.iter_all_changes();
+            let least = least.filter(|c| c.tag() != similar::ChangeTag::Equal);
+            assert_eq!(changed(&got), least.count(), "{a:?} to {b:?}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_search_that_comes_to_its_bound_gives_one_coarse_hunk_and_a_merge_asks() {
+    let base = "top\n1\n2\n3\n4\n5\nend\n";
+    // the lines go the other way round: one of them stays
+    let turned = "top\n5\n4\n3\n2\n1\nend\n";
+    let whole = compare_within(base, turned, 1_000);
+    assert!(!whole.coarse);
+    assert_eq!(whole.hunks.len(), 2);
+    let short = compare_within(base, turned, 10);
+    assert!(short.coarse);
+    assert_eq!(
+        short.hunks,
+        [Hunk { a: 1..6, b: 1..6 }],
+        "what is the same at the ends stays"
+    );
+    assert_eq!(short, compare_within(base, turned, 10), "no clock");
+    assert_eq!(after(base, turned, &short.hunks), turned);
+    // the user changed a line that is in the coarse hunk: a question, not a merge
+    let mine = base.replace('3', "mine");
+    let asks = merge3_within(base, &mine, turned, 10);
+    assert!(asks.coarse);
+    assert!(
+        asks.regions
+            .iter()
+            .any(|r| matches!(r, Region::Conflict { .. }))
+    );
+    // and a change that is outside of it still comes together
+    let apart = merge3_within(
+        &format!("first\nsecond\n{base}"),
+        &format!("FIRST\nsecond\n{base}"),
+        &format!("first\nsecond\n{turned}"),
+        10,
+    );
+    assert!(apart.coarse);
+    assert_eq!(apart.result, format!("FIRST\nsecond\n{turned}"));
 }
 
 #[test]
