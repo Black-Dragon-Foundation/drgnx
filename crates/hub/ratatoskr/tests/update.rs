@@ -1768,6 +1768,25 @@ fn update_back_gives_the_older_jobs_store_the_allow_lists_of_now() {
     .unwrap();
 }
 
+// no runner and no open view takes the older queue for the newer one
+#[test]
+fn update_back_raises_the_epoch_of_the_older_jobs_store() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        in_use::done(fake.update(b, &in_use::back_args()), &fake);
+        let epoch = |file: &Path| -> u64 {
+            let c = urdr::open_fixture(file).unwrap();
+            urdr::meta(&c, "epoch")
+                .unwrap()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        assert!(epoch(&older) > epoch(&newer), "{}", fake.said());
+    })
+    .unwrap();
+}
+
 // [D] a list of the current file that cannot be read does not take the others with it, and nothing on it is allowed:
 // what the user took out of the older list since cannot be known
 #[test]
