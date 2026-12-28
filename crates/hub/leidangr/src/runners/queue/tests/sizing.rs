@@ -433,6 +433,139 @@ fn a_key_with_few_runs_reads_its_siblings_too() {
     .unwrap();
 }
 
+/// The runs of one build stage on the desktop until 2026-12-29 00:03, as `(peak MiB, warm, paused)`, the oldest first: on
+/// the tree's size before (its 20 newest cold and warm ones), then on its size now.
+const BUILDS_BEFORE: [(u64, bool, bool); 21] = [
+    (12_357, false, false),
+    (15_867, false, false),
+    (770, false, false),
+    (9_307, false, false),
+    (13_306, false, false),
+    (16_637, false, false),
+    (13_226, false, false),
+    (12_841, false, false),
+    (9_424, false, false),
+    (7_071, false, false),
+    (11_581, false, false),
+    (22_585, true, false),
+    (19_184, true, true),
+    (29_273, true, false),
+    (10_851, true, false),
+    (11_607, true, false),
+    (11_862, true, false),
+    (11_333, true, false),
+    (11_209, true, false),
+    (17_166, true, false),
+    (13_714, true, false),
+];
+const BUILDS_NOW: [(u64, bool, bool); 28] = [
+    (20_005, false, false),
+    (13_870, false, false),
+    (127, false, false),
+    (12_478, false, false),
+    (615, true, false),
+    (4_438, true, false),
+    (1_631, true, false),
+    (3_023, true, false),
+    (12_873, true, false),
+    (12_677, true, false),
+    (2_893, true, false),
+    (2_946, true, false),
+    (10_519, true, false),
+    (1_854, true, false),
+    (7_085, true, false),
+    (2_627, true, false),
+    (3_713, true, false),
+    (390, true, false),
+    (1_339, true, false),
+    (1_879, true, false),
+    (9_779, true, false),
+    (628, true, false),
+    (4_137, true, false),
+    (28_487, false, false),
+    (4_094, true, false),
+    (27_653, true, true),
+    (14_721, true, false),
+    (21_768, true, false),
+];
+
+/// [D] pure (the desktop, 2026-12-28 23:07: each build asked for 31,336 MiB, more than the machine has, because one cold
+/// run had used 28,487): the history as the desktop's store has it gives the usual need of the stage's cold runs at the
+/// first question, with nothing to clean up. The jobs that a pause cannot help, and one that declares more, keep the
+/// careful figure.
+#[test]
+fn one_large_run_in_the_history_does_not_make_each_build_ask_for_the_machine() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let of = |bucket: u8| {
+                let mut spec = blank_spec("x1");
+                spec.suite = Some("build".into());
+                spec.derived.tree_bucket = Some(bucket);
+                spec
+            };
+            let learn = |bucket: u8, from: u64, runs: Vec<(u64, bool, bool)>| {
+                let key = forseti::history_key(&of(bucket));
+                q.core(move |st| {
+                    let settings = st.settings_of("r1", None);
+                    for (at, (peak, warm, paused)) in (from..).zip(runs) {
+                        let row = HistRow {
+                            key: key.clone(),
+                            machine: "r1".into(),
+                            grant: forseti::Grant {
+                                cores: 24,
+                                mem_cap_mib: 0,
+                                reserve_mib: 0,
+                            },
+                            wall_s: 300.0,
+                            cpu_s: 1200.0,
+                            mem_peak_mib: peak,
+                            verdict: forseti::Verdict::Pass,
+                            disturbed: paused,
+                            at,
+                            in_place: warm,
+                            disk_gib: None,
+                            io_mib: 0,
+                            sz: forseti::RowSizing {
+                                reuse: if warm {
+                                    forseti::history::Reuse::SameEpoch
+                                } else {
+                                    forseti::history::Reuse::None
+                                },
+                                ..Default::default()
+                            },
+                        };
+                        st.learn(row, &settings);
+                    }
+                });
+            };
+            learn(5, 10, BUILDS_BEFORE.to_vec());
+            learn(6, 100, BUILDS_NOW.to_vec());
+            // what the start asks for on a machine with swap: the reserve and its cache margin
+            let need = |change: fn(&mut JobSpec), evictions: u32, oomed: bool| {
+                let mut spec = of(6);
+                change(&mut spec);
+                q.core(move |st| {
+                    let est = st.estimate_on(&spec, None, "r1", evictions, oomed);
+                    let e = forseti::grant::reserve_mib(&est, spec.mem_mib.min, 73_728);
+                    e + forseti::control::cache_margin(e)
+                })
+            };
+            assert_eq!(need(|_| {}, 0, false), 15_257);
+            let careful = 31_336;
+            assert_eq!(need(|s| s.keys = vec!["k".into()], 0, false), careful);
+            assert_eq!(need(|_| {}, 2, false), careful, "shed twice");
+            assert_eq!(need(|_| {}, 0, true), careful, "after an oom");
+            assert_eq!(need(|s| s.mem_mib.min = 20_000, 0, false), 22_000);
+            // the next warm run earns the warm mode, whose own runs are enough
+            learn(6, 200, vec![(9_000, true, false)]);
+            assert_eq!(need(|_| {}, 0, false), 11_571);
+        })
+    })
+    .unwrap();
+}
+
 /// [D] the OOM re-run rule's machines: the most a machine gives a job is its ceiling less the runaway margin, over every
 /// machine that may take the job, one that is away too
 #[test]

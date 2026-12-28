@@ -96,7 +96,7 @@ pub fn need_line(e: &KeyEstimate, min_mib: u64, pause_swap_mib: u64) -> String {
     let need = reserve_mib(e, min_mib, pause_swap_mib);
     match e.mem_p95_mib {
         Some(p95) if need < p95 => format!(
-            "need: about {} (three of four runs of its key stay under it), up to {}",
+            "need: about {} (three of four such runs stay under it), up to {}",
             mib(need),
             mib(p95)
         ),
@@ -245,7 +245,7 @@ mod tests {
         };
         assert_eq!(
             need_line(&e, 512, 6000),
-            "need: about 15000 MiB (three of four runs of its key stay under it), up to 21000 MiB"
+            "need: about 15000 MiB (three of four such runs stay under it), up to 21000 MiB"
         );
         assert_eq!(
             need_line(&e, 512, 0),

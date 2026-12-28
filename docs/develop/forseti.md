@@ -255,13 +255,17 @@ a timer or a count of runs.
 - **The rows it reads** (`queue::Core::estimate_on`): the key's rows on the machine; a key with no rows of its own
   there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
   tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
-  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its two memory figures are
-  those of the nearest sibling when that p95 is larger: one small run on the new tree hides nothing. The other figures
+  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its memory p95 is
+  the one of the nearest sibling when that is larger: one small run on the new tree hides nothing. The other figures
   are the key's own from its first row.
 - **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
   that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
-  only when it is over the p75 of the clean ones. A key with fewer than 8 values, a protected job, a keyed job and a second try after an
-  `oom` have none. `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one
+  only when it is over the p75 of the clean ones. A key with fewer than 8 values reads the runs of the same stage, selection
+  and mode on trees of a near size on the machine together with its own, a whole key at a time and the nearest size first,
+  until 8 values are there (`estimate::usual_beside`, `forseti::near_size_keys`). So one large run is its p95 and never its
+  usual need (2026-12-28: one cold build of 28,487 MiB made each next build ask for the whole machine; its usual need is
+  13,870). With 2 runs or more of its own, the figure is at least the one that half of them stay under, so a tree that needs
+  more is not hidden by its smaller neighbours. Fewer than 8 values also with the neighbours, a protected job, a keyed job and a second try after an
   when the machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the
   difference to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it.
 - **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, else the job's declared minimum. The

@@ -158,6 +158,9 @@ fn a_keys_siblings_are_the_same_stage_on_other_trees() {
             (10, all[3].as_str())
         ]
     );
+    // the runs that do the same work: no other selection
+    let near = forseti::near_size_keys(&own, all.iter());
+    assert_eq!(near, vec![&all[2], &all[1]]);
     assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
 }
 

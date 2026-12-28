@@ -260,6 +260,18 @@ pub fn sibling_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec
     found.into_iter().map(|(_, b, k)| (b, k)).collect()
 }
 
+/// The keys of ALL that are KEY's stage with the same selection class on a tree of another size, the nearest size first:
+/// the [`sibling_keys`] whose runs do the same work.
+pub fn near_size_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+    let class = |k: &str| k.split('\u{1f}').nth(4).map(str::to_string);
+    let own = class(key);
+    sibling_keys(key, all)
+        .into_iter()
+        .map(|(_, k)| k)
+        .filter(|k| class(k) == own)
+        .collect()
+}
+
 /// The start of the path that contains byte `at`: the arg's start, or just after a space, `=` or `:`.
 fn path_start(s: &str, at: usize) -> usize {
     s[..at].rfind([' ', '=', ':']).map(|i| i + 1).unwrap_or(0)
