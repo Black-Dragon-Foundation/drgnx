@@ -156,13 +156,12 @@ pub fn day_from_name(name: &str) -> Option<u64> {
     stund::parse_rfc3339(&format!("{stem}T00:00:00Z")).map(|secs| secs / 86_400)
 }
 
-/// The records of FROM (inclusive) to TO (exclusive) in the day file at PATH go to OUT. A busy day's file has no bound, so
-/// it is read record by record. The bytes after its last whole record (a write that was cut) are none.
+/// Each record of the day file at PATH goes to TAKE. A busy day's file has no bound, so it is read record by record. The bytes
+/// after its last whole record (a write that was cut) are none.
 fn read_day(
     b: &saman::Blocking,
     path: &Path,
-    (from, to): (u64, u64),
-    out: &mut Vec<Record>,
+    take: &mut dyn FnMut(&[u8; RECORD]),
 ) -> io::Result<()> {
     use std::io::Read as _;
     let mut file = io::BufReader::with_capacity(RECORD << 12, eitri::open_read(b, path)?);
@@ -172,16 +171,7 @@ fn read_day(
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             r => r?,
         }
-        let Some(rec) = Record::decode(&bytes) else {
-            continue;
-        };
-        let t = match &rec {
-            Record::Bucket { b, .. } => b.t,
-            Record::Marker(m) => m.at_ms,
-        };
-        if t >= from && t < to {
-            out.push(rec);
-        }
+        take(&bytes);
     }
 }
 
@@ -222,14 +212,19 @@ impl Store {
             let path = self.dir.join(format!("{}.bin", day_name(day)));
             made |= !eitri::fs::present(b2, &path);
             let mut f = eitri::open_append(b2, std::path::Path::new(&path), Some(0o644))?;
+            // a write that was cut left a part of a record: the next one starts at a whole record, or no reader finds it
+            let len = f.metadata()?.len();
+            let cut = len % RECORD as u64;
+            if cut > 0 {
+                f.set_len(len - cut)?;
+            }
             f.write_all(&bytes)?;
         }
         Ok(made)
     }
 
-    /// Every record from FROM (inclusive) to TO (exclusive) epoch ms, in file order.
-    pub fn read(&self, b2: &saman::Blocking, from: u64, to: u64) -> Vec<Record> {
-        let mut out = Vec::new();
+    /// The days from FROM (inclusive) to TO (exclusive) epoch ms that have a file, the first one first.
+    fn days(&self, b2: &saman::Blocking, from: u64, to: u64) -> Vec<u64> {
         let last = day_of(to.saturating_sub(1).max(from));
         // the files that are there, not every day of the span (a span may be as long as u64)
         let mut days: Vec<u64> = eitri::fs::read_dir(b2, &self.dir)
@@ -240,15 +235,24 @@ impl Store {
             .filter(|d| (day_of(from)..=last).contains(d))
             .collect();
         days.sort_unstable();
-        for day in days {
+        days
+    }
+
+    /// Every record from FROM (inclusive) to TO (exclusive) epoch ms, in file order.
+    #[cfg(test)]
+    pub fn read(&self, b2: &saman::Blocking, from: u64, to: u64) -> Vec<Record> {
+        let mut out = Vec::new();
+        for day in self.days(b2, from, to) {
             let path = self.dir.join(format!("{}.bin", day_name(day)));
-            if let Err(e) = read_day(b2, &path, (from, to), &mut out) {
-                annall::eline!(
-                    "sleipnir serve: telemetry: {}: {e}: its history is not whole",
-                    path.display()
-                );
-            }
+            read_day(b2, &path, &mut |bytes| out.extend(Record::decode(bytes))).unwrap();
         }
+        out.retain(|rec| {
+            let t = match rec {
+                Record::Bucket { b, .. } => b.t,
+                Record::Marker(m) => m.at_ms,
+            };
+            t >= from && t < to
+        });
         out
     }
 
@@ -298,95 +302,248 @@ impl Store {
         Ok(names.len())
     }
 
-    /// The history RANGE asks for from the stored files; see [`ranged`].
+    /// The history RANGE asks for from the stored files.
+    #[cfg(test)]
     pub fn range(&self, b: &saman::Blocking, r: &Range) -> Ranged {
         self.range_with(b, r, vec![])
     }
 
-    /// [`Store::range`] with MORE, the records that are in no file yet.
+    /// The history RANGE asks for from the stored files and from MORE, the records that are in no file yet: each (id, metric)'s
+    /// buckets merged into STEP_MS windows (or kept as stored when 0), with the min of the mins, the max of the maxes, the
+    /// count-weighted mean and the latest last; and the markers of the ids asked.
+    ///
+    /// The answer is one line of the wire. A history that is longer than the line stops at the start of a window and says
+    /// where ([`Ranged::next`]): the question from there on gives the rest. No more than one line is kept in memory, whatever
+    /// the range is. A day file that could not be read to its end is named.
     pub fn range_with(&self, b: &saman::Blocking, r: &Range, more: Vec<Record>) -> Ranged {
-        let mut recs = self.read(b, r.from, r.to);
-        recs.extend(more.into_iter().filter(|rec| {
-            let t = match rec {
-                Record::Bucket { b, .. } => b.t,
-                Record::Marker(m) => m.at_ms,
-            };
-            t >= r.from && t < r.to
-        }));
-        ranged(recs, r)
+        let mut answer = Answer::new(r);
+        let mut missing = vec![];
+        for day in self.days(b, r.from, r.to) {
+            // a day after the place where the answer stops has nothing for it
+            if answer.cut.is_some_and(|cut| day * DAY_MS >= cut) {
+                break;
+            }
+            let name = format!("{}.bin", day_name(day));
+            let path = self.dir.join(&name);
+            if let Err(e) = read_day(b, &path, &mut |bytes| answer.stored(bytes)) {
+                annall::eline!(
+                    "sleipnir serve: telemetry: {}: {e}: its history is not whole",
+                    path.display()
+                );
+                missing.push(name);
+            }
+        }
+        for rec in more {
+            answer.take(rec);
+        }
+        Ranged {
+            missing,
+            ..answer.done()
+        }
     }
 }
 
-/// The history RANGE asks for out of RECS: each (id, metric)'s buckets merged into STEP_MS windows (or kept as stored
-/// when 0), with the min of the mins, the max of the maxes, the count-weighted mean and the latest last; and the
-/// markers of the ids asked.
-pub fn ranged(recs: Vec<Record>, r: &Range) -> Ranged {
-    let wanted = |id: &str| r.ids.is_empty() || r.ids.iter().any(|i| i == id);
-    // (id, metric) -> window -> (count, min, max, sum, last at, last)
-    type Win = (u64, f64, f64, f64, u64, f64);
-    let mut groups: BTreeMap<(String, &'static str), BTreeMap<u64, Win>> = BTreeMap::new();
-    let mut markers = Vec::new();
-    for rec in recs {
+/// The bytes of a line that is an answer, without its points, its markers and the heads of its series: the frame's own words
+/// and the names of the days that could not be read.
+// fixed: wire — above what the frame's words and some hundred names of day files take
+const FRAME_BYTES: u64 = 16 << 10;
+/// The most bytes that a point takes in the line, with its comma: five numbers and their names.
+// fixed: wire — four numbers of at most 24 bytes, one of 20 and 38 bytes of names
+const POINT_BYTES: u64 = 160;
+/// The most bytes of a marker, or of the head of a series, without its texts.
+// fixed: wire — the names of the fields, a number of at most 20 bytes or a word
+const HEAD_BYTES: u64 = 64;
+
+/// The most bytes that S takes in a JSON text: each byte can become `\\u00xx`.
+fn text_bytes(s: &str) -> u64 {
+    6 * s.len() as u64
+}
+
+/// What the samples of one window of one series come to.
+struct Win {
+    count: u64,
+    min: f64,
+    max: f64,
+    sum: f64,
+    last_at: u64,
+    last: f64,
+}
+
+/// One window of the answer: the points of the series that have one, and the markers in it.
+#[derive(Default)]
+struct Window {
+    points: BTreeMap<usize, Win>,
+    markers: Vec<Marker>,
+}
+
+/// The answer to a range while its records come, in any order. It holds whole windows only, from the start of the range on,
+/// and no more of them than fit in the line. One window alone is always kept, so that the next question asks for a later one.
+struct Answer<'a> {
+    range: &'a Range,
+    room: u64,
+    used: u64,
+    /// The first window that did not fit: nothing from here on is in the answer.
+    cut: Option<u64>,
+    windows: BTreeMap<u64, Window>,
+    /// The number of each series.
+    numbers: BTreeMap<(String, &'static str), usize>,
+    /// By the series' number: the bytes of its head, and in how many windows it has a point.
+    series: Vec<(u64, usize)>,
+}
+
+impl Answer<'_> {
+    fn new(range: &Range) -> Answer<'_> {
+        let line = hofr::MAX_LINE as u64;
+        Answer {
+            range,
+            room: match range.room_bytes {
+                0 => line,
+                n => n.min(line),
+            },
+            used: FRAME_BYTES,
+            cut: None,
+            windows: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+            series: vec![],
+        }
+    }
+
+    /// A moment T that the answer can still hold.
+    fn holds(&self, t: u64) -> bool {
+        t >= self.range.from && t < self.range.to && self.cut.is_none_or(|cut| t < cut)
+    }
+
+    /// A record as a day file has it: one that the answer does not want is not decoded.
+    fn stored(&mut self, bytes: &[u8; RECORD]) {
+        let r = self.range;
+        let id = &bytes[16..16 + ID_BYTES];
+        let id = &id[..id.iter().position(|b| *b == 0).unwrap_or(ID_BYTES)];
+        let wanted = r.ids.is_empty() || r.ids.iter().any(|i| i.as_bytes() == id);
+        let level = bytes[0] != 1 || bytes[1] == r.level.code();
+        let mut t = [0; 8];
+        t.copy_from_slice(&bytes[8..16]);
+        if wanted
+            && level
+            && self.holds(u64::from_le_bytes(t))
+            && let Some(rec) = Record::decode(bytes)
+        {
+            self.take(rec);
+        }
+    }
+
+    fn take(&mut self, rec: Record) {
+        let r = self.range;
+        let wanted = |id: &str| r.ids.is_empty() || r.ids.iter().any(|i| i == id);
+        let window = |t: u64| if r.step_ms == 0 { t } else { t - t % r.step_ms };
         match rec {
             Record::Bucket {
                 level,
                 id,
                 metric,
                 b,
-            } if level == r.level && wanted(&id) => {
-                let w = if r.step_ms == 0 {
-                    b.t
-                } else {
-                    b.t - b.t % r.step_ms
-                };
+            } if level == r.level && wanted(&id) && self.holds(b.t) => {
+                let of = self.number(id, metric);
+                let slot = self.windows.entry(window(b.t)).or_default();
+                let win = slot.points.entry(of).or_insert_with(|| {
+                    self.used += POINT_BYTES;
+                    let (head, points) = &mut self.series[of];
+                    if *points == 0 {
+                        self.used += *head;
+                    }
+                    *points += 1;
+                    Win {
+                        count: 0,
+                        min: f64::INFINITY,
+                        max: f64::NEG_INFINITY,
+                        sum: 0.0,
+                        last_at: 0,
+                        last: 0.0,
+                    }
+                });
                 let n = u64::from(b.count.max(1));
-                let slot = groups.entry((id, metric)).or_default().entry(w).or_insert((
-                    0,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    0.0,
-                    0,
-                    0.0,
-                ));
-                slot.0 += n;
-                slot.1 = slot.1.min(b.min);
-                slot.2 = slot.2.max(b.max);
-                slot.3 += b.mean * n as f64;
-                if b.t >= slot.4 {
-                    slot.4 = b.t;
-                    slot.5 = b.last;
+                win.count += n;
+                win.min = win.min.min(b.min);
+                win.max = win.max.max(b.max);
+                win.sum += b.mean * n as f64;
+                if b.t >= win.last_at {
+                    win.last_at = b.t;
+                    win.last = b.last;
                 }
             }
-            Record::Marker(m) if m.at_ms >= r.from && m.at_ms < r.to && wanted(&m.id) => {
-                markers.push(m)
+            Record::Marker(m) if wanted(&m.id) && self.holds(m.at_ms) => {
+                self.used += marker_bytes(&m);
+                let slot = self.windows.entry(window(m.at_ms)).or_default();
+                slot.markers.push(m);
             }
-            _ => {}
+            _ => return,
+        }
+        while self.used > self.room && self.windows.len() > 1 {
+            self.drop_last();
         }
     }
-    markers.sort_by_key(|m| m.at_ms);
-    let series = groups
-        .into_iter()
-        .map(|((id, metric), wins)| Series {
-            level: r.level,
+
+    /// The number of the series of METRIC of ID.
+    fn number(&mut self, id: String, metric: &'static str) -> usize {
+        let head = HEAD_BYTES + text_bytes(&id) + text_bytes(metric);
+        let next = self.series.len();
+        let of = *self.numbers.entry((id, metric)).or_insert(next);
+        if of == next {
+            self.series.push((head, 0));
+        }
+        of
+    }
+
+    /// The last window goes: the answer stops where it starts.
+    fn drop_last(&mut self) {
+        let Some((start, window)) = self.windows.pop_last() else {
+            return;
+        };
+        self.cut = Some(start);
+        self.used -= window.markers.iter().map(marker_bytes).sum::<u64>();
+        for of in window.points.into_keys() {
+            self.used -= POINT_BYTES;
+            let (head, points) = &mut self.series[of];
+            *points -= 1;
+            if *points == 0 {
+                self.used -= *head;
+            }
+        }
+    }
+
+    fn done(self) -> Ranged {
+        let mut points: Vec<Vec<Point>> = self.series.iter().map(|_| vec![]).collect();
+        let mut markers = vec![];
+        for (t, window) in self.windows {
+            markers.extend(window.markers);
+            for (of, win) in window.points {
+                points[of].push(Point {
+                    t,
+                    min: win.min,
+                    max: win.max,
+                    mean: win.sum / win.count as f64,
+                    last: win.last,
+                });
+            }
+        }
+        markers.sort_by_key(|m| m.at_ms);
+        let level = self.range.level;
+        let series = self.numbers.into_iter().map(|((id, metric), of)| Series {
+            level,
             id,
             metric: metric.to_string(),
-            points: wins
-                .into_iter()
-                .map(|(t, (n, min, max, sum, _, last))| Point {
-                    t,
-                    min,
-                    max,
-                    mean: sum / n as f64,
-                    last,
-                })
-                .collect(),
-        })
-        .collect();
-    Ranged {
-        series,
-        markers,
-        ..Default::default()
+            points: std::mem::take(&mut points[of]),
+        });
+        Ranged {
+            series: series.filter(|s| !s.points.is_empty()).collect(),
+            markers,
+            next: self.cut,
+            missing: vec![],
+        }
     }
+}
+
+fn marker_bytes(m: &Marker) -> u64 {
+    HEAD_BYTES + text_bytes(&m.id) + text_bytes(&m.kind) + text_bytes(&m.detail)
 }
 
 #[cfg(test)]

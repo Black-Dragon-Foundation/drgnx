@@ -322,6 +322,10 @@ count; the count is taken then.
 - **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
   of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
   pins nothing, since the disk may vanish.
+- **`is measured`** in `drgnx runner disk` stands where the runner has not read a size yet. The limits on what drgnx keeps are
+  judged when every size is read; the free-space floors act always.
+- **A build result that is stuck** has a line of its own in `drgnx runner disk`, with the reason: until it is repaired, a build
+  there may start from an older result.
 
 ## Watching a runner
 
@@ -332,6 +336,8 @@ once a second (kept 14 days), and as fast as every 5 ms while you watch.
 |---|---|
 | `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
 | `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+
+A line `not read: DAY.bin` says that the runner could not read that day's file, so its part of the history is not there.
 
 To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
 

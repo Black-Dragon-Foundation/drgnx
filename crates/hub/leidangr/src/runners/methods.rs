@@ -671,7 +671,8 @@ pub async fn telemetry_range<H: Host>(
                 from,
                 to,
                 step_ms: p.step_ms,
-                room_bytes: 0,
+                // no more over the link than the page can hold
+                room_bytes: REPLY_BUDGET as u64 / 2,
             },
         )
         .await

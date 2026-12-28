@@ -186,7 +186,7 @@ fn parent_of<'a>(root: &Path, rel: &'a Path) -> io::Result<(OwnedFd, &'a OsStr)>
 /// What one call of [`remove_tree_slice`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slice {
-    /// The bytes it freed (`st_blocks × 512` of each entry it removed).
+    /// The bytes it freed (`st_blocks × 512` of each entry it removed; a file counts when its last name goes).
     pub bytes: u64,
     /// True when the whole tree, `rel` itself too, is gone; false when more is left for the next call.
     pub done: bool,
@@ -247,8 +247,8 @@ fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// NAME in DIR removed, whole, or until the bytes it freed (added to FREED, `st_blocks × 512` of each entry) reach MAX and
-/// an entry is left: false then, and the next call goes on. True when NAME is gone.
+/// NAME in DIR removed, whole, or until the bytes it freed (added to FREED, `st_blocks × 512` of each folder and of each file
+/// that has no other name) reach MAX and an entry is left: false then, and the next call goes on. True when NAME is gone.
 fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Result<bool> {
     let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
@@ -278,9 +278,13 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Resu
             }
         }
         unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+        *freed = freed.saturating_add(blocks(&st));
     } else {
         unlinkat(dir, name, AtFlags::empty())?;
+        // a file that has another name keeps its blocks
+        if st.st_nlink < 2 {
+            *freed = freed.saturating_add(blocks(&st));
+        }
     }
-    *freed = freed.saturating_add(blocks(&st));
     Ok(true)
 }

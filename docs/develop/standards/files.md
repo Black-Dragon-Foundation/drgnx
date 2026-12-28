@@ -69,7 +69,8 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 - `eitri::tree_blocks_once` and `eitri::tree_extents_once` count a file with many names one time: the caller's `FilesSeen` has
   what was counted, also in other trees.
 - `eitri::remove_tree(root, rel)` removes `root/rel` whole: each folder on the way opened with `O_NOFOLLOW`, a link
-  inside unlinked as a link, a read-only folder made writable by its owner to be emptied.
+  inside unlinked as a link, a read-only folder made writable by its owner to be emptied. The bytes that it gives as freed
+  leave out a file that has another name: the disk gives nothing back for it.
 
 The scanner rule `no-tree-walk` refuses `.blocks()` in a file that brings in `MetadataExt` outside `eitri`: a size walk
 of its own.

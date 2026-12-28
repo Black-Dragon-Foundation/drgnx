@@ -177,7 +177,8 @@ pub struct Answered {
 
 impl Answered {
     /// The history as one page of at most LIMIT points in a series and BUDGET bytes, and where the next page starts: what this
-    /// one left out, else END, the end of the window that was asked for (none: it is the last one).
+    /// one left out, else where the runner stopped, else END, the end of the window that was asked for (none: it is the last
+    /// one).
     pub fn page(
         self,
         limit: usize,
@@ -185,7 +186,7 @@ impl Answered {
         end: Option<u64>,
     ) -> (TelemetryHistory, Option<u64>) {
         let (page, cut) = self.history.cut_window(limit, budget);
-        (page, cut.or(end))
+        (page, cut.or(self.next).or(end))
     }
 }
 
@@ -214,7 +215,7 @@ pub fn history_of(r: Ranged) -> Answered {
             .collect(),
         markers: r.markers.into_iter().map(marker_of).collect(),
         next: None,
-        missing: vec![],
+        missing: r.missing,
     };
     Answered {
         history,

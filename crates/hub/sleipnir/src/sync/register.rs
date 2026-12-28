@@ -13,7 +13,7 @@
 //! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
 //! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -71,11 +71,12 @@ pub struct Size {
     pub sizing: Sizing,
 }
 
-/// The size that a read of the item ID found, and what it left out ([`Register::counted_elsewhere`]).
+/// The size that a read of the item ID found, and which folders counted some of its files at that time
+/// ([`Register::counted_elsewhere`]).
 pub(super) struct ReadSize {
     id: String,
     size: Size,
-    elsewhere: Vec<(PathBuf, bool)>,
+    elsewhere: Vec<(PathBuf, Option<bool>)>,
 }
 
 /// The kinds whose folder a job writes in: a use of one makes its size unknown until it is read again.
@@ -624,7 +625,7 @@ impl Register {
         }
         if c == Change::Forget {
             if let Some(old) = self.entries.remove(id) {
-                self.peers_unread(&old.item);
+                self.peers_unread(&old.item, old.measured > 0);
             }
             return Ok(None);
         }
@@ -649,6 +650,7 @@ impl Register {
         let Some(e) = self.entries.get_mut(id) else {
             return Ok(None);
         };
+        let was_unreadable = matches!(e.item.sizing, Sizing::Unreadable { .. });
         match c {
             Change::Used => {
                 e.used_seq = next_use;
@@ -683,7 +685,7 @@ impl Register {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
                     if let Some(old) = self.entries.remove(id) {
-                        self.peers_unread(&old.item);
+                        self.peers_unread(&old.item, old.measured > 0);
                     }
                     return Ok(None);
                 }
@@ -691,18 +693,26 @@ impl Register {
             }
             Change::Add { .. } | Change::Forget => {}
         }
-        Ok(Some(e.state.clone()))
+        let state = e.state.clone();
+        // a flat folder that is found unreadable counts no files for the parts under it, and one that is read again may
+        let unreadable = |s: &Sizing| matches!(s, Sizing::Unreadable { .. });
+        if is_flat(id) && was_unreadable != unreadable(&e.item.sizing) {
+            let flat = e.item.clone();
+            self.peers_unread(&flat, true);
+        }
+        Ok(Some(state))
     }
 
     /// What the removal of OLD changes for the others: the files an artifact copy and the blob store hold by hard link count at
     /// the one holder that is left, the extents a clone family shared with it, and the files that a flat folder counted for
-    /// the parts under it. Their sizes are read again at the next event; until then they are no size.
-    fn peers_unread(&mut self, old: &DiskItem) {
+    /// the parts under it. Their sizes are read again at the next event; until then they are no size. SIZED: OLD had a size at
+    /// some time (a flat folder that never had one, as one whose join failed, counted no files for others).
+    fn peers_unread(&mut self, old: &DiskItem, sized: bool) {
         let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
         for e in self.entries.values_mut() {
             let peer = (linked(old.kind) && linked(e.item.kind))
                 || (old.family.is_some() && e.item.family == old.family)
-                || (e.item.kind == ItemKind::Output && counts_after(old, &e.item));
+                || (sized && e.item.kind == ItemKind::Output && counts_after(old, &e.item));
             if peer && !e.rel.as_os_str().is_empty() {
                 e.item.sizing = Sizing::Measuring;
             }
@@ -888,29 +898,47 @@ impl Register {
     /// ([`Measure::Blocks`]). A walk that reaches its bound ([`ITEM_BUDGET`], [`ITEM_EXTENTS`]) ends as `Unreadable`, with the
     /// blocks it could count: the item is no longer `Measuring`, and a pass may remove it.
     ///
-    /// A file that a flat folder and the parts under it hold is counted once, at the flat folder ([`counts_after`]).
+    /// A file that a flat folder and the parts under it hold is counted once, at the flat folder ([`counts_after`]), when the
+    /// size of the flat folder is known: so the flat folders are read first, the last one before the others. A size that is
+    /// read makes no total by itself: that is known when no item is `Measuring` ([`forseti::disk::freed::all_read`]). The
+    /// caller asks again until this reads nothing.
     pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
         let read = self.read_sizes(b, budget);
         self.keep_sizes(b, read)
     }
 
+    /// The items that count for the total and whose size is not read, by id. Empty: the total is known.
+    pub fn unread(&self) -> BTreeSet<String> {
+        let items = self.entries.values().map(|e| &e.item);
+        items
+            .filter(|i| !forseti::disk::freed::all_read([*i]))
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
     /// The reads of [`Register::measure`]: they change nothing.
     pub(super) fn read_sizes(&self, b: &saman::Blocking, budget: Duration) -> Vec<ReadSize> {
         let start = stund::now();
-        let pending = self
+        let mut pending: Vec<&Entry> = self
             .entries
             .values()
-            .filter(|e| e.item.sizing == Sizing::Measuring && !e.rel.as_os_str().is_empty());
+            .filter(|e| e.item.sizing == Sizing::Measuring && !e.rel.as_os_str().is_empty())
+            .filter(|e| !self.being_joined(b, e))
+            .collect();
+        pending.sort_by_key(|e| {
+            let flat = is_flat(&e.item.id).then_some((e.item.created, &e.item.id));
+            std::cmp::Reverse(flat)
+        });
         let mut held: BTreeMap<PathBuf, eitri::FilesSeen> = BTreeMap::new();
         let mut read: Vec<ReadSize> = Vec::new();
         for e in pending {
             if !read.is_empty() && stund::now().saturating_sub(start) >= budget {
                 break;
             }
-            let elsewhere = self.counted_elsewhere(&e.item);
+            let elsewhere = self.counted_elsewhere(b, &e.item, &read);
             let seen = (e.item.kind == ItemKind::Output).then(|| {
                 let mut seen = eitri::FilesSeen::default();
-                for (rel, _) in &elsewhere {
+                for (rel, _) in elsewhere.iter().filter(|(_, known)| *known == Some(true)) {
                     let files = held
                         .entry(rel.clone())
                         .or_insert_with(|| files_in(b, &self.root.join(rel)));
@@ -928,24 +956,46 @@ impl Register {
         read
     }
 
-    /// The folders that count the files that they and ITEM hold both, and whether a result has each one: a flat folder that
-    /// no result has yet is not whole.
-    fn counted_elsewhere(&self, item: &DiskItem) -> Vec<(PathBuf, bool)> {
+    /// Whether E is a flat folder that a join still fills: no result has it, and it is not closed. It has no size until then:
+    /// one that was read now would be too low.
+    fn being_joined(&self, b: &saman::Blocking, e: &Entry) -> bool {
+        is_flat(&e.item.id)
+            && super::results::part_of(&e.item.id).is_some_and(|p| {
+                !self.results.parts().contains(&p)
+                    && !super::results::is_closed(b, &self.root.join(&e.rel))
+            })
+    }
+
+    /// The flat folders that count the files that they and ITEM hold both, and whether each one does so now: its size must be
+    /// known (false: it is unreadable; none: it is not read, here nor in READ, the sizes read since). A folder that a join
+    /// still fills is left out.
+    fn counted_elsewhere(
+        &self,
+        b: &saman::Blocking,
+        item: &DiskItem,
+        read: &[ReadSize],
+    ) -> Vec<(PathBuf, Option<bool>)> {
         if item.kind != ItemKind::Output {
             return vec![];
         }
-        let named = self.results.parts();
+        let known = |f: &DiskItem| {
+            let now = read.iter().find(|r| r.id == f.id);
+            let sizing = now.map_or(&f.sizing, |r| &r.size.sizing);
+            sizing
+                .settled()
+                .then_some(matches!(sizing, Sizing::Known { .. }))
+        };
         let flats = self.entries.values();
         flats
             .filter(|f| counts_after(&f.item, item))
-            .map(|f| {
-                let part = super::results::part_of(&f.item.id);
-                (f.rel.clone(), part.is_some_and(|p| named.contains(&p)))
-            })
+            .map(|f| (f, known(&f.item)))
+            .filter(|(f, known)| known.is_some() || !self.being_joined(b, f))
+            .map(|(f, known)| (f.rel.clone(), known))
             .collect()
     }
 
-    /// READ goes on record. Returns how many sizes were read.
+    /// READ goes on record, in its order: the flat folders come before what they count for. Returns how many sizes were read,
+    /// 0 when the register could not be written: nothing is nearer to a known total then.
     pub(super) fn keep_sizes(&mut self, b: &saman::Blocking, read: Vec<ReadSize>) -> usize {
         let n = read.len();
         if n == 0 {
@@ -963,7 +1013,8 @@ impl Register {
                 // an item removed while it was walked is not sized; one a job wrote in meanwhile is read again, and so is one
                 // whose files another folder counts since, or no longer
                 if r.entries.get(&id).is_some_and(|e| {
-                    e.item.sizing == Sizing::Measuring && r.counted_elsewhere(&e.item) == elsewhere
+                    e.item.sizing == Sizing::Measuring
+                        && r.counted_elsewhere(b, &e.item, &[]) == elsewhere
                 }) {
                     r.apply(&id, Change::Sized(size), now)?;
                 }
@@ -972,6 +1023,7 @@ impl Register {
         });
         if let Err(e) = done {
             tracing::warn!(error = %e, "the disk register: sizes not kept");
+            return 0;
         }
         n
     }
@@ -1297,9 +1349,13 @@ fn read_size_by(
     seen: Option<eitri::FilesSeen>,
     extents: ExtentWalk<'_>,
 ) -> Size {
-    let start = stund::now();
-    let out_of_time = || stund::now().saturating_sub(start) >= ITEM_BUDGET;
+    // each walk has a time of its own
+    let bound = || {
+        let start = stund::now();
+        move || stund::now().saturating_sub(start) >= ITEM_BUDGET
+    };
     let blocks = |sizing: Sizing, links: Option<eitri::Links>| {
+        let out_of_time = bound();
         let walk = match (links, &seen) {
             (Some(l), _) => eitri::tree_blocks_links(b, at, &out_of_time, l),
             (None, Some(seen)) => eitri::tree_blocks_once(b, at, &out_of_time, &mut seen.clone()),
@@ -1336,7 +1392,7 @@ fn read_size_by(
     match kind {
         ItemKind::Artifact => blocks(by_blocks, Some(eitri::Links::UpTo(2))),
         ItemKind::Blobs => blocks(by_blocks, Some(eitri::Links::Except(2))),
-        _ => match extents(&out_of_time) {
+        _ => match extents(&bound()) {
             Ok(e) if e.complete && e.mapped => Size {
                 bytes: e.exclusive,
                 shared: e.shared,

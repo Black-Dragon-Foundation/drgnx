@@ -29,8 +29,10 @@ pub struct Flat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tried {
     pub name: Name,
-    /// None: it stays on its parts, and the log says why.
+    /// None: it stays on its parts.
     pub flat: Option<Flat>,
+    /// The error that the join ended with. None: it has none, also when the result changed before.
+    pub why: Option<String>,
 }
 
 /// A flat folder for one result under ROOT: the newest that is owed one ([`forseti::results::Results::owed_flat`], MOST parts)
@@ -48,22 +50,22 @@ pub fn flatten(
     let Some(name) = next.map(|r| r.name.clone()) else {
         return Ok(None);
     };
-    let flat = match one(b, &mut reg, root, &name) {
+    let (flat, why) = match one(b, &mut reg, root, &name) {
         Ok(Some(f)) => {
             annall::eline!(
                 "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
                 f.from,
                 f.secs
             );
-            Some(f)
+            (Some(f), None)
         }
-        Ok(None) => None,
+        Ok(None) => (None, None),
         Err(e) => {
             annall::eline!("the results of builds: {name} stays on its parts: {e}");
-            None
+            (None, Some(e.to_string()))
         }
     };
-    Ok(Some(Tried { name, flat }))
+    Ok(Some(Tried { name, flat, why }))
 }
 
 /// The flat folder of NAME; none when the result changed since it was named.

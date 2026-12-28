@@ -123,6 +123,7 @@ pub fn may_go(
 
 /// Why a pass is due over ITEMS under POLICY with DF, for an admission that needs NEED more bytes: free space under the
 /// stop floor, or under `clean-below` (plus NEED); drgnx over `total` or the owner's quota; a class over its budget.
+/// While the size of an item is not read ([`super::freed::all_read`]), the free space alone is a reason.
 /// None: nothing asks for one. Events call it (a job's end, a commit, a pull, a new slot, a new policy).
 pub fn why_due(
     items: &[DiskItem],
@@ -142,6 +143,10 @@ pub fn why_due(
             free: df.avail,
             clean: policy.clean_below,
         });
+    }
+    // a total with a size that is not read is no total: the read of the last size asks again
+    if !super::freed::all_read(items) {
+        return None;
     }
     let ours = super::freed::ours(items);
     // the owner's quota is drgnx's own bytes only, and they change by events (a job's end, a commit): a write that

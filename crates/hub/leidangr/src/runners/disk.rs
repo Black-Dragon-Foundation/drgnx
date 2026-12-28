@@ -877,8 +877,7 @@ impl DiskRegister {
                 let items: Vec<DiskItem> = m.items.values().cloned().collect();
                 Some(DiskView {
                     unknown: m.unknown.clone(),
-                    measuring: 0,
-                    stuck: vec![],
+                    stuck: rep.stuck.clone(),
                     machine: name.clone(),
                     free: rep.free,
                     total: rep.total,
@@ -891,6 +890,10 @@ impl DiskRegister {
                     ephemeral: rep.ephemeral,
                     reclaim_still_s: m.reclaim_still_s,
                     classes: classes(&items, now, &m.pins, &policy),
+                    measuring: items
+                        .iter()
+                        .filter(|i| !forseti::disk::freed::all_read([*i]))
+                        .count() as u32,
                     items: items
                         .into_iter()
                         .map(|i| {
@@ -929,6 +932,8 @@ pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Op
     items.sort_by_key(|(i, _)| std::cmp::Reverse(i.bytes));
     let largest: Vec<String> = items
         .iter()
+        // a size that is not read yet is too low
+        .filter(|(i, _)| i.sizing.settled())
         .take(3)
         .map(|(i, _)| format!("{} {:.1} GB", i.id, gb(i.bytes >> 20)))
         .collect();
@@ -956,7 +961,11 @@ pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
                 s if s >= 3600 => format!("{}h", s / 3600),
                 s => format!("{}m", s / 60),
             };
-            format!("output {}: {} MiB, idle {idle}", i.id, i.bytes >> 20)
+            let size = match i.sizing.settled() {
+                true => format!("{} MiB", i.bytes >> 20),
+                false => "is measured".into(),
+            };
+            format!("output {}: {size}, idle {idle}", i.id)
         })
         .collect()
 }

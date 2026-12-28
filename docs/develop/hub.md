@@ -1491,7 +1491,8 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
     `remaining`; default 10000 lines, at most 50000.
   - `runners/telemetry/range` pages by time: `limit` is the points of a series (default 1024, at most 4096) and `cursor`
     is the start of the next window. A window past the points, the 1000 markers or half of `REPLY_BUDGET` ends early with
-    `next`, never silently. With a `step_ms` the window is cut before the runner is asked.
+    `next`, never silently. With a `step_ms` the window is cut before the runner is asked. The runner is told the room of a page
+    (`room_bytes`), and where it stopped is the next page's start. `missing` names the days that it could not read.
   - `search/usages` takes `limit` and the shared cursor (key `[epoch, offset]`; a cursor of an older epoch is refused).
     With `names`, the answer has only `by_name` (each group has its own `defined` and `usages`).
   - `streams/events` returns the store's `version` on each page; while `next` is there the client has not read every event
@@ -6824,7 +6825,8 @@ half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no sample
 - **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`.
   After an end of the jobs service it asks the new process for the levels, again at each change of the store `runners`
   until the link to the runner is there (`Levels`);
-  `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
+  `runner telemetry` asks for every page of the range (`runner_cli/history.rs`) and prints them as one JSON (`--json`) or one
+  line a series; an error of one page is the error of the command.
 - **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
   machine and apply on the machine without the hub.
 

@@ -596,13 +596,12 @@ impl Engine {
 
     /// The history RANGE asks for: the store's, the records waiting to be written and the windows still open.
     pub fn range(&self, b2: &saman::Blocking, r: &Range) -> Ranged {
-        let mut recs = self.store.read(b2, r.from, r.to);
-        recs.extend(self.to_write.iter().cloned());
+        let mut more = self.to_write.clone();
         for (level, ids) in &self.accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
                     if let Some(name) = hofr::telemetry::metric_name(*code) {
-                        recs.push(super::telemetry_store::Record::Bucket {
+                        more.push(super::telemetry_store::Record::Bucket {
                             level: *level,
                             id: id.clone(),
                             metric: name,
@@ -612,14 +611,7 @@ impl Engine {
                 }
             }
         }
-        recs.retain(|rec| {
-            let t = match rec {
-                super::telemetry_store::Record::Bucket { b, .. } => b.t,
-                super::telemetry_store::Record::Marker(m) => m.at_ms,
-            };
-            t >= r.from && t < r.to
-        });
-        super::telemetry_store::ranged(recs, r)
+        self.store.range_with(b2, r, more)
     }
 
     /// Writes the open windows out. Old day files are disk items: the disk engine removes them past `max-age`.

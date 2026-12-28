@@ -235,7 +235,8 @@ pub fn plan(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &DiskPolicy) -> Ve
     plan_noted(pass, items, pins, p).0
 }
 
-/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps.
+/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps. While a size is not read
+/// ([`super::freed::all_read`]) the steps for the budgets (2, 4 and 5) do not run; the ones for the free space always do.
 pub fn plan_noted(
     pass: &Pass,
     items: &[Entry],
@@ -258,19 +259,23 @@ pub fn plan_noted(
         .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, pins, p);
+    // a sum with a size that is not read is too low: no budget is judged by it
+    let known = !pins.unread && super::freed::all_read(items.iter().map(|e| &e.item));
     let starts_below_f_low = run.free < p.clean_below;
     if run.free < p.stop_floor {
         run.step1(&cands);
     }
-    if let Some(quota) = p.quota {
+    if let Some(quota) = p.quota.filter(|_| known) {
         run.step2(&cands, quota, items, pins);
     }
     if starts_below_f_low {
         run.step3(&cands);
     }
     if pass.idle {
-        run.step4(&cands, items, pins);
-        run.step5(&cands, items, pins);
+        if known {
+            run.step4(&cands, items, pins);
+            run.step5(&cands, items, pins);
+        }
         run.step6(&cands);
     }
     (run.out, run.short)

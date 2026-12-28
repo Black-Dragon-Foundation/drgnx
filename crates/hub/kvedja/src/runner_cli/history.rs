@@ -6,23 +6,66 @@ use serde_json::Value;
 
 use super::WIDTH;
 
-/// The whole history: FIRST is the first page, and NEXT answers the page of a cursor.
+/// The whole history: FIRST is the first page, and NEXT answers the page of a cursor. An error of one page is the error of the
+/// whole: a part of a history that does not say so would be read as all of it.
 pub(super) fn pages(
     first: Value,
-    _next: &mut dyn FnMut(&str) -> villa::Result<Value>,
+    next: &mut dyn FnMut(&str) -> villa::Result<Value>,
 ) -> villa::Result<Value> {
-    Ok(first)
+    let mut whole = first;
+    let mut series = taken(&mut whole, "series");
+    let mut markers = taken(&mut whole, "markers");
+    let mut missing = taken(&mut whole, "missing");
+    while let Some(cursor) = whole["next"].as_str().map(str::to_string) {
+        let mut page = next(&cursor)?;
+        for mut s in taken(&mut page, "series") {
+            let same = |of: &&mut Value| ["level", "id", "metric"].iter().all(|k| of[*k] == s[*k]);
+            match series.iter_mut().find(same) {
+                Some(of) => {
+                    let mut points = taken(of, "points");
+                    points.extend(taken(&mut s, "points"));
+                    of["points"] = points.into();
+                }
+                None => series.push(s),
+            }
+        }
+        markers.extend(taken(&mut page, "markers"));
+        for day in taken(&mut page, "missing") {
+            if !missing.contains(&day) {
+                missing.push(day);
+            }
+        }
+        whole["next"] = page["next"].take();
+    }
+    whole["series"] = series.into();
+    whole["markers"] = markers.into();
+    whole["missing"] = missing.into();
+    if let Some(fields) = whole.as_object_mut() {
+        fields.remove("next");
+        // the wire leaves an empty one out too
+        fields
+            .retain(|key, v| key != "missing" || v.as_array().is_some_and(|days| !days.is_empty()));
+    }
+    Ok(whole)
+}
+
+/// The list KEY out of V; an empty one where V has none.
+fn taken(v: &mut Value, key: &str) -> Vec<Value> {
+    match v[key].take() {
+        Value::Array(list) => list,
+        _ => vec![],
+    }
 }
 
 /// A stored history as text: a line per series (its level, id and metric, the extremes over the whole span and the
-/// number of points), then the markers.
+/// number of points), then the markers, then the days that the runner could not read.
 pub(super) fn format(v: &Value) -> String {
-    let series = v["series"].as_array().cloned().unwrap_or_default();
-    let markers = v["markers"].as_array().cloned().unwrap_or_default();
-    if series.is_empty() && markers.is_empty() {
-        return "no samples in that span\n".into();
-    }
+    let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+    let (series, markers) = (list("series"), list("markers"));
     let mut out = String::new();
+    if series.is_empty() && markers.is_empty() {
+        out.push_str("no samples in that span\n");
+    }
     for s in &series {
         let points = s["points"].as_array().cloned().unwrap_or_default();
         let fold = |k: &str, init: f64, f: fn(f64, f64) -> f64| {
@@ -62,6 +105,9 @@ pub(super) fn format(v: &Value) -> String {
             .collect::<String>(),
         );
         out.push('\n');
+    }
+    for day in v["missing"].as_array().into_iter().flatten() {
+        out.push_str(&format!("not read: {}\n", day.as_str().unwrap_or("?")));
     }
     out
 }

@@ -573,6 +573,8 @@ pub(super) struct DiskRead {
     values: BTreeMap<String, forseti::disk::value::ItemValue>,
     /// What other programs hold, never planned.
     foreign: Vec<forseti::disk::Foreign>,
+    /// [`DiskReport::stuck`].
+    stuck: Vec<String>,
 }
 
 /// Every item's state for a report, as REG has it. A part of a result that a job needs, and a part that a live attempt reads
@@ -661,14 +663,15 @@ impl Ctx {
             .fs_readings(b, std::slice::from_ref(&self.cfg.root))
     }
 
-    /// What the `disk` report reads now, with what the live attempts hold ([`Serve::live_held`]); none, said on stderr, when
-    /// the register can't be read: a torn register is never reported as empty.
+    /// What the `disk` report reads now, with what the live attempts hold ([`Serve::live_held`]) and the results that are STUCK;
+    /// none, said on stderr, when the register can't be read: a torn register is never reported as empty.
     fn disk_read(
         &self,
         b: &saman::Blocking,
         probe_image_store: bool,
         costs: &BTreeMap<String, u64>,
         held: &BTreeSet<String>,
+        stuck: &super::results::Stuck,
     ) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
@@ -723,7 +726,12 @@ impl Ctx {
             round,
             policy_hash: reg.policy().map(|p| p.hash).unwrap_or_default(),
             role: self.limits.role,
-            foreign: with_the_rest(foreign, df.total, df.avail, ours),
+            stuck: stuck.lines(reg.results()),
+            // what is left for other programs is known when all of drgnx's own is
+            foreign: match reg.unread().is_empty() {
+                true => with_the_rest(foreign, df.total, df.avail, ours),
+                false => foreign,
+            },
         })
     }
 
@@ -783,21 +791,24 @@ impl Ctx {
     }
 
     /// An event's reads, on the guard class: the items whose size is not known are read (a job ended in them, they are
-    /// new), then why a pass is due, if it is. Also how many sizes it read.
-    fn event_read(
-        &self,
-        b: &saman::Blocking,
-        pins: &Pins,
-        held: BTreeSet<String>,
-    ) -> (Option<fpass::Why>, usize) {
+    /// new), then why a pass is due, if it is.
+    fn event_read(&self, b: &saman::Blocking, pins: &Pins, held: BTreeSet<String>) -> EventRead {
         let root = &self.cfg.root;
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
-            return (None, 0);
+            return EventRead {
+                why: None,
+                measured: 0,
+                more: false,
+            };
         };
         let policy = self.pass_policy(b, df.total);
         let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
-        let why = self.why_due(b, &reg, &policy, df, pins, held);
-        (why, measured)
+        EventRead {
+            why: self.why_due(b, &reg, &policy, df, pins, held),
+            measured,
+            // an event that read nothing owes no other: what is left has an event of its own
+            more: measured > 0 && !reg.unread().is_empty(),
+        }
     }
 
     /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
@@ -974,14 +985,33 @@ struct GuardOut {
     going: Vec<sg::Going>,
     /// The quota the pass could not meet: nothing was removed for it, and the biggest item that stays is named.
     short: Option<fplan::Shortfall>,
-    /// The pass planned the quota (an event's pass, not the clock's and not the hub's order): `short` none then means met.
+    /// The pass judged the budgets (an event's pass, not the clock's and not the hub's order, with every size read): `short`
+    /// none then means met.
     quota_planned: bool,
+    /// [`resized`] by the pass.
+    resized: bool,
 }
 
-/// What the free-space check read: the disk (none when `df` failed), and why a pass is due (none: no reason).
+/// What the free-space check read: the disk (none when `df` failed), why a pass is due (none: no reason), and whether MORE
+/// sizes are to read.
 struct TimerRead {
     df: Option<Df>,
     why: Option<fpass::Why>,
+    more: bool,
+}
+
+/// What an event read: why a pass is due (none: no reason), how many sizes it read, and whether MORE are to read.
+struct EventRead {
+    why: Option<fpass::Why>,
+    measured: usize,
+    more: bool,
+}
+
+/// Whether a step owes a disk event: the sizes that are not read were BEFORE and are AFTER now. It made sizes unknown (a
+/// removal does it to the items that shared files with the removed one), or it took the last one, so the total is known now.
+/// A step that changed neither owes none: the event would come back for ever.
+pub(super) fn resized(before: &BTreeSet<String>, after: &BTreeSet<String>) -> bool {
+    !after.is_subset(before) || (after.is_empty() && !before.is_empty())
 }
 
 impl Ctx {
@@ -989,7 +1019,7 @@ impl Ctx {
     fn guard_read(&self, b: &saman::Blocking, pins: &Pins, held: BTreeSet<String>) -> TimerRead {
         let root = &self.cfg.root;
         let df = self.platform.df(b, root).ok();
-        let mut why = None;
+        let (mut why, mut more) = (None, false);
         if let Ok(mut reg) = Register::open(b, root) {
             for rel in reg.reconcile(b) {
                 annall::eline!(
@@ -1000,12 +1030,18 @@ impl Ctx {
             // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
             // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
             let policy = self.pass_policy(b, df.as_ref().map_or(0, |d| d.total));
-            reg.measure(b, Duration::from_secs(policy.measure_budget_s));
+            let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
+            more = measured > 0 && !reg.unread().is_empty();
             if let Some(df) = df {
                 why = self.why_due(b, &reg, &policy, df, pins, held);
             }
         }
-        TimerRead { df, why }
+        TimerRead { df, why, more }
+    }
+
+    /// [`resized`] of the register now, whose unread sizes were BEFORE.
+    fn resized_since(&self, b: &saman::Blocking, before: &BTreeSet<String>) -> bool {
+        Register::open(b, &self.cfg.root).is_ok_and(|reg| resized(before, &reg.unread()))
     }
 
     /// One pass: G's order, or the plan for the register now, carried out. None: nothing to do, or the register or
@@ -1027,29 +1063,31 @@ impl Ctx {
         // the rates stay for the whole pass: the disk shows a removal late
         let before = Register::open(b, &root)
             .ok()
-            .map(|r| (self.volumes(b, &r), r.items(), r.folders()));
-        let (volumes, counts, paths) = before.unwrap_or_default();
+            .map(|r| (self.volumes(b, &r), r.items(), r.folders(), r.unread()));
+        let (volumes, counts, paths, unread) = before.unwrap_or_default();
         let rates = Rates::of(&counts, &self.settling.settled(volumes.clone()));
         let items = rates.items(counts);
-        let (number, plan, policy, short) = match order {
-            Some((n, p)) => (Some(n), p, self.disk_policy(b), None),
+        let (number, plan, policy, short, judged) = match order {
+            Some((n, p)) => (Some(n), p, self.disk_policy(b), None, false),
             None => {
-                let (plan, policy, short) =
+                let (plan, policy, short, judged) =
                     self.plan(b, &hub_pins, &live, (idle, clock, upkeep), &rates)?;
-                (None, plan, policy, short)
+                (None, plan, policy, short, judged)
             }
         };
         if plan.is_empty() && number.is_none() {
             // nothing goes; a quota that no removal can meet is still told, once, by the loop
-            return short.map(|short| GuardOut {
+            let resized = self.resized_since(b, &unread);
+            return (short.is_some() || resized).then(|| GuardOut {
                 number: None,
                 done: vec![],
                 going: vec![],
-                short: Some(short),
-                quota_planned: !clock,
+                quota_planned: !clock && short.is_some(),
+                short,
+                resized,
             });
         }
-        let quota_planned = !clock && !upkeep && number.is_none();
+        let quota_planned = !clock && !upkeep && number.is_none() && judged;
         let planned = plan_pins(b, &root, &hub_pins, BTreeSet::new());
         let mut going: Vec<sg::Going> = vec![];
         // the pace's look: the IO pressure of `serve`'s one look, never a pressure file read here (R3)
@@ -1119,19 +1157,21 @@ impl Ctx {
                 plan.len()
             );
         }
+        let resized = self.resized_since(b, &unread);
         Some(GuardOut {
             number,
             done,
             going,
             short,
             quota_planned,
+            resized,
         })
     }
 
-    /// The plan for the register now with the real sizes by RATES, the policy it was made under and the quota it could not
-    /// meet (LIVE: what is in use now; IDLE: nothing runs here; CLOCK: the free-space check's timer started the pass, so the
-    /// quota is not planned: it counts drgnx's own bytes only, which change by events, and an event starts its pass). None
-    /// when the register or the disk can't be read.
+    /// The plan for the register now with the real sizes by RATES, the policy it was made under, the quota it could not
+    /// meet, and whether every size was read, so that the budgets were judged (LIVE: what is in use now; IDLE: nothing runs
+    /// here; CLOCK: the free-space check's timer started the pass, so the quota is not planned: it counts drgnx's own bytes
+    /// only, which change by events, and an event starts its pass). None when the register or the disk can't be read.
     fn plan(
         &self,
         b2: &saman::Blocking,
@@ -1139,7 +1179,12 @@ impl Ctx {
         live: &BTreeSet<String>,
         (idle, clock, upkeep): (bool, bool, bool),
         rates: &Rates,
-    ) -> Option<(Vec<fplan::Evict>, DiskPolicy, Option<fplan::Shortfall>)> {
+    ) -> Option<(
+        Vec<fplan::Evict>,
+        DiskPolicy,
+        Option<fplan::Shortfall>,
+        bool,
+    )> {
         let root = &self.cfg.root;
         let mut reg = Register::open(b2, root).ok()?;
         // the quota counts what the register holds: an entry whose folders are gone holds nothing, and no item that is
@@ -1261,7 +1306,7 @@ impl Ctx {
                 .collect();
             plan.extend(days);
         }
-        Some((plan, policy, short))
+        Some((plan, policy, short, reg.unread().is_empty()))
     }
 }
 
@@ -1438,7 +1483,8 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// An event that may need a pass (spec §6.3: a job's end, an offer refused for disk, a new policy): the items whose size
-    /// is not known are read (their own event), then a pass runs when [`fpass::why_due`] gives a reason.
+    /// is not known are read (their own event), then a pass runs when [`fpass::why_due`] gives a reason. A read that ends at
+    /// its time (`disk.measure-budget`) owes the next one.
     pub(super) fn disk_event(&mut self) -> Next {
         if self.disk.pass.running() || self.running("disk-event") {
             self.disk.event_owed = true;
@@ -1452,7 +1498,13 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| ctx.event_read(b, &pins, held),
             |s, _b, read| match read {
-                Ok((why, measured)) => {
+                Ok(EventRead {
+                    why,
+                    measured,
+                    more,
+                }) => {
+                    // the same event goes on until every size is read: only then a limit can be judged
+                    s.disk.event_owed |= more;
                     // a size that was read is a change the hub hears whole, with or without a pass
                     let sized = measured > 0 && !s.disk.pass.running();
                     // a pass started meanwhile: it may not take what this reason is for (an upkeep or order's pass)
@@ -1522,6 +1574,7 @@ impl<W: Write + 'static> Serve<W> {
     fn guard_timed(&mut self, read: TimerRead, policy: Option<DiskPolicy>) -> Next {
         // a job that the hub holds goes by the room that the hub heard: it hears the one of this read
         self.ready_due = true;
+        self.disk.event_owed |= read.more;
         if let (Some(df), Some(policy)) = (read.df, policy) {
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
@@ -1602,6 +1655,7 @@ impl<W: Write + 'static> Serve<W> {
             move |b| ctx.guard(b, g),
             |s, _b, done| match done {
                 Ok(Some(g)) => {
+                    s.disk.event_owed |= g.resized;
                     s.quota_short(g.short, g.quota_planned);
                     if !g.going.is_empty()
                         && s.send(&Frame::Evicting { items: g.going }) == Next::Stop
@@ -1769,12 +1823,12 @@ impl<W: Write + 'static> Serve<W> {
         let ctx = self.ctx();
         let probe = !self.disk.pass.running();
         let costs = self.disk.pins.costs.clone();
-        let held = self.live_held();
+        let (held, stuck) = (self.live_held(), self.results.stuck.clone());
         self.call(
             &calls::PROBE,
             "disk-report",
             None,
-            move |b| ctx.disk_read(b, probe, &costs, &held),
+            move |b| ctx.disk_read(b, probe, &costs, &held, &stuck),
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
@@ -1805,6 +1859,7 @@ impl<W: Write + 'static> Serve<W> {
             states,
             values,
             foreign,
+            stuck,
         } = read;
         let ours = forseti::disk::freed::ours(&items);
         DiskReport {
@@ -1830,7 +1885,7 @@ impl<W: Write + 'static> Serve<W> {
             states,
             values,
             foreign,
-            stuck: vec![],
+            stuck,
             quota_short: self.disk.short.as_ref().map(|s| forseti::disk::QuotaShort {
                 budget: s.budget,
                 pool: s.pool.clone(),
@@ -2404,10 +2459,11 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let calls = fake.calls.clone();
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
-            let (none, held) = (BTreeMap::new(), BTreeSet::new());
-            assert!(s.ctx().disk_read(b, false, &none, &held).is_some());
+            let (none, held, stuck) = (BTreeMap::new(), BTreeSet::new(), Default::default());
+            let read = |probe| s.ctx().disk_read(b, probe, &none, &held, &stuck);
+            assert!(read(false).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 0);
-            assert!(s.ctx().disk_read(b, true, &none, &held).is_some());
+            assert!(read(true).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 1);
         })
         .unwrap();
@@ -2539,12 +2595,12 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
             assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
-            let (_, measured) = s.ctx().event_read(b, &Pins::default(), BTreeSet::new());
-            assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
+            let event = s.ctx().event_read(b, &Pins::default(), BTreeSet::new());
+            assert_eq!(event.measured, 1, "a budget of 0 sizes one item, not both");
             let held = BTreeSet::new();
             let read = s
                 .ctx()
-                .disk_read(b, false, &BTreeMap::new(), &held)
+                .disk_read(b, false, &BTreeMap::new(), &held, &Default::default())
                 .unwrap();
             assert!(
                 read.foreign

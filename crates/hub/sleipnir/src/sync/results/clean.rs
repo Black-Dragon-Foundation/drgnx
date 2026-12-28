@@ -10,13 +10,19 @@ use forseti::results::{Event, Name, State};
 use super::{LOCK, WORK, dir_of, part_of, unmount_own};
 use crate::sync::register::Register;
 
-/// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them
-/// or a build runs over it. An item that is no part: nothing.
+/// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them,
+/// a build runs over it, or a process holds its lock (a job reads it, a join links its files): the results then keep it. The
+/// lock is looked at in the step, as a join takes it in one. An item that is no part: nothing.
 pub fn let_go(b: &saman::Blocking, reg: &mut Register, id: &str) -> villa::Result<()> {
     let Some(part) = part_of(id) else {
         return Ok(());
     };
+    let lock = dir_of(reg.root(), &part).join(LOCK);
     reg.results_step(b, |s| {
+        // a probe that fails is no proof that nothing reads it
+        if eitri::claim::probe(b, &lock).map_or(true, |p| p == eitri::claim::Probe::Live) {
+            return Err(villa::Error::refused("in use: its lock is held"));
+        }
         let names: Vec<Name> = s.results().users(&part).map(|r| r.name.clone()).collect();
         names
             .into_iter()

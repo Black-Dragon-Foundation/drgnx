@@ -1081,9 +1081,12 @@ pub fn format_net(v: &Value) -> String {
     out
 }
 
-/// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, the owner's quota
-/// and btrfs's unallocated space when there are any, the use per kind with what may go now, and every item with its
-/// size and state (`active`, `idle`, `evictable`, `pinned`).
+/// What stands in place of a size that the runner did not read yet.
+const MEASURED: &str = "is measured";
+
+/// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, why a build there may start
+/// from an older result, the owner's quota and btrfs's unallocated space when there are any, the use per kind with what may go
+/// now, and every item with its size and state (`active`, `idle`, `evictable`, `pinned`).
 pub fn format_disk(v: &Value) -> String {
     let machines = v["machines"].as_array().cloned().unwrap_or_default();
     if machines.is_empty() {
@@ -1096,18 +1099,27 @@ pub fn format_disk(v: &Value) -> String {
     };
     for m in &machines {
         let n = |k: &str| m[k].as_u64().unwrap_or(0);
+        // a sum with a size that is not read yet is too low: no number is better than that one
+        let sum = |b: u64| match n("measuring") {
+            0 => gb(b),
+            _ => MEASURED.into(),
+        };
         line(format!(
             "{} · {} free of {} · ours {}",
             m["name"].as_str().unwrap_or(""),
             gb(n("free")),
             gb(n("total")),
-            gb(n("ours"))
+            sum(n("ours"))
         ));
+        let stuck = m["stuck"].as_array().into_iter().flatten();
+        for l in stuck.filter_map(Value::as_str).flat_map(|s| wrap(s, 2)) {
+            line(l);
+        }
         let counted = m["counted"].as_u64();
         if let Some(c) = counted {
             line(format!(
                 "  counted before compression {} · ~ is an estimate",
-                gb(c)
+                sum(c)
             ));
         }
         let mut extra = Vec::new();
@@ -1156,12 +1168,18 @@ pub fn format_disk(v: &Value) -> String {
         };
         for c in m["classes"].as_array().cloned().unwrap_or_default() {
             let n = |k: &str| c[k].as_u64().unwrap_or(0);
+            let use_now = match n("measuring") {
+                0 => format!(
+                    "{:>9} {:>9} evictable",
+                    size(n("bytes")),
+                    size(n("evictable_bytes"))
+                ),
+                _ => MEASURED.into(),
+            };
             line(format!(
-                "  {:<15} {:>3} {:>9} {:>9} evictable",
+                "  {:<15} {:>3} {use_now}",
                 c["kind"].as_str().unwrap_or(""),
                 n("items"),
-                size(n("bytes")),
-                size(n("evictable_bytes"))
             ));
             if let Some(b) = c["budget"].as_u64().filter(|b| *b > 0) {
                 line(format!("    budget {}", gb(b)));
@@ -1175,9 +1193,12 @@ pub fn format_disk(v: &Value) -> String {
             } else {
                 raw.chars().take(28).collect()
             };
+            let bytes = match i["measuring"].as_bool() {
+                Some(true) => MEASURED.into(),
+                _ => size(i["bytes"].as_u64().unwrap_or(0)),
+            };
             line(format!(
-                "    {id:<28} {:>9} {}",
-                size(i["bytes"].as_u64().unwrap_or(0)),
+                "    {id:<28} {bytes:>9} {}",
                 i["state"].as_str().unwrap_or("")
             ));
             if let Some(reason) = i["reason"].as_str() {

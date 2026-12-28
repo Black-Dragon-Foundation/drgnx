@@ -146,7 +146,10 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job.
+  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
+  (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
+  steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
+  (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
 - **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued

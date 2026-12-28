@@ -368,7 +368,7 @@ pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, p: &policy::DiskPolicy
                 items: of.len() as u32,
                 bytes: of.iter().map(|i| weights.weight(&i.id)).sum(),
                 evictable_bytes,
-                measuring: 0,
+                measuring: of.iter().filter(|i| !i.sizing.settled()).count() as u32,
             })
         })
         .collect()

@@ -3,13 +3,13 @@
 //!
 //! The register is the one truth of a result. This module keeps only what the link said and heard ([`Link`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use forseti::classify::infra;
 use forseti::phase_row::name;
-use forseti::results::{Depth, HeldResult, Name, State};
+use forseti::results::{Depth, HeldResult, Name, Part, Results, State};
 use forseti::{JobSpec, WaitReason};
 use serde::{Deserialize, Serialize};
 
@@ -322,22 +322,26 @@ impl Ctx {
 
     /// The books of the ended builds: their files on the disk, then a flat folder for one result of too many parts that is
     /// not in STAYS ([`store::flatten`]).
-    fn keep_results(
-        &self,
-        b: &saman::Blocking,
-        stays: &BTreeSet<Name>,
-    ) -> villa::Result<Option<Tried>> {
+    fn keep_results(&self, b: &saman::Blocking, stays: &BTreeSet<Name>) -> villa::Result<Kept> {
         store::sync(b, &self.cfg.root)?;
         let reg = Register::open(b, &self.cfg.root)?;
+        let ready = reg.results().records().iter();
+        let wide = ready
+            .filter(|r| matches!(&r.state, State::Ready { parts, .. } if parts.len() > 1))
+            .map(|r| r.name.clone());
+        let mut kept = Kept {
+            tried: None,
+            wide: wide.collect(),
+            blind: store::blind(b, &reg),
+        };
         // the probe runs a process: only where a result has parts to join
-        let mut ready = reg.results().records().iter();
-        if !ready.any(|r| matches!(&r.state, State::Ready { parts, .. } if parts.len() > 1)) {
-            return Ok(None);
+        if !kept.wide.is_empty() {
+            let mount = share::probe(b, &self.cfg.root).facts.stack_max;
+            let set = self.disk_policy(b).stack_max;
+            let most = Depth::of(mount as usize, set as usize).most;
+            kept.tried = store::flatten(b, &self.cfg.root, most, stays)?;
         }
-        let mount = share::probe(b, &self.cfg.root).facts.stack_max;
-        let set = self.disk_policy(b).stack_max;
-        let most = Depth::of(mount as usize, set as usize).most;
-        store::flatten(b, &self.cfg.root, most, stays)
+        Ok(kept)
     }
 }
 
@@ -355,6 +359,51 @@ pub(super) struct Link {
     keep_again: bool,
     /// The results whose flat folder failed: the next looks take the others first. Empty again when no other is owed one.
     stays: BTreeSet<Name>,
+    /// What the last calls for the books of the ended builds could not do.
+    pub stuck: Stuck,
+}
+
+/// What one call for the books of the ended builds found and did.
+struct Kept {
+    tried: Option<Tried>,
+    /// The results that have more than one part.
+    wide: BTreeSet<Name>,
+    blind: BTreeSet<Part>,
+}
+
+/// Why a build here may start from an older result than the last one: the disk report says it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Stuck {
+    /// The results whose parts did not become one folder, and why.
+    failed: BTreeMap<Name, String>,
+    /// The parts that no sync can make durable ([`store::blind`]).
+    blind: BTreeSet<Part>,
+    /// The last sync, or the look for a join, ended with this.
+    error: Option<String>,
+}
+
+impl Stuck {
+    /// A line for each thing that is still so in RESULTS.
+    pub fn lines(&self, results: &Results) -> Vec<String> {
+        let mut out: Vec<String> = self.error.iter().cloned().collect();
+        out.extend(self.failed.iter().filter_map(|(name, why)| {
+            let n = results.get(name)?.state.parts().count();
+            (n > 1).then(|| {
+                format!(
+                    "{name}: its {n} parts did not become one folder, so a build may start from an older result: {why}"
+                )
+            })
+        }));
+        let here = results.parts();
+        out.extend(self.blind.iter().filter(|p| here.contains(p)).map(|p| {
+            format!(
+                "{}: the runner cannot read all of its files, so it never becomes one folder with others, and a restart of the \
+                 machine loses it",
+                p.0
+            )
+        }));
+        out
+    }
 }
 
 impl<W: Write + 'static> Serve<W> {
@@ -446,23 +495,18 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| ctx.keep_results(b, &stays),
             |s, _, done| {
+                let was = s.results.stuck.clone();
                 match done.and_then(|r| r) {
-                    Ok(None) => s.results.stays.clear(),
-                    // the next result has a call of its own, so a sync never waits for more than one flat folder
-                    Ok(Some(Tried { flat: Some(_), .. })) => {
-                        s.results.keep_again = true;
-                        // the new folder has no size yet, and the parts under it may go now
-                        s.disk.event_owed = true;
-                    }
-                    // one that fails is not tried again in this look: the next look takes the next result
-                    Ok(Some(Tried { name, flat: None })) => {
-                        s.results.stays.insert(name);
-                    }
+                    Ok(kept) => s.kept(kept),
                     Err(e) => {
                         // the results can be read; the next look syncs them
                         annall::eline!("sleipnir serve: the results of builds: {e}");
+                        s.results.stuck.error = Some(e.to_string());
                         s.look_later();
                     }
+                }
+                if s.results.stuck != was && s.disk_report() == Next::Stop {
+                    return Next::Stop;
                 }
                 if s.results.keep_again && s.results_kept() == Next::Stop {
                     return Next::Stop;
@@ -470,5 +514,30 @@ impl<W: Write + 'static> Serve<W> {
                 s.remove_gone()
             },
         )
+    }
+
+    /// What one call for the books of the ended builds did.
+    fn kept(&mut self, kept: Kept) {
+        let stuck = &mut self.results.stuck;
+        stuck.error = None;
+        stuck.blind = kept.blind;
+        stuck.failed.retain(|name, _| kept.wide.contains(name));
+        let Some(Tried { name, flat, why }) = kept.tried else {
+            self.results.stays.clear();
+            return;
+        };
+        // a join that ended, well or not, changed what the sizes of its folders count
+        self.disk.event_owed = true;
+        match why {
+            Some(why) => drop(stuck.failed.insert(name.clone(), why)),
+            None => drop(stuck.failed.remove(&name)),
+        }
+        if flat.is_some() {
+            // the next result has a call of its own, so a sync never waits for more than one flat folder
+            self.results.keep_again = true;
+        } else {
+            // one that fails is not tried again in this look: the next look takes the next result
+            self.results.stays.insert(name);
+        }
     }
 }

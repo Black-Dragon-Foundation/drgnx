@@ -50,7 +50,7 @@ mod tests;
 mod worth;
 
 pub use clean::{Swept, let_go, restart, sweep};
-pub use durable::{Synced, sync};
+pub use durable::{Synced, blind, sync};
 pub use flat::{Flat, Tried, flatten};
 pub use old_pool::{ID_PREFIX as OLD_POOL, empty_old_pool, old_folder_held};
 pub use worth::{Worth, worth};
@@ -103,6 +103,11 @@ pub fn is_flat(id: &str) -> bool {
 /// The folder of the part P under ROOT.
 pub fn dir_of(root: &Path, p: &Part) -> PathBuf {
     root.join(PARTS).join(&p.0)
+}
+
+/// Whether the part in the folder DIR is closed: nothing writes in it any more.
+pub fn is_closed(b: &saman::Blocking, dir: &Path) -> bool {
+    files::closed(b, dir).is_ok()
 }
 
 /// The bytes that the attempt ATTEMPT (`JOB.N`, the name of its folder) wrote in its own parts so far.
@@ -255,7 +260,7 @@ impl Start {
     }
 }
 
-/// The lock file AT, held shared. Only a removal holds one alone, for a moment, and never of a part that a record names.
+/// The lock file AT, held shared. Only a removal holds one alone, for a moment and under the register's lock.
 fn shared_lock(b: &saman::Blocking, at: &Path) -> villa::Result<LockFile> {
     let lock = eitri::open_lock(b, at, 0o600).map_err(|e| io_err("a part's lock", e))?;
     flock(&lock, FlockOperation::NonBlockingLockShared).map_err(|e| io_err("a part's lock", e))?;

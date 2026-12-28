@@ -88,7 +88,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 30: the frame `returned-taken` (hub → runner: the credit of the returned files); the wait reason `OverCeiling` and the
 /// controller's reason of the same name in the `state` frame (the machine's ceiling for jobs refuses, not its free memory),
 /// and the wait reasons `LastAttempt` and `LogAside`.
-/// 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`).
+/// 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`); the `disk`
+/// report carries `stuck` and each kind's `measuring`; `telemetry-range` carries `room_bytes`, and `telemetry-ranged` carries
+/// `next` and `missing`, so a long history comes in several answers.
 pub const PROTO_VERSION: u32 = 31;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.

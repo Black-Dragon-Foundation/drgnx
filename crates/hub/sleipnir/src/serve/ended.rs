@@ -28,6 +28,8 @@ pub(super) struct Gone {
     kept: Scratch,
     /// A file error kept a folder: no event says that it is over.
     failed: bool,
+    /// A removal left sizes to read, or took the last one ([`super::disk::resized`]).
+    resized: bool,
 }
 
 impl Ctx {
@@ -58,6 +60,7 @@ impl Ctx {
         out.failed = !out.kept.is_empty();
         match Register::open(b, &self.cfg.root) {
             Ok(mut reg) => {
+                let before = reg.unread();
                 out.folders += guard::empty_aside(b, &mut reg);
                 for swept in [
                     store::sweep(b, &mut reg),
@@ -68,6 +71,7 @@ impl Ctx {
                         .extend(swept.held.into_iter().map(|(_, lock)| lock));
                     out.failed |= swept.failed;
                 }
+                out.resized = super::disk::resized(&before, &reg.unread());
             }
             Err(e) => {
                 annall::eline!("sleipnir serve: the ended folders stay: {e}");
@@ -162,6 +166,7 @@ impl<W: io::Write + 'static> Serve<W> {
                         gone.folders
                     );
                 }
+                self.disk.event_owed |= gone.resized;
                 self.scratch_owed.extend(gone.kept);
                 if gone.failed {
                     self.look_later();

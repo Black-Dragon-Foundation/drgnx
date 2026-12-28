@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::freed::ours;
+use forseti::disk::freed::{all_read, ours};
 use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
@@ -70,10 +70,12 @@ pub fn plan_pass_noted(
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = rates.entries(reg.kept());
     let at_rest: Vec<DiskItem> = items.iter().map(|e| e.item.clone()).collect();
-    let all = ours(&rates.items(reg.items()));
+    let counted = reg.items();
+    let all = ours(&rates.items(counted.clone()));
     let pins = &PlanPins {
         estimate: rates.estimate(),
         held_bytes: all.saturating_sub(ours(&at_rest)),
+        unread: !all_read(&counted),
         ..pins.clone()
     };
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
@@ -437,7 +439,7 @@ pub fn remove_one_sliced(
             format!("{id} is not in the disk register"),
         ));
     };
-    // a part of a result: a job that needs the result keeps it
+    // a part of a result: a job that needs the result keeps it, and so does a process that reads the part
     if let Err(e) = super::results::let_go(b, reg, id) {
         refuse(b, reg, id, evict, &e.to_string());
         return Err(io::Error::other(e));

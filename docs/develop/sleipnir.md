@@ -1385,10 +1385,12 @@ pooled outputs works on them.
 - **The parts under a flat folder** stay while another result names them, and while a job that started before reads them: its
   start holds the lock of each one. The disk plan takes the older results first, and then no record names their parts. Each file
   counts once in the total, at the last flat folder that has it (`register::counts_after`, `eitri::FilesSeen`), so the size of
-  an old part is what its removal frees. A join, and the removal of a flat folder, are the events that read these sizes again.
+  an old part is what its removal frees. A folder takes files from another item's count only when its own size is known. A join,
+  and the removal of a flat folder, are the events that read these sizes again.
 - **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
   file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
-  disk guard asks `results::let_go` before it removes a part: a needed result refuses.
+  disk guard asks `results::let_go` before it removes a part: a needed result refuses, and so does a part whose lock is held (a
+  running join reads it), before any result is lost.
 - **A restart** (`results::restart`, first in the guard's restart pass) finds the builds that live by their locks.
   `Start::again` takes the locks of such a build again from the record in the attempt's folder.
 
@@ -1608,7 +1610,7 @@ does not parse.
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
-| `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
+| `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored), in an answer of at most `room_bytes` (0: one line of the wire); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`), the markers, `next` (where the answer stopped, when it did not hold the rest) and `missing` (the day files that could not be read) |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost`. From a runner that was refused, `account` names the runner that has the account ("One runner for each account") |
 
@@ -2028,10 +2030,15 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   fastest rate asked, each hearing at its own.
 - **Storage** (`<runner root>/telemetry/YYYY-MM-DD.bin`, no migration). 96-byte records, one file a day; each day is a
   `telemetry` item in the disk register, and the disk guard removes old days by its policy: a bucket (min, max, mean, last and the sample count of one metric of one id over one `store_ms`
-  window, so a 20 ms spike is still in the 1 s history) or a marker. A range is read record by record from a day file of
-  any size, and a file that cannot be read is named in the log. It merges buckets into wider windows with
-  the min of the mins, the max of the maxes, the count-weighted mean and the latest last. The disk register's
+  window, so a 20 ms spike is still in the 1 s history) or a marker. A write that was cut leaves a part of a record: the next
+  write takes it off first, so each record starts at a multiple of 96 bytes. The disk register's
   `telemetry` item (folder size, evictable with its days) is Task 28's with the disk adapters.
+- **An answer** (`Store::range_with`) reads each day file record by record, and drops a record of another time, level or id before
+  it is decoded. It merges buckets into wider windows with the min of the mins, the max of the maxes, the count-weighted mean
+  and the latest last. The answer is one line of the wire: it holds whole windows from the start of the range, as many as fit in
+  `room_bytes` (at most `hofr::MAX_LINE`), and `next` is where the first left-out window starts. So the memory follows the
+  room, not the range. A day file that cannot be read is named in `missing`, and in the log. Tests:
+  `the_answers_of_a_range_are_the_whole_range`, `the_history_of_a_busy_day_is_frames_that_the_hub_reads`.
 - **Markers** share the timeline: `admitted`, `waited` (once per wait, with the reason), `paused`, `resumed`,
   `killed`, `evicted` (a disk guard removal). `stage-start` and `stage-end` come with Task 32's job-exec stages.
 - **Budget.** At 5 ms with ten cgroups a tick costs under 2 % of the interval (`sampler_cost_at_5ms_under_budget`).
@@ -2087,6 +2094,16 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
+- **A total with an unread size is not known.** While an item is `Measuring`, the sum is too low, so no pass judges the quota, a
+  kind's `max` or the `total` with it (`forseti::disk::freed::all_read`); the free-space floors act always. The event that
+  read some sizes and left others stays owed (`EventRead::more`), and a step that made sizes unknown, or took the last unread
+  one, owes an event too (`serve::disk::resized`), so the total is judged when it is known, with no timer. A flat folder that a
+  join still fills has no size until it is closed: the end of the join is its event. The report counts the unread items
+  (`measuring`), and `runner disk` says "is measured" in place of a number. Tests:
+  `an_event_reads_all_sizes_and_then_judges_the_limit`, `the_sizes_that_a_removal_changed_are_read_after_the_pass`.
+- **The report says which results are stuck** (`DiskReport::stuck`, `serve::results::Stuck`): one whose parts did not become one
+  folder, with the error, and a part that no sync can make durable. A build may start from an older result until then. A
+  change of the list sends a report at once. Test: `a_result_that_stays_on_its_parts_is_in_the_report`.
 - **An artifact copy is valued by its measured cost.** The hub's pins carry the cost of each artifact copy on the runner
   (`forseti::disk::Pins::costs`, whole seconds, from the hub's artifact table, its one holder: `Queue::disk_pins`). The
   plan, a `reclaim` and the `disk` report's values read an item's cost from there (`forseti::disk::value::with_costs`),
