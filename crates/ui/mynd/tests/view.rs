@@ -32,7 +32,12 @@ const BOB: WriterId = WriterId([3; 16]);
 const CAROL: WriterId = WriterId([4; 16]);
 
 /// A document over a file NAME of TEXT in the sandbox's HOME.
-fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
+pub(crate) fn document(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    name: &str,
+    text: &str,
+) -> Document {
     let p = sb.home().join(name);
     eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
     let mut d = Document::open_file(b, &p, false).expect("open the file");
@@ -44,12 +49,12 @@ fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> 
 }
 
 /// N lines, `line 0` …
-fn lines(n: usize) -> String {
+pub(crate) fn lines(n: usize) -> String {
     (0..n).map(|i| format!("line {i}\n")).collect()
 }
 
 /// Document DOC opened in a view, shown by a document `editor` that fills a W×H pane; the instance and the view.
-fn editor(
+pub(crate) fn editor(
     docs: &mut Documents,
     e: &mut Engine,
     doc: DocId,
@@ -83,7 +88,7 @@ fn view_block(docs: &Documents, i: InstanceId) -> BlockId {
 }
 
 /// The code role's line height at scale 1, device px.
-fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
+pub(crate) fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
     w.fonts
         .metrics(b, stafr::Role::Code, &scale(1.0))
         .line_height
@@ -98,7 +103,7 @@ fn line_start(docs: &Documents, doc: DocId, n: usize) -> usize {
         .start
 }
 
-fn text_of(docs: &Documents, doc: DocId) -> String {
+pub(crate) fn text_of(docs: &Documents, doc: DocId) -> String {
     docs.text_doc(doc, |d| d.buffer().slice(0..d.buffer().len_chars()))
         .expect("the document")
 }
@@ -703,7 +708,7 @@ fn a_selection_highlight_is_inset_and_rounded() {
 }
 
 /// The text items of COMMITS: (colour, x, width).
-fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
+pub(crate) fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
     content_prims(commits)
         .into_iter()
         .filter_map(|p| match p {
@@ -746,7 +751,7 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
 }
 
 /// One turn of the current runtime: a task that waits runs before this returns.
-async fn a_turn() {
+pub(crate) async fn a_turn() {
     let mut turned = false;
     std::future::poll_fn(|cx| {
         if turned {

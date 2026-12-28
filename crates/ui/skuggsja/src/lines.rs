@@ -191,6 +191,23 @@ impl DisplayMap {
         Ok(m)
     }
 
+    /// A copy that goes on from this one, for a copy of the text ([`Buffer::fork`]). It has no inlay.
+    pub fn fork(&self) -> DisplayMap {
+        DisplayMap {
+            cfg: self.cfg,
+            version: self.version,
+            wrap: self.wrap,
+            nlines: self.nlines,
+            ends_nl: self.ends_nl,
+            hides: self.hides.clone(),
+            inlay: None,
+            rows: self.rows.clone(),
+            prefix: self.prefix.clone(),
+            measured: self.measured,
+            copied: AtomicU64::new(self.copied()),
+        }
+    }
+
     /// Catches up with BUF and VIEW, changing only what their edits touched: with wrap off the lines the edits touched
     /// are the only ones measured, with wrap on one edit measures its lines and several measure them all.
     pub fn sync(&mut self, buf: &Buffer, view: &View) -> villa::Result<()> {

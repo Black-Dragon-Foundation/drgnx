@@ -222,6 +222,12 @@ way. Code: `crates/ui/mynd/src/view/`.
   rasterises no text. A tag goes below its cursor on the first row and moves past a neighbour's tag.
 - **IME.** A preedit is display-only (an inlay at the caret); a commit is one edit at the caret, and the caret moves
   after it. A read-only view (`.read_only()`) takes no edit.
+- **A preview.** `Documents::show_preview(e, v, (text, parts), language)` shows what a paste of the text would give at the
+  user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
+  (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
+  together take at most half of the view's rows; a longer one says how many lines are left out. A change of the text at
+  another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
+  text goes in. `end_preview` ends it.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
 - **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI

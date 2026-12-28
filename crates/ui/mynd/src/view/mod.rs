@@ -22,6 +22,7 @@ mod many;
 mod motion;
 mod nav;
 mod paste;
+mod preview;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -94,6 +95,10 @@ pub(crate) struct Pane {
     pub many: many::Many,
     /// How many times the user's cursors were put somewhere: an edit is not counted.
     pub placed: u64,
+    /// What the view shows at its cursors before it is in the text.
+    pub preview: Option<preview::Preview>,
+    /// The copy of the text that the last frame drew, when it drew a preview: what a press reads.
+    pub through: Option<preview::Through>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -134,6 +139,8 @@ pub(crate) struct Drawn {
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
+    /// The rows of a preview.
+    pub preview: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -411,6 +418,8 @@ impl Documents {
                 mark: false,
                 many: many::Many::default(),
                 placed: 0,
+                preview: None,
+                through: None,
             },
         );
         Ok(obj)

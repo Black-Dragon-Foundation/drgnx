@@ -13,6 +13,7 @@ mod layout;
 mod link;
 mod lists_conformance;
 mod lua_conformance;
+mod preview;
 mod samples;
 mod save;
 mod store;

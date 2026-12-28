@@ -20,12 +20,14 @@ use skuggsja::{
 };
 use stafr::{Fonts, LineCache, Role};
 use tafl::AnyObj;
+use unicode_segmentation::UnicodeSegmentation;
 use vefr::Buffer;
 
 use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
 use super::many::cursors_word;
 use super::nav;
+use super::preview;
 use super::{Deco, Drawn, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
@@ -65,7 +67,7 @@ pub(crate) fn row_id(name: BlockName, row: u64, sub: u64) -> u64 {
 
 /// [`row_id`] for piece PIECE of a row: a row's text is drawn as one item for each colour, and its number is the piece
 /// [`NUMBER`]. A row's number is kept modulo 2^21, far more than the rows of one window.
-fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
+pub(super) fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
     (1 << 63)
         | ((u64::from(name.instance.0) & 0xffff) << 47)
         | ((u64::from(name.part) & 0xffff) << 31)
@@ -84,6 +86,9 @@ const GOES_ON: u64 = 0xfc;
 const FOLD: u64 = 0xfb;
 const FOLD_COUNT: u64 = 0xfa;
 const FOLD_CHEVRON: u64 = 0xf9;
+/// The tint and the bar of a preview, and the word on it.
+pub(super) const PREVIEW: u64 = 0xf8;
+pub(super) const PREVIEW_CHIP: u64 = 0xf7;
 
 /// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
 /// piece 1.
@@ -178,13 +183,32 @@ fn role_of(colour: Token) -> Role {
     }
 }
 
-/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it. The pieces go
-/// as far as a view WIDTH px wide with column LEFT at its edge can show. A row has at most [`NUMBER`] pieces; the rest
-/// of a longer one is one piece in the text's colour.
+/// Where TEXT, which starts at column FROM, has the room of GAPS (at which column, how much): before which of its chars.
+fn gaps_in(text: &str, from: u32, gaps: &[(u32, i32)]) -> Vec<(usize, i32)> {
+    let mut out = Vec::with_capacity(gaps.len());
+    if gaps.is_empty() {
+        return out;
+    }
+    let (mut col, mut at) = (from, 0);
+    for g in text.graphemes(true) {
+        let room: i32 = gaps.iter().filter(|x| x.0 == col).map(|x| x.1).sum();
+        if room > 0 {
+            out.push((at, room));
+        }
+        col += skuggsja::tabs::width(g);
+        at += g.chars().count();
+    }
+    out
+}
+
+/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it, with the room of
+/// GAPS (at which column, how many px) between them. The pieces go as far as a view WIDTH px wide with column LEFT at its
+/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour.
 fn shape_row(
     b: &saman::Blocking,
     (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
     (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
+    gaps: &[(u32, i32)],
     (left, width): (u32, i32),
 ) -> Shaped {
     let text = line.text.as_str();
@@ -194,6 +218,17 @@ fn shape_row(
         .chain([text.len()])
         .collect();
     let mut pieces = segments(&line.spans, chars.len() - 1);
+    let gaps = gaps_in(text, from, gaps);
+    for (at, _) in &gaps {
+        if let Some(i) = pieces
+            .iter()
+            .position(|(r, _)| r.start < *at && *at < r.end)
+        {
+            let (r, token) = pieces[i].clone();
+            pieces[i].0.end = *at;
+            pieces.insert(i + 1, (*at..r.end, token));
+        }
+    }
     let last = NUMBER as usize - 1;
     if pieces.len() > last + 1 {
         let end = chars.len() - 1;
@@ -212,7 +247,8 @@ fn shape_row(
         }
         let token = token.unwrap_or(Token::Fg);
         let run = cache.get(b, fonts, role_of(token), piece, None, scale);
-        let x = shaped.columns.end().1;
+        let room = gaps.iter().find(|g| g.0 == r.start).map_or(0, |g| g.1);
+        let x = shaped.columns.end().1 + room;
         shaped.columns.piece(piece, x, &run);
         shaped.pieces.push((run, x, token));
         let (col, end) = shaped.columns.end();
@@ -305,7 +341,7 @@ impl Emit<'_> {
     }
 
     /// [`Emit::place_run`] for a RUN of the role ROLE: it stands in the middle of ROW_R by the height of its own letters.
-    fn place_role(
+    pub(super) fn place_role(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -453,7 +489,7 @@ impl Emit<'_> {
     }
 
     /// Item P into the layer the walk is in (the view's rows are in its parent's layer).
-    fn push_content(&mut self, p: Prim) {
+    pub(super) fn push_content(&mut self, p: Prim) {
         match self.into.and_then(|i| self.floats.get_mut(i)) {
             Some((_, f, (ox, oy))) => {
                 let (ox, oy) = (*ox, *oy);
@@ -591,6 +627,33 @@ impl Emit<'_> {
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
+        // what the view shows before it is in the text: from here on it is drawn from a copy that has it
+        let through = match &mut p.preview {
+            Some(preview) => preview.through(buf, (map, view), fit),
+            None => None,
+        };
+        let text = buf;
+        let colours = match (&through, &p.preview) {
+            (Some(t), Some(preview)) => Some(preview.colours(t, hl)),
+            _ => None,
+        };
+        let hl: &dyn Highlights = match &colours {
+            Some(c) => c,
+            None => hl,
+        };
+        let (buf, map, own) = match &through {
+            Some(t) => {
+                let own = view.cursors.get(me, &t.buf).unwrap_or_default();
+                (&t.buf, &t.map, t.cursors(own))
+            }
+            None => (buf, map, own),
+        };
+        let caret = own.first().map(|s| s.head);
+        let gaps_of = |row: u64| -> Vec<(u32, i32)> {
+            let gaps = through.as_ref().map(|t| t.room_in(row));
+            let gaps = gaps.unwrap_or_default().into_iter();
+            gaps.map(|(col, room)| (col, Lp(room).to_px(s).0)).collect()
+        };
         let win = Window {
             scroll: &view.scroll,
             height: Lp(r.h as f32 / eff),
@@ -697,6 +760,7 @@ impl Emit<'_> {
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
+                    &gaps_of(line.row),
                     (at.col, r.w),
                 );
                 let was = u32::try_from(was).unwrap_or(u32::MAX);
@@ -713,6 +777,7 @@ impl Emit<'_> {
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
+                    &gaps_of(line.row),
                     (left, r.w),
                 );
                 columns.insert(line.row, shaped.columns.clone());
@@ -770,7 +835,7 @@ impl Emit<'_> {
             };
             let closing = skuggsja::coloured(map, buf, closing, hl);
             let fonts = (self.fonts, &mut *self.cache, s);
-            let tail = shape_row(b, fonts, (&closing, 0, cell_px), (0, r.w));
+            let tail = shape_row(b, fonts, (&closing, 0, cell_px), &[], (0, r.w));
             let over =
                 |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
             let mark = FoldMark {
@@ -1008,8 +1073,12 @@ impl Emit<'_> {
                 continue;
             }
             let row_r = Rect::new(Px(r.x), Px(y_of(line.row)), Px(r.w), Px(lh));
-            let number = (numbers && map.row_of_line(line.buffer_line) == line.row)
-                .then(|| (line.buffer_line + 1).to_string());
+            let number = match &through {
+                _ if !numbers || map.row_of_line(line.buffer_line) != line.row => None,
+                Some(t) => t.number(text, line.buffer_line),
+                None => Some(line.buffer_line + 1),
+            };
+            let number = number.map(|n| n.to_string());
             texts.push((line, row_r, number));
         }
         // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
@@ -1027,10 +1096,23 @@ impl Emit<'_> {
             marks.sort_unstable();
             marks.dedup();
         }
+        let end_of = |row: u64| x_of(row, columns.row(row).end().0);
+        let bands = through
+            .as_ref()
+            .map(|t| t.bands(&shown, &x_of, &end_of))
+            .unwrap_or_default();
+        let at_rows = preview::Rows {
+            x: r.x,
+            whole,
+            clip: whole.intersect(&clip),
+            high: lh,
+            y_of: &y_of,
+        };
         p.rows = columns;
         for q in quads {
             self.push_content(q);
         }
+        self.preview_tint(name, &bands, &at_rows, &mut drawn);
         for (line, row_r, number) in &texts {
             if let Some(number) = number {
                 let w = self
@@ -1076,6 +1158,7 @@ impl Emit<'_> {
                 && line.chars.is_empty()
                 && line.chars.start == buf.len_chars();
         }
+        self.preview_word(b, name, &bands, &at_rows)?;
         if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
@@ -1122,6 +1205,9 @@ impl Emit<'_> {
             tag_of: &tag_of,
         };
         self.tags(b, name, r, tags, float, &mut drawn)?;
+        if let Some(p) = self.text.panes.get_mut(&pane) {
+            p.through = through;
+        }
         // the move to the side that shows the cursor: written when nothing reads the store any more
         if usize::try_from(left).unwrap_or(usize::MAX) != at_left {
             drop(st);
@@ -1348,7 +1434,7 @@ pub(super) fn sync_map(
 }
 
 /// R (device px) in logical px at EFF.
-fn self_lp(r: Rect, eff: f32) -> LpRect {
+pub(super) fn self_lp(r: Rect, eff: f32) -> LpRect {
     LpRect::new(
         Lp(r.x as f32 / eff),
         Lp(r.y as f32 / eff),
