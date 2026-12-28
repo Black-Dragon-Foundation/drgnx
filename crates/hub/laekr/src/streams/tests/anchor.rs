@@ -102,12 +102,20 @@ impl Proj {
         EventId { writer: run.w, seq }
     }
 
-    /// A new run with writer number `n` opens the file: its `Base` is in the journal.
+    /// A new run with writer number `n` opens the file: its `Base` and the text are in the journal.
     fn open(&self, b: &saman::Blocking, n: u8) -> Run {
         let text = self.disk(b);
         let j = self.journal(b);
-        j.base(b, self.doc(), hash(&text), Some(&self.file()))
-            .unwrap();
+        let bytes = text.clone().into_bytes();
+        let (hash, file) = (hash(&text), self.file());
+        j.base_text(
+            b,
+            self.doc(),
+            hash,
+            Some(&file),
+            Box::new(move || Ok(bytes)),
+        )
+        .unwrap();
         j.sync(b).unwrap();
         Run {
             w: run_writer(n),
@@ -1644,7 +1652,7 @@ impl Proj {
         let unsaved = self.svc.unsaved_texts(&self.dir).await.unwrap();
         assert!(unsaved.texts.is_empty(), "{unsaved:?}");
         assert!(
-            matches!(&unsaved.unknown[..], [(at, why)] if at == "a.txt" && why.contains("cannot tell")),
+            matches!(&unsaved.unknown[..], [(at, why)] if at == "a.txt" && why.words.contains("cannot tell")),
             "{unsaved:?}"
         );
         assert!(self.read().await.is_err());
@@ -1817,6 +1825,44 @@ case!(the_disk_read_asks_about_the_file_that_a_link_leads_to, b, {
         "{got:?}"
     );
 });
+
+// between the answer and the read, a folder of the path becomes a link to another one
+case!(
+    the_disk_read_follows_no_link_that_came_after_the_question,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.save(b, &mut r);
+        p.intake().await;
+        let (sub, other, was) = (p.dir.join("sub"), p.dir.join("other"), p.dir.join("was"));
+        for (dir, text) in [(&sub, "mine\n"), (&other, "SECRET\n")] {
+            eitri::fs::create_dir_all(b, dir).unwrap();
+            eitri::fs::write(b, dir.join("held.txt"), text).unwrap();
+        }
+        eitri::fs::remove_file(b, p.file()).unwrap();
+        eitri::fs::symlink(b, sub.join("held.txt"), p.file()).unwrap();
+        assert_eq!(p.text_method().await, Ok(Some("mine\n".to_owned())));
+
+        p.svc.set_hooks(Hooks {
+            private: Arc::new(move |paths: Vec<PathBuf>| {
+                saman::block_in_place(|b| {
+                    eitri::fs::rename(b, &sub, &was).unwrap();
+                    eitri::fs::symlink(b, &other, &sub).unwrap();
+                });
+                Ok(vec![Privacy::Ignored; paths.len()])
+            }),
+            ..Hooks::default()
+        });
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("keeps no history")),
+            "{got:?}"
+        );
+    }
+);
 
 // a journal that was made again starts at a lower place than the rows of the one before it
 case!(a_row_of_an_older_journal_does_not_hide_a_withheld_one, b, {

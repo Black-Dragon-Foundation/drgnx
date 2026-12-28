@@ -5,7 +5,6 @@
 //! `transition` keeps the outcome with the change, and a repeat of the key answers the first outcome.
 
 use std::collections::BTreeSet;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -395,13 +394,8 @@ impl Service {
             if words.len() != 2 || !words.iter().all(may) {
                 return Err(refused());
             }
-            let (Some(folder), Some(name)) = (true_path.parent(), true_path.file_name()) else {
-                return Err(refused());
-            };
-            // no link is followed here: the bytes are of the file that was asked about
-            let folder = eitri::fs::open(b, folder).map_err(|_| refused())?;
-            let bytes = eitri::read_regular(b, folder.as_fd(), Path::new(name), 64 << 20)
-                .map_err(|_| refused())?;
+            // no link is followed in any part of the path: the bytes are of the file that was asked about
+            let bytes = eitri::fs::read_capped(b, &true_path, 64 << 20).map_err(|_| refused())?;
             Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
         })
         .await?
