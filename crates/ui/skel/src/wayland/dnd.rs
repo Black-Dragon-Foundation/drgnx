@@ -535,7 +535,7 @@ impl WaylandShell {
             Some(d) => {
                 d.source.destroy();
                 if let Some(qh) = &self.main.reader_qh {
-                    self.main.conn.display().sync(qh, DragCancelled);
+                    self.conn.display().sync(qh, DragCancelled);
                 }
                 self.flush()
             }
