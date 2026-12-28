@@ -260,7 +260,8 @@ fn a_divider_follows_the_pointer() {
             let left = app.cards(W)[0];
             let y = left.y.0 + left.h.0 / 2.0;
             let x = left.x.0 + left.w.0 + 3.0;
-            press_at(&mut app, W, device(&app, W, (x, y)));
+            let from = device(&app, W, (x, y));
+            press_at(&mut app, W, from);
             let to = device(&app, W, (x + 60.0, y));
             motion(&mut app, W, to);
             button(&mut app, W, to, false);
@@ -291,13 +292,15 @@ fn the_hover_is_on_the_block_under_the_pointer() {
             let (p, site) = (0..80)
                 .flat_map(|y| (0..120).map(move |x| (x as f32 * 10.0, y as f32 * 10.0 + 5.0)))
                 .find_map(|p| {
-                    motion(&mut app, W, device(&app, W, p));
+                    let at = device(&app, W, p);
+                    motion(&mut app, W, at);
                     app.hover_link().cloned().map(|s| (p, s))
                 })
                 .expect("a block of the chrome");
             motion(&mut app, W, (-50.0, -50.0));
             scaled(&mut app, b, W, (scale120, 0));
-            motion(&mut app, W, device(&app, W, p));
+            let at = device(&app, W, p);
+            motion(&mut app, W, at);
             assert_eq!(app.hover_link(), Some(&site), "scale {scale120}, at {p:?}");
         }
     })

@@ -1,0 +1,381 @@
+//! The item under the pointer is the item that is painted there, at any scale that a compositor can give (in 120ths),
+//! with a zoom and in a window of any size (docs/develop/ui.md, "The window, its frames and the pointer"). Each check
+//! puts the pointer on the first or the last painted device px of an item, at a fraction of that px.
+//! test-pattern: real socket (the stub hub of `erindi::stub`); the files are real ones in a temp folder, the pointer
+//! comes in as records through `App::step`, and what is painted is read from the frames that the app draws.
+
+use drgnx::frame::App;
+use glitnir::geom::Rect;
+use glitnir::prim::Prim;
+use kvardi::{Lp, Scale};
+use skel::event::{Record, ScaleEv, ScrollEv, ShellEvent};
+
+use crate::common;
+use crate::cursor::copy;
+use crate::explorer::pool;
+use crate::moved::Dice;
+use crate::thumb::{button, file_of, motion, numbered_lines, press_at, views};
+
+/// Scales that are not a plain fraction, and the ends of the range; random ones follow.
+const NAMED: [u32; 9] = [121, 132, 160, 200, 210, 223, 270, 360, 480];
+const RANDOM: usize = 27;
+
+/// One window: its output scale times 120, the steps of its zoom, and its size in logical px.
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    scale120: u32,
+    zoom: u32,
+    size: (i32, i32),
+}
+
+fn cases(dice: &mut Dice) -> Vec<Case> {
+    let random: Vec<u32> = (0..RANDOM).map(|_| 120 + dice.roll(361)).collect();
+    NAMED
+        .into_iter()
+        .chain(random)
+        .map(|scale120| Case {
+            scale120,
+            zoom: dice.roll(3),
+            size: (1301 + dice.roll(400) as i32, 801 + dice.roll(200) as i32),
+        })
+        .collect()
+}
+
+fn apply(app: &mut App, b: &saman::Blocking, c: Case) {
+    let ev = ShellEvent::Scale(ScaleEv {
+        scale120: c.scale120,
+    });
+    app.step(Record::new(ev, 1, 0)).expect("the scale");
+    app.command(b, 1, "zoom.window-reset").expect("the zoom");
+    for _ in 0..c.zoom {
+        app.command(b, 1, "zoom.window-in").expect("the zoom");
+    }
+    common::configure(app, 1, c.size);
+    common::draw(app, b, 1);
+}
+
+/// What a test reads and does in one case.
+struct Rig<'a> {
+    app: &'a mut App,
+    b: &'a saman::Blocking,
+    dice: Dice,
+    case: Case,
+}
+
+impl Rig<'_> {
+    fn scale(&self) -> Scale {
+        self.app.displays().scale(1).expect("window 1")
+    }
+
+    /// LEN logical px of the documents in device px.
+    fn px(&self, len: f32) -> i32 {
+        Lp(len).to_px(&self.scale()).0
+    }
+
+    /// A place inside the device px (X, Y).
+    fn inside(&mut self, (x, y): (i32, i32)) -> (f32, f32) {
+        let part = [0.0, 0.5, 0.99][self.dice.roll(3) as usize];
+        (x as f32 + part, y as f32 + part)
+    }
+
+    fn move_to(&mut self, p: (i32, i32)) {
+        let at = self.inside(p);
+        motion(self.app, 1, at);
+        common::draw(self.app, self.b, 1);
+    }
+
+    fn click(&mut self, p: (i32, i32)) {
+        let at = self.inside(p);
+        press_at(self.app, 1, at);
+        button(self.app, 1, at, false);
+        common::turn_only(self.app, self.b);
+        common::draw(self.app, self.b, 1);
+    }
+
+    fn drag(&mut self, from: (i32, i32), to: (i32, i32)) {
+        let (from, to) = (self.inside(from), self.inside(to));
+        press_at(self.app, 1, from);
+        motion(self.app, 1, to);
+        button(self.app, 1, to, false);
+        common::turn_only(self.app, self.b);
+        common::draw(self.app, self.b, 1);
+    }
+
+    fn wheel(&mut self, p: (i32, i32), notches: i32) {
+        self.move_to(p);
+        let ev = ShellEvent::Scroll(ScrollEv {
+            v120y: 120 * notches,
+            ..ScrollEv::default()
+        });
+        self.app.step(Record::new(ev, 1, 0)).expect("the wheel");
+        common::draw(self.app, self.b, 1);
+    }
+
+    /// The quads of the frame that the window draws now.
+    fn quads(&mut self) -> Vec<(Rect, u32)> {
+        self.app.uncommitted(1);
+        let mut out = Vec::new();
+        while let Some(frame) = self.app.commit(self.b) {
+            for prim in frame
+                .layers
+                .iter()
+                .filter_map(|c| c.scene.as_ref())
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+            {
+                if let Prim::Quad { rect, fill, .. } = prim {
+                    out.push((*rect, *fill));
+                }
+            }
+            common::shown(self.app, frame.window);
+        }
+        out
+    }
+
+    /// The painted rectangles of the two views, left and right.
+    fn views(&mut self) -> [Rect; 2] {
+        let s = self.scale();
+        let v = views(self.app);
+        assert_eq!(v.len(), 2, "{:?}", self.case);
+        [v[0].to_px(&s), v[1].to_px(&s)]
+    }
+
+    /// The first line of each view.
+    fn tops(&mut self) -> (String, String) {
+        let rows = self.app.window_rows(1);
+        (rows[0].clone(), rows[rows.len() / 2].clone())
+    }
+
+    fn top(&mut self) {
+        for v in self.views() {
+            self.wheel((v.x.0 + v.w.0 / 2, v.y.0 + v.h.0 / 2), -100_000);
+        }
+    }
+
+    /// The line of the cursor, as the status bar says it.
+    fn line(&mut self) -> usize {
+        let text = self.app.window_text(1);
+        let said = text.split("Ln ").nth(1).expect("a cursor");
+        said.split(',')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("a line")
+    }
+
+    /// The painted surface of the cursor's line in the left view.
+    fn current_line(&mut self) -> Rect {
+        let view = self.views()[0];
+        let (high, wide) = (self.px(21.0), view.w.0 - self.px(12.0) - 1);
+        self.quads()
+            .into_iter()
+            .map(|(r, _)| r)
+            .find(|r| r.x == view.x && r.w.0 >= wide && (r.h.0 - high).abs() <= 2)
+            .unwrap_or_else(|| panic!("{:?}: no current line", self.case))
+    }
+
+    /// A click on the first or the last px of a row puts the cursor on the row that is painted there, and a selection
+    /// ends on it.
+    fn rows(&mut self) {
+        self.top();
+        let view = self.views()[0];
+        let x = view.x.0 + view.w.0 / 2;
+        self.click((x, view.y.0 + 3));
+        let first = self.current_line();
+        for _ in 0..3 {
+            let row = 1 + self.dice.roll(8) as i32;
+            let y = first.y.0 + row * first.h.0 - self.dice.roll(2) as i32;
+            let want = ((y - first.y.0) / first.h.0) as usize + 1;
+            self.click((x, y));
+            assert_eq!(self.line(), want, "{:?}: a click at y {y}", self.case);
+            let painted = self.current_line();
+            assert!(
+                painted.y.0 <= y && y < painted.y.0 + painted.h.0,
+                "{:?}: {y} is not in {painted:?}",
+                self.case
+            );
+            let end = view.x.0 + view.w.0 - self.px(12.0) - 2;
+            self.drag((view.x.0 + 2, first.y.0 + 1), (end, y));
+            let got = copy(self.app, self.b).concat();
+            assert_eq!(
+                got.matches('\n').count() + 1,
+                want,
+                "{:?}: a selection that ends at y {y}: {got:?}",
+                self.case
+            );
+        }
+    }
+
+    /// The wheel on the edge columns and rows of a view moves that view, and one px past them it does not.
+    fn wheel_edges(&mut self) {
+        let [l, r] = self.views();
+        let mid = l.y.0 + l.h.0 / 2;
+        let checks = [
+            ((l.x.0 + l.w.0 - 1, mid), (true, false)),
+            ((l.x.0 + l.w.0, mid), (false, false)),
+            ((r.x.0, mid), (false, true)),
+            ((r.x.0 - 1, mid), (false, false)),
+            ((l.x.0 + 9, l.y.0), (true, false)),
+            ((l.x.0 + 9, l.y.0 - 1), (false, false)),
+        ];
+        for (p, (left, right)) in checks {
+            self.top();
+            let was = self.tops();
+            self.wheel(p, 1);
+            let now = self.tops();
+            assert_eq!(
+                (now.0 != was.0, now.1 != was.1),
+                (left, right),
+                "{:?}: the wheel at {p:?}, views {l:?} {r:?}",
+                self.case
+            );
+        }
+    }
+
+    /// A press on the first or the last px of the painted thumb holds it; a press beside it moves it there.
+    fn thumb(&mut self) {
+        self.top();
+        let view = self.views()[0];
+        let mid = (view.x.0 + view.w.0 / 2, view.y.0 + view.h.0 / 2);
+        let (right, inset, strip) = (view.x.0 + view.w.0, self.px(3.0), self.px(12.0));
+        for edge in 0..6 {
+            self.top();
+            self.wheel(mid, 200 + self.dice.roll(200) as i32);
+            let thumb = self
+                .quads()
+                .into_iter()
+                .map(|(r, _)| r)
+                .find(|r| r.x.0 + r.w.0 + inset == right && r.y >= view.y && r.h.0 >= inset * 4)
+                .unwrap_or_else(|| panic!("{:?}: no thumb", self.case));
+            let (x, held) = match edge {
+                0 => ((thumb.x.0, thumb.y.0), true),
+                1 => ((thumb.x.0, thumb.y.0 + thumb.h.0 - 1), true),
+                2 => ((thumb.x.0, thumb.y.0 - 2), false),
+                3 => ((thumb.x.0, thumb.y.0 + thumb.h.0 + 1), false),
+                4 => ((right - strip, thumb.y.0 - 40), false),
+                _ => ((right - strip - 1, thumb.y.0 - 40), true),
+            };
+            let was = self.tops();
+            let at = self.inside(x);
+            press_at(self.app, 1, at);
+            common::draw(self.app, self.b, 1);
+            let now = self.tops();
+            assert_eq!(
+                now.0 == was.0,
+                held,
+                "{:?}: edge {edge}: a press at {x:?} by the thumb {thumb:?}: {was:?} {now:?}",
+                self.case
+            );
+            button(self.app, 1, at, false);
+            common::draw(self.app, self.b, 1);
+        }
+    }
+
+    /// The gap between two painted cards takes a drag of the divider, on its first and its last px.
+    fn divider(&mut self) {
+        let s = self.scale();
+        let cards = self.app.cards(1);
+        let (left, next) = (cards[0].to_px(&s), cards[1].to_px(&s));
+        let (end, mid) = (left.x.0 + left.w.0, left.y.0 + left.h.0 / 2);
+        for (x, resizes) in [
+            (end, true),
+            (next.x.0 - 1, true),
+            (end - self.px(12.0), false),
+        ] {
+            let was = self.app.cards(1)[0].w.0;
+            let by = self.px(40.0);
+            self.drag((x, mid), (x + by, mid));
+            let now = self.app.cards(1)[0].w.0;
+            assert_eq!(
+                (now - was - 40.0).abs() <= 3.0,
+                resizes,
+                "{:?}: a drag from x {x}, the card ends at {end}: {was} then {now}",
+                self.case
+            );
+            if resizes {
+                self.drag((x + by, mid), (x, mid));
+            }
+        }
+    }
+
+    /// A tab takes the hover and the click on its first px, and the px before it takes neither.
+    fn tabs(&mut self) {
+        let s = self.scale();
+        let card = self.app.cards(1)[1];
+        let mut tabs: Vec<Rect> = self
+            .app
+            .window_boxes(1)
+            .into_iter()
+            .filter(|x| {
+                x.rect.h.0 == 30.0
+                    && x.rect.y.0 == card.y.0 + 4.0
+                    && x.rect.x.0 >= card.x.0
+                    && x.rect.x.0 < card.x.0 + card.w.0
+            })
+            .map(|x| x.rect.to_px(&s))
+            .collect();
+        tabs.sort_by_key(|r| r.x.0);
+        tabs.dedup();
+        assert_eq!(tabs.len(), 2, "{:?}: {tabs:?}", self.case);
+        let y = tabs[0].y.0 + tabs[0].h.0 / 2;
+        let (first, second) = ((tabs[0].x.0, y), (tabs[1].x.0, y));
+        let gap = (tabs[1].x.0 - 1, y);
+        self.click(first);
+        for (p, over) in [(second, true), (gap, false)] {
+            self.move_to((1, 1));
+            let was = self.quads();
+            self.move_to(p);
+            let new: Vec<Rect> = self
+                .quads()
+                .into_iter()
+                .filter(|q| !was.contains(q))
+                .map(|q| q.0)
+                .collect();
+            let there = new.iter().any(|r| {
+                r.x.0 <= p.0 && p.0 < r.x.0 + r.w.0 && r.y.0 <= p.1 && p.1 < r.y.0 + r.h.0
+            });
+            assert_eq!(there, over, "{:?}: a hover at {p:?}: {new:?}", self.case);
+        }
+        for (p, shows) in [(gap, "line "), (second, "other "), (first, "line ")] {
+            self.click(p);
+            let top = self.tops().0;
+            assert!(
+                top.starts_with(shows),
+                "{:?}: a click at {p:?} shows {top}, not {shows}",
+                self.case
+            );
+        }
+    }
+}
+
+#[test]
+fn the_item_under_the_pointer_is_the_one_that_is_painted_there() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, file) = file_of(b, &rt, dir.path(), &numbered_lines(2000));
+        let other = file.with_file_name("other.txt");
+        let text: String = (0..2000).map(|i| format!("other {i}\n")).collect();
+        eitri::fs::write(b, &other, &text).unwrap();
+        app.pin_file_tab(1, &other).unwrap();
+        crate::pane::read_done(b, &rt, &mut app, &other);
+        app.pin_file_tab(1, &file).unwrap();
+        app.split_file_tab(1, &file).unwrap();
+        common::draw(&mut app, b, 1);
+        let mut dice = Dice(7);
+        for (i, case) in cases(&mut dice).into_iter().enumerate() {
+            apply(&mut app, b, case);
+            let mut rig = Rig {
+                app: &mut app,
+                b,
+                dice: Dice(100 + i as u32),
+                case,
+            };
+            rig.rows();
+            rig.wheel_edges();
+            rig.thumb();
+            rig.divider();
+            rig.tabs();
+        }
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
