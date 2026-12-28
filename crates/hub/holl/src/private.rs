@@ -75,12 +75,19 @@ fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
         let whole = stig::secret::named(&name.to_string_lossy());
         let file = name.file_name().unwrap_or_default().to_string_lossy();
         let configured = stig::secret::CONFIGURED.contains(&file.to_lowercase().as_str());
-        let above = top_of(b, name).and_then(Path::parent);
-        match above.and_then(|above| name.strip_prefix(above).ok()) {
-            // the folders above the checkout say nothing of a project's own `auth.json`
-            Some(rel) => stig::secret::named(&rel.to_string_lossy()) || (whole && !configured),
+        let top = top_of(b, name);
+        let from = |dir: Option<&Path>| dir.and_then(|d| name.strip_prefix(d).ok());
+        match (from(top), from(top.and_then(Path::parent))) {
+            // from the checkout's top (an `auth.json` there), and with its folder (a tool's settings folder); the
+            // folders above that say nothing of a project's own data
+            (Some(rel), Some(with)) => {
+                [rel, with]
+                    .iter()
+                    .any(|p| stig::secret::named(&p.to_string_lossy()))
+                    || (whole && !configured)
+            }
             // in no checkout: nothing says that it is a project's data
-            None => whole || configured,
+            _ => whole || configured,
         }
     })
 }

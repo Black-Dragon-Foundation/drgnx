@@ -1651,7 +1651,12 @@ impl Proj {
         // the next event asks again, and the position was not moved
         self.answers(&Arc::new(std::sync::Mutex::new(Privacy::Normal)));
         self.intake().await;
-        assert_eq!(self.event(typed.id).await.op, typed.op);
+        // the stream names the document itself, so the op is not the journal's one
+        let got = self.event(typed.id).await.op;
+        assert!(
+            matches!(&got, Op::Insert { pos: 3, text, .. } if &**text == "SECRETWORD"),
+            "{got:?}"
+        );
         assert_eq!(self.read().await, Ok(Some("v0\nSECRETWORD".to_owned())));
     }
 }

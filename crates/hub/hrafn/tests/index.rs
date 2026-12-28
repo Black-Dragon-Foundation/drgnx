@@ -597,9 +597,9 @@ fn the_next_pass_drops_the_content_of_a_file_that_is_secret_by_its_name_now() {
             unparsed(".keys/auth.json", "b1"),
             el("a.el", "a1"),
         ];
-        // a store that has seen this list does not look again
+        // a store that has seen this list does not look again: the file that had no vectors keeps its chunks
         run(&s, &tree, &now).await;
-        assert!(!keys_of(&s, "credentials.json").await.is_empty());
+        assert!(!keys_of(&s, ".keys/auth.json").await.is_empty());
         // one that last saw an older list does
         s.meta_set("secret_names", "an older list").await.unwrap();
         tree.reads();

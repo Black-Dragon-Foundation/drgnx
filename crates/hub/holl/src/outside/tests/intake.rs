@@ -214,6 +214,7 @@ fn one_question_gives_one_answer_for_the_editor_and_the_hub() {
 fn a_link_has_the_secret_name_of_the_file_that_it_leads_to() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world().await;
+        let _kept = w.search_keeps_out(&[]).await;
         let root = w.root.clone();
         crate::clock::blocking(move |b| {
             eitri::fs::create_dir_all(b, root.join(".ssh")).unwrap();

@@ -1,7 +1,6 @@
-{"scenario": "streams/an-agent-gets-no-text-of-a-denied-file", "requires": ["v1", "test-hooks"], "doc": "The user types in two files, one of them on the deny list. An agent gets the text of the other one only: streams/text and streams/edit of the denied file are not-allowed, streams/events leaves its events out and says how many (kept_out), and the user's editor has its whole view, with no kept_out. A deny file that cannot be read keeps every text from the agent."}
+{"scenario": "streams/an-agent-gets-no-text-of-a-denied-file", "requires": ["v1", "test-hooks"], "doc": "The user types in two files, then puts one of them on the deny list: the hub has that text from before and keeps it. An agent gets the text of the other one only: streams/text and streams/edit of the denied file are not-allowed, streams/events leaves its events out and says how many (kept_out), and the user's editor has its whole view, with no kept_out. A deny file that cannot be read keeps every text from the agent."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/mine.txt"}]}, "mode": "0600"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "u", "hub": "h"}
 {"do": "send", "conn": "u", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
@@ -10,12 +9,12 @@
 {"do": "poll", "conn": "u", "json": {"id": 3, "method": "streams/text", "params": {"stream": "$trunk", "path": "open.txt"}}, "expect": {"id": 3, "result": {"text": "for all\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "journal", "conn": "u", "id": 4, "root": "$ROOT/p", "path": "mine.txt", "at": 0, "inserted": "canary\n"}
 {"do": "poll", "conn": "u", "json": {"id": 5, "method": "streams/text", "params": {"stream": "$trunk", "path": "mine.txt"}}, "expect": {"id": 5, "result": {"text": "canary\n"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/mine.txt"}]}, "mode": "0600"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "hello", "conn": "a", "proof": "valid", "expect_class": "agent"}
 {"do": "send", "conn": "a", "json": {"id": 6, "method": "streams/text", "params": {"stream": "$trunk", "path": "open.txt"}}}
 {"do": "expect", "conn": "a", "json": {"id": 6, "result": {"text": "for all\n"}}}
-{"do": "send", "conn": "a", "json": {"id": 7, "method": "streams/text", "params": {"stream": "$trunk", "path": "mine.txt"}}}
-{"do": "expect", "conn": "a", "json": {"id": 7, "error": {"code": "not-allowed", "message": {"$text": ["deny-list"]}}}}
+{"do": "poll", "conn": "a", "json": {"id": 7, "method": "streams/text", "params": {"stream": "$trunk", "path": "mine.txt"}}, "expect": {"id": 7, "error": {"code": "not-allowed", "message": {"$text": ["deny-list"]}}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "a", "json": {"id": 8, "method": "streams/edit", "params": {"stream": "$trunk", "path": "mine.txt", "text": "theirs\n"}}}
 {"do": "expect", "conn": "a", "json": {"id": 8, "error": {"code": "not-allowed", "message": {"$text": ["deny-list"]}}}}
 {"do": "send", "conn": "a", "json": {"id": 9, "method": "streams/events", "params": {"stream": "$trunk"}}}

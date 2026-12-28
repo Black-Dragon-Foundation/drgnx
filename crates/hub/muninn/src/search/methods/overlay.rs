@@ -271,11 +271,20 @@ impl Hub {
             unknown,
         } = editor.unwrap_or_default();
         if !unknown.is_empty() {
-            let files = unknown.into_iter().map(|(path, _)| path).collect();
-            of.fresh.lags.push(hrafn::Lagging::with_files(
-                hrafn::LagWhy::TextNotKnown,
-                files,
-            ));
+            // a file that the search keeps out is out with no word: its name is part of what is kept out
+            let allow = p.allow_under(root);
+            let files: Vec<String> = crate::clock::blocking(move |b| {
+                let paths = unknown.into_iter().map(|(path, _)| path);
+                paths.filter(|path| allow(b, path)).collect()
+            })
+            .await
+            .map_err(internal)?;
+            if !files.is_empty() {
+                of.fresh.lags.push(hrafn::Lagging::with_files(
+                    hrafn::LagWhy::TextNotKnown,
+                    files,
+                ));
+            }
         }
         of.fresh.unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         if overlay.is_empty() && unsaved.is_empty() {
