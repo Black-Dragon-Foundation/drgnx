@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use common::{File, at, engine, files, frame, win};
+use glitnir::prim::Prim;
 use kvardi::{Lp, Px, Scale};
 use mynd::{Anchor, Args, BlockId, Documents, LpRect, Size, Wheel};
 use tafl::{InstanceKey, Origin, Splice};
@@ -360,6 +361,17 @@ fn strip_of(
     wide: f32,
     parts: impl Fn(&mut mynd::Ui) + 'static,
 ) -> (Vec<(String, LpRect)>, f32) {
+    let (all, high, _) = strip_drawn(b, wide, 1.0, parts);
+    (all, high)
+}
+
+/// [`strip_of`] at the scale OUTPUT, and how many runs of text the frame drew.
+fn strip_drawn(
+    b: &saman::Blocking,
+    wide: f32,
+    output: f32,
+    parts: impl Fn(&mut mynd::Ui) + 'static,
+) -> (Vec<(String, LpRect)>, f32, usize) {
     let (_sb, mut e) = engine();
     let mut w = win("dark");
     let mut docs = Documents::new();
@@ -373,11 +385,70 @@ fn strip_of(
     let i = docs
         .open(&mut e, "strip", Args::new(), at(wide, 300.0))
         .expect("open");
-    frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+    let prims = common::content_prims(&frame(b, &mut docs, &mut e, &mut w, output, &[i]));
     let boxes = docs.boxes(docs.root(i).expect("a root"));
     let all = boxes.iter().map(|x| (x.text.clone(), x.rect));
     let high = docs.placed(strip.get().expect("a strip")).expect("placed");
-    (all.filter(|x| !x.0.is_empty()).collect(), high.rect.h.0)
+    let is_text = |p: &&Prim| matches!(p, Prim::Text { .. });
+    let runs = prims.iter().filter(is_text).count();
+    (
+        all.filter(|x| !x.0.is_empty()).collect(),
+        high.rect.h.0,
+        runs,
+    )
+}
+
+/// A text that wraps is drawn in the lines that the layout gave it room for, at each scale: with none more, its last word
+/// would lie over what is below.
+#[test]
+fn a_text_that_wraps_is_drawn_in_the_lines_of_the_layout_at_each_scale() {
+    saman::entry(|b| {
+        let names = [
+            "gateway.rs",
+            "main.rs",
+            "a.rs",
+            "reply_queue.rs",
+            "Cargo.toml",
+            "companion-window.rs",
+        ];
+        let warnings = [
+            "The two texts cannot be joined. Your text would replace the whole file.",
+            "It is not text now. Your text would replace the whole file.",
+        ];
+        let mut wrong = Vec::new();
+        for output in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for name in names {
+                for warns in warnings {
+                    // all on one line, the buttons below, and lines of its own
+                    for wide in [1400.0, 760.0, 420.0, 300.0] {
+                        let (all, _, runs) = strip_drawn(b, wide, output, move |ui| {
+                            ui.label("!").width(Lp(14.0));
+                            ui.row(|ui| {
+                                ui.label(name);
+                                ui.label("changed on disk.");
+                            })
+                            .gap(Lp(4.0));
+                            ui.label(warns).wrap();
+                            for words in ["See both", "Keep all of mine"] {
+                                ui.command_button("test.none").small().words(words);
+                            }
+                        });
+                        let of = |words: &str| box_of(&all, words).expect("a box");
+                        let lines = (of(warns).h.0 / of(name).h.0).round() as usize;
+                        // the mark, the name, the words after it and the two buttons are one run each
+                        if runs != 5 + lines {
+                            wrong.push(format!(
+                                "{name} at {output}, {wide} wide: {} lines drawn, {lines} laid out",
+                                runs.saturating_sub(5)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    })
+    .unwrap();
 }
 
 /// The box of the text that starts with WORDS.
