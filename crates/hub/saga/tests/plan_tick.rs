@@ -8,9 +8,9 @@ use saga::plan::{self, TaskRewrite};
 use saga::status::{status_of, task_with_status};
 
 const PIECES: [&str; 3] = [
-    include_str!("fixtures/tick-wrapped-status.md"),
-    include_str!("fixtures/tick-steps-then-rule.md"),
-    include_str!("fixtures/tick-nested-lists.md"),
+    include_str!("fixtures/plan-tick-wrapped-status.md"),
+    include_str!("fixtures/plan-tick-steps-then-rule.md"),
+    include_str!("fixtures/plan-tick-nested-lists.md"),
 ];
 
 /// The steps of the task piece RAW as `plans/get` gives them.
@@ -123,7 +123,7 @@ fn a_task_number_with_a_dot_is_read_whole_and_keeps_its_record() {
 
 #[test]
 fn a_box_in_a_section_after_the_task_is_not_the_tasks() {
-    let piece = include_str!("fixtures/tick-after-section.md");
+    let piece = include_str!("fixtures/plan-tick-after-section.md");
     let at = piece.find("### Wave 0").unwrap();
     let (own, after) = piece.split_at(at);
     let ticked = format!("{}{after}", own.replace("- [ ] ", "- [x] "));
