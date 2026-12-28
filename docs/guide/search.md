@@ -102,12 +102,16 @@ a grep):
 
 - **Dot folders.** A path with a folder that starts with a dot is left out (`.github/`, `.vscode/`), except the folders
   of the project's own tools: `.drgnx/`, `.githooks/` and `.cargo/` are indexed, at any depth.
-- **Secrets are hidden by what they are.** A file is hidden when its name is a secret file's name (`.env` in every form,
-  `*.env`, `*.pem`, `*.key`, a private key's name such as `id_rsa` without `.pub`, anything under `.ssh/`,
-  `.aws/credentials`), when its type is a key store (`.p12`, `.pfx`, `.kdbx`, `.keystore`, `.jks`, `.gpg`, `.asc`), or when
-  its content is a secret under any name: a private key block with its body, a cloud key id or a GitHub or Slack
-  token. A name with the word "secret" or "credential" in it hides nothing: `secrets.rs` is code and `secrets.txt` is
-  notes. A file with secret content is not listed at all.
+- **Secrets are hidden by what they are.** A file is hidden when its name is a secret file's name, or when its content is
+  a secret under any name: a private key block with its body, a cloud key id or a GitHub or Slack token. A name with the
+  word "secret" or "credential" somewhere in it hides nothing: `secrets.rs` is code and `secrets.txt` is notes. A file
+  with secret content is not listed at all.
+- **The names of secret files** (the same list for search, step snapshots and the private files of the editor; capital
+  letters do not count): `.env` in every form and `*.env`; `*.pem`, `*.key` and `*.asc`, `*.gpg`; key stores (`.p12`,
+  `.pfx`, `.kdbx`, `.keystore`, `.jks`); a private key's name such as `id_rsa`, without `.pub`; anything under `.ssh/`;
+  `.netrc`, `netrc` and `authinfo` as a word of the name (not `netrc.py`); `.npmrc`, `etc/npmrc`, `.yarnrc`,
+  `.yarnrc.yml`, `.pypirc`, `.git-credentials`; and a file named `credentials`, `credentials.toml`, `credentials.json`
+  or `auth.json`.
 - **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
   `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
 

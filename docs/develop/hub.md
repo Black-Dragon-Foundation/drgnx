@@ -3987,8 +3987,8 @@ The editor's journal keeps nothing of the text of a private file once it is save
 editor asks which files are private. `files/private {paths}` (at most 1000 absolute paths, as path text) answers
 `{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
 
-- `denied`: the user's deny list keeps the file out, or its name is one of a secret (`.env`, `*.pem`, a private key; the
-  names that the search never reads).
+- `denied`: the user's deny list keeps the file out, or its name is one of a secret file: the one list, `stig::secret`,
+  that the search, the step snapshots, the chat's file gate and the sandbox read too.
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
@@ -7278,7 +7278,7 @@ session has its own persistent index file in the shadow repository, so a snapsho
 shadow repository is made by `git init` in a folder of its own beside it, then renamed into place: a session's first
 two snapshots (its turn's and its base's) are taken at once, and two inits in one folder failed on each other's
 template files, which left the turn without its checkpoint (a revert to its first step then went back to a later
-tree). The sandbox's secret file names (`.env`, `.npmrc`, `credentials*`, keys, …) are never in a tree. Over
+tree). The secret files (the one list of names, `stig::secret`, and the settings' secret paths) are never in a tree. Over
 `agents.checkpoint-cap` (summed over the shadow repositories), the refs of finished sessions go oldest first and
 the repositories are collected (`git gc --prune=now`); with nothing finished left, snapshots stop and the editors get
 one `notice` (a running task's refs are never removed). Restore and fork are part 4's.

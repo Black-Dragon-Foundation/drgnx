@@ -1,6 +1,6 @@
 //! `files/private` (docs/develop/hub.md, "Private files"): whether files are private, asked of the two that know: the
-//! user's deny list (and the names of secrets, which the search never reads) and git. Nothing is kept between calls, for
-//! both change. When one of them gives no answer, the answer says so; it never calls such a file normal.
+//! user's deny list (with the names of secrets, `stig::secret`) and git. Nothing is kept between calls, for both change.
+//! When one of them gives no answer, the answer says so; it never calls such a file normal.
 
 use crate::front::Front;
 use runstav::methods::files::{Privacy, PrivateAnswer, PrivateParams};
@@ -43,7 +43,7 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
             let listed = denied
                 .as_ref()
                 .map(|d| d.get(i).is_some_and(Option::is_some));
-            if listed == Some(true) || hrafn::files::sensitive_name(&path.to_string_lossy()) {
+            if listed == Some(true) || stig::secret::named(&path.to_string_lossy()) {
                 Privacy::Denied
             } else if git == Git::Ignored {
                 Privacy::Ignored

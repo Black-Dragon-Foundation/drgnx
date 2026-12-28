@@ -6,10 +6,12 @@
 //! (absolute) name the config and data folder themselves, as they are. A test calls [`init_for_test`] (raun's
 //! sandbox does) and every directory is under its temp root, with the `test` profile.
 //!
-//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable.
+//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable. It also holds the one list of
+//! the names of secret files ([`secret`]).
 
 mod env;
 pub mod places;
+pub mod secret;
 
 pub use env::{Env, Xdg, var, var_os, vars};
 
