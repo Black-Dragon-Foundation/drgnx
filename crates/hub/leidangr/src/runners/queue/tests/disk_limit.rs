@@ -289,6 +289,8 @@ fn a_number_that_moved_asks_for_a_placement() {
                 })));
                 q.job_on_owner("none");
                 hold.release();
+                // answered in the turn of the ack or after it
+                q.flush().await;
                 q.settle_owner(false);
                 q.core(|st| st.wake.any())
             };
