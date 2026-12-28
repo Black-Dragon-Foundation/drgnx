@@ -307,6 +307,8 @@ impl Service {
         branch: &str,
     ) -> villa::Result<(StreamId, Cursor)> {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
+        // a write that a crash cut short is ended before the editor reads the files
+        let kept = crate::undo::revert::recover_writes(root).await;
         let journals = self.journal_dir(root);
         let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self
@@ -314,7 +316,12 @@ impl Service {
                 // on the store's own thread: the one place that may block
                 eitri::fs::create_dir_all(b, &journals)?;
                 let key = sessions::repo_branch(b, &at, &branch);
-                Ok((st.trunk(&key)?, st.version()?, st.instance().to_owned()))
+                let trunk = st.trunk(&key)?;
+                for (path, note) in kept {
+                    let told = format!("{}: {note}.", path.display());
+                    st.notice(trunk, &format!("safe-write-kept:{}", path.display()), &told)?;
+                }
+                Ok((trunk, st.version()?, st.instance().to_owned()))
             })
             .await??;
         Ok((

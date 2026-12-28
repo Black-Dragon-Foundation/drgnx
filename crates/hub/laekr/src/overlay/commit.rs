@@ -5,14 +5,15 @@
 //! 2. the user's editor holds no unsaved text of these files that is not the disk's, else `Unsaved`, naming them;
 //! 3. for each file, the disk's text still has the hash that the overlay was made on (`base`), else `DiskDiffers`, naming
 //!    the files, and not one file is written;
-//! 4. each file is written through [`Files::write`] (production: `eitri::replace_file`);
+//! 4. each file is written through [`Files::write`] (production: the safe write, `eitri::safe`), which takes the text that
+//!    step 3 saw and refuses a file that holds another;
 //! 5. each file is read back and compared with the overlay's text, else `NotWritten`, naming the files: never success.
 //!
 //! The report, the index rows, the optional git commit and the end of the overlay are the caller's (`streams::overlay`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use stofn::user_env::UserEnv;
 
@@ -21,14 +22,16 @@ use stofn::user_env::UserEnv;
 pub trait Files {
     /// The bytes of PATH under ROOT; none for a file that is not there.
     fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>>;
-    /// PATH under ROOT made equal to BYTES (none: removed).
+    /// PATH under ROOT made equal to BYTES (none: removed), only when it holds EXPECTED (none: no file): the files that
+    /// hold a text which the write set aside.
     fn write(
         &self,
         b: &saman::Blocking,
         root: &Path,
         path: &str,
+        expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()>;
+    ) -> villa::Result<Vec<PathBuf>>;
 }
 
 /// The disk, through `eitri`.
@@ -51,23 +54,24 @@ impl Files for Disk {
         b: &saman::Blocking,
         root: &Path,
         path: &str,
+        expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<PathBuf>> {
         let abs = root.join(path);
-        match bytes {
-            Some(bytes) => {
-                if let Some(dir) = abs.parent() {
-                    eitri::fs::create_dir_all(b, dir)?;
-                }
-                eitri::replace_file(b, &abs, bytes)?;
-            }
-            None => match eitri::fs::remove_file(b, &abs) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            },
+        if bytes.is_some()
+            && let Some(dir) = abs.parent()
+        {
+            eitri::fs::create_dir_all(b, dir)?;
         }
-        Ok(())
+        let request = eitri::safe::Request {
+            path: &abs,
+            expected,
+            new: bytes,
+            mode: None,
+            op: "tx-commit",
+            root: Some(root),
+        };
+        Ok(eitri::safe::write(b, &request)?.into_parts().1)
     }
 }
 
@@ -99,10 +103,12 @@ pub enum Refusal {
     NotKnown { files: Vec<String> },
     /// The disk's text of these files is not the text the overlay was made on: nothing was written.
     DiskDiffers { files: Vec<String> },
-    /// These FILES were not written, or do not read back as the overlay's text; WRITTEN were.
+    /// These FILES were not written, or do not read back as the overlay's text; WRITTEN were. WHY says for a file what
+    /// the write refused.
     NotWritten {
         files: Vec<String>,
         written: Vec<String>,
+        why: Vec<String>,
     },
     /// A commit of this overlay is running.
     Running,
@@ -140,16 +146,26 @@ impl fmt::Display for Refusal {
                 files.join("; ")
             ),
             Refusal::DiskDiffers { files } => write!(f, "the disk changed: {}", files.join(", ")),
-            Refusal::NotWritten { files, written } => write!(
-                f,
-                "not written: {}; written to the disk and not committed: {}",
-                files.join(", "),
-                if written.is_empty() {
-                    "no file".to_owned()
-                } else {
-                    written.join(", ")
+            Refusal::NotWritten {
+                files,
+                written,
+                why,
+            } => {
+                write!(
+                    f,
+                    "not written: {}; written to the disk and not committed: {}",
+                    files.join(", "),
+                    if written.is_empty() {
+                        "no file".to_owned()
+                    } else {
+                        written.join(", ")
+                    }
+                )?;
+                if why.is_empty() {
+                    return Ok(());
                 }
-            ),
+                write!(f, ". {}", why.join("; "))
+            }
             Refusal::Running => f.write_str("a commit of this overlay is running"),
             Refusal::Denied(why) => f.write_str(why),
             Refusal::GitFailed { files, why } => write!(
@@ -175,6 +191,8 @@ impl fmt::Display for Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Written {
     pub files: Vec<String>,
+    /// The files that hold a text which is not at its path ([`eitri::safe::Done::kept`]).
+    pub kept: Vec<PathBuf>,
 }
 
 /// The paths of TEXTS whose UNSAVED text in the editor is not the text on disk.
@@ -232,7 +250,7 @@ pub fn verify(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>) -> Resu
         .keys()
         .filter(|path| {
             // the disk may have the overlay's own text already (a commit that failed in part wrote it)
-            !may_write(b, files, req, path)
+            may_write(b, files, req, path).is_none()
         })
         .cloned()
         .collect();
@@ -250,17 +268,27 @@ pub fn write_all(
 ) -> Result<Written, Refusal> {
     verify(b, files, req)?;
     // 4) every file is written, a failure is kept and the others go on (the answer names both). Each is compared again
-    // just before its own write, so that a save of the user since step 3 is not lost, and its path is judged again, so
-    // that a folder that became a link leads no write elsewhere
+    // just before its own write, and the write takes the text of that compare: a file that got another text since is
+    // left as it is. Its path is judged again, so that a folder that became a link leads no write elsewhere
     let mut failed: BTreeSet<String> = BTreeSet::new();
+    let mut why: Vec<String> = Vec::new();
+    let mut kept: Vec<PathBuf> = Vec::new();
     for (path, text) in req.texts {
-        if super::door::real_path(b, req.root, path).is_err()
-            || !may_write(b, files, req, path)
-            || files
-                .write(b, req.root, path, text.as_deref().map(str::as_bytes))
-                .is_err()
-        {
+        if super::door::real_path(b, req.root, path).is_err() {
             failed.insert(path.clone());
+            continue;
+        }
+        let Some(expected) = may_write(b, files, req, path) else {
+            failed.insert(path.clone());
+            continue;
+        };
+        let bytes = text.as_deref().map(str::as_bytes);
+        match files.write(b, req.root, path, expected, bytes) {
+            Ok(set_aside) => kept.extend(set_aside),
+            Err(e) => {
+                why.push(e.to_string());
+                failed.insert(path.clone());
+            }
         }
     }
     // 5) every file is read back: success is what the disk holds, never what the write said
@@ -282,29 +310,40 @@ pub fn write_all(
             .filter(|p| !failed.contains(*p))
             .cloned()
             .collect();
+        why.extend(
+            kept.iter()
+                .map(|p| format!("a text is kept in {}", p.display())),
+        );
         return Err(Refusal::NotWritten {
             files: failed.into_iter().collect(),
             written,
+            why,
         });
     }
     Ok(Written {
         files: req.texts.keys().cloned().collect(),
+        kept,
     })
 }
 
-/// Whether the disk's text of PATH is the one the overlay was made on, or the overlay's own. A text that cannot be read
-/// is no proof.
-fn may_write(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>, path: &str) -> bool {
-    let now = match files.read(b, req.root, path) {
-        Ok(Some(bytes)) => spor::overlay::text_hash(&String::from_utf8_lossy(&bytes)),
-        Ok(None) => spor::overlay::ABSENT.to_owned(),
-        Err(_) => return false,
+/// Whether the disk's text of PATH is the one the overlay was made on, or the overlay's own; if it is, its id (none: no
+/// file), which the write then expects. A text that cannot be read is no proof.
+fn may_write(
+    b: &saman::Blocking,
+    files: &dyn Files,
+    req: &Request<'_>,
+    path: &str,
+) -> Option<Option<eitri::safe::Id>> {
+    let bytes = files.read(b, req.root, path).ok()?;
+    let now = match &bytes {
+        Some(bytes) => spor::overlay::text_hash(&String::from_utf8_lossy(bytes)),
+        None => spor::overlay::ABSENT.to_owned(),
     };
     let ours = match req.texts.get(path) {
         Some(Some(text)) => spor::overlay::text_hash(text),
         _ => spor::overlay::ABSENT.to_owned(),
     };
-    req.base.get(path) == Some(&now) || ours == now
+    (req.base.get(path) == Some(&now) || ours == now).then(|| bytes.as_deref().map(eitri::safe::id))
 }
 
 /// One git commit of exactly PATHS (under ROOT) with MESSAGE, the repository's hooks running; the commit's id, or none

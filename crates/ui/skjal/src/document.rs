@@ -131,12 +131,15 @@ pub struct Document {
     /// The text the journal's next events stand on, and its hash, when the journal does not say it yet: written as `Base`
     /// and `Text` records before the next step.
     base: Option<([u8; 32], Rope)>,
+    /// What the file held as this document last saw another text in it (none inside: no file): a refused save, or
+    /// `DiskChanged`. `KeepMine` takes it as `disk`.
+    seen: Option<Option<[u8; 32]>>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
     /// The events the document has, by number: what the hub sends back is not applied again.
     had: Had,
-    /// The hash of the text that the file had when this document last read or wrote it. None: no file yet, or one that is
-    /// only shown.
+    /// The hash of the text that the file had when this document last read or wrote it: what a save expects the file to
+    /// hold. None: no file yet, or one that is only shown.
     disk: Option<[u8; 32]>,
     /// The event that the last save point reached.
     point: Option<EventId>,
@@ -191,6 +194,8 @@ pub struct SaveJob {
     doc: DocId,
     path: PathBuf,
     bytes: Vec<u8>,
+    /// What the file must hold ([`eitri::safe::Request::expected`]).
+    expected: Option<[u8; 32]>,
     upto: Option<EventId>,
     /// Each writer's next event number when the job took its text.
     seqs: Vec<(WriterId, u64)>,
@@ -201,20 +206,24 @@ pub struct SaveJob {
 
 impl SaveJob {
     /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
-    /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
-    /// queues the `Saved` record, the save point at the event the text reached, and retires the segments that the file
-    /// makes needless.
+    /// writes the file with the safe write (`eitri::safe`: atomic, the mode is kept, and refused when the file holds another
+    /// text than the document read), then queues the `Saved` record, the save point at the event the text reached, and
+    /// retires the segments that the file makes needless.
     ///
     /// A save never depends on the journal: the file is written also when the journal cannot be, and what the journal did
     /// not take is in the receipt ([`SaveReceipt::unkept`]).
-    pub fn run(self, b: &saman::Blocking) -> villa::Result<SaveReceipt> {
+    pub fn run(self, b: &saman::Blocking) -> Result<SaveReceipt, SaveFailed> {
         self.write(b, |_| None)
     }
 
     /// [`Self::run`], and asks the hub through `port` how far it has taken this document's journal: no segment goes that
     /// the hub still reads. All of it is on this thread, the job's worker, never the owner. With no answer the journal is
     /// retired as [`Self::run`] does it.
-    pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
+    pub fn run_on(
+        self,
+        b: &saman::Blocking,
+        port: &dyn StreamPort,
+    ) -> Result<SaveReceipt, SaveFailed> {
         self.write(b, |doc| port.taken(doc))
     }
 
@@ -222,7 +231,7 @@ impl SaveJob {
         self,
         b: &saman::Blocking,
         taken: impl FnOnce(DocId) -> Option<JournalPos>,
-    ) -> villa::Result<SaveReceipt> {
+    ) -> Result<SaveReceipt, SaveFailed> {
         let hash = skra::content_hash(&self.bytes);
         let mut said = false;
         if let Some(j) = &self.journal {
@@ -231,11 +240,29 @@ impl SaveJob {
                 .and_then(|seg| seg.sync(b))
                 .is_ok();
         }
-        eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
-            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
-        })?;
+        let request = eitri::safe::Request {
+            path: &self.path,
+            expected: self.expected,
+            new: Some(&self.bytes),
+            mode: None,
+            op: "editor-save",
+            root: None,
+        };
+        let kept = match eitri::safe::write(b, &request) {
+            Ok(done) => done.into_parts().1,
+            // the file held this text already (an earlier save wrote it and did not come to its end): nothing is lost
+            Err(refused) if refused.is_saved_already(hash) => Vec::new(),
+            // a text that reached the path with an error may not be on the disk yet: it gets no save point
+            Err(refused) => {
+                return Err(SaveFailed {
+                    found: Some(refused.found),
+                    written: refused.written,
+                    error: refused.into(),
+                });
+            }
+        };
         // the file has the text: nothing after this fails the save
-        let kept = self.journal.map_or(Ok(()), |j| {
+        let unkept = self.journal.map_or(Ok(()), |j| {
             let what = (self.doc, self.upto, hash);
             j.save_reached(b, what, self.seqs, self.bytes, (self.starts, said))?;
             let all = JournalPos {
@@ -248,8 +275,35 @@ impl SaveJob {
             doc: self.doc,
             upto: self.upto,
             hash,
-            unkept: kept.err(),
+            kept,
+            unkept: unkept.err(),
         })
+    }
+}
+
+/// A save that did not come to its end.
+#[derive(Debug)]
+pub struct SaveFailed {
+    pub error: villa::Error,
+    /// The text at the path as the safe write left it (none inside: no file); none when the write was not tried.
+    pub found: Option<Option<[u8; 32]>>,
+    /// The new text is at the path, and the write did not end.
+    pub written: bool,
+}
+
+impl From<villa::Error> for SaveFailed {
+    fn from(error: villa::Error) -> SaveFailed {
+        SaveFailed {
+            error,
+            found: None,
+            written: false,
+        }
+    }
+}
+
+impl std::fmt::Display for SaveFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
     }
 }
 
@@ -259,12 +313,19 @@ impl SaveJob {
 pub struct SaveReceipt {
     doc: DocId,
     upto: Option<EventId>,
-    /// The hash of the bytes the file got.
+    /// The hash of the text that is in the file now.
     hash: [u8; 32],
+    /// The files that hold a text which the save set aside ([`eitri::safe::Done::kept`]).
+    kept: Vec<PathBuf>,
     unkept: Option<villa::Error>,
 }
 
 impl SaveReceipt {
+    /// The files that hold a text which the save set aside: what the user is told of.
+    pub fn kept(&self) -> &[PathBuf] {
+        &self.kept
+    }
+
     /// Why the journal has no save point of this save, or keeps segments that it no longer needs: for a log. The file is
     /// written.
     pub fn unkept(&self) -> Option<&villa::Error> {
@@ -571,6 +632,7 @@ impl Document {
     ) -> Document {
         Document {
             id,
+            seen: None,
             stream: None,
             stream_name: None,
             binding: binding.map(Path::to_path_buf),
@@ -644,6 +706,7 @@ impl Document {
             doc,
             path,
             bytes,
+            expected: self.disk,
             upto,
             seqs,
             journal,
@@ -651,11 +714,19 @@ impl Document {
         })
     }
 
-    /// The save did not reach the file: the document is `Conflicted` with the failure's kind (its unsaved events stay in
-    /// the journal).
-    pub fn save_failed(&mut self, kind: villa::Kind) -> villa::Result<()> {
+    /// The save did not come to its end: the document is `Conflicted` with the failure's kind (its unsaved events stay
+    /// in the journal), and it holds what the save saw at the path.
+    pub fn save_failed(&mut self, failed: &SaveFailed) -> villa::Result<()> {
         self.saving_node = None;
-        self.transition(DocEvent::SaveFailed { kind }).map(|_| ())
+        let kind = failed.error.kind();
+        self.transition(DocEvent::SaveFailed { kind })?;
+        match failed.found {
+            // the new text is at the path: the file holds it
+            Some(found) if failed.written => self.disk = found,
+            Some(found) => self.seen = Some(found),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Each writer's next event number, as a journal record holds them.
@@ -673,6 +744,7 @@ impl Document {
         }
         self.transition(DocEvent::Saved { hash: receipt.hash })?;
         self.disk = Some(receipt.hash);
+        self.seen = None;
         self.point = receipt.upto;
         self.saved_node = self.saving_node.take();
         self.settle()
@@ -719,9 +791,9 @@ impl Document {
         let job = self.save_job()?;
         match job.run(b) {
             Ok(receipt) => self.saved(receipt),
-            Err(e) => {
-                self.save_failed(e.kind())?;
-                Err(e)
+            Err(failed) => {
+                self.save_failed(&failed)?;
+                Err(failed.error)
             }
         }
     }
@@ -731,9 +803,9 @@ impl Document {
         let job = self.save_job()?;
         match job.run_on(b, port) {
             Ok(receipt) => self.saved(receipt),
-            Err(e) => {
-                self.save_failed(e.kind())?;
-                Err(e)
+            Err(failed) => {
+                self.save_failed(&failed)?;
+                Err(failed.error)
             }
         }
     }
@@ -1120,6 +1192,16 @@ impl Document {
     /// The one writer of the state: EV moves it, or is refused (`Kind::Refused`) and the state stays.
     pub fn transition(&mut self, ev: DocEvent) -> villa::Result<&DocState> {
         self.state = self.state.next(&ev)?;
+        match ev {
+            DocEvent::DiskChanged { hash } => self.seen = Some(hash),
+            // the user keeps the buffer over that text: the next save replaces it and no other one
+            DocEvent::KeepMine => {
+                if let Some(seen) = self.seen.take() {
+                    self.disk = seen;
+                }
+            }
+            _ => {}
+        }
         Ok(&self.state)
     }
 

@@ -111,6 +111,18 @@ pub async fn serve(
         timeline, work,
     };
     let (f, c) = (front, caller);
+    // the old undo is switched off until the new one is built (step 5 of the edit system design removes this)
+    if matches!(
+        p,
+        Params::HistoryRevertPreview(_)
+            | Params::HistoryRevertApply(_)
+            | Params::HistoryRevertHunk(_)
+            | Params::HistoryTake(_)
+            | Params::HistoryRedo(_)
+    ) && let Some(off) = laekr::undo::old_undo_refusal()
+    {
+        return Ok(Err(off));
+    }
     Ok(match p {
         Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
         Params::AgentsStart(p) => arm!(answer(agents::session::start(f, c, p).await)),

@@ -322,11 +322,27 @@ async fn create_file(
     match made {
         Ok((_, tx)) => Ok((file, tx)),
         Err(e) => {
-            let gone = file.clone();
-            annall::done(
-                crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await,
-                "std::fs::remove_file",
-            );
+            // only the file that still holds the text that was written here goes: a save since then stays
+            let (gone, root) = (file.clone(), root.to_path_buf());
+            let had = eitri::safe::id(text.as_bytes());
+            let removed = crate::clock::blocking(move |b| {
+                eitri::safe::write(
+                    b,
+                    &eitri::safe::Request {
+                        path: &gone,
+                        expected: Some(had),
+                        new: None,
+                        mode: None,
+                        op: "records-create",
+                        root: Some(&root),
+                    },
+                )
+                .map(|_| ())
+                .map_err(villa::Error::from)
+            })
+            .await
+            .and_then(|done| done);
+            annall::done(removed, "eitri::safe::write");
             Err(super::structure::wire_of(e))
         }
     }

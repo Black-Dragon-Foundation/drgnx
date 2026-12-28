@@ -2474,7 +2474,10 @@ async fn restarted(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBu
         .map_err(coord)?;
     }
     for (p, _) in all(db).await? {
-        settle(lane, db, &p).await?;
+        // one mirror that cannot be brought on does not keep the others from theirs
+        if let Err(e) = settle(lane, db, &p).await {
+            tracing::warn!(file = %p.display(), "the mirror is not brought on: {e}");
+        }
     }
     all(db).await
 }

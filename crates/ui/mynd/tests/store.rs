@@ -574,7 +574,9 @@ proptest! {
                         }
                     }
                     Op::DiskChange => {
-                        if let Err(e) = store.transition(id, DocEvent::DiskChanged { hash: Some([1; 32]) }) {
+                        // as the watcher tells it: with the hash of what the file holds
+                        let hash = skra::content_hash(&eitri::fs::read(b, &p).expect("the file"));
+                        if let Err(e) = store.transition(id, DocEvent::DiskChanged { hash: Some(hash) }) {
                             prop_assert_eq!(e.kind(), villa::Kind::Refused);
                         }
                     }

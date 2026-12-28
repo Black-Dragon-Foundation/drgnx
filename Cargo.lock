@@ -1769,6 +1769,7 @@ dependencies = [
  "proptest",
  "rustix",
  "saman",
+ "sha2 0.11.1",
  "stig",
  "stund",
  "tempfile",

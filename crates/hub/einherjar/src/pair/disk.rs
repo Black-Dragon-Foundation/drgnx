@@ -6,28 +6,25 @@
 //!   created by a whole-file write.  Hashes are of the canonical text (no BOM, LF), so a read and the disk compare
 //!   whatever their line ends.
 //! - **The file's form is kept**: its BOM and its CRLF line ends go back on the new text ([`Form`]).
-//! - **Atomic**: a temporary file in the same folder, created beneath the checkout's folder without following a link,
-//!   gets the old file's mode, owner (when the hub may set it), ACLs, extended attributes and SELinux context (the last
-//!   two are extended attributes too), is synced and renamed over the file.  A hard link is broken on purpose: the
-//!   other names keep the old text.  The door's gate resolved a link to its target inside the checkout, so the target
-//!   is written; a link left at the name (one that names nothing) is refused.  Just before the rename the name is
-//!   looked at once more ([`replace`]): another file there (inode, size, change time) refuses the write.  A writer
-//!   outside drgnx between that look and the rename is not excluded (rename is no compare-and-swap); the Search view's
-//!   writes ([`replace`] too) share this path.
+//! - **The safe write** (`eitri::safe`): the new file gets the old file's mode, owner (when the hub may set it), ACLs,
+//!   extended attributes and SELinux context, and takes the file's name in one step, only when the file still holds the
+//!   bytes that were read here; a text that comes at the write goes back.  A hard link is broken on purpose: the other
+//!   names keep the old text.  The door's gate resolved a link to its target inside the checkout, so the target is
+//!   written; a link left at the name (one that names nothing) is refused.  The Search view's writes ([`replace`] too)
+//!   share this path.
 //! - **Folders**: missing parents inside the checkout are made only after every check has passed, and removed again
 //!   when the write then fails, so a refused write leaves nothing behind.
-//! - **Recorded and renamed in one step**: the caller's record (the history's `on_agent_write`) gets the rename as a
-//!   [`Landing`] and runs it inside its own step.  So nothing reads the old file against the new record, and a rename
-//!   that fails has no record.  What is slow (the bytes, their sync) is done before that step.
+//! - **Recorded and written in one step**: the caller's record (the history's `on_agent_write`) gets the write as a
+//!   [`Landing`] and runs it inside its own step.  So nothing reads the old file against the new record, and a write
+//!   that fails has no record.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, XattrFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use sha2::Digest;
 
@@ -184,67 +181,14 @@ fn unmake(_b: &saman::Blocking, made: Vec<(OwnedFd, Vec<u8>)>) {
     }
 }
 
-/// How the name of every temporary file of [`replace`] begins.
-const TEMP: &str = ".drgnx-pair-";
-
-/// Whether PATH names a temporary file of [`replace`]: a write under way, never a file of the project.
+/// Whether PATH names a side file of a write ([`eitri::safe`]): a write under way, never a file of the project.
 pub fn is_temporary(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.as_bytes().starts_with(TEMP.as_bytes()))
-}
-
-fn temp_name() -> String {
-    static N: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{TEMP}{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// Every extended attribute of FROM (ACLs and the SELinux context among them) set on TO: the names of those TO ends
-/// up without or with another value (lost; not fatal). One that cannot be set but that TO already holds with FROM's
-/// value (a new file's SELinux context is its folder's default, usually the old file's, and a confined process may not
-/// set it) is not lost.
-fn copy_xattrs(_b: &saman::Blocking, from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Vec<String> {
-    // the kernel's bounds: a name list and a value hold at most 64 KiB
-    let mut list = vec![0u8; 1 << 16];
-    let Ok(n) = rustix::fs::flistxattr(from, &mut list[..]) else {
-        return Vec::new();
-    };
-    let mut value = vec![0u8; 1 << 16];
-    let mut theirs = vec![0u8; 1 << 16];
-    let mut lost = Vec::new();
-    for name in list[..n].split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let name = OsStr::from_bytes(name);
-        let Ok(len) = rustix::fs::fgetxattr(from, name, &mut value[..]) else {
-            continue;
-        };
-        if rustix::fs::fsetxattr(to, name, &value[..len], XattrFlags::empty()).is_err()
-            && rustix::fs::fgetxattr(to, name, &mut theirs[..])
-                .map_or(true, |l| theirs[..l] != value[..len])
-        {
-            lost.push(name.to_string_lossy().into_owned());
-        }
-    }
-    lost
-}
-
-fn write_all(fd: BorrowedFd<'_>, mut bytes: &[u8]) -> Result<(), Errno> {
-    while !bytes.is_empty() {
-        match rustix::io::write(fd, bytes) {
-            Ok(0) => return Err(Errno::IO),
-            Ok(n) => bytes = &bytes[n..],
-            Err(Errno::INTR) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
+    eitri::safe::is_side(path)
 }
 
 /// The write of KIND to REAL (resolved, inside ROOT) over the session's read SERVED: atomic, its form and attributes
-/// kept, RECORD told the bytes before the rename.  The new canonical text, or why not (and then nothing is left
-/// behind).  Blocking.
+/// kept, RECORD told the bytes before the rename.  The new canonical text and the files that hold a text which the write
+/// set aside, or why not (and then nothing is left behind).  Blocking.
 pub fn write(
     b: &saman::Blocking,
     root: &Path,
@@ -252,9 +196,9 @@ pub fn write(
     served: Option<&Served>,
     kind: &WriteKind,
     record: Option<Record>,
-) -> Result<String, Refusal> {
+) -> Result<(String, Vec<std::path::PathBuf>), Refusal> {
     let mut new = String::new();
-    replace(
+    let done = replace(
         b,
         root,
         real,
@@ -275,20 +219,19 @@ pub fn write(
         },
         record,
         Some(CHANGED),
-    )
-    .map(|lost| {
-        if !lost.is_empty() {
-            tracing::info!(file = %real.display(), "a pair write did not keep: {}", lost.join(", "));
-        }
-    })?;
-    Ok(new)
+    )?;
+    let (lost, kept) = done.into_parts();
+    if !lost.is_empty() {
+        tracing::info!(file = %real.display(), "a pair write did not keep: {}", lost.join(", "));
+    }
+    Ok((new, kept))
 }
 
 /// The bytes of REAL (resolved, inside ROOT) replaced by what MAKE gives for its bytes now (none: it does not exist),
-/// atomically, its mode, owner and attributes kept, RECORD given the bytes and the rename.  Just before the rename
-/// the name is looked at once more: with RACED, a file that is not the one read (another inode, size or change time)
-/// refuses with it, and nothing is written; without, the file there is replaced.  Why not, else the names of the
-/// attributes not kept (`copy_xattrs`); a refusal leaves nothing behind.  Blocking.
+/// by the safe write ([`eitri::safe`]): atomic, its mode, owner and attributes kept, RECORD given the bytes and the
+/// write. A file that no longer holds the bytes that were read is left as it is: the refusal is RACED, or without it the
+/// safe write's own words. Why not, else what the write did not keep and the texts that it set aside; a refusal leaves
+/// nothing behind. Blocking.
 pub fn replace(
     b2: &saman::Blocking,
     root: &Path,
@@ -296,7 +239,7 @@ pub fn replace(
     make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, Refusal>,
     record: Option<Record>,
     raced: Option<&str>,
-) -> Result<Vec<String>, Refusal> {
+) -> Result<eitri::safe::Done, Refusal> {
     let root = eitri::fs::canonicalize(b2, root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
         .strip_prefix(&root)
@@ -335,105 +278,93 @@ pub fn replace(
             Err(e) => return Err(io(&real.display().to_string(), e)),
         },
     };
-    let (raw, st) = match &old {
-        None => (None, None),
+    let raw = match old {
+        None => None,
         Some(fd) => {
-            let st = rustix::fs::fstat(fd).map_err(|e| io(&real.display().to_string(), e))?;
+            let st = rustix::fs::fstat(&fd).map_err(|e| io(&real.display().to_string(), e))?;
             if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                 return Err(Refusal(format!("{}: not a regular file", real.display())));
             }
-            let mut f = std::fs::File::from(
-                rustix::io::fcntl_dupfd_cloexec(fd, 0).map_err(|e| io("the file", e))?,
-            );
             let mut buf = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut buf)
+            std::io::Read::read_to_end(&mut std::fs::File::from(fd), &mut buf)
                 .map_err(|e| io(&real.display().to_string(), e))?;
-            (Some(buf), Some(st))
+            Some(buf)
         }
     };
     let bytes = make(raw.as_deref())?;
-    // the checks passed: the folders, the temporary file, its attributes, the record, the rename
+    // the checks passed: the folders, the record, the write
     let mut made = Vec::new();
-    let done = (|| -> Result<Vec<String>, Refusal> {
-        let parent = match parent {
-            Some(p) => p,
-            None => folders(b2, root_fd.fd.as_fd(), &names, true, &mut made)?
-                .ok_or_else(|| Refusal("a folder could not be made".into()))?,
-        };
-        let mode = st.as_ref().map_or(0o666, |s| s.st_mode & 0o7777);
-        let tmp = temp_name();
-        let fd = rustix::fs::openat(
-            parent.as_fd(),
-            tmp.as_str(),
-            OFlags::WRONLY
-                | OFlags::CREATE
-                | OFlags::EXCL
-                | OFlags::NOFOLLOW
-                | OFlags::CLOEXEC
-                | OFlags::NOCTTY,
-            Mode::from_raw_mode(mode & 0o777),
-        )
-        .map_err(|e| io(&real.display().to_string(), e))?;
-        let mut lost = Vec::new();
-        let rest = (|| -> Result<(), Refusal> {
-            write_all(fd.as_fd(), &bytes).map_err(|e| io("the write", e))?;
-            if let (Some(st), Some(old)) = (&st, &old) {
-                if rustix::fs::fchown(
-                    &fd,
-                    Some(rustix::fs::Uid::from_raw(st.st_uid)),
-                    Some(rustix::fs::Gid::from_raw(st.st_gid)),
-                )
-                .is_err()
-                {
-                    tracing::info!("a pair write keeps the hub's owner: it may not set the file's");
-                }
-                rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode))
-                    .map_err(|e| io("the mode", e))?;
-                lost = copy_xattrs(b2, old.as_fd(), fd.as_fd());
-            }
-            eitri::sync::fd(b2, &fd).map_err(|e| io("the write", e))?;
-            let dir = rustix::io::fcntl_dupfd_cloexec(&parent, 0).map_err(|e| io("a folder", e))?;
-            let landing = Landing::new({
-                let (st, raced) = (st, raced.map(str::to_owned));
-                let (tmp, name, shown) = (tmp.clone(), name.to_owned(), real.display().to_string());
-                move |_| {
-                    // the name once more, just before the rename: still the file read (or still none)
-                    let now =
-                        rustix::fs::statat(dir.as_fd(), &name, AtFlags::SYMLINK_NOFOLLOW).ok();
-                    let same = match (&st, &now) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => {
-                            (a.st_dev, a.st_ino, a.st_size, a.st_mtime, a.st_mtime_nsec)
-                                == (b.st_dev, b.st_ino, b.st_size, b.st_mtime, b.st_mtime_nsec)
-                        }
-                        _ => false,
-                    };
-                    if let (false, Some(raced)) = (same, raced) {
-                        return Err(villa::Error::refused(raced));
-                    }
-                    rustix::fs::renameat(dir.as_fd(), tmp.as_str(), dir.as_fd(), &name)
-                        .map_err(|e| villa::Error::io(format!("{shown}: {e}")))
-                }
-            });
-            if let Some(r) = record {
-                r(b2, real, &bytes, &landing);
-            }
-            landing.end(b2).map_err(|e| Refusal(e.to_string()))
-        })();
-        if rest.is_err() {
-            annall::done(
-                rustix::fs::unlinkat(parent.as_fd(), tmp.as_str(), AtFlags::empty()),
-                "rustix::fs::unlinkat",
-            );
+    let done = (|| -> Result<eitri::safe::Done, Refusal> {
+        if parent.is_none() {
+            folders(b2, root_fd.fd.as_fd(), &names, true, &mut made)?
+                .ok_or_else(|| Refusal("a folder could not be made".into()))?;
         }
-        rest.map(|()| lost)
+        let expected = raw.as_deref().map(eitri::safe::id);
+        let request = eitri::safe::Request {
+            path: real,
+            expected,
+            new: Some(&bytes),
+            mode: None,
+            op: "pair-write",
+            root: Some(&root),
+        };
+        // the files and their syncs here: the record's thread only compares and exchanges
+        let prepared = eitri::safe::prepare(b2, &request).map_err(|r| refusal(&r, raced))?;
+        let waits = Arc::new(Mutex::new(Some(prepared)));
+        let exchanged = Arc::new(Mutex::new(None));
+        let landing = Landing::new({
+            let (waits, exchanged) = (waits.clone(), exchanged.clone());
+            move |_| {
+                let Some(prepared) = saman::lock(&waits).take() else {
+                    return Err(villa::Error::internal("the write of the file ran before"));
+                };
+                let landed: eitri::safe::Landed = prepared.land();
+                let written = landed.is_written();
+                *saman::lock(&exchanged) = Some(landed);
+                if written {
+                    Ok(())
+                } else {
+                    Err(villa::Error::refused("the file was not written"))
+                }
+            }
+        });
+        if let Some(r) = record {
+            r(b2, real, &bytes, &landing);
+        }
+        let ran = landing.end(b2);
+        let Some(landed) = saman::lock(&exchanged).take() else {
+            return Err(Refusal(match ran {
+                Ok(()) => "the write of the file did not end".into(),
+                Err(e) => e.to_string(),
+            }));
+        };
+        landed.finish().map_err(|r| refusal(&r, raced))
     })();
     match done {
-        Ok(lost) => Ok(lost),
+        Ok(done) => Ok(done),
         Err(e) => {
             unmake(b2, made);
             Err(e)
         }
+    }
+}
+
+/// What a refused safe write says to the caller: RACED for a file that got another text, where no text was set aside;
+/// else the safe write's own words, which name the file, the reason and the kept texts.
+fn refusal(refused: &eitri::safe::Refused, raced: Option<&str>) -> Refusal {
+    use eitri::safe::Why;
+    match raced {
+        Some(words)
+            if refused.kept.is_empty()
+                && !refused.written
+                && matches!(
+                    refused.why,
+                    Why::ChangedBefore | Why::ChangedAtTheWrite | Why::Gone
+                ) =>
+        {
+            Refusal(words.into())
+        }
+        _ => Refusal(refused.to_string()),
     }
 }
 
@@ -513,7 +444,9 @@ mod tests {
             let root = eitri::fs::canonicalize(b, d.path()).unwrap();
             let f = root.join("a.txt");
             eitri::fs::write(b, &f, "one\n").unwrap();
-            let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
+            let user =
+                rustix::fs::setxattr(&f, "user.drgnx", b"1", rustix::fs::XattrFlags::empty())
+                    .is_ok();
             let label = xattr(&f, "security.selinux");
             let lost = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, None).unwrap();
             assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "two\n");
@@ -525,7 +458,30 @@ mod tests {
             if user {
                 assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
             }
+            let (lost, _) = lost.into_parts();
             assert!(lost.is_empty(), "{lost:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] A file that a program has open for writing is not written, at once, and the words say why.
+    #[test]
+    fn a_file_that_a_program_writes_is_refused_and_named() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let f = root.join("a.txt");
+            eitri::fs::write(b, &f, "one\n").unwrap();
+            let held = eitri::fs::append(b, &f, false).unwrap();
+            let refused = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, Some(CHANGED))
+                .expect_err("a program has the file open");
+            assert!(
+                refused.0.contains("open for writing") && refused.0.contains("a.txt"),
+                "{}",
+                refused.0
+            );
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "one\n");
+            drop(held);
         })
         .unwrap();
     }
@@ -540,7 +496,7 @@ mod tests {
             let co = root.join("co");
             let f = co.join("x/y/new.txt");
             assert_eq!(
-                write(b, &co, &f, None, &whole("hi\n"), None).unwrap(),
+                write(b, &co, &f, None, &whole("hi\n"), None).unwrap().0,
                 "hi\n"
             );
             assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "hi\n");

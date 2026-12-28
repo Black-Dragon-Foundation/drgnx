@@ -2009,6 +2009,14 @@ else (Antigravity CLI, an agent without the capability) `summary`.
 
 A revert takes an agent's work back to one of its steps: the files, the decisions and the conversation as one record.
 
+**Switched off for now.** Until the new undo is built, the hub refuses `history/revert/preview`,
+`history/revert/apply`, `history/revert/hunk`, `history/take` and `history/redo` at `method` with the reason
+(`undo::old_undo_refusal`), as each could write an old text over a file. No file and no conversation is taken back;
+the user's files stay as they are. A hub with `test-hooks` serves them again when `DRGNX_TEST_OLD_UNDO` is set, for
+the tests of this code. The switch goes away with step 5 of the edit system, when the new undo replaces these
+methods. The text below says what the methods do when served. A revert that a crash cut short is still finished at
+start-up.
+
 - **The methods** (`history::revert`, user only). `history/revert/preview {session, seq} | {decision}` answers the
   card: the files, the overlaps, the files merged with the user's later edits (`non_overlapping_files`), what the
   revert cannot undo, the level, `needs_message` (the rewind tells the conversation a summary: at Summary level, or
@@ -2041,6 +2049,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   events. So the stream holds the files as the revert leaves them, and a later revert of them is decided by the stream
   again. A revert a restart found running in the streams' store is finished at start-up, before the sessions resume
   (`undo::revert::finish_pending`), from the files on.
+- **Each file is written by the safe write** (`docs/develop/standards/files.md`), against the text that the revert
+  read. A file that another program changed after that is not written: it is kept as it is, the other files are
+  finished, the hub's log names the path and the reason, and `history/applied` lists it in `skipped`.
 
 - **What it cannot undo** (`timeline::effects::of(front, target)` → `RevertEffects`, labelled `computed`), each from a
   hub record after the step began, listed first on the card: the session's commits a remote already has (remote
@@ -2150,6 +2161,7 @@ budget chain; the forecast line the user saw is the editor's).
 
 What Reject on one agent hunk calls, a worktree agent's or a paired chat's (whose writes land in the user's buffers,
 as the peer `agent:<session>` on the user's branch). Both user only; `streams/views.rs` over the take's hunks (`spor::Store::take_hunks`).
+`history/revert/hunk` is switched off for now ("Revert to here", above); `history/op/hunks` is served.
 
 - **`history/op/hunks {worktree, op? | session?}`**: the hunks of record OP, or of every `edits` record of SESSION's
   agent on the worktree's branch, each `{op, path, index, start_line, end_line, text, deleted, state, undone_by}`:

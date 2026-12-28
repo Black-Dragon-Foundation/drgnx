@@ -511,9 +511,13 @@ impl Session {
             s.before_write(&self.id, &self.cwd, cells).await;
         }
         // the edit history records what is written: the content after the hooks' change, never a refused write
-        write_whole(real, content, self.disk_record(self.current_step()))
+        let kept = write_whole(real, content, self.disk_record(self.current_step()))
             .await
-            .map_err(|e| (-32602, format!("{path}: {e}")))
+            .map_err(|e| (-32602, format!("{path}: {e}")))?;
+        if let Some(note) = kept {
+            self.told_of_kept(path, &note).await;
+        }
+        Ok(())
     }
 
     /// TEXT, which names the file PATH of the session's tree, when the deny list lets it go.
@@ -543,6 +547,22 @@ impl Session {
         self.steer_in(out);
     }
 
+    /// The user and the agent are told that the agent's write of PATH set a text aside: NOTE says where it is.
+    async fn told_of_kept(self: &Arc<Self>, path: &str, note: &str) {
+        let text = format!("drgnx wrote {path}, and {note}.");
+        self.note_all(std::slice::from_ref(&text));
+        let Some(front) = self.front() else {
+            return;
+        };
+        let out = match self.judged_of_file(front.as_ref(), path, text).await {
+            Some(out) => out,
+            None => Out::fixed(
+                "drgnx wrote your file, and kept a text that was not in it in another file",
+                &[],
+            ),
+        };
+        self.steer_in(out);
+    }
     /// The agent is told TEXT, its edit of PATH refused; without the path and the reason when the list keeps them.
     async fn told_of_refusal(self: &Arc<Self>, front: &dyn Host, path: &str, text: String) {
         let out = match self.judged_of_file(front, path, text).await {
@@ -688,24 +708,27 @@ pub(super) fn own_edits_of(update: &Value) -> Vec<(PathBuf, String)> {
 /// history's record ([`crate::pair::disk::replace`]).  Two faults this shape keeps out: an in-place truncating write,
 /// which a claim read as an emptied file, and a record made before the file changed, which a late claim of an earlier
 /// step took back (it read the old file), so the lines lost the write that made them and its reason.
+/// The answer is what to tell of a text that the write set aside.
 pub(super) async fn write_whole(
     real: PathBuf,
     content: String,
     record: Option<crate::pair::disk::Record>,
-) -> villa::Result<()> {
+) -> villa::Result<Option<String>> {
     crate::clock::blocking(move |b| {
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
             return Err(villa::Error::invalid("the path names no file"));
         };
         let parent = eitri::fs::canonicalize(b, parent)?;
         let make = |_: Option<&[u8]>| Ok(content.into_bytes());
-        let lost = crate::pair::disk::replace(b, &parent, &parent.join(name), make, record, None)
+        let done = crate::pair::disk::replace(b, &parent, &parent.join(name), make, record, None)
             .map_err(|r| villa::Error::io(r.0))?;
+        let (lost, kept) = done.into_parts();
         if !lost.is_empty() {
             tracing::info!(file = %real.display(), "a write did not keep: {}", lost.join(", "));
         }
         // the rename survives a crash; after the record's step, which no sync holds up
-        Ok(eitri::sync::dir(b, &parent)?)
+        eitri::sync::dir(b, &parent)?;
+        Ok(eitri::safe::kept_note(&kept))
     })
     .await?
 }
@@ -815,6 +838,29 @@ mod write_tests {
             assert_eq!(
                 *saman::lock(&seen),
                 [(Some("one\n".to_owned()), true, Some("two\n".to_owned()))]
+            );
+        })
+    }
+
+    /// A text that another program wrote after the file was read is not written over, preview or not.
+    // test-pattern: D
+    #[test]
+    fn a_write_is_refused_when_another_program_wrote_after_the_read() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("b.txt");
+            eitri::fs::write_async(&f, "one\n").await.unwrap();
+            let seen = Seen::default();
+            let record = landing_record(&seen, |b, real| {
+                eitri::fs::write(b, real, "theirs\n").unwrap();
+            });
+            let refused = write_whole(f.clone(), "two\n".to_owned(), Some(record))
+                .await
+                .expect_err("another text is there");
+            assert!(refused.to_string().contains("b.txt"), "{refused}");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&f).await.unwrap(),
+                "theirs\n"
             );
         })
     }

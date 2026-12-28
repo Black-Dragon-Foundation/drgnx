@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use serde_json::Value;
-use skjal::DocState;
+use skjal::{DocState, SaveFailed};
 use skra::DocId;
 use tafl::{Engine, Obj};
 use tidindi::Notices;
@@ -106,6 +106,7 @@ impl Documents {
             let written = saman::blocking::FS
                 .run("mynd-file-save", move |b| job.run(b))
                 .await
+                .map_err(SaveFailed::from)
                 .and_then(|r| r);
             let res = match written {
                 Ok(receipt) => {
@@ -115,7 +116,7 @@ impl Documents {
                     store.saved(doc, receipt)
                 }
                 // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
-                Err(err) => store.save_failed(doc, err.kind()).and(Err(err)),
+                Err(failed) => store.save_failed(doc, &failed).and(Err(failed.error)),
             };
             // the result is in place before the wake, so a loop that wakes finds it
             *saman::lock(&slot) = Some(res);

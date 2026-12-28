@@ -30,8 +30,8 @@ pub use context::{ViewKind, context_of};
 pub use cursors::{CURSORS_MOST, Cursors, Sel, join};
 pub use document::{
     Docs, Document, How, JournalPlan, JournalSync, Kept, LANGUAGE_KEY, LanguageId, NewStep,
-    SaveJob, SaveReceipt, Slot, Staged, Undone, edit_in, keep_in, scratch_stream, step_in, undo_in,
-    unsaved_files,
+    SaveFailed, SaveJob, SaveReceipt, Slot, Staged, Undone, edit_in, keep_in, scratch_stream,
+    step_in, undo_in, unsaved_files,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

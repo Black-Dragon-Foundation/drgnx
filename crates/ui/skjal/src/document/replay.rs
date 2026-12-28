@@ -186,6 +186,8 @@ impl Document {
     /// The state after a restart that found unsaved events, or an unsaved text.
     fn found(&mut self, unsaved: &Unsaved, outside: Option<Option<[u8; 32]>>) -> villa::Result<()> {
         let first = unsaved.aside.first().or(unsaved.events.first());
+        // "Keep mine" is about this text of the file
+        self.seen = outside;
         self.state = DocState::Opening {
             path: self.binding.clone(),
         };

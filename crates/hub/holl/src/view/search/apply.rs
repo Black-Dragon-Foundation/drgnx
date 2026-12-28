@@ -233,17 +233,17 @@ async fn ask_editor(
 }
 
 /// FILE (inside ROOT) on disk, written with EDITS when its bytes are still those of digest EXPECT: the digest of the
-/// bytes written, the inverse edits and the attributes the new file did not keep (`disk::replace`), or why not.
+/// bytes written, the inverse edits and what there is to tell of the write (`disk::replace`), or why not.
 /// Blocking.
 pub(super) fn write_disk(
     root: &Path,
     file: &Path,
     expect: u64,
     edits: &[SearchEdit],
-) -> Result<(u64, Vec<SearchEdit>, Vec<String>), String> {
+) -> Result<(u64, Vec<SearchEdit>, Aside), String> {
     let real = file.canonicalize().map_err(|_| GONE.to_owned())?;
     let mut out = None;
-    let lost = crate::pair::disk::replace(
+    let done = crate::pair::disk::replace(
         root,
         &real,
         |raw| {
@@ -264,9 +264,14 @@ pub(super) fn write_disk(
         CHANGED_SINCE_PREVIEW,
     )
     .map_err(|r| r.0)?;
-    out.map(|(after, inverse)| (after, inverse, lost))
+    let (lost, kept) = done.into_parts();
+    let told = (lost, eitri::safe::kept_note(&kept));
+    out.map(|(after, inverse)| (after, inverse, told))
         .ok_or_else(|| GONE.to_owned())
 }
+
+/// What there is to tell of a written file: the attributes that it did not keep, and the texts set aside.
+pub(super) type Aside = (Vec<String>, Option<String>);
 
 /// What one change set's run wrote, for its `search-change`.
 #[derive(Default)]
@@ -387,9 +392,17 @@ async fn write_file(
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {
-        Ok((after, inverse, lost)) => {
+        Ok((after, inverse, (lost, kept))) => {
             for name in lost {
                 *tally.lost.entry(name).or_default() += 1;
+            }
+            // written, and told on the list of the change set: a text that was not in the file is kept beside it
+            if let Some(note) = kept {
+                tally.skipped.push(EditSkip {
+                    id: None,
+                    path: path.to_owned(),
+                    why: format!("written, and {note}"),
+                });
             }
             tally.written += edits.len() as u64;
             tally.files += 1;

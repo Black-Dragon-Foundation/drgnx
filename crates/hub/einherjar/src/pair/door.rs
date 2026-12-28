@@ -638,7 +638,7 @@ impl Door {
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
-        let text = crate::clock::blocking(move |b| {
+        let (text, kept) = crate::clock::blocking(move |b| {
             super::disk::write(b, &root, &file, served.as_ref(), &kind, record)
         })
         .await
@@ -650,7 +650,14 @@ impl Door {
                 version: None,
             },
         );
-        Ok("written to the file on disk (no editor has it open)".to_string())
+        let mut told = "written to the file on disk (no editor has it open)".to_string();
+        for path in kept {
+            told.push_str(&format!(
+                "; a text that was not in the file is kept in {}",
+                path.display()
+            ));
+        }
+        Ok(told)
     }
 
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.

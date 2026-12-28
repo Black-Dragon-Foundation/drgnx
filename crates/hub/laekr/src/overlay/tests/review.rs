@@ -179,7 +179,14 @@ impl commit::Files for Breaks {
         commit::Disk.read(b, root, path)
     }
 
-    fn write(&self, _: &saman::Blocking, _: &Path, _: &str, _: Option<&[u8]>) -> villa::Result<()> {
+    fn write(
+        &self,
+        _: &saman::Blocking,
+        _: &Path,
+        _: &str,
+        _: Option<eitri::safe::Id>,
+        _: Option<&[u8]>,
+    ) -> villa::Result<Vec<std::path::PathBuf>> {
         panic!("the disk breaks")
     }
 }
@@ -595,12 +602,13 @@ impl commit::Files for FailsOn {
         b: &saman::Blocking,
         root: &Path,
         path: &str,
+        expected: Option<eitri::safe::Id>,
         bytes: Option<&[u8]>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<Vec<std::path::PathBuf>> {
         if saman::lock(&self.0).take_if(|f| f == path).is_some() {
             return Err(villa::Error::invalid("the disk does not take it"));
         }
-        commit::Disk.write(b, root, path, bytes)
+        commit::Disk.write(b, root, path, expected, bytes)
     }
 }
 
