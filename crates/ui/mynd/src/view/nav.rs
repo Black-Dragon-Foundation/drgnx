@@ -137,6 +137,8 @@ impl Documents {
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
                 p.map = None;
+                // the selection was of the text before
+                p.mark = false;
                 if let (Some(seen), Some((_, _, total))) = (p.seen.as_mut(), found) {
                     seen.total = total;
                 }
@@ -189,7 +191,7 @@ impl Documents {
     }
 
     /// Put line LINE at the top of view V, as far as the text allows; whether the view moved.
-    fn scroll_top(&mut self, v: Obj<ViewModel>, line: i64) -> bool {
+    pub(super) fn scroll_top(&mut self, v: Obj<ViewModel>, line: i64) -> bool {
         let Some((n, seen)) = self.seen(v.key()) else {
             return false;
         };
@@ -221,7 +223,7 @@ impl Documents {
     }
 
     /// The jump of view V that waits for its text ends.
-    fn end_target(&mut self, v: Obj<ViewModel>) {
+    pub(super) fn end_target(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.target = None;
         }
@@ -292,6 +294,8 @@ impl Documents {
                 i64::try_from(line.saturating_sub(seen.rows / 2)).unwrap_or(0),
             );
         }
+        // and to the side, when the column is out of it
+        self.follow(v);
     }
 
     /// Whether view V's text is the start of a file whose whole is not there yet.
@@ -337,6 +341,7 @@ impl Documents {
             .round()
             .min((seen.width / cell).floor())
             .max(0.0) as u32;
+        let col = col.saturating_add(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
         Some(map.to_buffer(buf, DisplayPoint { row, col }))
     }
 
@@ -362,9 +367,7 @@ impl Documents {
     /// thumb is held, and it comes under the pointer when the press was beside it. The view, and how far under the
     /// thumb's top the pointer holds it ([`Documents::drag_thumb`]); none when AT is on no scroll bar.
     pub fn press_bar(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, f32)> {
-        let hit = self.hit(window, at)?;
-        let block = hit.blocks.iter().copied().find(|b| self.focusable(*b))?;
-        let v = self.view_at_block(block)?;
+        let (block, v) = self.view_under(window, at)?;
         let (_, seen) = self.seen(v.key())?;
         seen.bar_x.filter(|x| at.0.0 >= *x)?;
         self.inp.wanted.remove(&window);
@@ -405,6 +408,17 @@ impl Documents {
 }
 
 impl crate::DocStore {
+    /// Column COL is at the left edge of view N; whether that changed.
+    pub(crate) fn scroll_left(&self, n: u64, col: usize) -> bool {
+        self.update(|s| {
+            s.views.get_mut(&n).is_some_and(|v| {
+                let moved = v.scroll.left_col != col;
+                v.scroll.left_col = col;
+                moved
+            })
+        })
+    }
+
     /// Line LINE is at the top of view N; whether that changed.
     pub(crate) fn scroll(&self, n: u64, line: usize) -> bool {
         self.update(|s| {

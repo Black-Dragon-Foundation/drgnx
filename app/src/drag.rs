@@ -6,8 +6,8 @@
 //! [`App::pointer_move`] and [`App::pointer_release`] are the whole path. There is one drag at a time, here.
 
 use kvardi::Lp;
-use mynd::Obj;
 use mynd::view::ViewModel;
+use mynd::{Grip, Obj};
 use smidja::{
     Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
 };
@@ -35,7 +35,26 @@ enum Held {
         n: u64,
         grab: f32,
     },
+    /// The text of a file's view: the selection goes from what the press selected (`grip`) to the pointer, last seen
+    /// at `at` (window px).
+    Select {
+        view: Obj<ViewModel>,
+        n: u64,
+        grip: Grip,
+        at: (f32, f32),
+    },
 }
+
+/// The last press on a file's text in a window: what tells a double or a triple press.
+pub(crate) struct Press {
+    time_ns: u64,
+    at: (f32, f32),
+    count: u32,
+}
+
+/// Two presses this close in time and place are one gesture.
+const DOUBLE_NS: u64 = 500_000_000;
+const DOUBLE_PX: f32 = 4.0;
 
 impl App {
     /// The pointer's px in the window's units, as the documents' logical px.
@@ -172,19 +191,56 @@ impl App {
 
     /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the
     /// release is no click. None when AT is on no view (the click's path takes it).
-    pub(crate) fn view_press(&mut self, os: u64, at: (f32, f32)) -> Option<Changed> {
+    pub(crate) fn view_press(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> Option<Changed> {
         if self.palette.at == Some(os) || self.docs.docs().picking().is_some() {
             return None;
         }
+        // a divider whose hit area reaches over the view's edge wins
+        if self.active_drag.is_some() {
+            return None;
+        }
         let lp = self.lp_at(os, at);
-        let (view, grab) = self.docs.documents().press_bar(os, lp)?;
-        let n = self.docs.docs().view_number(view);
-        self.active_drag = Some(Active {
-            os,
-            held: Held::Thumb { view, n, grab },
-        });
+        let held = match self.docs.documents().press_bar(os, lp) {
+            Some((view, grab)) => {
+                let n = self.docs.docs().view_number(view);
+                Held::Thumb { view, n, grab }
+            }
+            // a control that lies in the text takes its own click
+            None if self.docs.docs().press_at(os, lp).is_some() => return None,
+            None => {
+                let count = self.press_count(os, at, time_ns);
+                let docs = self.docs.documents();
+                let (view, grip) = docs.press_text(&mut self.engine, os, lp, count)?;
+                let n = docs.view_number(view);
+                Held::Select { view, n, grip, at }
+            }
+        };
+        let view = match held {
+            Held::Thumb { view, .. } | Held::Select { view, .. } => view,
+            Held::Workbench(_) => return None,
+        };
+        self.active_drag = Some(Active { os, held });
         self.work_in(os, view);
+        self.sync_chrome();
         Some(self.dirty(os))
+    }
+
+    /// Which press in a row the press at AT in window OS is: 1, 2 or 3, and 1 again. A press with no time (the
+    /// compositor gave none) is always a first one.
+    fn press_count(&mut self, os: u64, at: (f32, f32), time_ns: u64) -> u32 {
+        let count = match self.presses.get(&os) {
+            Some(p)
+                if time_ns != 0
+                    && time_ns.saturating_sub(p.time_ns) <= DOUBLE_NS
+                    && (at.0 - p.at.0).abs() <= DOUBLE_PX
+                    && (at.1 - p.at.1).abs() <= DOUBLE_PX =>
+            {
+                p.count % 3 + 1
+            }
+            _ => 1,
+        };
+        self.presses.insert(os, Press { time_ns, at, count });
+        count
     }
 
     /// The group that shows view VIEW is the one worked in: the commands and the status bar act on its file.
@@ -249,7 +305,54 @@ impl App {
                 self.active_drag = Some(a);
                 if moved { self.dirty(os) } else { hovered }
             }
+            Held::Select {
+                view,
+                n,
+                grip,
+                at: last,
+            } => {
+                let (view, n, grip) = (*view, *n, *grip);
+                *last = at;
+                let docs = self.docs.documents();
+                if docs.view_number(view) != n {
+                    return hovered;
+                }
+                let changed = docs.drag_text(&mut self.engine, view, grip, (x, y));
+                self.active_drag = Some(a);
+                if changed {
+                    self.sync_chrome();
+                    return self.dirty(os);
+                }
+                // with no frame on its way, the first step beyond an edge is made here
+                if self.idle(os) {
+                    let stepped = self.drag_tick(os);
+                    if stepped != Changed::Nothing {
+                        return stepped;
+                    }
+                }
+                hovered
+            }
         }
+    }
+
+    /// A drag of a selection whose pointer is beyond its view goes one step: once for each frame callback of window
+    /// OS, so it needs no timer. At an end of the text nothing moves, and no further frame is asked for.
+    pub(crate) fn drag_tick(&mut self, os: u64) -> Changed {
+        let Some(&Held::Select { view, n, grip, at }) = self
+            .active_drag
+            .as_ref()
+            .filter(|a| a.os == os)
+            .map(|a| &a.held)
+        else {
+            return Changed::Nothing;
+        };
+        let lp = self.lp_at(os, at);
+        let docs = self.docs.documents();
+        if docs.view_number(view) != n || !docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+            return Changed::Nothing;
+        }
+        self.sync_chrome();
+        self.dirty(os)
     }
 
     /// The primary button went up at AT: the drag ends in its one command. True in the answer's `Changed` when a drag
@@ -261,7 +364,7 @@ impl App {
         }
         let drag = match a.held {
             Held::Workbench(drag) => drag,
-            Held::Thumb { .. } => return Some(Changed::Nothing),
+            Held::Thumb { .. } | Held::Select { .. } => return Some(Changed::Nothing),
         };
         if !drag.started() {
             return None;

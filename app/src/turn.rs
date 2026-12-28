@@ -40,7 +40,12 @@ impl App {
             }
             match done {
                 Err(e) if matches!(act, WindowAct::Copy(_)) => {
-                    out = self.command_failed("file.copy-path", &e);
+                    // a copy from a file's view is the text's, else the Explorer's path
+                    let id = match self.docs.documents().focused_view(window) {
+                        Some(_) => "edit.copy",
+                        None => "file.copy-path",
+                    };
+                    out = self.command_failed(id, &e);
                 }
                 Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
                 Ok(()) => {}

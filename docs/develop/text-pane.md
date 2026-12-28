@@ -28,13 +28,23 @@ is read into memory (`skjal::Document::view_bytes`), so no file stays open for i
 
 ## Keys and the pointer
 
-`app/src/nav.rs` holds the commands. They act on the file that shows in the focused group.
+`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands. They act on the
+view that has the focus, else on the file that shows in the focused group.
 
 | Command | VS Code | Emacs |
 |---|---|---|
-| `view.scroll-up`, `view.scroll-down` | `up`, `down`, `ctrl+up`, `ctrl+down` | `up`, `down`, `C-p`, `C-n` |
-| `view.page-up`, `view.page-down` | `pageup`, `pagedown` | `M-v`, `C-v` |
-| `view.top`, `view.bottom` | `ctrl+home`, `ctrl+end` | `M-<`, `M->` |
+| `cursor.up`, `cursor.down` | `up`, `down` | `up`, `down`, `C-p`, `C-n` |
+| `cursor.left`, `cursor.right` | `left`, `right` | `left`, `right`, `C-b`, `C-f` |
+| `cursor.word-left`, `cursor.word-right` | `ctrl+left`, `ctrl+right` | `M-b`, `M-f` |
+| `cursor.line-start`, `cursor.line-end` | `home`, `end` | `home`, `end`, `C-a`, `C-e` |
+| `cursor.doc-start`, `cursor.doc-end` | `ctrl+home`, `ctrl+end` | `M-<`, `M->` |
+| `cursor.page-up`, `cursor.page-down` | `pageup`, `pagedown` | `pageup`, `pagedown`, `M-v`, `C-v` |
+| `select.*` of each | the same with `shift` | the same with `shift` (the ends of the file: `C-S-home`, `C-S-end`) |
+| `select.all` | `ctrl+a` | no key: `C-x h` needs two |
+| `select.set-mark` | no key | `C-SPC` |
+| `edit.copy` | `ctrl+c` | `M-w` |
+| `view.scroll-up`, `view.scroll-down` | `ctrl+up`, `ctrl+down` | no key |
+| `view.page-up`, `view.page-down`, `view.top`, `view.bottom` | no key | no key |
 | `view.goto-line` | `ctrl+g` | `M-g g` |
 | `view.keep` | `ctrl+k enter` | no key |
 
@@ -50,9 +60,30 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
 clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
 
-A press in the text puts the cursor at the nearest character. A file that fits its view has no scroll bar. The cursor
-does not move with the arrow keys: they scroll. A key that would change the text says that the file is read only, one
+A file that fits its view has no scroll bar. A key that would change the text says that the file is read only, one
 time for each tab.
+
+## The cursor and the selection
+
+Each view has its own cursor and selection (the view's in the document store), so two panes on one file keep two. The
+moves are in `crates/ui/mynd/src/view/motion.rs`:
+
+- A step is one grapheme. A line ends before its `\r`. A move never goes past the last line that is drawn.
+- Up and Down keep the column that the first of them started at, counted in the cells that the user sees (a tab is up
+  to 4, a wide character 2). Any other move and a press forget it. Up on the first line goes to the start of the text,
+  Down on the last to its end. Page Up and Down move the cursor and the text by one page.
+- A move by words skips blanks, then a run of letters, digits and `_`, or of other signs.
+- A move without `shift` ends a selection; Left and Right put the cursor at its start or end.
+- The view follows the cursor, down and to the side. The wheel and the thumb do not move the cursor: the next cursor
+  key brings the view back to it.
+- A file that is read again after it changed on the disk keeps the cursor's line and column, and no selection.
+- Copy puts the selected text on the clipboard. With nothing selected it does nothing.
+
+The pointer acts at the press, not at the release. A press puts the cursor, a second press in the same place within
+500 ms selects the word, a third the line. A drag selects from there by the same unit. A drag beyond the top or bottom
+edge scrolls one line for each frame callback (`App::drag_tick`), so it takes no timer, and it stops at the ends of the
+text; beyond a side edge the view follows the selection along a long line. The release, a leave of the pointer and the
+close of the window or view end the drag. A move changes its own window only.
 
 ## The scroll bar
 

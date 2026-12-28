@@ -151,6 +151,8 @@ pub struct App {
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
     pub(crate) active_drag: Option<crate::drag::Active>,
+    /// The last press on a file's text in each window ([`crate::drag`]).
+    pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -431,6 +433,7 @@ impl App {
             post,
             model: None,
             active_drag: None,
+            presses: BTreeMap::new(),
             link,
             ask: None,
             _index: Index::none(),
@@ -951,6 +954,7 @@ impl App {
         self.end_open(id);
         self.end_composition(id);
         self.end_view_drag(id);
+        self.presses.remove(&id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -1027,7 +1031,7 @@ impl App {
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
-                    if let Some(got) = self.view_press(ev.window, at) {
+                    if let Some(got) = self.view_press(ev.window, at, ev.time_ns) {
                         return Ok(if got == Changed::Nothing { scaled } else { got });
                     }
                 }
@@ -1116,7 +1120,9 @@ impl App {
                     let shown = w.commits;
                     w.recent_seen.clone_from(&w.recent_drawn);
                     self.docs.documents().shown(ev.window);
-                    self.say_waits(ev.window, shown) || dirty
+                    let due = self.say_waits(ev.window, shown) || dirty;
+                    // a drag beyond a view's edge goes one step for each frame callback
+                    self.drag_tick(ev.window).redraws() || due
                 } else {
                     w.flight == Flight::Free && dirty
                 }
@@ -1146,6 +1152,13 @@ impl App {
         } else {
             Changed::Nothing
         })
+    }
+
+    /// Whether window OS has no frame on its way and none to draw.
+    pub(crate) fn idle(&self, os: u64) -> bool {
+        self.windows
+            .get(&os)
+            .is_some_and(|w| w.flight == Flight::Free && !w.dirty)
     }
 
     /// The block that a click at AT (window px) in window OS acts on.

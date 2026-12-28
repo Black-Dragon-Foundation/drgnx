@@ -420,6 +420,9 @@ impl Emit<'_> {
             .map(|(_, head)| map.to_display(buf, *head).row)
             .filter(|row| shown(*row));
         let cell = |col: u32| (col as f32 * cell_px).round() as i32;
+        // how far the view is moved to the side: the text before it is cut off at the left edge
+        let left = u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX);
+        let shift = cell(left);
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
         let mut drawn = Drawn::default();
@@ -449,8 +452,16 @@ impl Emit<'_> {
                 if !shown(row) {
                     continue;
                 }
-                let x0 = if row == a.row { cell(a.col) } else { 0 };
-                let x1 = if row == z.row { cell(z.col) } else { r.w };
+                let x0 = if row == a.row {
+                    (cell(a.col) - shift).max(0)
+                } else {
+                    0
+                };
+                let x1 = if row == z.row {
+                    (cell(z.col) - shift).max(0)
+                } else {
+                    r.w
+                };
                 if x1 <= x0 && bk.deco != Deco::CurrentLine && bk.deco != Deco::Link {
                     continue;
                 }
@@ -506,10 +517,11 @@ impl Emit<'_> {
         let bar_w = Lp(2.0).to_px(s).0.max(1);
         for (w, head) in &carets {
             let at = map.to_display(buf, *head);
-            if !shown(at.row) || cell(at.col) > r.w {
+            let across = cell(at.col) - shift;
+            if !shown(at.row) || across < 0 || across > r.w {
                 continue;
             }
-            let bar = Rect::new(Px(r.x + cell(at.col)), Px(y_of(at.row)), Px(bar_w), Px(lh));
+            let bar = Rect::new(Px(r.x + across), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
                 if vin.focused && vin.blink {
                     // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour
@@ -581,7 +593,18 @@ impl Emit<'_> {
                 self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
             }
             let row = (line.row, line.text.as_str(), line.spans.as_slice());
-            self.coloured_row(b, name, row, *row_r, r.intersect(&clip))?;
+            // a very long line's text is a part of it: it starts at that part's column
+            let from = if left == 0 {
+                0
+            } else {
+                let start = buf
+                    .line_chars(line.buffer_line)
+                    .map_or(line.chars.start, |l| l.start);
+                u32::try_from(line.chars.start.saturating_sub(start)).unwrap_or(u32::MAX)
+            };
+            let over = cell(from) - shift;
+            let moved = Rect::new(Px(r.x + over), Px(row_r.y), Px(r.w - over), Px(row_r.h));
+            self.coloured_row(b, name, row, moved, r.intersect(&clip))?;
             drawn
                 .rows
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
@@ -813,7 +836,7 @@ pub(crate) fn excerpt_lines(x: &skjal::Excerpts, docs: &Docs) -> Vec<String> {
 
 /// Pane P's display map of VIEW for CFG, caught up with BUF: made again when the width or the cell changed, synced
 /// when it is older than its buffer; the preedit is its inlay at the user's caret.
-fn sync_map(
+pub(super) fn sync_map(
     p: &mut Pane,
     buf: &Buffer,
     view: &View,

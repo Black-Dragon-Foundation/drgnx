@@ -14,6 +14,7 @@ mod a11y;
 mod deco;
 mod excerpts;
 mod ime;
+mod motion;
 mod nav;
 mod rows;
 
@@ -31,6 +32,7 @@ use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
+pub use motion::{Grip, Motion};
 pub use nav::ScrollBy;
 pub(crate) use rows::ViewIn;
 
@@ -69,6 +71,10 @@ pub(crate) struct Pane {
     /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
     /// is read. A scroll, a click or another jump ends it.
     pub target: Option<(usize, usize)>,
+    /// The column that Up and Down keep, set by the first of them; any other move and a press end it.
+    pub goal: Option<u32>,
+    /// The mark is set: the moves select from it.
+    pub mark: bool,
 }
 
 /// What a view's last frame drew, logical px.
@@ -345,6 +351,8 @@ impl Documents {
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,
+                goal: None,
+                mark: false,
             },
         );
         Ok(obj)

@@ -428,6 +428,9 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
+            i if i.starts_with("cursor.") || i.starts_with("select.") || i == "edit.copy" => {
+                self.cursor_command(os, i)
+            }
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {

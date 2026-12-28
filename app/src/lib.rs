@@ -5,6 +5,7 @@ pub mod args;
 pub mod background;
 pub mod chooser;
 pub mod chrome;
+pub(crate) mod cursor;
 pub mod displays;
 pub mod drag;
 pub mod embedder;

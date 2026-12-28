@@ -536,8 +536,8 @@ fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
         common::draw(app, b, 1);
         app.window_rows(1)
     };
-    assert_eq!(press(&mut app, lykill::Named::Down, false)[0], "    let x1 = 1;");
-    assert_eq!(press(&mut app, lykill::Named::Up, false)[0], "    let x0 = 0;");
+    assert_eq!(press(&mut app, lykill::Named::Down, true)[0], "    let x1 = 1;");
+    assert_eq!(press(&mut app, lykill::Named::Up, true)[0], "    let x0 = 0;");
     assert_ne!(press(&mut app, lykill::Named::PageDown, false)[0], "    let x1 = 1;");
     let end = press(&mut app, lykill::Named::End, true);
     assert_eq!(end.last().map(String::as_str), Some("    let x199 = 199;"));
