@@ -413,6 +413,71 @@ fn the_hub_hears_that_a_disk_pass_removed_a_result() {
     .unwrap();
 }
 
+/// [D] (the user, 2026-12-28) The hub's setting `disk.stack-max` reaches the runner's books: the result of that many parts is
+/// one folder after its build ended, and the report that follows has the size of that folder. Nothing else has to happen.
+#[test]
+fn a_result_of_the_set_depth_is_joined_after_its_build() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        let set = forseti::disk::policy::RawPolicy {
+            stack_max: Some(2),
+            ..Default::default()
+        };
+        let role = forseti::MachineRole::Dedicated;
+        let policy = forseti::disk::policy::resolve(1000 * GB, role, &set, Default::default()).0;
+        let mut reg = Register::open(b, &c.root()).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        c.start("b1", &build("k1"));
+        c.end("b1", "Pass", "");
+        c.start("b2", &build("k2"));
+        let (_, frames) = c.end("b2", "Pass", "");
+        let Some(State::Ready { parts, .. }) = c.state("b2") else {
+            panic!("{:?}", c.state("b2"));
+        };
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        // where nothing stacks, a build works in a copy: it has one part from its start
+        if crate::sync::share::probe(b, &c.root()).facts.overlay {
+            assert_eq!(parts[0].0, "b2.1.target.flat1");
+            let last = frames.iter().rev().find_map(|f| match f {
+                Frame::Disk(r) => Some(r),
+                _ => None,
+            });
+            let items = &last.expect("a report after the join").items;
+            let flat = items.iter().find(|i| i.id == "part:b2.1.target.flat1");
+            let flat = flat.expect("the report has the folder");
+            assert!(flat.sizing.settled(), "{flat:?}");
+        }
+    })
+    .unwrap();
+}
+
+/// [D] (the user, 2026-12-28: 143 GB that each job needed read as idle) The report says of a part that a job needs what holds
+/// it, and of the same part without a need that it is kept.
+#[test]
+fn a_part_that_a_job_needs_is_reported_as_held() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("b1"));
+        c.end("b1", "Pass", "");
+        let mut reason = |needed: Vec<Name>| {
+            c.s.handle(b, Frame::Results { needed });
+            c.out.take();
+            assert!(c.s.disk_report() == Next::Go);
+            let frames = c.out.take();
+            let report = frames.iter().find_map(|f| match f {
+                Frame::Disk(r) => Some(r),
+                _ => None,
+            });
+            report.expect("a report").states["part:b1.1.target"].reason()
+        };
+        let held = reason(vec![Name::new("b1", "target")]);
+        assert_eq!(held, "held by a job that runs or waits");
+        assert_eq!(reason(vec![]), "in budget");
+    })
+    .unwrap();
+}
+
 /// The loop's events by hand (a pump and an owed look before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(

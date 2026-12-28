@@ -19,37 +19,56 @@ use crate::sync::register::{PARTS, Register, epoch_s};
 /// A result that is in one part now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flat {
-    pub name: Name,
     /// How many parts it had.
     pub from: usize,
     pub secs: f64,
 }
 
-/// A flat folder for each result under ROOT that has STACK_MAX parts or more, all of them on the disk. Jobs that read the
-/// parts keep them. One that fails leaves its result on its parts, and the log says why.
-pub fn flatten(b: &saman::Blocking, root: &Path, stack_max: usize) -> villa::Result<Vec<Flat>> {
+/// The result that [`flatten`] worked on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tried {
+    pub name: Name,
+    /// None: it stays on its parts, and the log says why.
+    pub flat: Option<Flat>,
+}
+
+/// A flat folder for one result under ROOT: the newest that is owed one ([`forseti::results::Results::owed_flat`], MOST parts)
+/// and is not in SKIP. None: no result is owed one. One in a call, so the caller's other work comes between two of them. Jobs
+/// that read the parts keep them.
+pub fn flatten(
+    b: &saman::Blocking,
+    root: &Path,
+    most: usize,
+    skip: &BTreeSet<Name>,
+) -> villa::Result<Option<Tried>> {
     let mut reg = Register::open(b, root)?;
     let owed: Vec<Name> = reg
         .results()
-        .owed_flat(stack_max)
+        .owed_flat(most)
+        .iter()
         .map(|r| r.name.clone())
+        .filter(|n| !skip.contains(n))
         .collect();
-    let mut done = vec![];
+    let mut last = None;
     for name in owed {
-        match one(b, &mut reg, root, &name) {
+        let flat = match one(b, &mut reg, root, &name) {
             Ok(Some(f)) => {
                 annall::eline!(
                     "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
                     f.from,
                     f.secs
                 );
-                done.push(f);
+                Some(f)
             }
-            Ok(None) => {}
-            Err(e) => annall::eline!("the results of builds: {name} stays on its parts: {e}"),
-        }
+            Ok(None) => None,
+            Err(e) => {
+                annall::eline!("the results of builds: {name} stays on its parts: {e}");
+                None
+            }
+        };
+        last = Some(Tried { name, flat });
     }
-    Ok(done)
+    Ok(last)
 }
 
 /// The flat folder of NAME; none when the result changed since it was named.
@@ -94,7 +113,6 @@ fn one(
         s.item(&item_id(&flat.0), Change::Measuring)
     })?;
     Ok(Some(Flat {
-        name: name.clone(),
         from: parts.len(),
         secs: lap.secs(),
     }))

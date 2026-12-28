@@ -482,6 +482,30 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] (2026-12-28: the history of a busy day was empty, and nothing said why) A day file larger than a small file gives
+    /// the window that is asked for, and a record that is half written at its end hides no other one.
+    #[test]
+    fn a_day_file_of_any_size_gives_the_window_that_is_asked_for() {
+        use std::io::Write as _;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let records = eitri::SMALL_FILE / RECORD as u64 + 100;
+            let day: Vec<Record> = (0..records).map(|i| bucket(i * 400, 1.0, 1.0)).collect();
+            assert_eq!(day_of(records * 400), 0, "all of them are of one day");
+            s.append(b, &day).unwrap();
+            let file = t.path().join("1970-01-01.bin");
+            let mut f = eitri::open_append(b, &file, None).unwrap();
+            f.write_all(&[1; 10]).unwrap();
+            let len = eitri::fs::metadata(b, &file).unwrap().len();
+            assert!(len > eitri::SMALL_FILE, "the row can fail: {len}");
+            let from = (records - 3) * 400;
+            assert_eq!(s.read(b, from, DAY_MS), day[day.len() - 3..]);
+            assert_eq!(s.read(b, 0, 800), day[..2]);
+        })
+        .unwrap();
+    }
+
     /// [D] pure (a folder): the stored series never loses a peak; a range as stored hands back each bucket's own
     /// min, max, mean and last.
     #[test]

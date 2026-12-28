@@ -240,6 +240,8 @@ pub struct RawPolicy {
     pub reserve: Option<Size>,
     /// The most bytes a plain copy of a build result may take where the file system neither clones nor overlays.
     pub share_copy_cap: Option<Size>,
+    /// The most parts of a build's result ([`crate::share::STACK_MAX`]).
+    pub stack_max: Option<u32>,
     pub max_removals: Option<u32>,
     pub max_pass_s: Option<u64>,
     pub pace_io_pct: Option<f64>,
@@ -354,6 +356,10 @@ fn default_share_copy_cap() -> u64 {
     crate::share::COPY_CAP_BYTES
 }
 
+fn default_stack_max() -> u32 {
+    0
+}
+
 fn default_slice_bytes() -> u64 {
     SLICE_BYTES
 }
@@ -394,6 +400,10 @@ pub struct DiskPolicy {
     /// overlays ([`crate::share`]). A policy of an older hub has none: the default (audit C8).
     #[serde(default = "default_share_copy_cap")]
     pub share_copy_cap: u64,
+    /// The most parts of a build's result: one of this many is joined into one flat folder ([`crate::results::Depth`]). A
+    /// policy of an older hub has none: the default.
+    #[serde(default = "default_stack_max")]
+    pub stack_max: u32,
     /// The owner's quota, when one is set: step 2 takes what is over it.
     pub quota: Option<u64>,
     pub max_removals: u32,
@@ -626,6 +636,7 @@ pub fn resolve(
         total,
         reserve,
         share_copy_cap,
+        stack_max: u32::MAX,
         quota: caps.quota,
         max_removals: parent.max_removals.unwrap_or(64),
         max_pass_s: parent.max_pass_s.unwrap_or(60),

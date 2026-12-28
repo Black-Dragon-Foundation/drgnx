@@ -112,6 +112,12 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "Where the file system neither clones nor overlays, a new output folder is a plain copy only up to this size; a bigger one starts empty (default 2 GiB).",
     ),
     (
+        "stack-max",
+        Role::Parent,
+        Shape::Count,
+        "The most layers of a build's result; a result of this many is joined into one flat folder of links, so the layers of older builds can go (default 8, 2 or more; the file system may allow fewer).",
+    ),
+    (
         "report-paths",
         Role::Parent,
         Shape::Paths,
@@ -683,6 +689,23 @@ mod tests {
             assert!(check(key.shape, &good).is_ok(), "{} {good}", key.name);
             assert!(check(key.shape, &bad).is_err(), "{} {bad}", key.name);
         }
+    }
+
+    // one layer is flat already: a depth of 1 has no layer for the next build, and 0 says nothing
+    #[test]
+    fn the_depth_of_a_result_is_two_or_more() {
+        let key = keys().iter().find(|k| k.name == "disk.stack-max").unwrap();
+        for good in [2, 8, 64] {
+            assert!(check(key.shape, &json!(good)).is_ok(), "{good}");
+        }
+        for bad in [json!(1), json!(0), json!(-8), json!(2.5), json!("8")] {
+            let said = check(key.shape, &bad).map_err(|e| e.to_string());
+            let refused = said.as_ref().is_err_and(|e| e.contains("2 or more"));
+            assert!(refused, "{bad}: {said:?}");
+        }
+        let mut raw = RawPolicy::default();
+        apply(&mut raw, "stack-max", &json!(4)).unwrap();
+        assert_eq!(raw.stack_max, Some(4));
     }
 
     // an agent's `settings_change` may not set what a repository may not: the disk budget is the user's

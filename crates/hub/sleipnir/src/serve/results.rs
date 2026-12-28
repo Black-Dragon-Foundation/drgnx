@@ -20,7 +20,7 @@ use super::{Next, Serve, calls, note};
 use crate::jobs::phases;
 use crate::sync::outputs::{self, Lend, Pooled, StartFact};
 use crate::sync::register::Register;
-use crate::sync::results::{self as store, Ask, Ending, Start, StartError, Store, Want};
+use crate::sync::results::{self as store, Ask, Ending, Limits, Start, StartError, Store, Want};
 use crate::sync::share;
 use hofr::Frame;
 
@@ -160,10 +160,14 @@ fn tail(b: &saman::Blocking, at: &Path) -> std::io::Result<String> {
 impl Ctx {
     /// The results of this runner, for a start of the attempt in DIR.
     fn results(&self, b: &saman::Blocking, dir: &Path) -> Store {
-        let copy_cap = self.disk_policy(b).share_copy_cap;
+        let policy = self.disk_policy(b);
+        let limits = Limits {
+            copy_cap: policy.share_copy_cap,
+            stack_max: policy.stack_max,
+        };
         // the probe runs a process: its time has a row of its own in the attempt's phases
         let lap = stund::Lap::start();
-        let store = Store::new(&self.cfg.root, share::probe(b, &self.cfg.root), copy_cap);
+        let store = Store::new(&self.cfg.root, share::probe(b, &self.cfg.root), limits);
         let row = phases::row(name::OUTPUTS_PROBE, &lap);
         note("the phase of the probe", phases::note_all(b, dir, [row]));
         store
@@ -293,7 +297,7 @@ impl Ctx {
             _ => Ending::Cut,
         };
         // an end asks nothing of the file system, so it is not probed
-        let results = Store::new(&self.cfg.root, share::Probed::default(), 0);
+        let results = Store::records(&self.cfg.root);
         let mut parts = vec![];
         for start in got.starts {
             let mut part = LayerEnd::of(b, &start);
@@ -311,14 +315,11 @@ impl Ctx {
         store::sync(b, &self.cfg.root)?;
         let reg = Register::open(b, &self.cfg.root)?;
         // the probe runs a process: only where a result has parts to join
-        if reg.results().owed_flat(2).next().is_none() {
+        if reg.results().owed_flat(2).is_empty() {
             return Ok(());
         }
         let most = share::probe(b, &self.cfg.root).facts.stack_max as usize;
-        for flat in store::flatten(b, &self.cfg.root, most)? {
-            annall::eline!("sleipnir serve: the results of builds: {flat:?}");
-        }
-        Ok(())
+        store::flatten(b, &self.cfg.root, most.max(2), &BTreeSet::new()).map(|_| ())
     }
 }
 
@@ -360,7 +361,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 // a record alone: the file system is not probed
-                Store::new(&ctx.cfg.root, share::Probed::default(), 0).needed(b, names)
+                Store::records(&ctx.cfg.root).needed(b, names)
             },
             move |s, _, done| {
                 if let Err(e) = done.and_then(|r| r) {
