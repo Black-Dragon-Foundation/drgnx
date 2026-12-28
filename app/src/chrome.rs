@@ -43,9 +43,10 @@ pub const PARTS: [(&str, &str); 10] = [
     ("palette", include_str!("../chrome/palette.luau")),
 ];
 
-/// The width of the notices' stack (logical px) and the room each toast takes.
-const TOAST_W: f32 = 360.0;
+/// The width of the notices' stack (logical px), the room each toast takes, and what a button adds to it.
+const TOAST_W: f32 = 340.0;
 const TOAST_H: f32 = 84.0;
+const TOAST_BUTTON: f32 = 30.0;
 /// How far the stack stands from the lower and the right edge of the editor (the look's notice).
 const TOAST_EDGE: f32 = 16.0;
 /// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,
@@ -179,7 +180,17 @@ impl ChromeDocs {
         mode: Mode,
         notices: Arc<Notices>,
     ) -> villa::Result<ChromeDocs> {
-        let mut docs = Documents::new();
+        ChromeDocs::over(b, e, mode, notices, Documents::new())
+    }
+
+    /// [`ChromeDocs::new`] in DOCS, which can have the text of files.
+    pub fn over(
+        b: &saman::Blocking,
+        e: &mut Engine,
+        mode: Mode,
+        notices: Arc<Notices>,
+        mut docs: Documents,
+    ) -> villa::Result<ChromeDocs> {
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         let titles = command_titles()?;
@@ -573,7 +584,7 @@ impl ChromeDocs {
             Args::new().with_list(toasts),
             Placement {
                 window: w,
-                rect: stack(size, 0, 0.0),
+                rect: stack(size, (0, 0), 0.0),
             },
         )?;
         self.open.insert(
@@ -656,8 +667,9 @@ impl ChromeDocs {
         self.open.get(&w).map(|o| o.notices)
     }
 
-    /// Window W is SIZE now, with TOASTS toasts showing and RIGHT px of docks at the right of its editor.
-    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize, right: f32) {
+    /// Window W is SIZE now, with TOASTS toasts showing (and how many of them have a button) and RIGHT px of docks at the
+    /// right of its editor.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: (usize, usize), right: f32) {
         let Some(o) = self.open.get(&w) else { return };
         let (win, not, pal) = (o.window, o.notices, o.palette);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
@@ -742,11 +754,11 @@ fn palette_rect(size: (f32, f32)) -> LpRect {
     )
 }
 
-/// The notices' stack at the lower right of the editor, as tall as N toasts (no toast: no area, so it takes no click).
-/// RIGHT is the width of what stands at the right of the editor's card.
-fn stack(size: (f32, f32), n: usize, right: f32) -> LpRect {
+/// The notices' stack at the lower right of the editor, as tall as its N toasts, BUTTONS of them with a button (no toast:
+/// no area, so it takes no click). RIGHT is the width of what stands at the right of the editor's card.
+fn stack(size: (f32, f32), (n, buttons): (usize, usize), right: f32) -> LpRect {
     let bottom = size.1 - STATUS_H - TOAST_EDGE;
-    let h = (TOAST_H * n as f32).min(bottom.max(0.0));
+    let h = (TOAST_H * n as f32 + TOAST_BUTTON * buttons as f32).min(bottom.max(0.0));
     LpRect::new(
         Lp((size.0 - right - CARD_GAP - TOAST_EDGE - TOAST_W).max(0.0)),
         Lp(bottom - h),

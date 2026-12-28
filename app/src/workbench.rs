@@ -114,6 +114,15 @@ bod::command! {
 }
 
 bod::command! {
+    id: "notices.act",
+    title: "Do what a notice offers",
+    doc: "Run the command of the notice's button in the window that shows it, and take the notice away. A click on the button runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(json!({ "notices": "act" })),
+}
+
+bod::command! {
     id: "chrome.reset",
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
@@ -147,13 +156,21 @@ impl App {
         for id in &ids {
             self.docs.close_window(&mut self.engine, *id);
         }
-        self.docs =
-            crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
+        // the texts, their undo and the saves on their way go over to the new documents
+        let texts = mynd::Documents::succeed(self.docs.documents());
+        self.docs = crate::chrome::ChromeDocs::over(
+            b,
+            &mut self.engine,
+            mode,
+            self.notices.clone(),
+            texts,
+        )?;
         self.install_explorer();
         install_documents(self.docs.documents(), &self.welcome, &self.palette);
         // the views were the old documents': each tab's place and view is made again
         self.reset_panes();
         self.sync_panes();
+        self.let_go_files();
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -369,6 +386,10 @@ impl App {
         // a tab's place is registered before a window's view names it
         self.sync_panes();
         self.mark_file_tabs();
+        let unsaved = self.unsaved_paths();
+        if let Some(x) = self.explorer.as_mut() {
+            x.set_unsaved(&mut self.engine, &unsaved);
+        }
         self.say_held();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
@@ -521,6 +542,11 @@ impl App {
                 eol: file.eol,
                 language: file.language,
                 opening,
+                // the marks of the tabs were set in this step
+                unsaved: crate::nav::shown_tab(parts, win)
+                    .and_then(|t| parts.tabs.get(&t))
+                    .filter(|t| t.dirty)
+                    .map_or_else(String::new, |_| "Not saved".to_owned()),
                 hold,
                 empty,
                 ..StatusBar::default()
@@ -627,17 +653,28 @@ impl App {
 
     fn press_command(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         match id {
-            "notices.dismiss" => {
+            "notices.dismiss" | "notices.act" => {
                 let row = arg.and_then(|a| a.downcast::<NoticeRow>());
-                let Some(id) = row.and_then(|o| self.rows.id_of(&mut self.engine, o)) else {
+                let Some(notice) = row.and_then(|o| self.rows.id_of(&mut self.engine, o)) else {
                     return Changed::Nothing;
                 };
-                match self.notices.dismiss(tidindi::NoticeId(id)) {
-                    Ok(()) => self.all_dirty(),
-                    Err(e) => {
-                        tracing::debug!("a notice was not dismissed: {e}");
-                        Changed::Nothing
-                    }
+                let action = self
+                    .rows
+                    .toast_rows(&mut self.engine)
+                    .into_iter()
+                    .find(|r| id == "notices.act" && r.id == notice)
+                    .map(|r| r.action)
+                    .unwrap_or_default();
+                if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
+                    tracing::debug!("a notice was not dismissed: {e}");
+                    return Changed::Nothing;
+                }
+                match action.as_str() {
+                    "file.open-unsaved" => match self.open_unsaved(os) {
+                        Ok(changed) => changed,
+                        Err(e) => self.command_failed(&action, &e),
+                    },
+                    _ => self.all_dirty(),
                 }
             }
             "tab.activate" | "tab.close" => {
@@ -766,6 +803,7 @@ impl App {
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         Ok(self.all_dirty())
     }
+
     pub(crate) fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
         self.shell_acts.push((os, act));
         Changed::Shell

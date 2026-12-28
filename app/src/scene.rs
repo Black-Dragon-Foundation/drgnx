@@ -28,8 +28,10 @@ use std::process::ExitCode;
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
 /// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so;
 /// `file-select` has a selection over several lines, `file-code-select` one over coloured code, and `file-side` a view
-/// that is moved to the side for its cursor. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 88] = [
+/// that is moved to the side for its cursor; `file-unsaved` has files that are not saved, `file-window-closed` and
+/// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
+/// method still composes. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 100] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -114,6 +116,18 @@ pub const SCENES: [(&str, &str); 88] = [
     ("file-side-dark", "dark"),
     ("file-side-light", "light"),
     ("file-side-hc", "high-contrast"),
+    ("file-unsaved-dark", "dark"),
+    ("file-unsaved-light", "light"),
+    ("file-unsaved-hc", "high-contrast"),
+    ("file-window-closed-dark", "dark"),
+    ("file-window-closed-light", "light"),
+    ("file-window-closed-hc", "high-contrast"),
+    ("file-next-start-dark", "dark"),
+    ("file-next-start-light", "light"),
+    ("file-next-start-hc", "high-contrast"),
+    ("file-composing-dark", "dark"),
+    ("file-composing-light", "light"),
+    ("file-composing-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
@@ -132,6 +146,8 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
             "\u{928}\u{94b}\u{91f} ",
             "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
         ))
+    } else if name.starts_with("file-composing") {
+        Some(("", "\u{306b}\u{307b}\u{3093}\u{3054}"))
     } else {
         None
     }
@@ -291,7 +307,7 @@ pub fn render(
         .iter()
         .any(|p| name.starts_with(p))
     {
-        made::state(&mut app, name)?;
+        made::state(b, &mut app, name)?;
     }
     // the states with no text have nothing to colour
     let no_text = matches!(
@@ -334,6 +350,15 @@ pub fn render(
     }
     for id in made::moves(name) {
         app.cursor_command(WINDOW, id)?;
+    }
+    if name.starts_with("file-composing")
+        && let Some(view) = app.docs.docs().focused_view(WINDOW)
+    {
+        let (line, col) = made::COMPOSED_AT;
+        app.docs
+            .documents()
+            .goto_line(&mut app.engine, view, line, col);
+        app.sync_chrome();
     }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;

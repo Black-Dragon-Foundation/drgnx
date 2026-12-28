@@ -7,6 +7,9 @@
 //!
 //! A tab's place is the document `source:<tab>`, which the window's card embeds. It shows the file's text in a view
 //! block, "Waiting for PATH" with "Try again" and "Cancel" while the file is read, or the reason why there is no text.
+//!
+//! The text of a file that has more than the file ([`keeps`]) stays in the table when no tab shows it, and a file that is
+//! read again changes such a text never: its state says that the file is another one ([`App::text_stays`]).
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -21,6 +24,7 @@ use kvardi::Lp;
 use mynd::view::ViewModel;
 use runstav::path_text;
 use skald::registry::Grammars;
+use skjal::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 use skra::DocId;
 use smidja::{Ref, TabId, WorkbenchRead as _};
 use tafl::{Obj, Origin};
@@ -29,6 +33,7 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 use crate::looks::Ends;
+use crate::unsaved::is_unsaved;
 
 /// What a tab's place says when its tab is not a file.
 const NOT_A_FILE: &str = "The editor cannot show this tab yet.";
@@ -71,6 +76,7 @@ pub(crate) const GONE: &str = "deleted";
 
 /// What a notice says when the pane shows a text that is older than the file.
 const SHOWS_LAST: &str = "The editor shows the last text that it read.";
+const KEPT: &str = "Your text is not saved. It is kept.";
 
 const LOADING: u64 = 0;
 const READY: u64 = 1;
@@ -148,6 +154,8 @@ enum Read {
         path: PathBuf,
         ticket: u64,
         doc: villa::Result<Box<skjal::Document>>,
+        /// The content of the file, for a file whose text could be edited when the read started.
+        hash: Option<[u8; 32]>,
         /// The start of a huge file, with the rest still to come.
         head: bool,
         /// The watches made for the file, when it had none.
@@ -275,28 +283,94 @@ fn read_to_limit(
     }
 }
 
-/// Reads the file at PATH, whose links are followed: the document of a file of at most HUGE bytes holds its text, one
-/// of a larger file is mapped. ANSWER_HEAD takes the start of a large file, when FIRST asks for it.
+/// What a read of a file is for.
+struct Wanted {
+    path: PathBuf,
+    /// A larger file is mapped.
+    huge: u64,
+    /// Nothing of it shows yet.
+    first: bool,
+    /// Its text can be edited in this editor now: the read only says what the file has.
+    editable: bool,
+    /// The folder of the journals that have its unsaved text; none when the editor keeps no journals.
+    journals: Option<PathBuf>,
+}
+
+/// The document of a file that is read into memory, with its unsaved text of an earlier run. READONLY: the user may not
+/// write the file.
+fn text_of(
+    b: &saman::Blocking,
+    want: &Wanted,
+    bytes: &[u8],
+    readonly: bool,
+) -> villa::Result<skjal::Document> {
+    let path = &want.path;
+    let ro = if std::str::from_utf8(bytes).is_err() {
+        Some(ReadOnlyWhy::NotText)
+    } else {
+        readonly.then_some(ReadOnlyWhy::Perm)
+    };
+    let Some(root) = &want.journals else {
+        return Ok(skjal::Document::open_bytes(path, bytes, ro));
+    };
+    if want.editable {
+        return Ok(skjal::Document::open_bytes(path, bytes, ro).with_journal_root(root.clone()));
+    }
+    if skra::Journal::held_elsewhere(b, root, skra::doc_id_of(path))? {
+        let ro = ro.or(Some(ReadOnlyWhy::Elsewhere));
+        return Ok(skjal::Document::open_bytes(path, bytes, ro));
+    }
+    skjal::Document::restore_text(b, root, path, Some(bytes), ro)
+}
+
+/// Reads the file that WANT names, whose links are followed: the document of a file of at most `huge` bytes holds its
+/// text, one of a larger file is mapped. The hash of the content comes with it when the text could be edited.
+/// ANSWER_HEAD takes the start of a large file, when it is the first read.
 fn read_file(
     b: &saman::Blocking,
-    path: &Path,
-    huge: u64,
-    first: bool,
+    want: &Wanted,
     stop: &saman::Cancel,
     answer_head: impl FnOnce(skjal::Document),
-) -> villa::Result<skjal::Document> {
-    let real = eitri::fs::canonicalize(b, path)?;
+) -> villa::Result<(skjal::Document, Option<[u8; 32]>)> {
+    let path = want.path.as_path();
+    let real = match eitri::fs::canonicalize(b, path) {
+        Ok(real) => real,
+        // the file is gone: its text that was not saved is not
+        Err(e) if e.kind() == villa::Kind::NotFound && !want.editable => {
+            return match &want.journals {
+                Some(root) => skjal::Document::restore_text(b, root, path, None, None)
+                    .map(|d| (named(d), None)),
+                None => Err(e),
+            };
+        }
+        Err(e) => return Err(e),
+    };
     let mut file = eitri::open_read(b, &real)?;
     let head = text_head(&mut file)?;
-    if file.metadata()?.len() <= huge
-        && let Some(bytes) = read_to_limit(&mut file, head, huge, stop)?
+    let meta = file.metadata()?;
+    if meta.len() <= want.huge
+        && let Some(bytes) = read_to_limit(&mut file, head, want.huge, stop)?
     {
-        return Ok(named(skjal::Document::view_bytes(path, &bytes)));
+        let doc = text_of(b, want, &bytes, meta.permissions().readonly())?;
+        let hash = want.editable.then(|| skra::content_hash(&bytes));
+        return Ok((named(doc), hash));
     }
-    if first && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS) {
+    if want.first
+        && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS)
+    {
         answer_head(named(start));
     }
-    skjal::Document::view_file(b, path, &real, stop).map(named)
+    let doc = skjal::Document::view_file(b, path, &real, stop)?;
+    let hash = want
+        .editable
+        .then(|| skra::content_hash_of(doc.buffer().rope().chunks()));
+    Ok((named(doc), hash))
+}
+
+/// Whether the text of D stays when no tab shows it: it has something that the file has not. A file that is only gone
+/// has nothing to keep.
+fn keeps(d: &skjal::Document) -> bool {
+    !matches!(d.state(), DocState::Conflicted { since: None, .. }) && d.keeps()
 }
 
 /// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
@@ -409,7 +483,8 @@ fn install(
                     (READY, Some(v)) => {
                         ui.view(v)
                             .line_numbers()
-                            .read_only()
+                            // the approved cursor does not blink, so an idle editor wakes for nothing
+                            .steady()
                             .width(mynd::Size::Fill(1.0))
                             .height(mynd::Size::Fill(1.0));
                     }
@@ -623,14 +698,62 @@ impl App {
     }
 
     fn say_deleted(&mut self, path: &Path) {
-        let text = SHOWS_LAST.to_owned();
-        self.post_about(path, "deleted", Level::Warning, "was deleted", Some(text));
+        let text = if self.is_mine(path) { KEPT } else { SHOWS_LAST };
+        self.post_about(
+            path,
+            "deleted",
+            Level::Warning,
+            "was deleted",
+            Some(text.to_owned()),
+        );
     }
 
-    /// The tabs of files say what their file is: its icon, and that it was deleted. The one writer of both.
+    /// Whether the file PATH shows a text that is not saved.
+    fn is_mine(&mut self, path: &Path) -> bool {
+        let Some(Shows::Text(id)) = self.panes.files.get(path).map(|f| &f.shows) else {
+            return false;
+        };
+        let id = *id;
+        self.docs
+            .documents()
+            .text_doc(id, |d| is_unsaved(d.state()))
+            .unwrap_or(false)
+    }
+
+    /// The files of the table whose text is not saved.
+    pub(crate) fn unsaved_texts(&mut self) -> Vec<PathBuf> {
+        let docs = self.docs.docs();
+        self.panes
+            .files
+            .iter()
+            .filter(|(_, f)| match f.shows {
+                Shows::Text(id) => docs
+                    .text_doc(id, |d| is_unsaved(d.state()))
+                    .unwrap_or(false),
+                Shows::Nothing | Shows::Why(_) => false,
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Whether the text of the file PATH came back from the time before; none for a file that has no text here.
+    pub(crate) fn text_came_back(&self, path: &Path) -> Option<bool> {
+        match self.panes.files.get(path)?.shows {
+            Shows::Text(id) => self
+                .docs
+                .docs()
+                .text_doc(id, |d| !d.restored_carets().is_empty())
+                .ok(),
+            Shows::Nothing | Shows::Why(_) => None,
+        }
+    }
+
+    /// The tabs of files say what their file is: its icon, that it was deleted and that it is not saved. The one writer of
+    /// the three.
     pub(crate) fn mark_file_tabs(&mut self) {
+        let unsaved = self.unsaved_paths();
         let snap = self.workbench.snapshot(&mut self.engine);
-        let want: Vec<(TabId, &'static str, Vec<String>)> = snap
+        let want: Vec<(TabId, &'static str, Vec<String>, bool)> = snap
             .parts()
             .tabs
             .iter()
@@ -638,24 +761,27 @@ impl App {
                 let Ref::File { path, .. } = &t.r else {
                     return None;
                 };
-                let file = self.panes.files.get(Path::new(&path_text::decode(path)));
-                let marks = if file.is_some_and(|f| f.gone) {
+                let path = PathBuf::from(path_text::decode(path));
+                let marks = if self.panes.files.get(&path).is_some_and(|f| f.gone) {
                     vec![GONE.to_owned()]
                 } else {
                     Vec::new()
                 };
                 let icon = crate::explorer::file_icon(&t.title);
-                (t.icon != icon || t.marks != marks).then_some((*id, icon, marks))
+                let dirty = unsaved.contains(&path);
+                (t.icon != icon || t.marks != marks || t.dirty != dirty)
+                    .then_some((*id, icon, marks, dirty))
             })
             .collect();
         if want.is_empty() {
             return;
         }
         let done = smidja::transact(&snap, |d| {
-            for (id, icon, marks) in want {
+            for (id, icon, marks, dirty) in want {
                 let fields = smidja::TabFields {
                     icon: Some(icon.to_owned()),
                     marks: Some(marks),
+                    dirty: Some(dirty),
                     ..smidja::TabFields::default()
                 };
                 d.update_tab(id, fields)?;
@@ -815,18 +941,59 @@ impl App {
         }
     }
 
-    /// Every place and file is let go: the documents were made again, and the views of the old ones are gone with them.
+    /// Every place is let go: the documents were made again, and the views of the old ones are gone with them. The texts
+    /// are not, so their files stay; one with no text is read again.
     pub(crate) fn reset_panes(&mut self) {
         let old = std::mem::take(&mut self.panes.tabs);
         self.panes.spare.extend(old.into_values().map(|t| t.model));
         self.abandon_reads(|_| true);
-        let files = std::mem::take(&mut self.panes.files);
+        let (files, none): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.panes.files)
+            .into_iter()
+            .partition(|(_, f)| matches!(f.shows, Shows::Text(_)));
+        self.panes.files = files;
         (self.panes.closer)(Box::new(
-            files.into_values().map(|f| f.watches).collect::<Vec<_>>(),
+            none.into_values().map(|f| f.watches).collect::<Vec<_>>(),
         ));
         if let Some(h) = self.panes.highlighting.clone() {
             self.docs.documents().set_highlighting(h);
         }
+    }
+
+    /// The files that no tab shows and that have nothing to keep are let go: a save ended, or the places were made again.
+    pub(crate) fn let_go_files(&mut self) {
+        let files: Vec<PathBuf> = self.panes.files.keys().cloned().collect();
+        for path in files {
+            self.release(Some(path));
+        }
+    }
+
+    /// A save ended. A file that another program changed while it ran is read, so that the editor says so.
+    pub(crate) fn save_ended(&mut self) {
+        let docs = self.docs.docs();
+        let changed: Vec<PathBuf> = self
+            .panes
+            .files
+            .iter()
+            .filter(|(_, f)| match f.shows {
+                Shows::Text(id) if f.reads.is_empty() => docs
+                    .text_doc(id, |d| {
+                        matches!(
+                            d.state(),
+                            DocState::Conflicted {
+                                why: Conflict::OutsideChange { hash: Some(_) },
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in changed {
+            self.start_read(path, None);
+        }
+        self.let_go_files();
     }
 
     fn unbind_tab(&mut self, id: u64) {
@@ -846,7 +1013,7 @@ impl App {
     /// The one rule of a file's text and its read: they live together, while a tab of an open window shows the file.
     /// When none does, both go: the reads are ended, the text is closed and the note of a change is dropped, so that no
     /// file stays with its first part, or with a text from before a change, and no read for the rest. The next tab that
-    /// shows PATH reads it again.
+    /// shows PATH reads it again. A text that has more than the file ([`keeps`]) stays, with its watches.
     fn release(&mut self, path: Option<PathBuf>) {
         let Some(path) = path else {
             return;
@@ -856,7 +1023,11 @@ impl App {
             .tabs
             .values()
             .any(|t| t.path.as_ref() == Some(&path) && self.windows.contains_key(&t.os));
-        if shown {
+        let stays = match self.panes.files.get(&path).map(|f| &f.shows) {
+            Some(Shows::Text(id)) => self.docs.docs().text_doc(*id, keeps).unwrap_or(false),
+            _ => false,
+        };
+        if shown || stays {
             return;
         }
         let Some(file) = self.panes.files.remove(&path) else {
@@ -1139,13 +1310,28 @@ impl App {
         let hold = self.panes.hold.take();
         let huge = self.panes.huge;
         let now = stund::Instant::now();
+        let editable = match self.panes.files.get(&path).map(|f| &f.shows) {
+            Some(Shows::Text(id)) => self
+                .docs
+                .docs()
+                .text_doc(*id, |d| !d.read_only())
+                .unwrap_or(false),
+            _ => false,
+        };
+        let journals = self.journal_root(&path);
         let Some(file) = self.panes.files.get_mut(&path) else {
             return;
         };
         let wait = file
             .not_before
             .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
-        let first = matches!(file.shows, Shows::Nothing);
+        let want = Wanted {
+            path: path.clone(),
+            huge,
+            first: matches!(file.shows, Shows::Nothing),
+            editable,
+            journals,
+        };
         let Some(read) = file.reads.iter_mut().find(|r| r.look == look) else {
             return;
         };
@@ -1178,25 +1364,30 @@ impl App {
             };
             // the watches are made before the read, so that no change falls between them
             let mut made = watches(b, &at, &tell);
-            let answer = |doc: villa::Result<skjal::Document>, head, watches| {
+            let answer = |read: villa::Result<(skjal::Document, _)>, head, watches| {
+                let (doc, hash) = match read {
+                    Ok((doc, hash)) => (Ok(Box::new(doc)), hash),
+                    Err(e) => (Err(e), None),
+                };
                 let read = Read::File {
                     path: at.clone(),
                     ticket: look,
-                    doc: doc.map(Box::new),
+                    doc,
+                    hash,
                     head,
                     watches,
                 };
                 saman::delivered(tx.send(read), "a file that was read");
                 post.send(Msg::Pane);
             };
-            let doc = read_file(b, &at, huge, first, &stop, |start| {
-                answer(Ok(start), true, std::mem::take(&mut made));
+            let read = read_file(b, &want, &stop, |start| {
+                answer(Ok((start, None)), true, std::mem::take(&mut made));
                 if let Some(hold) = hold {
                     hold.wait();
                 }
             });
             if !stop.is_cancelled() {
-                answer(doc, false, made);
+                answer(read, false, made);
             }
         });
         match started {
@@ -1258,11 +1449,28 @@ impl App {
                     let docs = self.docs.documents();
                     match docs.open_view(&mut self.engine, doc) {
                         Ok(v) => {
-                            // the cursor starts at the first character: its line has a surface
-                            let at = skjal::Sel { anchor: 0, head: 0 };
+                            // the cursor starts at the first character: its line has a surface. After a restart it is
+                            // where the last typing left it
+                            let at = docs
+                                .text_doc(doc, |d| {
+                                    let last = d.restored_carets().last()?;
+                                    (last.head <= d.buffer().len_chars()).then_some(last.head)
+                                })
+                                .ok()
+                                .flatten()
+                                .unwrap_or(0);
                             let me = docs.user_writer();
-                            if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[at]) {
+                            let sel = skjal::Sel {
+                                anchor: at,
+                                head: at,
+                            };
+                            if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[sel]) {
                                 tracing::warn!("the cursor of a view was not set: {e}");
+                            }
+                            if at != 0
+                                && let Some((line, col)) = docs.view_cursor(v)
+                            {
+                                docs.goto_line(&mut self.engine, v, line, col);
                             }
                             view.set(Some(v));
                         }
@@ -1292,12 +1500,97 @@ impl App {
         }
     }
 
+    /// The file PATH was read again and has the content HASH: whether its text ID stays, because the file says nothing
+    /// new or because the text has changes that are not saved. AGAIN: the file changed after that read.
+    fn text_stays(&mut self, path: &Path, id: DocId, hash: Option<[u8; 32]>, again: bool) -> bool {
+        let look = self
+            .docs
+            .docs()
+            .text_doc(id, |d| (d.state().clone(), d.disk()));
+        let (Some(hash), Ok((state, disk))) = (hash, look) else {
+            return false;
+        };
+        let saving = matches!(state, DocState::Saving { .. });
+        let mine = saving || is_unsaved(&state);
+        // an old look at a file that a save may have written since: the next one says what is there
+        if again && mine {
+            return true;
+        }
+        let same = disk == Some(hash);
+        if !same && !mine {
+            return false;
+        }
+        let ev = if same {
+            DocEvent::DiskSame
+        } else {
+            DocEvent::DiskChanged { hash: Some(hash) }
+        };
+        self.tell_text(id, ev);
+        if let Some(file) = self.panes.files.get_mut(path) {
+            file.tries = 0;
+            file.gone = false;
+        }
+        self.file_notice(path, "failed", None);
+        self.file_notice(path, "deleted", None);
+        if same {
+            self.file_notice(path, "changed", None);
+        } else if !saving {
+            self.say_changed(path);
+        }
+        true
+    }
+
+    /// EV happened to the file of the text ID.
+    fn tell_text(&mut self, id: DocId, ev: DocEvent) {
+        if let Err(e) = self.docs.docs().store().transition(id, ev) {
+            tracing::debug!("a text did not take what its file says: {e}");
+        }
+    }
+
+    /// Another program changed the file PATH, whose text is not saved.
+    fn say_changed(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        self.notices.post(Notice {
+            source: "view".into(),
+            level: Level::Warning,
+            title: "The file changed on disk".into(),
+            text: format!(
+                "Your text of {} is kept. A save does not write over the file.",
+                name.to_string_lossy()
+            ),
+            key: Some(DedupTag(format!("changed:{}", path_text::encode(path)))),
+            ..Notice::default()
+        });
+    }
+
+    /// The file PATH shows its text ID for the first time, with what a run before this one left of it.
+    fn first_text(&mut self, path: &Path, id: DocId) {
+        self.unsaved.has_text(path);
+        let state = self.docs.docs().store().doc_state(id);
+        let Ok(DocState::Conflicted {
+            why: Conflict::OutsideChange { hash },
+            ..
+        }) = state
+        else {
+            return;
+        };
+        match hash {
+            Some(_) => self.say_changed(path),
+            None => {
+                if let Some(file) = self.panes.files.get_mut(path) {
+                    file.gone = true;
+                }
+                self.say_deleted(path);
+            }
+        }
+    }
+
     /// The answer of the read with number TICKET of the file PATH.
     fn take_file(
         &mut self,
         path: PathBuf,
         ticket: u64,
-        doc: villa::Result<skjal::Document>,
+        (doc, hash): (villa::Result<skjal::Document>, Option<[u8; 32]>),
         head: bool,
         watches: Vec<eitri::watch::Watch>,
     ) {
@@ -1345,6 +1638,9 @@ impl App {
             _ => (None, false),
         };
         match doc {
+            Ok(doc) if old.is_some_and(|id| self.text_stays(&path, id, hash, again)) => {
+                (self.panes.closer)(Box::new(doc));
+            }
             Ok(doc) => {
                 if let Some(file) = self.panes.files.get_mut(&path) {
                     file.tries = 0;
@@ -1366,6 +1662,10 @@ impl App {
                 };
                 self.set_file(&path, Shows::Text(id), false);
                 self.file_notice(&path, "failed", None);
+                self.file_notice(&path, "changed", None);
+                if old.is_none() {
+                    self.first_text(&path, id);
+                }
                 if was_gone {
                     self.file_notice(&path, "deleted", None);
                 }
@@ -1391,6 +1691,9 @@ impl App {
                 }
             }
             Err(e) if old.is_some() && e.kind() == villa::Kind::NotFound => {
+                if let Some(id) = old {
+                    self.tell_text(id, DocEvent::DiskChanged { hash: None });
+                }
                 if !was_gone {
                     if let Some(file) = self.panes.files.get_mut(&path) {
                         file.gone = true;
@@ -1407,8 +1710,9 @@ impl App {
         for tab in self.tabs_of_file(&path) {
             self.show_tab(tab);
         }
-        // a text that was read again may have moved the cursor, which the status bar says
-        if old.is_some() || deleted_before != self.is_gone(&path) {
+        // a text that was read again may have moved the cursor, which the status bar says; one that a restart brings back
+        // is not saved
+        if old.is_some() || deleted_before != self.is_gone(&path) || self.is_mine(&path) {
             self.sync_chrome();
             self.all_dirty();
         }
@@ -1439,7 +1743,8 @@ impl App {
             return;
         };
         let changed = villa::Error::conflict("the file changed under the read");
-        self.take_file(path.to_path_buf(), ticket, Err(changed), false, Vec::new());
+        let path = path.to_path_buf();
+        self.take_file(path, ticket, (Err(changed), None), false, Vec::new());
         // as the turn that takes a read does (`App::poll_hub`): the windows draw again
         self.all_dirty();
     }
@@ -1525,9 +1830,10 @@ impl App {
                     path,
                     ticket,
                     doc,
+                    hash,
                     head,
                     watches,
-                } => self.take_file(path, ticket, doc.map(|d| *d), head, watches),
+                } => self.take_file(path, ticket, (doc.map(|d| *d), hash), head, watches),
                 Read::Changed(path) => self.file_changed(path),
             }
         }

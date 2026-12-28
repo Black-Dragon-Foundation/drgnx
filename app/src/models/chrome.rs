@@ -50,6 +50,8 @@ tafl::model! {
         pub empty: bool,
         /// The name of the folder or file the window opens now (empty: it waits for nothing).
         pub opening: String,
+        /// `Not saved`, when the file that shows is not.
+        pub unsaved: String,
     }
 }
 

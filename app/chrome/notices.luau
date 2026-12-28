@@ -18,7 +18,7 @@ local function icon_of(level)
 end
 
 ui.present("NoticeRow", function(ui, n)
-  ui.card({ level = "overlay", round = "r-card", width = 360, pad = { x = 12, y = 10 }, role = "alert",
+  ui.card({ level = "overlay", round = "r-card", width = 340, pad = { x = 12, y = 10 }, role = "alert",
             label = "Notice" }, function(ui)
     ui.row({ gap = 10 }, function(ui)
       ui.switch(function() return n.level end, function(ui, level)
@@ -33,6 +33,14 @@ ui.present("NoticeRow", function(ui, n)
         end)
         -- the second line is the look's `.tx .s`: 12 px, the kit's `small`
         ui.text(function() return n.text end, { style = "small", colour = "subtle", wrap = true })
+        -- what the user can do about it, under the words
+        ui.switch(function() return n.action_label end, function(ui, words)
+          if words ~= "" then
+            ui.row({ pad = { top = 6 } }, function(ui)
+              ui.button("notices.act", n, { small = true, words = words })
+            end)
+          end
+        end)
       end)
       ui.icon_button("x", "Dismiss", "notices.dismiss", n,
                      { width = 24, height = 24, flat = true, colour = "subtle", glyph = 14 })

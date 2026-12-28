@@ -209,6 +209,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             saman::ui::wait_readable(&fds)?;
         }
     })();
+    // what was typed is on the disk before the editor ends
+    if let Err(e) = app.keep_unsaved(b) {
+        annall::log_error(&e);
+    }
     raster.end();
     shell.backend().close();
     outcome

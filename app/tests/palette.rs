@@ -513,9 +513,8 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
 }
 
 // Proves: each command that the editor registers for a user is one that the app's one door of commands runs. The
-// list names those that only a click on their object runs, the folds that no view has and the save of a file (the
-// editor only reads); a command that is neither handled nor listed fails here, and so does a listed one that is
-// handled now.
+// list names those that only a click on their object runs and the folds that no view has; a command that is neither
+// handled nor listed fails here, and so does a listed one that is handled now.
 fn every_registered_command_is_one_the_app_handles(b) {
     const NOT_BY_NAME: [&str; 15] = [
         "file.copy-path",
@@ -524,12 +523,12 @@ fn every_registered_command_is_one_the_app_handles(b) {
         "file.read-again",
         "file.rename",
         "file.reveal",
-        "file.save",
         "file.show-all",
         "file.stop-wait",
         "fold.all",
         "fold.none",
         "fold.toggle",
+        "notices.act",
         "notices.dismiss",
         "tab.activate",
         "tab.close",

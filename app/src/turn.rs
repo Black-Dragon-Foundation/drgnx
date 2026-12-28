@@ -28,27 +28,38 @@ impl App {
     /// The turn after the events: [`Changed::Quit`] when the last window closed.
     pub fn turn(&mut self, b: &saman::Blocking, desk: &mut dyn Desktop) -> villa::Result<Changed> {
         self.read_composed(desk);
-        let mut out = self.run_keys(b)?;
-        for more in [self.run_palette(b), self.run_start()?] {
-            if more != Changed::Nothing {
-                out = more;
-            }
-        }
-        // a key, a row or a button asked: it is done in this turn, whatever ran the command
-        for (window, act) in self.take_shell_acts() {
-            let done = desk.act(window, &act);
-            if act == WindowAct::Close && self.window_closed(window) == Changed::Quit {
-                out = Changed::Quit;
-            }
-            match done {
-                Err(e) if matches!(act, WindowAct::Copy(_)) => {
-                    out = self.command_failed("file.copy-path", &e);
+        let mut out = Changed::Nothing;
+        loop {
+            let mut did = vec![self.run_keys(b)?, self.run_palette(b), self.run_start()?];
+            // a key, a row or a button asked: it is done in this turn, whatever ran the command
+            for (window, act) in self.take_shell_acts() {
+                let done = desk.act(window, &act);
+                if act == WindowAct::Close {
+                    did.push(self.window_closed(window));
                 }
-                Err(e) if matches!(act, WindowAct::CopyText(_)) => {
-                    out = self.command_failed("edit.copy", &e);
+                match done {
+                    Err(e) if matches!(act, WindowAct::Copy(_)) => {
+                        did.push(self.command_failed("file.copy-path", &e));
+                    }
+                    Err(e) if matches!(act, WindowAct::CopyText(_)) => {
+                        did.push(self.command_failed("edit.copy", &e));
+                    }
+                    Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
+                    Ok(()) => {}
                 }
-                Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
-                Ok(()) => {}
+            }
+            // a paste reads the clipboard after what was copied before it, and the keys after it come after its text
+            let pasted = self.paste.take();
+            if let Some(window) = pasted {
+                did.push(self.paste_from(b, window, desk.paste()));
+            }
+            for more in did {
+                if more != Changed::Nothing && out != Changed::Quit {
+                    out = more;
+                }
+            }
+            if pasted.is_none() || out == Changed::Quit {
+                break;
             }
         }
         while let Some(request) = self.take_chooser() {

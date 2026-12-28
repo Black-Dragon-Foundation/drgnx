@@ -23,11 +23,11 @@ local function tab(ui, t, on, last)
       ui.icon(icon, { width = 14, height = 14, colour = "fg" })
     end
     ui.text(function() return t.title end, { style = style, colour = on and "fg" or "muted", struck = gone })
-    if ui.field(t, "dirty") then
-      ui.row({ width = 7, height = 7, fill = "muted", round = "r-chip" }, function() end)
-    elseif on then
+    local dirty = ui.field(t, "dirty")
+    if on or dirty then
+      -- a file that is not saved has a dot there until the pointer is on the tab
       ui.icon_button("x", "Close", "tab.close", t,
-                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14 })
+                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14, rest_dot = dirty })
     else
       -- the room of the close button, so that a tab keeps its width when it is the one that shows
       ui.row({ width = 18, height = 18 }, function() end)

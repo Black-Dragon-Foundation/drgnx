@@ -109,7 +109,13 @@ impl App {
             .text_doc(doc, |d| FileStatus {
                 cursor: format!("Ln {}, Col {}", line + 1, col + 1),
                 indent: indent_of(d.buffer()),
-                encoding: "UTF-8".to_owned(),
+                // the bytes of a file that is not UTF-8 have a coding that the editor does not know
+                encoding: match d.state() {
+                    skjal::DocState::ReadOnly {
+                        why: skjal::ReadOnlyWhy::NotText,
+                    } => String::new(),
+                    _ => "UTF-8".to_owned(),
+                },
                 eol: eol_of(d.buffer()).to_owned(),
                 language: language_name(&d.language.0).to_owned(),
             })
@@ -157,17 +163,17 @@ impl App {
         Ok(self.all_dirty())
     }
 
-    /// A key that would change the text of the focused view of window OS says that the file is read only, once for each
-    /// tab; none when no view has the focus.
-    pub(crate) fn refuse_edit(&mut self, os: u64) -> Option<Changed> {
-        self.docs.documents().focused_view(os)?;
-        let (tab, _) = self.shown_view(os)?;
+    /// What an edit of view VIEW says when its text takes none: that the file is read only, and why, once for each tab;
+    /// none when it takes one.
+    pub(crate) fn refuse_edit(&mut self, view: Obj<ViewModel>) -> Option<Changed> {
+        let why = self.docs.docs().editable(view).err()?;
+        let tab = self.tab_of_view(view).map_or(0, |t| t.0);
         self.notices.post(Notice {
             source: "view".into(),
             level: Level::Info,
             title: "This file is read only".to_owned(),
-            text: "The editor does not change files yet.".to_owned(),
-            key: Some(DedupTag(format!("read-only:{}", tab.0))),
+            text: why.to_string(),
+            key: Some(DedupTag(format!("read-only:{tab}"))),
             ..Notice::default()
         });
         Some(self.all_dirty())

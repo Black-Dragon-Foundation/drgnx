@@ -8,6 +8,7 @@ pub mod chrome;
 pub(crate) mod cursor;
 pub mod displays;
 pub mod drag;
+pub(crate) mod edit;
 pub mod embedder;
 pub mod explorer;
 pub mod folds;

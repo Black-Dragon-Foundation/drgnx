@@ -20,6 +20,12 @@ pub enum Msg {
     Index(Box<crate::index::View>),
     /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
     Saved,
+    /// The journals of the project at ROOT were read at its opening (`app::unsaved`): these files have text that is not
+    /// saved.
+    Unsaved {
+        root: std::path::PathBuf,
+        files: Vec<std::path::PathBuf>,
+    },
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.

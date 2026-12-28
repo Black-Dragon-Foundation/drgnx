@@ -76,6 +76,8 @@ tafl::model! {
         pub bar: u32,
         /// The hub is away: what the row says of git may be out of date, so its marks are weaker.
         pub stale: bool,
+        /// The file's text is not saved; for a closed folder, the text of a file in it.
+        pub unsaved: bool,
     }
 }
 
@@ -104,6 +106,7 @@ impl File {
             tone: String::new(),
             bar: 0,
             stale: false,
+            unsaved: false,
         }
     }
 
@@ -219,6 +222,26 @@ fn letter(
     );
 }
 
+/// The mark of a text that is not saved: a dot for a file, a ring (RING) for a closed folder that holds one. ALONE: no
+/// git mark is after it, so it stands in that mark's column.
+fn unsaved_mark(ui: &mut mynd::Ui, ring: bool, alone: bool) {
+    use mynd::kit::size;
+    let mut row = ui.row(move |ui| {
+        ui.spacer();
+        let mut dot = ui.row(|_| {});
+        dot.width(Lp(size::DOT))
+            .height(Lp(size::DOT))
+            .round(mot::Token::RChip);
+        if ring {
+            dot.ring(mot::Token::Muted).ring_width(1.5);
+        } else {
+            dot.fill(mot::Token::Muted);
+        }
+        ui.spacer();
+    });
+    row.centre()
+        .width(Lp(if alone { size::GIT_MARK } else { size::DOT }));
+}
 /// A folder the hub could not read: the reason in a box where its rows would be, with the folder's path to copy.
 fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     use mynd::kit::{Tone, size};
@@ -331,6 +354,28 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
             move |ui| {
                 ui.text(move |r| format!("{}", f.get(r).errors))
                     .colour(T::Error);
+            },
+        );
+        // before the git mark: 0 nothing, 1 a dot, 2 a ring, and 2 more when no git mark follows
+        ui.switch(
+            move |r| {
+                let f = f.get(r);
+                let folder = f.kind == "folder";
+                let marked = if folder {
+                    !f.git.is_empty()
+                } else {
+                    !mark_letter(&f.git).is_empty()
+                };
+                match (f.unsaved, folder) {
+                    (false, _) => 0u8,
+                    (true, false) => 1 + if marked { 0 } else { 2 },
+                    (true, true) => 2 + if marked { 0 } else { 2 },
+                }
+            },
+            |ui, key| {
+                if *key != 0 {
+                    unsaved_mark(ui, *key % 2 == 0, *key > 2);
+                }
             },
         );
         // a folder that holds changes has a dot; a file has its letter
@@ -521,6 +566,8 @@ pub struct Explorer {
     marked: HashMap<u64, PathBuf>,
     /// The closed folders that hold an active file, one for each window that has such a file.
     holds: BTreeSet<PathBuf>,
+    /// The files whose text is not saved, as the app says them ([`Explorer::set_unsaved`]).
+    unsaved: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
     /// The rows built since the Explorer was made (a test counts them).
@@ -571,6 +618,7 @@ impl Explorer {
             shut: BTreeSet::new(),
             marked: HashMap::new(),
             holds: BTreeSet::new(),
+            unsaved: BTreeSet::new(),
             away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
@@ -1089,6 +1137,7 @@ impl Explorer {
                         let name = path_text::shown(&it.name).into_owned();
                         let mut f = File::row("file", &path, name, depth);
                         f.git.clone_from(&it.git);
+                        f.unsaved = self.unsaved.contains(&path);
                         out.push(f);
                     }
                 }
@@ -1141,8 +1190,31 @@ impl Explorer {
         f.open = open;
         f.holds_open = !open && self.holds.contains(&node);
         f.git = git;
+        // the files of an open folder have their own marks
+        f.unsaved = !open && self.unsaved.iter().any(|p| p.starts_with(&node));
         out.push(f);
         out.extend(kids);
+    }
+
+    /// FILES are the ones whose text is not saved. Whether a row changed.
+    pub(crate) fn set_unsaved(&mut self, e: &mut Engine, files: &BTreeSet<PathBuf>) -> bool {
+        if self.unsaved == *files {
+            return false;
+        }
+        self.unsaved.clone_from(files);
+        self.sync(e)
+    }
+
+    /// The rows that say a text is not saved, in their order: a file's name, or `name/` of a closed folder.
+    pub(crate) fn unsaved_rows(&self, e: &mut Engine) -> Vec<String> {
+        e.pull(self.shown)
+            .into_iter()
+            .filter(|(_, f)| f.unsaved)
+            .map(|(_, f)| match f.kind.as_str() {
+                "folder" => format!("{}/", f.name),
+                _ => f.name,
+            })
+            .collect()
     }
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.

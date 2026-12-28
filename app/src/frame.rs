@@ -223,6 +223,8 @@ pub struct App {
     pub(crate) keymap: lykill::Keymap,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
+    /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
+    pub(crate) chord: (u64, lykill::Session),
     /// Per window where an input method may compose: the field, and what the desktop was last told about it
     /// ([`App::sync_text_input`]).
     pub(crate) text_inputs: BTreeMap<u64, Composing>,
@@ -232,6 +234,10 @@ pub struct App {
     pub(crate) lines: stafr::LineCache,
     /// The files the tabs show, and each tab's place (`app::pane`).
     pub(crate) panes: crate::pane::Panes,
+    /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
+    pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// A window whose view waits for the text of the clipboard: the keys after it wait too ([`App::turn`]).
+    pub(crate) paste: Option<u64>,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -310,14 +316,16 @@ impl App {
         let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
         let link = Link::new(hub, pool, post.clone());
-        App::with(
+        let mut app = App::with(
             b,
             Settings::open(b, files, link.clone(), notices.clone())?,
             notices,
             (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
-        )
+        )?;
+        app.unsaved.streams = Some(files.streams.clone());
+        Ok(app)
     }
 
     fn with(
@@ -421,6 +429,7 @@ impl App {
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
+            chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
@@ -448,6 +457,8 @@ impl App {
             theme,
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
+            unsaved: Default::default(),
+            paste: None,
         };
         app.check_recent();
         Ok(app)
@@ -554,6 +565,7 @@ impl App {
             .remember(project.root(), crate::project::MAX_RECENT);
         self.check_recent();
         self.project = Some(project);
+        self.scan_unsaved();
         self.open_explorer();
         self.sync_chrome();
         self.all_dirty()
@@ -731,7 +743,11 @@ impl App {
             match m {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
-                Msg::Saved => shown = true,
+                Msg::Saved => {
+                    self.save_ended();
+                    shown = true;
+                }
+                Msg::Unsaved { root, files } => shown |= self.unsaved_found(root, files),
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }
@@ -947,6 +963,7 @@ impl App {
         if let Err(e) = self.open_window_docs(id, size) {
             tracing::error!("window {id} has no chrome: {e}");
         }
+        self.show_unsaved();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
@@ -958,8 +975,10 @@ impl App {
         self.windows.keys().copied().collect()
     }
 
-    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
+    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one. Nothing asks the user: text
+    /// that is not saved is kept, and another window says so.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        let unsaved = self.unsaved_only_in(id);
         if self.pick_window() == Some(id) {
             self.end_pick();
         }
@@ -979,6 +998,7 @@ impl App {
         if self.windows.is_empty() {
             Changed::Quit
         } else {
+            self.say_window_unsaved(id, unsaved);
             Changed::Nothing
         }
     }
@@ -1334,7 +1354,9 @@ impl App {
     ) -> villa::Result<Vec<LayerCommit>> {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
-        let toasts = self.rows.toast_rows(&mut self.engine).len();
+        let rows = self.rows.toast_rows(&mut self.engine);
+        let buttons = rows.iter().filter(|r| !r.action.is_empty()).count();
+        let toasts = (rows.len(), buttons);
         let right = self.views.right_of_editor(id);
         self.docs.place(
             id,
