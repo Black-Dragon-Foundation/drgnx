@@ -113,6 +113,8 @@ fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
                 docs.goto_line(&mut app.engine, view, 0, 9);
             }
             app.say_window_unsaved(2, files.to_vec());
+            // another window is still open, so the title says the number of this one
+            app.add_window(3, super::SIZE, 120);
         }
         "next" => {
             open_typed(b, app, COMPANION, companion, (0, 36, "."))?;
