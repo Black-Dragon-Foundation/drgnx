@@ -43,9 +43,7 @@ pub(crate) fn old_undo_refused(hooks: bool, asked: bool) -> Option<&'static str>
 /// The refusal that this hub answers to an old undo method; none in a test hub that asked for them.
 pub fn old_undo_refusal() -> Option<runstav::wire::Error> {
     #[cfg(feature = "test-hooks")]
-    if old_undo_refused(true, stig::var(OLD_UNDO_VAR).is_some()).is_none() {
-        return None;
-    }
+    old_undo_refused(true, stig::var(OLD_UNDO_VAR).is_some())?;
     old_undo_refused(false, false).map(|why| einherjar::session::invalid("method", why))
 }
 
