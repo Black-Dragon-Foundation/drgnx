@@ -206,12 +206,12 @@ impl App {
         }
     }
 
-    /// Whether what window OS's input method posted under field number ENABLE is for the field that has the focus.
+    /// Whether what window OS's input method posted under field number ENABLE is for the field that gets what is typed.
     fn composes_in_focus(&mut self, os: u64, enable: u32) -> bool {
-        let focused = self.docs.docs().focused(os);
+        let typed = self.docs.docs().text_target(os);
         self.text_inputs
             .get(&os)
-            .is_some_and(|c| Some(c.field) == focused && c.enable == enable)
+            .is_some_and(|c| Some(c.field) == typed && c.enable == enable)
     }
 
     /// The input method of window OS deletes BEFORE bytes before the cursor. It may name bytes after the cursor too; it is
@@ -377,7 +377,14 @@ impl App {
             self.keys_to(os, Some(tab));
             return self.all_dirty();
         }
-        // 4. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
+        // 4. Left and Right choose in a choice that has the focus
+        if plain
+            && let KeyCode::Named(k @ (Named::Left | Named::Right)) = ev.key
+            && let Some((cmd, arg)) = self.docs.docs().choice_step(os, k == Named::Left)
+        {
+            return self.press(os, &cmd.to_string(), arg);
+        }
+        // 5. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
         let palette_before = self.palette_query();
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
@@ -394,11 +401,11 @@ impl App {
                 c => c,
             };
         }
-        // 5. the keymap
+        // 6. the keymap
         if let Some(did) = self.run_chord(b, os, ev) {
             return did;
         }
-        // 6. Enter runs what has the focus
+        // 7. Enter runs what has the focus
         if plain
             && ev.key == KeyCode::Named(Named::Enter)
             && let Some((cmd, arg)) = self.docs.docs().focus_press(os)
@@ -406,7 +413,7 @@ impl App {
             return self.press(os, &cmd.to_string(), arg);
         }
         let text_focus = self.docs.docs().text_focused(os);
-        // 7. `1` to `9` open the start page's recent projects: no field has the focus, and the palette is not open
+        // 8. `1` to `9` open the start page's recent projects: no field has the focus, and the palette is not open
         if let Some(i) = digit_row(&ev)
             && !text_focus
             && self.palette.at.is_none()
@@ -420,7 +427,7 @@ impl App {
             }
             return Changed::Nothing;
         }
-        // 8. a character is the text of the field that has the focus
+        // 9. a character is the text of the field that has the focus, or of the one that its list gives it to
         match typed(&ev) {
             Some(t) => self.field_input(b, os, TextEv::Commit(t)),
             None => Changed::Nothing,
@@ -428,12 +435,12 @@ impl App {
     }
 
     /// TEXT (a typed character, or an input method's preedit or commit) for the field or the file's view that has the focus
-    /// in window OS. A preedit shows nowhere in the field's value.
+    /// in window OS, or for the field of the list that has it. A preedit shows nowhere in the field's value.
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
         if let Some(view) = self.docs.docs().focused_view(os) {
             return self.view_input(b, os, view, text);
         }
-        if !self.docs.docs().text_focused(os) {
+        if self.docs.docs().text_target(os).is_none() {
             return Changed::Nothing;
         }
         // quick open's wait for an answer ends when the text changes

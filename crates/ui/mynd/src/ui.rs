@@ -137,14 +137,20 @@ impl BlockRef<'_> {
         self.mods(|m| m.small = true)
     }
 
-    /// The key that runs a button too, as a cap after its words.
-    pub fn key_hint(&mut self, _key: &str) -> &mut Self {
-        self
+    /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.
+    pub fn key_hint(&mut self, key: &str) -> &mut Self {
+        let key = key.to_owned();
+        self.mods(|m| m.keycap = Some(key))
     }
 
-    /// What is typed while the list has the keys goes to the field of its group, and the keys go there too.
+    /// What is typed while the list has the keys goes to the field of its group, and the keys go there too. A blank does
+    /// nothing.
     pub fn letters_to_field(&mut self) -> &mut Self {
-        self
+        self.mods(|m| m.letters_to_field = true)
+    }
+
+    pub(crate) fn control(&mut self, control: crate::control::Control) -> &mut Self {
+        self.mods(|m| m.control = Some(control))
     }
 
     /// A button that says WORDS in place of its command's title.

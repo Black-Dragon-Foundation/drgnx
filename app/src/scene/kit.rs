@@ -142,11 +142,79 @@ fn right(ui: &mut Ui) {
     .gap(kvardi::Lp(size::S2));
 }
 
+/// The parts of the views that hold a list and what is done with its rows.
+fn controls(ui: &mut Ui) {
+    const SHOW: [(&str, &str); 5] = [
+        ("kit.all", "All"),
+        ("kit.copied", "Copied"),
+        ("kit.deleted", "Deleted"),
+        ("kit.outside", "From outside"),
+        ("kit.pinned", "Pinned"),
+    ];
+    ui.column(|ui| {
+        ui.section_title("Choice: at rest, with the focus");
+        ui.row(|ui| {
+            ui.choice("Show", &SHOW, |_| 0);
+        });
+        ui.row(|ui| {
+            ui.choice("Show", &SHOW, |_| 2).shows(State::Focus);
+        });
+        ui.section_title("Switch: off, on");
+        ui.row(|ui| {
+            ui.toggle("Off", "kit.switch", |_| false);
+            ui.toggle("On", "kit.switch", |_| true);
+        })
+        .gap(kvardi::Lp(size::S4));
+        ui.section_title("Buttons with a key: flat, default, primary");
+        ui.row(|ui| {
+            ui.command_button("kit.delete")
+                .words("Delete")
+                .flat()
+                .key_hint("Shift Del");
+            ui.command_button("kit.again")
+                .words("Keep again")
+                .key_hint("Enter");
+            ui.command_button("kit.paste")
+                .words("Paste into gateway.rs")
+                .primary()
+                .key_hint("\u{21b5}");
+        })
+        .gap(kvardi::Lp(size::S2));
+        ui.section_title("The same: hover, focus, disabled");
+        ui.row(|ui| {
+            for state in [State::Hover, State::Focus] {
+                ui.command_button("kit.delete")
+                    .words("Delete")
+                    .key_hint("Shift Del")
+                    .shows(state);
+            }
+            ui.command_button("kit.paste")
+                .words("Paste")
+                .primary()
+                .key_hint("\u{21b5}")
+                .disabled();
+        })
+        .gap(kvardi::Lp(size::S2));
+        ui.section_title("A long name in a narrow row");
+        ui.row(|ui| {
+            ui.command_button("kit.paste")
+                .words("Paste into a_name_far_too_long_for_its_row.rs")
+                .primary()
+                .cut()
+                .key_hint("\u{21b5}");
+        })
+        .width(kvardi::Lp(220.0));
+    })
+    .width(kvardi::Lp(440.0))
+    .gap(kvardi::Lp(size::S2));
+}
+
 /// The page of the kit, as wide and as high as its window.
 pub(super) fn page(ui: &mut Ui) {
     ui.row(|ui| {
         left(ui);
         right(ui);
+        controls(ui);
     })
     .pad(mynd::Pad::xy(size::S6, size::S6))
     .gap(kvardi::Lp(size::S6))

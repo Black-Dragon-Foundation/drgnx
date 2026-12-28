@@ -55,14 +55,25 @@ pub mod size {
     pub const CHOICE_GAP: f32 = 2.0;
     pub const CHOICE_PART: f32 = 24.0;
     pub const CHOICE_PAD: f32 = 10.0;
-    /// A switch, as wide and as high.
+    /// The corners of a choice and of its parts (logical px).
+    pub const CHOICE_ROUND: f32 = 7.0;
+    pub const CHOICE_PART_ROUND: f32 = 5.0;
+    /// A switch, as wide and as high; its knob, with its room to the edge; its ring.
     pub const SWITCH: (f32, f32) = (30.0, 18.0);
+    pub const KNOB: f32 = 10.0;
+    pub const KNOB_ROOM: f32 = 4.0;
+    pub const SWITCH_RING: f32 = 1.5;
+    /// The room between the words of a button and its key.
+    pub const BUTTON_KEY_GAP: f32 = 10.0;
 }
 
-/// The text of a button and its room at each side; SMALL for the one of a notice or a strip.
-pub(crate) fn button_text(small: bool) -> (stafr::Role, f32) {
-    if small {
+/// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one
+/// with its key (the foot of a view).
+pub(crate) fn button_text(mods: &crate::block::Mods) -> (stafr::Role, f32) {
+    if mods.small {
         (stafr::Role::ButtonSmall, size::S2)
+    } else if mods.flat && mods.keycap.is_some() {
+        (stafr::Role::Button, size::TREE_PAD)
     } else {
         (stafr::Role::Button, size::S3)
     }

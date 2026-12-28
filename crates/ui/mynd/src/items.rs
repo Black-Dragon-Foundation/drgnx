@@ -21,6 +21,8 @@ use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
+mod control;
+
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
     pub tree: &'a Tree,
@@ -335,12 +337,15 @@ impl Emit<'_> {
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
-        let (surface, ring) = if button {
+        let (surface, ring) = if button || n.mods.control.is_some() {
             (None, false)
         } else {
             (surface, ring)
         };
         let off = self.disabled(b);
+        if let Some(what) = n.mods.control {
+            self.control(b, name, what, r, off);
+        }
         let selected = self.selected_under(b);
         let hc = t.current_rings();
         // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
@@ -651,17 +656,7 @@ impl Emit<'_> {
                         let side = n.mods.glyph.unwrap_or(ICON);
                         self.icon(name.item(1), i.0, side, r, fg);
                     }
-                    None => {
-                        let (role, pad) = crate::kit::button_text(n.mods.small);
-                        self.text(
-                            b2,
-                            name.item(1),
-                            (role, fg),
-                            text,
-                            Placed { r, clip },
-                            Lp(pad).to_px(s).0,
-                        )?;
-                    }
+                    None => self.button_words(b2, n, fg, text, Placed { r, clip })?,
                 }
             }
             Kind::Input { .. } => {
@@ -962,12 +957,16 @@ impl Emit<'_> {
         if !self.stale {
             return ink;
         }
-        // the colour is premultiplied: each channel takes the part, the alpha too
         let part = self.theme.colour(Token::Stale).to_argb() >> 24;
-        [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
-            out | ((((ink >> shift) & 0xff) * part + 127) / 255) << shift
-        })
+        weaker(ink, part)
     }
+}
+
+/// The part PART of 255 of the premultiplied colour ARGB: each channel takes it, the alpha too.
+fn weaker(argb: u32, part: u32) -> u32 {
+    [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
+        out | ((((argb >> shift) & 0xff) * part + 127) / 255) << shift
+    })
 }
 
 /// A hairline at S: one logical px, at least one device px.

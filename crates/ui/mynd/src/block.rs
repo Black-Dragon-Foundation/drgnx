@@ -316,6 +316,12 @@ pub(crate) struct Mods {
     pub unseen: bool,
     /// The block's ring takes the focus colour while the focus is in the block.
     pub focus_within: bool,
+    /// The kit draws the block whole, with its states: the marks of a row are not drawn on it.
+    pub control: Option<crate::control::Control>,
+    /// The key that runs a button too: a cap after its words.
+    pub keycap: Option<String>,
+    /// A list whose typed letters go to the field of its group.
+    pub letters_to_field: bool,
 }
 
 /// One block.

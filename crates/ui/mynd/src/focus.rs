@@ -341,8 +341,15 @@ impl Documents {
         true
     }
 
-    /// Whether B takes the focus: a field, a button, a list, or a presentation whose type has a default command.
+    /// Whether B takes the focus: a field, a button, a list, a choice (its parts do not), or a presentation whose type has
+    /// a default command.
     pub(crate) fn focusable(&self, b: BlockId) -> bool {
+        use crate::control::Control;
+        match self.tree.get(b).and_then(|n| n.mods.control) {
+            Some(Control::Part(_)) => return false,
+            Some(Control::Choice) => return true,
+            Some(Control::Switch(_)) | None => {}
+        }
         // a block that says what a click on it runs (a row with a `press`) takes the focus too: Enter runs it
         if self.tree.get(b).is_some_and(|n| n.mods.press.is_some()) {
             return true;

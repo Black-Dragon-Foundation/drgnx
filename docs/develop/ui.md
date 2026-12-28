@@ -63,6 +63,9 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
+| `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides |
+| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
+| `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
 (12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
@@ -355,6 +358,13 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   method's caret in it (byte offsets; none shows when it hides it, and a range that is not between two characters puts it
   at the end). A composed text longer than the field moves to the left so that the caret shows. It is never written to the state; a commit appends to
   the state; a surrounding delete removes chars before the cursor (at the field's end).
+- **A list that gives its letters** (`letters_to_field`). What is typed or composed while the list has the focus goes to
+  the end of the field of its group, and the focus goes there too; Backspace takes the last character off in the same
+  way. A blank does nothing in the list. `text_target(window)` is the block that gets what is typed: the input method
+  is told of that field already while the list has the focus, so the first composed letter is not lost.
+- **A choice** (`Ui::choice`) is one stop of Tab. Its parts take no focus: a click on one runs its command and gives the
+  focus to the choice. `choice_step(window, back)` gives the command of the part beside the one that is on; it stops at
+  the ends. The model says which part is on, so the choice changes when the command did its work.
 - **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
 
 **Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
@@ -479,11 +489,12 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 
 `ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
 does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the second key of a chord that waits; Esc
-(closes the palette); a file's view that has the focus (its keys of the keymap, then a typed character); the documents
+(closes the palette); a file's view that has the focus (its keys of the keymap, then a typed character); Left and Right
+in a choice that has the focus (`Documents::choice_step`); the documents
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
 (`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
 Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
-text of a focused field. A list key, Enter and the wheel first bring a
+text of a focused field, or of the field of a list with `letters_to_field`. A list key, Enter and the wheel first bring a
 filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
 ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
