@@ -7,13 +7,14 @@ use std::sync::Arc;
 use bod::Origin;
 use mal::rights::Right;
 use sattr::editor::Editor;
-use sattr::fleet::{BUDGET_BYTES, Fleet, MAX_QUEUED, Source};
+use sattr::fleet::{BUDGET_BYTES, MAX_QUEUED, Outcome, Source};
 use sattr::generated::drgnx_api_v0_2_0::types::ErrorKind;
 use sattr::luau::LuauHost;
 use sattr::{Asked, Limits, Place, wasm};
 
 use crate::common::LIMITS;
 use crate::guest;
+use crate::threads::{end, fleet_over, next};
 use crate::world::{all, asked, at, place, rig};
 
 /// The place of a call in document 9, whose journal the tests hold.
@@ -156,8 +157,7 @@ fn the_memory_limit_counts_all_memories_of_a_component() {
 #[test]
 fn a_full_queue_says_busy_and_the_caller_does_not_wait() {
     let rig = rig(vec![all(Right::ReadStarted)]);
-    let api = Arc::clone(&rig.api);
-    let fleet = Fleet::new(Arc::new(move |_: &str| Arc::clone(&api))).expect("a fleet");
+    let (fleet, _done) = fleet_over(&rig);
     fleet
         .add("x", Source::Luau(RUN_AT_NINE.to_string()))
         .expect("loads");
@@ -170,6 +170,7 @@ fn a_full_queue_says_busy_and_the_caller_does_not_wait() {
         posted.contains(&Err(ErrorKind::Busy)),
         "a queue of {MAX_QUEUED} takes no more: {posted:?}"
     );
+    assert_eq!(end(&fleet), Vec::<String>::new());
 }
 
 /// The process's resident memory in KiB; 0 where the system does not say.
@@ -188,8 +189,7 @@ fn resident_kib() -> u64 {
 #[test]
 fn thirty_idle_extensions_of_each_kind_cost_no_thread_until_called() {
     let rig = rig(Vec::new());
-    let api = Arc::clone(&rig.api);
-    let fleet = Fleet::new(Arc::new(move |_: &str| Arc::clone(&api))).expect("a fleet");
+    let (fleet, done) = fleet_over(&rig);
     let component = guest::component(fleet.engine(), &guest::core_module("", "", ""));
     let before = resident_kib();
     for n in 0..30 {
@@ -208,15 +208,24 @@ fn thirty_idle_extensions_of_each_kind_cost_no_thread_until_called() {
     .expect("prints");
     assert_eq!(fleet.started(), 0, "no thread before a call");
     for n in 0..30 {
-        let _sent = fleet.post(&format!("l{n}"), at(Origin::User), "go");
-        let _sent = fleet.post(&format!("w{n}"), at(Origin::User), "go");
+        for name in [format!("l{n}"), format!("w{n}")] {
+            fleet.post(&name, at(Origin::User), "go").expect("taken");
+        }
     }
+    // a script with no `run` fails its call, and each component runs it
+    for _ in 0..60 {
+        let d = next(&done);
+        let ran = d.outcome == Outcome::Ran;
+        assert_eq!(ran, d.extension.starts_with('w'), "{d:?}");
+    }
+    assert_eq!(fleet.started(), 60, "one thread each");
     let called = resident_kib();
     annall::cli_out(&format!(
         "60 called extensions: {} KiB (from {before} to {called})",
         called.saturating_sub(before)
     ))
     .expect("prints");
+    assert_eq!(end(&fleet), Vec::<String>::new());
 }
 
 #[test]

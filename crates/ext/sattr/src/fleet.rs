@@ -1,8 +1,10 @@
 //! The threads of the extensions. Each extension has its own, with its own [`Editor`], made at its first call. One
 //! WebAssembly engine and one memory budget are for all of them. A caller never waits for an extension: it puts a call
-//! in the extension's queue, and a full queue says `busy`.
+//! in the extension's inbox, and a full inbox says `busy`. Each call that is taken is reported once, with its
+//! [`Outcome`].
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use wasmtime::Engine;
 use wasmtime::component::Component;
@@ -18,26 +20,58 @@ pub const BUDGET_BYTES: usize = 96 << 20;
 pub const MAX_QUEUED: usize = 64;
 
 /// What an extension is made of.
+#[derive(Clone)]
 pub enum Source {
     Luau(String),
     Wasm(Component),
 }
 
-/// What makes the [`Editor`] of one extension.
+/// What makes the [`Editor`] of one extension, on its thread.
 pub type Editors = Arc<dyn Fn(&str) -> Arc<Mutex<Editor>> + Send + Sync>;
+
+/// How a call that the fleet took ended.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Outcome {
+    /// The command ran and succeeded.
+    Ran,
+    /// The command began to run and did not succeed.
+    Failed(ErrorKind),
+    /// The command never ran.
+    Dropped(ErrorKind),
+}
+
+/// The end of one call that the fleet took.
+#[derive(Clone, Debug)]
+pub struct Done {
+    pub extension: String,
+    /// The number that [`Fleet::post`] gave the call.
+    pub ticket: u64,
+    pub outcome: Outcome,
+    /// Why, when the host can say more than the kind.
+    pub detail: Option<String>,
+}
+
+/// Where the fleet reports each [`Done`]; it must not block.
+pub type Reports = Arc<dyn Fn(Done) + Send + Sync>;
 
 /// The extensions that are loaded.
 pub struct Fleet {
     engine: Engine,
     editors: Editors,
+    reports: Reports,
     added: Mutex<Vec<String>>,
 }
 
 impl Fleet {
-    pub fn new(editors: Editors) -> villa::Result<Fleet> {
+    pub fn new(
+        _executor: &saman::Executor,
+        editors: Editors,
+        reports: Reports,
+    ) -> villa::Result<Fleet> {
         Ok(Fleet {
             engine: crate::wasm::engine()?,
             editors,
+            reports,
             added: Mutex::new(Vec::new()),
         })
     }
@@ -54,14 +88,24 @@ impl Fleet {
         Ok(())
     }
 
-    /// Puts the run of COMMAND in the queue of EXTENSION. It never waits.
-    pub fn post(&self, _extension: &str, _asked: Asked, _command: &str) -> Result<(), ErrorKind> {
+    /// Puts the run of COMMAND in the inbox of EXTENSION and gives its ticket. It never waits.
+    pub fn post(&self, _extension: &str, _asked: Asked, _command: &str) -> Result<u64, ErrorKind> {
         drop(Arc::clone(&self.editors));
-        Ok(())
+        drop(Arc::clone(&self.reports));
+        Ok(0)
     }
+
+    /// Turns EXTENSION off: what waits is dropped, and what runs is told to end. It never waits.
+    pub fn stop(&self, _extension: &str) {}
 
     /// The extensions that have a thread.
     pub fn started(&self) -> usize {
         saman::lock(&self.added).len()
+    }
+
+    /// Ends the fleet: no call is taken, and each thread is waited for, WITHIN in all. The names of the extensions whose
+    /// thread did not end.
+    pub fn end(&self, _b: &saman::Blocking, _within: Duration) -> Vec<String> {
+        Vec::new()
     }
 }
