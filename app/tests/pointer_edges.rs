@@ -238,7 +238,8 @@ impl Rig<'_> {
         let (right, inset, strip) = (view.x + view.w, self.px(3.0), self.px(12.0));
         for edge in 0..6 {
             self.top();
-            self.wheel(mid, 200 + self.dice.roll(200) as i32);
+            let notches = 200 + self.dice.roll(200) as i32;
+            self.wheel(mid, notches);
             let thumb = self
                 .quads()
                 .into_iter()
