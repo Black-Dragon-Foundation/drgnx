@@ -306,7 +306,7 @@ impl App {
             }
             self.run_held(b);
             if let Some((window, view)) = self.paste.take() {
-                self.paste_from(b, window, view, desk.paste());
+                self.paste_newest(b, window, view, desk);
             }
         }
     }

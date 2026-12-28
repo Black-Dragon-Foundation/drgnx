@@ -805,10 +805,7 @@ impl App {
                 Intent::Open(p) => ("file.open", self.open_for_user(os, &p, How::Pin)),
                 Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
                 Intent::Rename(_) => ("file.rename", Err(not_yet())),
-                Intent::CopyPath(p) => (
-                    "file.copy-path",
-                    Ok(self.shell_act(os, WindowAct::Copy(p.display().to_string()))),
-                ),
+                Intent::CopyPath(p) => ("file.copy-path", Ok(self.copied_path(os, p))),
                 Intent::Move { .. } => ("file.move", Err(not_yet())),
             };
             let got = done.unwrap_or_else(|e| self.command_failed(id, &e));

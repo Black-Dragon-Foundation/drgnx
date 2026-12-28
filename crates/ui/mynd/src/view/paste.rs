@@ -219,7 +219,7 @@ impl Documents {
     ) -> Option<Vec<String>> {
         let copied = self.text.copied.as_ref().filter(|c| c.text == text);
         parts
-            .or(copied.map(|c| c.parts.as_slice()))
+            .or(copied.and_then(|c| c.parts()))
             .filter(|p| p.len() == n)
             .map(<[String]>::to_vec)
             .or_else(|| one_line_each(text, n))

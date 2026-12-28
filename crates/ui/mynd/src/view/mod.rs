@@ -42,7 +42,7 @@ pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
-pub use motion::{Grip, Motion, Press};
+pub use motion::{Grip, Motion, Press, Taken};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::ViewIn;
@@ -175,7 +175,7 @@ pub(crate) struct Texts {
     /// The models of closed views, for the next ones: the engine keeps a model for its life.
     pub spare: Vec<Obj<ViewModel>>,
     /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
-    pub copied: Option<motion::Copied>,
+    pub copied: Option<Taken>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain

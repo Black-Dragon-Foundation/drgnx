@@ -35,10 +35,14 @@ what is from the project of this window.
 Text that you deleted from an open file is in the list too, when it was a selection, a whole line, or 20 characters or more.
 A delete does not change the clipboard of your desktop. Deleted text stays here until drgnx closes.
 
+With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the list too, and
+`C-y` puts it in again.
+
 ## Delete a piece
 
-`Shift+Delete` takes the piece out of the list and out of the files of drgnx. `Enter` on its row brings it back, until you
-close the Clipboard. A deleted text of a file is in the undo steps of that file, so it cannot be deleted here.
+`Shift+Delete` takes the piece out of the list and out of the files of drgnx. When its text is on the clipboard and drgnx put
+it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard. A deleted text of a
+file is in the undo steps of that file, so it cannot be deleted here.
 
 ## What is not kept
 
@@ -55,9 +59,10 @@ No agent and no extension can read the Clipboard.
 
 ## Other programs
 
-drgnx keeps what you paste from another program. With the setting `clipboard.outside` (off at first; an empty Clipboard has a
-switch for it) it also keeps their newest copy when you come back to a window of drgnx. Programs that manage the clipboard
-go on to work: drgnx tells them which copies are secret.
+drgnx keeps what you paste from another program, and the text that such a program has on the clipboard when you open the
+Clipboard. With the setting `clipboard.outside` (off at first; an empty Clipboard has a switch for it) it also keeps their
+newest copy when you come back to a window of drgnx. A text that its program marks as a secret, such as a password, is never
+kept. Programs that manage the clipboard go on to work: drgnx tells them which copies are secret.
 
 ## Limits
 

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use lykill::{KeyCode, KeyEvent, Named};
-use mynd::Obj;
 use mynd::view::ViewModel;
+use mynd::{Obj, Taken};
 use serde_json::json;
 use skra::pieces::Origin;
 use smidja::{FocusTarget, How, OpenOpts, Ref, TabId};
@@ -17,7 +17,7 @@ use super::owner::Act;
 use super::page;
 use super::rows::{Filter, Kind, RowId};
 use super::view::{OUTSIDE, Press, View, lines_of, name_of};
-use crate::frame::{App, Changed, WindowAct};
+use crate::frame::{App, Changed};
 use crate::keys::typed;
 
 /// The kind of the page ([`crate::workbench::declarations`]).
@@ -176,6 +176,7 @@ impl App {
                 .map(|_| ())
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.copies.opened = true;
         self.sync_clipboard(b);
         let tab = self.current_tab(os);
         self.keys_to(os, tab);
@@ -234,7 +235,8 @@ impl App {
             return Ok(self.all_dirty());
         }
         if !row.has_text() {
-            // the turn asks the desktop for it, as for any paste
+            // the row is what the clipboard has, and the turn asks the desktop for it, as for any paste
+            self.end_kill();
             self.paste = Some((os, target.view));
         } else if self.docs.documents().preview_touched(target.view) {
             if let Some(v) = self.clip.open.get_mut(&tab) {
@@ -272,28 +274,40 @@ impl App {
     }
 
     /// The clipboard has the selected piece, or the part of its text that is selected.
-    fn copy_piece(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+    pub(crate) fn copy_piece(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
         let docs = self.docs.docs();
         let own = self.piece_view(TabId(tab));
         let own = own.filter(|v| docs.focused_view(os) == Some(*v));
+        let row = self.clip.open.get(&tab).and_then(View::row);
+        let Some(row) = row.filter(|r| r.has_text()).cloned() else {
+            return Ok(Changed::Nothing);
+        };
+        let docs = self.docs.documents();
         let part = match own {
-            Some(view) => self.docs.documents().copy_selection(view)?,
+            Some(view) => docs.copy_selection(view)?,
             None => None,
         };
-        let row = self.clip.open.get(&tab).and_then(View::row);
-        let row = row.filter(|r| r.has_text() && r.kind != Kind::Gone);
-        let text = match (part, row) {
-            (Some(part), _) => part,
-            (None, Some(row)) => {
-                let (id, text) = (row.id, row.text.to_string());
-                if let RowId::Piece(id) = id {
-                    self.pieces.take(Act::Used(id));
+        let whole = part.is_none();
+        let mut origin = row.origin.clone().unwrap_or(Origin::Field);
+        let taken = match part {
+            Some(part) => {
+                if let Origin::File { line, .. } = &mut origin {
+                    *line += part.line as u64;
                 }
-                text
+                part
             }
-            (None, None) => return Ok(Changed::Nothing),
+            None => {
+                let parts = row.part_texts();
+                let parts = parts.unwrap_or_else(|| vec![row.text.to_string()]);
+                let taken = Taken::of(parts, 0);
+                docs.on_clipboard(&taken);
+                taken
+            }
         };
-        self.shell_act(os, WindowAct::CopyText(text));
+        match row.id {
+            RowId::Piece(id) if whole => self.copied_piece(os, id, &origin, &taken),
+            _ => self.copied_from(os, skra::pieces::How::Copied, origin, &taken),
+        };
         Ok(self.all_dirty())
     }
 
@@ -314,6 +328,7 @@ impl App {
                 v.asks = None;
                 v.say("Deleted. Enter brings it back.".to_owned());
                 self.pieces.take(Act::Delete { id, os });
+                self.uncopy(os, &row.text);
                 if yes {
                     self.docs.documents().want_list(os, &page::tag(tab));
                 }

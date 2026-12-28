@@ -6,9 +6,10 @@
 use mynd::view::ViewModel;
 use mynd::{Look, Motion, Obj, TooMany, thousands};
 use serde_json::json;
+use skra::pieces::How;
 use tidindi::{DedupTag, Level, Notice};
 
-use crate::frame::{App, Changed, WindowAct};
+use crate::frame::{App, Changed};
 
 /// How many characters of the text that a command looked for the notice quotes.
 const QUOTED: usize = 40;
@@ -55,16 +56,17 @@ impl App {
         if let Some(look) = look {
             return self.look_for(os, view, look);
         }
+        if id == "edit.copy" {
+            if let Some(tab) = self.tab_of_piece(view) {
+                return self.copy_piece(os, tab.0);
+            }
+            let taken = self.docs.documents().copy_selection(view)?;
+            return Ok(taken.map_or(Changed::Nothing, |t| self.copied(os, view, How::Copied, &t)));
+        }
         let docs = self.docs.documents();
         let e = &mut self.engine;
         let unknown = || villa::Error::unavailable("The editor cannot do this yet.");
         let done = match id.split_once('.') {
-            Some(("edit", "copy")) => {
-                return Ok(match docs.copy_selection(view)? {
-                    Some(text) => self.shell_act(os, WindowAct::CopyText(text)),
-                    None => Changed::Nothing,
-                });
-            }
             Some(("select", "all")) => Ok(docs.select_all(e, view)),
             Some(("select", "set-mark")) => Ok(docs.set_mark(e, view)),
             Some(("cursor", "add-above")) => docs.add_beside(e, view, true),

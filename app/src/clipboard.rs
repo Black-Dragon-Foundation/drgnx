@@ -3,6 +3,7 @@
 //! and no Luau type gives one.
 
 pub(crate) mod act;
+pub(crate) mod copies;
 pub mod owner;
 mod page;
 pub mod rows;

@@ -253,6 +253,8 @@ pub struct App {
     pub(crate) pieces: Pieces,
     /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
     pub(crate) clip: crate::clipboard::view::Views,
+    /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
+    pub(crate) copies: crate::clipboard::copies::Copies,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -264,8 +266,14 @@ pub enum WindowAct {
     Maximise(bool),
     /// Put this text, a path, on the clipboard.
     Copy(String),
-    /// Put the text that the user selected in a file's view on the clipboard. A failure has the name of `edit.copy`.
-    CopyText(String),
+    /// Put the text that the user selected in a file's view, or a piece, on the clipboard; a `secret` one with the mark that
+    /// tells other programs not to keep it. A failure has the name of `edit.copy`.
+    CopyText {
+        text: Arc<str>,
+        secret: bool,
+    },
+    /// The clipboard has nothing, if it has what this editor put there.
+    Uncopy,
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -491,6 +499,7 @@ impl App {
             matches: Default::default(),
             pieces,
             clip: Default::default(),
+            copies: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -782,6 +791,8 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
+                Msg::Copied(told) => self.copies_told(told),
+                Msg::Offered(number) => self.offer_came(*number),
                 Msg::Closed(path) => self.journals_left([path.clone()]),
                 Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
@@ -843,6 +854,7 @@ impl App {
                     shown |= self.explorer_hub();
                     self.quick_hub();
                     self.ask_private();
+                    self.ask_copies();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -1095,6 +1107,12 @@ impl App {
                 w.ack = None;
                 w.drawn_ack = None;
             }
+        }
+        // the clipboard is no window's: the turn asks the desktop what it has now
+        if let ShellEvent::Selection(s) = ev.event
+            && s.kind == skel::api::NHSHELL_SEL_CLIPBOARD
+        {
+            self.copies.moved = true;
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);

@@ -296,28 +296,29 @@ command = "edit.paste"
 keys = "C-y"
 when = "fileText"
 
+# these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
-command = "edit.delete-word-backward"
+command = "edit.kill-word-backward"
 keys = "M-backspace"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-backward"
+command = "edit.kill-word-backward"
 keys = "C-backspace"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-forward"
+command = "edit.kill-word-forward"
 keys = "M-d"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-forward"
+command = "edit.kill-word-forward"
 keys = "C-delete"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-to-line-end"
+command = "edit.kill-to-line-end"
 keys = "C-k"
 when = "fileText"
 

@@ -52,6 +52,8 @@ pub enum Act {
     },
     /// The answer for the piece that [`Act::New`] gave.
     Answered(PieceId, Private),
+    /// The kill that made this piece went on: a new piece has all of its text.
+    Grown(PieceId),
     /// The clipboard has another program's text now.
     ClipboardLost,
     /// The piece was copied from the list.
@@ -79,6 +81,7 @@ enum Job {
         asked: bool,
     },
     Answered(PieceId, Private),
+    Leave(PieceId),
     Top(PieceId),
     Delete(PieceId),
     BringBack {
@@ -136,8 +139,8 @@ pub struct Pieces {
     ids: PieceIds,
     limits: Limits,
     paused: bool,
-    /// The piece whose text the clipboard has.
-    on_clipboard: Option<PieceId>,
+    /// The text that the clipboard has, with the id of its copy.
+    on_clipboard: Option<(PieceId, Arc<str>)>,
     not_kept: Option<NotKept>,
     /// The deletes with no answer yet, each with the window whose view asked.
     deleting: Vec<(PieceId, u64)>,
@@ -235,15 +238,22 @@ impl Pieces {
             Act::Answered(id, private) => {
                 self.asked.remove(&id);
                 let denied = private == Private::Denied;
-                if denied && self.on_clipboard == Some(id) {
+                if denied && self.on_clipboard.as_ref().is_some_and(|(of, _)| *of == id) {
                     self.on_clipboard = None;
                     self.not_kept = Some(NotKept::Secret);
                 }
                 self.send(Job::Answered(id, private), denied.then_some(Ahead::Out(id)));
             }
             Act::ClipboardLost => self.clipboard_has(None, None),
+            Act::Grown(id) => {
+                self.asked.remove(&id);
+                self.send(Job::Leave(id), Some(Ahead::Out(id)));
+            }
             Act::Used(id) => {
-                self.clipboard_has(Some(id), None);
+                let rows = self.rows();
+                let row = rows.iter().find(|p| p.id == id);
+                let has = row.map(|p| (id, Arc::clone(&p.text)));
+                self.clipboard_has(has, None);
                 self.send(Job::Top(id), Some(Ahead::Top(id)));
             }
             Act::Delete { id, os } => {
@@ -276,9 +286,9 @@ impl Pieces {
         None
     }
 
-    /// The clipboard has the text of the piece ID, or one that is no piece for the reason NOT_KEPT.
-    fn clipboard_has(&mut self, id: Option<PieceId>, not_kept: Option<NotKept>) {
-        self.on_clipboard = id;
+    /// The clipboard has this text, with the id of its copy, or one that is no piece for the reason NOT_KEPT.
+    fn clipboard_has(&mut self, text: Option<(PieceId, Arc<str>)>, not_kept: Option<NotKept>) {
+        self.on_clipboard = text;
         self.not_kept = not_kept;
     }
 
@@ -295,7 +305,8 @@ impl Pieces {
         let kept = not_kept.is_none() && !self.paused;
         // a kill does not touch the clipboard, and an edit of a piece neither
         if matches!(new.how, How::Copied | How::Cut | How::Pasted) {
-            self.clipboard_has(kept.then_some(new.id), not_kept);
+            let has = not_kept.is_none().then(|| (new.id, Arc::clone(&new.text)));
+            self.clipboard_has(has, not_kept);
         }
         if !kept {
             return false;
@@ -404,6 +415,13 @@ impl Pieces {
     /// Why the last delete of the piece did not work; it is still in the list.
     pub fn could_not_delete(&self, id: PieceId) -> Option<&str> {
         self.failed.get(&id).map(String::as_str)
+    }
+
+    /// Whether the last copy or paste gave the clipboard TEXT, and nothing says that it has another one since.
+    pub fn on_clipboard(&self, text: &str) -> bool {
+        self.on_clipboard
+            .as_ref()
+            .is_some_and(|(_, t)| **t == *text)
     }
 
     /// The text that is on the clipboard and that is no piece.
@@ -533,6 +551,13 @@ impl Thread {
                         Private::Denied if at == id => log.leave(id),
                         Private::Denied => {}
                     }
+                }
+            }
+            Job::Leave(id) => {
+                // a text that the list had before stays, as the piece that it was
+                let at = self.waits.remove(&id).map_or(id, |(at, _)| at);
+                if at == id {
+                    log.leave(id);
                 }
             }
             Job::Top(id) => said(log.top(b, id, now_ms)),

@@ -92,6 +92,33 @@ piece stays, and `Pieces::could_not_delete` says why.
 The settings `clipboard.pieces`, `clipboard.days` and `clipboard.limit-mib` are the limits; a change counts at once. At the
 end of the editor the run loop waits for the acts that are left (`App::end_pieces`).
 
+## How a text gets to the pieces (`app/src/clipboard/copies.rs`)
+
+**A copy or a cut** goes to the clipboard and to the pieces in the same turn. Two questions about its file have two answers:
+
+- *May the disk have the text?* The hub is asked for each copy (`files/private`), off the UI thread. The piece is in memory
+  until the word comes. With no word it waits for the question of the next copy or of the next connection.
+- *Does the text on the clipboard get the mark of a secret?* This cannot wait. It goes by the hub's last word for the open file,
+  and before the first one by the file's name (`stig::secret::named`). A new word is for the next copy.
+
+**A kill** (`edit.kill-*`, the Emacs keys) does not touch the clipboard, but the next `edit.paste` takes it. Kills one after
+the other at the same place are one text: each makes a new piece with all of it, and the one before goes. The hub is asked
+when something else follows the last of them.
+
+**Which is newer, the kill or the clipboard?** A copy of this editor ends the kill. For other programs the desktop says that
+there is a new offer (`ShellEvent::Selection`), but it says so also when a window gets the keyboard and nothing was copied. So:
+
+1. At a kill, what another program has on the clipboard is read on a thread, and only its hash is kept.
+2. With no new offer since the kill, a paste takes the kill and reads nothing.
+3. With one, the paste reads the clipboard and compares. The same hash: the kill is newer. Another one: the kill is over.
+
+A platform whose shell does not send this event must send it when its clipboard is built, else the kill stays the newest.
+
+**The text of another program** is read when the user pastes, when the Clipboard opens, and with the setting
+`clipboard.outside` at each new offer. A text with the mark of a secret is not read, except for a paste. A text that goes into
+a secret file makes no piece. In the pause only a paste reads.
+
+**A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
 ## The view (`app/src/clipboard/`)
 
 The Clipboard is a page of the workbench (`Ref::Page`, kind `clipboard`). A window has at most one; another window has its
@@ -104,6 +131,7 @@ own, with its own search and filter, over the one list of pieces. Its parts:
 | `view.rs` | `Views`: what the user chose in each view. `App::sync_clipboard` brings what is drawn to the pieces of now. |
 | `target.rs` | Where a paste goes: the text that had the keys last, one for each window. |
 | `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
+| `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, and the last kill. |
 
 `App::sync_clipboard` runs at the end of each turn, and before each command of the view. It compares numbers (the revision
 of the pieces, of the deletions, of the words) and does nothing when none changed. There is no timer. A search through more
