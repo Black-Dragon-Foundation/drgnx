@@ -118,12 +118,98 @@ fn a_font_that_changes_while_the_editor_starts_is_shown() {
     .unwrap();
 }
 
-/// The link fails after the app took its state and before the scene waits for the first dial: the scene still says it.
+/// The next frame of window ID of APP, which is shown at once.
+fn next_frame(b: &saman::Blocking, app: &mut App) -> Option<(u64, u64)> {
+    let frame = app.commit(b)?;
+    app.committed(frame.window, false);
+    Some((frame.window, frame.scale_gen))
+}
+
+/// The compositor gives window ID its size.
+fn configured(app: &mut App, id: u64) {
+    let ev = ConfigureEv {
+        w: SIZE.0,
+        h: SIZE.1,
+        states: 0,
+        serial: 1,
+    };
+    app.step(Record::new(ShellEvent::Configure(ev), id, 0))
+        .unwrap();
+}
+
+/// The zoom of the user's file is the zoom of the first frame of each window, also at a fractional scale, in a window that
+/// opens later and on another display. No frame has the default size.
+#[test]
+fn a_saved_zoom_counts_from_the_first_frame() {
+    saman::entry(|b| {
+        const LATER: u64 = 8;
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        eitri::fs::write(b, dir.path().join("settings.toml"), "ui.zoom = 1.5\n").unwrap();
+        let socket = dir.path().join("none.sock");
+        let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &rt.handle());
+        let files = settings::Files::in_dir(dir.path());
+        let mut app = App::open(b, &files, hub, rt.handle()).unwrap();
+        // 125 % and 175 %
+        for (id, scale120, output) in [(W, 150, 1.25), (LATER, 210, 1.75)] {
+            app.add_window(id, SIZE, scale120);
+            configured(&mut app, id);
+            let scale = app.displays.scale(id).unwrap();
+            assert_eq!((scale.output, scale.app), (output, 1.5), "window {id}");
+            assert_eq!(next_frame(b, &mut app), Some((id, 0)), "its first scale");
+            while next_frame(b, &mut app).is_some() {}
+        }
+        // the window goes to a display of 200 %
+        let ev = ShellEvent::Scale(skel::event::ScaleEv { scale120: 240 });
+        app.step(Record::new(ev, W, 0)).unwrap();
+        let scale = app.displays.scale(W).unwrap();
+        assert_eq!((scale.output, scale.app), (2.0, 1.5));
+        assert_eq!(next_frame(b, &mut app), Some((W, 1)));
+        drop(app);
+    })
+    .unwrap();
+}
+
+/// A notice from another thread wakes the run loop, which draws it; then nothing more wakes it.
+#[test]
+fn a_notice_from_the_background_wakes_the_window() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let (mut app, raster) = start(b);
+        let moment = Duration::from_millis(1);
+        // the start goes quiet: its own messages are taken and its frames are shown
+        app.poll_hub(b).unwrap();
+        while next_frame(b, &mut app).is_some() || app.wait_told(b, moment).unwrap() {
+            app.poll_hub(b).unwrap();
+        }
+        let notices = app.notices().clone();
+        rt.block_on(rt.handle().spawn("test:a-notice", async move {
+            notices.post(tidindi::Notice {
+                title: "From a task".into(),
+                ..tidindi::Notice::default()
+            });
+        }))
+        .unwrap();
+        // the post is done: its wake is there now
+        assert!(app.wait_told(b, moment).unwrap(), "nothing woke the loop");
+        app.poll_hub(b).unwrap();
+        assert!(next_frame(b, &mut app).is_some(), "the notice is not drawn");
+        while next_frame(b, &mut app).is_some() {}
+        assert!(!app.wait_told(b, moment).unwrap(), "an idle loop woke");
+        raster.end();
+    })
+    .unwrap();
+}
+
+/// The link's dial fails after the app took its state and before the scene waits for it: the scene still says it.
 #[test]
 fn a_scene_that_waits_for_the_links_failure_draws_it() {
     saman::entry(|b| {
         let rt = saman::Executor::new(1).unwrap();
         let stub = rt.block_on(Stub::start(false));
+        // the stub serves one connection at a time: this one, so the app's link stays in its first dial
+        let first = erindi::Hub::open_at(stub.socket(), erindi::Opts::default(), &rt.handle());
+        rt.block_on(stub.hello_answered(1));
         // the link does not dial again in this test
         let hour = Duration::from_secs(3600);
         let opts = erindi::Opts {
@@ -136,14 +222,9 @@ fn a_scene_that_waits_for_the_links_failure_draws_it() {
         };
         let hub = erindi::Hub::open_at(stub.socket(), opts, &rt.handle());
         let mut state = hub.watch_state();
-        rt.block_on(async {
-            state
-                .wait_for(erindi::State::is_ready)
-                .await
-                .expect("the link ended");
-        });
         let mut app = App::with_hub(b, hub, rt.handle()).unwrap();
-        stub.drop_connection();
+        assert_eq!(said(&mut app).1, "", "the dial has not ended");
+        drop(stub);
         rt.block_on(async {
             state
                 .wait_for(|s| s.failure().is_some())
@@ -151,11 +232,9 @@ fn a_scene_that_waits_for_the_links_failure_draws_it() {
                 .expect("the link ended");
         });
         crate::scene::first_dial(b, &mut app, Duration::from_secs(60)).unwrap();
-        assert_eq!(
-            said(&mut app).1,
-            "Hub not connected: the hub closed the connection."
-        );
-        drop((app, stub));
+        let away = said(&mut app).1;
+        assert!(away.starts_with("Hub not connected: "), "{away:?}");
+        drop((app, first));
     })
     .unwrap();
 }

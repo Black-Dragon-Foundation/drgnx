@@ -259,11 +259,17 @@ pub struct Models<'a> {
 /// How many shaped lines the windows' text keeps.
 const LINES: usize = 256;
 
+/// The app's list of notices: a notice of any thread wakes the UI thread through POST.
+fn waking_notices(post: &Post<Msg>) -> Arc<Notices> {
+    let post = post.clone();
+    Arc::new(Notices::waking(move || post.send(Msg::Notice)))
+}
+
 impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
     pub fn new(b: &saman::Blocking) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         App::with(
             b,
             Settings::in_memory(notices.clone())?,
@@ -281,8 +287,8 @@ impl App {
         hub: erindi::Hub,
         pool: saman::Handle,
     ) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
         App::with(
             b,
@@ -307,8 +313,8 @@ impl App {
         hub: erindi::Hub,
         pool: saman::Handle,
     ) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
         App::with(
             b,
@@ -333,6 +339,9 @@ impl App {
         let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
         #[cfg(test)]
         crate::order::reached(crate::order::Point::FontsRead, b);
+        // the saved zoom counts from the first layout of the first window
+        let mut displays = Displays::new()?;
+        displays.set_app_zoom(settings.skipan().get::<f64>(SETTING)? as f32);
         let theme = ThemeSwitch::new(settings.shared(), mot::Theme::builtin())?;
         if let Ok(asked) = settings.skipan().get::<String>(THEME_KEY)
             && asked != theme.current().name()
@@ -436,7 +445,7 @@ impl App {
             #[cfg(test)]
             fail_next: false,
             presented: false,
-            displays: Displays::new()?,
+            displays,
             settings,
             changes,
             registry: bod::Registry::linked()?,
@@ -747,7 +756,8 @@ impl App {
         let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
-                Msg::Settings => {}
+                // the settings' own watch says what changed, and `App::due` looks at the notices
+                Msg::Settings | Msg::Notice => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
                 Msg::LookEnded(look) => {

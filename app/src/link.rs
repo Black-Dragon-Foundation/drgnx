@@ -20,6 +20,9 @@ pub enum Msg {
     Index(Box<crate::index::View>),
     /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
     Saved,
+    /// The list of notices changed, on any thread (`tidindi::Notices::waking`): the run loop wakes, and `App::due` says which
+    /// windows draw.
+    Notice,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.
