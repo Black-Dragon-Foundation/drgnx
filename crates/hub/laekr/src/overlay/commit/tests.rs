@@ -541,7 +541,7 @@ fn a_file_whose_editor_text_is_not_known_refuses_only_a_commit_that_writes_it() 
             unplaced: &[],
             unknown: &[],
         };
-        let mine = [("a.rs".to_owned(), "it changed outside".to_owned())];
+        let mine = [("a.rs".to_owned(), "it changed outside".into())];
         req.unknown = &mine;
         assert_eq!(
             write_all(b, &Disk, &req),
@@ -550,7 +550,7 @@ fn a_file_whose_editor_text_is_not_known_refuses_only_a_commit_that_writes_it() 
             })
         );
         assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
-        let other = [("z.rs".to_owned(), "it changed outside".to_owned())];
+        let other = [("z.rs".to_owned(), "it changed outside".into())];
         req.unknown = &other;
         assert!(write_all(b, &Disk, &req).is_ok());
     })

@@ -54,6 +54,9 @@ gives the text to no embedding provider and to no reranker, so a ranked answer n
 - `the editor has 2 unsaved texts that cannot be read and that name no file`: the search cannot show them. The editor's
   journal of them is damaged. Open the file in the editor to see its text.
 
+A file that the search keeps out is not named in these lines. A file that git ignores is named only when the question asks
+for ignored files.
+
 ## Code first, then a few docs
 
 With no `scope`, `search` answers in two groups. The first is the code, tests below it: the same hits in the same order

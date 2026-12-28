@@ -37,7 +37,31 @@ pub struct EditorTexts {
     pub unplaced: Vec<u64>,
     /// The files whose text in the editor is not known, each by its path below the root with why. They have no entry in
     /// `texts`.
-    pub unknown: Vec<(String, String)>,
+    pub unknown: Vec<(String, WhyNotKnown)>,
+}
+
+/// Why the editor's text of a file is not known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhyNotKnown {
+    /// In words.
+    pub words: String,
+    /// Git ignores the file: a question that leaves such files out does not miss it.
+    pub ignored: bool,
+}
+
+impl From<&str> for WhyNotKnown {
+    fn from(words: &str) -> WhyNotKnown {
+        words.to_owned().into()
+    }
+}
+
+impl From<String> for WhyNotKnown {
+    fn from(words: String) -> WhyNotKnown {
+        WhyNotKnown {
+            words,
+            ignored: false,
+        }
+    }
 }
 
 /// The files that the records' anchors name.

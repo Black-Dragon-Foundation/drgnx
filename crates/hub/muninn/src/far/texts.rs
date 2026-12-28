@@ -7,8 +7,8 @@
 use super::any_path::AnyPath;
 use super::shapes::{Bytes, Fault};
 use super::{Reply, Wire, answer, ask, unavailable};
-use crate::host::Host;
 use crate::host::texts::{EditorHeld, HeldBody, HeldText, TextHash};
+use crate::host::{Host, WhyNotKnown};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub(super) struct Begun {
 pub(super) struct Told {
     texts: Vec<ToldText>,
     unplaced: Vec<u64>,
-    unknown: Vec<(String, String)>,
+    unknown: Vec<(String, WhyNotKnown)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

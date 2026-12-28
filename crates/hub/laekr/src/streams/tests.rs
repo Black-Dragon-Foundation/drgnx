@@ -2196,7 +2196,9 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
             let marked: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(marked, ["a.txt", "b.txt"]);
             assert!(
-                got.unknown.iter().all(|(_, why)| why.contains("changed")),
+                got.unknown
+                    .iter()
+                    .all(|(_, why)| why.words.contains("changed")),
                 "{:?}",
                 got.unknown
             );

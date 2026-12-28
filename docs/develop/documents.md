@@ -43,8 +43,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   The unsaved texts that search and commits use do not come from the store: they are the whole text that the journal says the
   editor shows (`skra::Unsaved::draft`). Where the journal does not say it, or the file is not a normal one
   (`Hooks::private`: denied, a secret name, ignored by git, or nobody can tell), they still give every other file and name
-  that one with its reason: a search answers for it from the saved text and says so (the lag `text-not-known`; a file on the
-  deny list is not named: it stays out of search in full), and a commit is refused only when it writes that file.
+  that one with its reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit
+  is refused only when it writes that file. The lag does not name a file on the deny list or with the name of a secret: it
+  stays out of search in full. It names a file that git ignores only when the question asks for such files.
   `history/compare` and `history/hunks` leave the file out and
   name it in `unknown`, a session's diff names it in a comment line, and a take of its hunks is refused. An operation that
   needs the file's text (a read, an edit, a commit or a snapshot of the whole stream, a rebuilt worktree) gives the error. Nothing ends this yet: the hub has no event for a change outside the editor.

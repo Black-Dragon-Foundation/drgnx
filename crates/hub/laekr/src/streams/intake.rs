@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use muninn::host::WhyNotKnown;
 use runstav::methods::files::Privacy;
 use skra::{
     BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, JournalPos, MarkWhat, Op, StreamId,
@@ -1030,10 +1031,10 @@ fn unsaved_in(
                 texts.insert(below, Arc::from(draft.text));
             }
             Ok(None) => {
-                unknown.insert(below, NOT_SAID.to_owned());
+                unknown.insert(below, WhyNotKnown::from(NOT_SAID));
             }
             Err(e) => {
-                unknown.insert(below, e.to_string());
+                unknown.insert(below, e.to_string().into());
             }
         }
     }
@@ -1043,11 +1044,14 @@ fn unsaved_in(
         let words = private(files).unwrap_or_default();
         let mut words = words.into_iter();
         // a file with no answer is not known
-        texts.retain(|below: &mut String, _| {
-            let why = why_private(words.next().unwrap_or(Privacy::NotKnown));
-            let normal = why.is_none();
-            unknown.extend(why.map(|why| (below.clone(), why)));
-            normal
+        texts.retain(|below, _| {
+            let word = words.next().unwrap_or(Privacy::NotKnown);
+            let Some(words) = why_private(word) else {
+                return true;
+            };
+            let ignored = word == Privacy::Ignored;
+            unknown.insert(below.clone(), WhyNotKnown { words, ignored });
+            false
         });
     }
     Ok(muninn::host::EditorTexts {
