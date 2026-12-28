@@ -165,6 +165,8 @@ fn a_second_migration_that_stops_is_tried_again_and_goes_back_to_the_second_vers
         done(fake.update(b, &fake.from(&third)), &fake);
         assert_eq!(look(b, &work_now(b, &fake.env)), (Some(3), 1));
         assert_eq!(look(b, &second), (Some(2), 1));
+        // the third checked update removes the first version's file: no version of the record names it
+        assert!(!eitri::fs::present(b, first_work(&fake.env)));
         done(fake.update(b, &back_args()), &fake);
         assert_eq!(fake.current_commit(b), "c2");
         assert_eq!(work_now(b, &fake.env), second);
