@@ -180,7 +180,25 @@ fn the_report_names_a_program_that_is_missing() {
     })
     .unwrap();
 }
-
+/// A file that changed after the plan was made is not written over.
+#[test]
+fn a_setup_does_not_write_over_a_file_that_changed_since_the_plan() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let (old, new) = bins(home);
+        set_up(b, Kind::Claude, home, &old, None);
+        let changes = plan(b, &user(Kind::Claude, home, &new)).unwrap();
+        let changed = changes[0].path.clone();
+        eitri::fs::write(b, &changed, "{\"mine\": 1}").unwrap();
+        apply(b, &changes).expect_err("the file changed");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &changed).unwrap(),
+            "{\"mine\": 1}"
+        );
+    })
+    .unwrap();
+}
 /// The calls to drgnx's tools reach the hook too, so `agents hook stats` can give drgnx's share of an agent's calls.
 #[test]
 fn claude_gets_a_hook_that_counts_drgnx_calls() {

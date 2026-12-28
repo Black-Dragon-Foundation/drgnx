@@ -26,6 +26,7 @@ mod one_caller;
 mod plane;
 mod platform_boundary;
 mod ports;
+mod project_writes;
 mod records;
 mod reopen;
 mod scan;
@@ -62,7 +63,7 @@ const STATE_ID: &str = "state";
 const STORE_ID: &str = "store";
 
 /// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
-const EVERY_CRATE: &[&str] = &["reopen-without-end", one_caller::RULE];
+const EVERY_CRATE: &[&str] = &["reopen-without-end", one_caller::RULE, project_writes::RULE];
 
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
@@ -773,6 +774,12 @@ fn scan_file(
     if !is_test_path(&relative) {
         hits.extend(one_caller::check(
             &table.one_caller,
+            &relative,
+            krate,
+            &parsed,
+        ));
+        hits.extend(project_writes::check(
+            &table.project_writes,
             &relative,
             krate,
             &parsed,

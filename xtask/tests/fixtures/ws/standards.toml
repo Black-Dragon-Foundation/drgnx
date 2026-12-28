@@ -212,3 +212,14 @@ id = "seccomp-listener"
 owner = "owner"
 scan = ["no-listener-outside-owner"]
 conformance = "crates/owner/tests/conformance.rs"
+
+[project_writes]
+files = ["crates/bad/src/project_write.rs"]
+apis = ["eitri::replace_file", "eitri::fs::write", "std::fs::write", "rustix::fs::unlinkat"]
+
+[project_writes.removal]
+files = ["crates/bad/src/removal.rs"]
+apis = ["std::fs::remove_file", "bad::fs::remove_file"]
+fns = ["dispose_at"]
+moves = ["std::fs::rename"]
+movers = ["keep"]

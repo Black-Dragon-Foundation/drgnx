@@ -9,7 +9,8 @@ const UNJUDGED: &[(&str, usize)] = &[
     ("einherjar/src/deliver.rs", 2),
     ("einherjar/src/lib.rs", 1),
     ("einherjar/src/rewind.rs", 1),
-    ("einherjar/src/session/files.rs", 4),
+    // one is the fixed words of a kept text, for a path that the deny list keeps
+    ("einherjar/src/session/files.rs", 5),
     ("einherjar/src/session/resume.rs", 1),
     ("einherjar/src/wake.rs", 1),
     ("einherjar/src/wheel.rs", 2),

@@ -1416,6 +1416,17 @@ impl Service {
                 }));
             }
         };
+        // a text that a write set aside is told with the answer
+        for kept in &written.kept {
+            let told = format!(
+                "a text that is not in its file is kept in {}",
+                kept.display()
+            );
+            notice = Some(match notice {
+                Some(before) => format!("{before}. {told}"),
+                None => told,
+            });
+        }
         // the files are on the disk now: they leave the overlay, whether or not git takes the commit
         let committed = match user {
             Some((message, env)) => {

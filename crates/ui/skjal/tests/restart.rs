@@ -115,6 +115,130 @@ fn unsaved_and_untitled_text_survive_a_restart() {
     .unwrap();
 }
 
+/// A save writes only over the text the document holds: a file that another program changed is not written over, the
+/// typed text stays, and after a save the next one expects the saved text.
+#[test]
+fn a_save_over_a_changed_file_is_refused_and_the_text_stays() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root);
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        d.save(b).expect("saves");
+        d.edit(b, ME, ins(11, "!")).expect("typing after the save");
+        d.save(b).expect("saves over its own text");
+        eitri::fs::write(b, &path, "theirs").expect("another program");
+        d.edit(b, ME, ins(0, ">")).expect("typing");
+        let refused = d.save(b).expect_err("another text is in the file");
+        assert_eq!(refused.kind(), villa::Kind::Refused, "{refused}");
+        assert!(refused.to_string().contains("a.txt"), "{refused}");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "theirs"
+        );
+        assert_eq!(text(&d), ">hello world!");
+        assert!(
+            matches!(d.state(), DocState::Conflicted { .. }),
+            "{:?}",
+            d.state()
+        );
+    })
+    .unwrap();
+}
+
+/// "Keep mine" after a refused save: the next save replaces the text that the refusal saw, and no other one.
+#[test]
+fn a_save_after_keep_mine_replaces_the_text_that_was_refused() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(sb.home().join("journals"));
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        eitri::fs::write(b, &path, "theirs").expect("another program");
+        d.save(b).expect_err("another text is in the file");
+        d.transition(skjal::DocEvent::KeepMine).expect("keep mine");
+        d.save(b).expect("saves over the refused text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world"
+        );
+    })
+    .unwrap();
+}
+
+/// A save that put the text in the file and did not come to its end: the document holds that the file has it.
+#[test]
+fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(sb.home().join("journals"));
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        drop(d.save_job().expect("the job"));
+        eitri::fs::write(b, &path, "hello world").expect("the write landed");
+        d.save_failed(&skjal::SaveFailed {
+            error: villa::Error::io("a folder was not synced".to_string()),
+            found: Some(Some(skra::content_hash(b"hello world"))),
+            written: true,
+        })
+        .expect("the save ends");
+        d.edit(b, ME, ins(11, "!")).expect("typing");
+        d.save(b).expect("saves over its own text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world!"
+        );
+    })
+    .unwrap();
+}
+
+/// The file is written and the journal's save point then fails: the document takes the new text's id all the same.
+#[test]
+fn a_save_point_that_fails_after_the_write_leaves_the_document_on_the_new_text() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let journals = sb.home().join("journals");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(journals.clone());
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        // no new segment can be made in the journal's folder, so the save point fails after the file is written
+        let mode = |b: &saman::Blocking, bits: u32| {
+            for folder in eitri::fs::read_dir(b, &journals)
+                .expect("journals")
+                .flatten()
+            {
+                eitri::fs::set_permissions(b, folder.path(), PermissionsExt::from_mode(bits))
+                    .expect("mode");
+            }
+        };
+        mode(b, 0o500);
+        let failed = d.save(b);
+        mode(b, 0o700);
+        failed.expect_err("the save point failed");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world",
+            "the write landed"
+        );
+        d.edit(b, ME, ins(11, "!")).expect("typing");
+        d.save(b).expect("saves over its own text");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "hello world!"
+        );
+    })
+    .unwrap();
+}
 /// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
 /// the document is told.
 #[test]

@@ -211,7 +211,9 @@ that drgnx runs): commit or discard first.
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or
   has the overlay's text already. A change of another file of the overlay does not make the token stale. Each file is
-  compared again just before its own write. The write is read back. When the overlay is in a git worktree, the files are
+  written only when it still holds the text that the commit read: a file that another program changes at that moment
+  keeps its new text, and the answer names the file and the reason. The write is read back. When the overlay is in a
+  git worktree, the files are
   committed in one git commit. When your editor holds unsaved text of one of these files that differs from the disk,
   `check` names the file and `commit` writes nothing: save or drop that text first. When the hub cannot read the unsaved
   text of a file, `check` and `commit` refuse and name it.

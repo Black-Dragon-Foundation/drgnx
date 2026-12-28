@@ -1728,13 +1728,16 @@ fn repoint_agents(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layo
         let command = format!("{name} agents setup --kind {kind} --user");
         let written = changes.and_then(|changes| {
             let (by_hand, ours): (Vec<_>, Vec<_>) = changes.into_iter().partition(|c| c.by_hand);
-            setup::apply(b, &ours)?;
-            Ok((ours, by_hand))
+            let kept = setup::apply(b, &ours)?;
+            Ok((ours, by_hand, kept))
         });
         match written {
-            Ok((ours, by_hand)) => {
+            Ok((ours, by_hand, kept)) => {
                 for line in setup::render(&ours).lines() {
                     host.say(&format!("  {line}"));
+                }
+                for note in kept {
+                    host.say(&format!("  {note}"));
                 }
                 for c in by_hand {
                     warnings += 1;

@@ -953,6 +953,76 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
     })
 }
 
+/// The store's thread answers while a worktree of many files is made: the files are written off it.
+#[test]
+fn the_store_answers_while_a_worktree_is_made() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = Arc::new(service(d.path()).await);
+        svc.set_hooks(task7_hooks(Arc::default()));
+        trunk_of(&svc, d.path()).await;
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
+        for n in 0..50 {
+            let new = edit_new(s, &format!("src/f{n}.rs"), "fn a() {}\n");
+            svc.edit_as(&ext(), new).await.unwrap();
+        }
+        // the sync of the new worktree is held
+        let held = eitri::fs::disk::slow(&svc.worktree_path(s));
+        let other = svc.clone();
+        let made = saman::spawn("make-worktree", async move {
+            other.worktree(s, Need::Agent).await
+        });
+        let held = crate::clock::blocking(move |_| {
+            held.reached();
+            held
+        })
+        .await
+        .unwrap();
+        let answered = stund::timeout(
+            std::time::Duration::from_secs(10),
+            svc.call(|_b, st| st.version().map(|_| ())),
+        )
+        .await;
+        held.release();
+        assert!(answered.is_ok(), "the store's thread waits for the disk");
+        let wt = made.await.unwrap().unwrap();
+        assert!(eitri::fs::present_async(&wt.join("src/f49.rs")).await);
+    })
+}
+
+/// A text that the recovery of an unfinished write set aside is told of.
+#[test]
+fn the_recovery_of_a_write_names_the_text_that_it_kept() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join(".git/drgnx");
+        eitri::fs::create_dir_all_async(&state).await.unwrap();
+        let file = d.path().join("a.txt");
+        let hex = |id: eitri::safe::Id| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let name = hex(eitri::safe::id(file.as_os_str().as_encoded_bytes()))[..32].to_owned();
+        // a write of `new` over `old` that died, after which another program saved a third text
+        eitri::fs::write_async(&file, "third\n").await.unwrap();
+        eitri::fs::write_async(state.join(format!("{name}.side")), "other\n")
+            .await
+            .unwrap();
+        let record = format!(
+            "tx\n\n{}\n{}\n{}",
+            hex(eitri::safe::id(b"old\n")),
+            hex(eitri::safe::id(b"new\n")),
+            file.display()
+        );
+        eitri::fs::write_async(state.join(format!("{name}.intent")), record)
+            .await
+            .unwrap();
+        let notes = crate::undo::revert::recover_writes(d.path()).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].1.contains("kept"), "{notes:?}");
+    })
+}
+
 /// A direct write to a declared path is taken as the agent's edit.
 #[test]
 fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {

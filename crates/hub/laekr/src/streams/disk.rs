@@ -8,7 +8,6 @@
 //! inside unlinked as a link), a single file by `eitri::remove_beneath`.
 
 use std::collections::BTreeSet;
-use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,13 +47,6 @@ pub(super) fn remove_tree(b: &saman::Blocking, root: &Path, name: &str) -> villa
     let real = eitri::fs::canonicalize(b, root)?;
     eitri::remove_tree(b, &real, Path::new(name))?;
     Ok(bytes)
-}
-
-/// The file REL of DIR removed, no link followed.
-pub(super) fn remove_file_in(b: &saman::Blocking, dir: &Path, rel: &Path) -> villa::Result<()> {
-    let pin = eitri::open_path(b, dir, eitri::Kind::Dir)?;
-    eitri::remove_beneath(b, pin.fd.as_fd(), rel)?;
-    Ok(())
 }
 
 /// The files below `dir`, relative to it (a link is not followed or listed).

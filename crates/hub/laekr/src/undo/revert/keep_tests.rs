@@ -137,7 +137,7 @@ impl Fx {
             RestoreLevel::Turn,
             step,
             3,
-            (None, Some(history)),
+            (None, Some(history), Vec::new()),
         )
         .unwrap()
         .0
@@ -225,6 +225,68 @@ fn keep_mine_in_a_subfolder_keeps_the_users_line() {
                 .map(|m| (m.path.as_path(), m.text.as_str()))
                 .collect();
             assert_eq!(merged, [(Path::new("a.txt"), "a\nb\nc\nd\nE\n")]);
+        })
+        .await
+        .unwrap();
+    });
+}
+
+/// A side file that an earlier write of PATH left with TEXT, in the checkout at TOP.
+fn left_beside(b: &saman::Blocking, top: &Path, path: &Path, text: &str) {
+    let real = eitri::fs::canonicalize(b, path).unwrap();
+    let id = eitri::safe::id(real.as_os_str().as_encoded_bytes());
+    let name: String = id[..16].iter().map(|x| format!("{x:02x}")).collect();
+    eitri::fs::create_dir_all(b, top.join(".git/drgnx")).unwrap();
+    eitri::fs::write(b, top.join(format!(".git/drgnx/{name}.side")), text).unwrap();
+}
+
+#[test]
+fn a_revert_tells_of_a_text_that_its_write_set_aside() {
+    run(async {
+        let f = fx("").await;
+        crate::clock::blocking(move |b| {
+            let first = f.step(b, 1, "v1\n");
+            f.step(b, 3, "v2\n");
+            let plan = f.plan(b, first);
+            left_beside(b, &f.top, &f.cwd.join("a.txt"), "a text that nobody saw\n");
+            let saved = Saved {
+                id: 1,
+                plan,
+                mode: RevertMode::RollBackMine,
+                choices: Vec::new(),
+                message: None,
+                acp_before: None,
+            };
+            let (written, _, aside) = write_files(b, &saved).unwrap();
+            assert_eq!(written, [PathBuf::from("a.txt")]);
+            let (path, note) = aside.first().expect("the text set aside is told");
+            assert_eq!(path, Path::new("a.txt"));
+            assert!(note.starts_with("written, and "), "{note}");
+        })
+        .await
+        .unwrap();
+    });
+}
+
+/// A link that became the user's file after the preview is left: the write of links compares first.
+#[test]
+fn a_link_that_changed_after_the_preview_is_not_restored() {
+    run(async {
+        let f = fx("").await;
+        crate::clock::blocking(move |b| {
+            let link = f.cwd.join("l");
+            eitri::fs::symlink(b, "a", &link).unwrap();
+            let to = snapshot::take(b, &f.checkpoints, &f.cwd, "s1", 1, &[]).unwrap();
+            eitri::fs::remove_file(b, &link).unwrap();
+            eitri::fs::symlink(b, "c", &link).unwrap();
+            let preview = snapshot::tree_now(b, &f.checkpoints, &f.cwd, &f.cwd, &[]).unwrap();
+            eitri::fs::remove_file(b, &link).unwrap();
+            eitri::fs::write(b, &link, "mine\n").unwrap();
+            let links = [PathBuf::from("l")];
+            let done =
+                snapshot::restore_links(b, &f.checkpoints, &f.cwd, &preview, &to, &links).unwrap();
+            assert_eq!(done.skipped.len(), 1, "{:?}", done.skipped);
+            assert_eq!(eitri::fs::read_to_string(b, &link).unwrap(), "mine\n");
         })
         .await
         .unwrap();

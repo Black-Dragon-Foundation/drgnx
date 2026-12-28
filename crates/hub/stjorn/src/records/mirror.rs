@@ -1152,7 +1152,7 @@ fn known_texts(state: &State, stored: &[Edit]) -> Vec<Digest> {
 /// The swap file of the ended mirror at PATH removed when it holds, byte for byte, the text that the records render to now:
 /// a render that never got into the file, and no save of the user.  The row of an ended mirror names no render any more, so
 /// a render of records that changed since is not proved, and it stays.
-async fn drop_ended_render(db: &CoordDb, path: &Path) -> villa::Result<()> {
+async fn drop_ended_render(db: &CoordDb, path: &Path) -> villa::Result<bool> {
     let p = path.to_path_buf();
     let render = db
         .read(move |c| {
@@ -1169,7 +1169,7 @@ async fn drop_ended_render(db: &CoordDb, path: &Path) -> villa::Result<()> {
         .await
         .map_err(coord)?;
     let Some(render) = render else {
-        return Ok(());
+        return Ok(false);
     };
     let p = path.to_path_buf();
     crate::clock::blocking(move |b| Hidden::of(&p).drop_render(b, &render)).await?
@@ -1183,8 +1183,8 @@ async fn clear_swap(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Resu
         return Ok(());
     }
     let state = now_state(db, path).await?;
-    if matches!(state, State::Detached { .. }) {
-        drop_ended_render(db, path).await?;
+    if matches!(state, State::Detached { .. }) && drop_ended_render(db, path).await? {
+        saman::lock(&lane.kept).insert(path.to_path_buf());
     }
     let known = known_texts(&state, &edits(db, path).await?);
     let p = path.to_path_buf();
@@ -1232,14 +1232,18 @@ async fn write_render(
     .await??;
     reached(lane, path, Step::Swapped).await?;
     let (p, f) = (path.to_path_buf(), files);
-    let displaced = crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
-        f.hit();
-        if !exchanged {
-            return Ok(None);
-        }
-        Hidden::of(&p).displaced(b, &expected)
-    })
-    .await??;
+    let (displaced, kept) =
+        crate::clock::blocking(move |b| -> villa::Result<(Option<String>, bool)> {
+            f.hit();
+            if !exchanged {
+                return Ok((None, false));
+            }
+            Hidden::of(&p).displaced(b, &expected)
+        })
+        .await??;
+    if kept {
+        saman::lock(&lane.kept).insert(path.to_path_buf());
+    }
     reached(lane, path, Step::Taken).await?;
     written(lane, db, path, displaced).await
 }
@@ -2048,8 +2052,13 @@ async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<Ended> {
             if !has_swap && stored.is_empty() {
                 continue;
             }
-            if has_swap && let Err(e) = drop_ended_render(db, &path).await {
-                tracing::warn!("the swap file of {} is not known: {e}", path.display());
+            if has_swap {
+                match drop_ended_render(db, &path).await {
+                    Ok(kept) => done.saves_beside += usize::from(kept),
+                    Err(e) => {
+                        tracing::warn!("the swap file of {} is not known: {e}", path.display())
+                    }
+                }
             }
         }
         let p = path.clone();
@@ -2370,8 +2379,11 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
         let mut expected = vec![target.clone()];
         expected.extend(base.on_disk.clone());
         let p = path.to_path_buf();
-        let displaced =
+        let (displaced, kept) =
             crate::clock::blocking(move |b| Hidden::of(&p).displaced(b, &expected)).await??;
+        if kept {
+            saman::lock(&lane.kept).insert(path.to_path_buf());
+        }
         return written(lane, db, path, displaced).await;
     }
     // the file is not the render that a crash cut: what the render displaced is older than the file's text, or the user
@@ -2474,7 +2486,10 @@ async fn restarted(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBu
         .map_err(coord)?;
     }
     for (p, _) in all(db).await? {
-        settle(lane, db, &p).await?;
+        // one mirror that cannot be brought on does not keep the others from theirs
+        if let Err(e) = settle(lane, db, &p).await {
+            tracing::warn!(file = %p.display(), "the mirror is not brought on: {e}");
+        }
     }
     all(db).await
 }

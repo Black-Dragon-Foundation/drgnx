@@ -180,6 +180,9 @@ pub struct Service {
     pub(crate) running: crate::overlay::Commits,
     /// The files of a worktree as a commit writes and reads them; a test puts one that fails.
     pub(crate) disk: Arc<dyn crate::overlay::commit::Files + Send + Sync>,
+    /// What to tell the next open of a project of the texts that a write at the hub's start set aside: the project's
+    /// folder, the file, the words. The start has no caller; [`Service::open_project`] takes a project's entries.
+    untold: Mutex<Vec<(PathBuf, PathBuf, String)>>,
 }
 
 /// The two folders of the service.
@@ -277,6 +280,7 @@ impl Service {
             watch_thread: Mutex::new(None),
             running: Default::default(),
             disk: Arc::new(crate::overlay::commit::Disk),
+            untold: Mutex::default(),
         })
     }
 
@@ -362,6 +366,23 @@ impl Service {
             .map_err(|_| villa::Error::cancelled("the streams service ended before it answered"))
     }
 
+    /// NOTES of texts that a write set aside in ROOT, told at the next open of it.
+    pub(crate) fn tell_at_open(&self, root: &Path, notes: Vec<(PathBuf, String)>) {
+        let mut untold = saman::lock(&self.untold);
+        untold.extend(notes.into_iter().map(|(p, n)| (root.to_path_buf(), p, n)));
+    }
+
+    /// The writes that a crash cut short below ROOT, where their records are beside their files, ended, and what they
+    /// set aside told on TRUNK. The search walks every folder, so no answer waits for it.
+    pub(crate) async fn end_cut_writes(&self, root: &Path, trunk: StreamId) -> villa::Result<()> {
+        let at = root.to_path_buf();
+        if crate::clock::blocking(move |_| eitri::safe::lists_records(&at)).await? {
+            return Ok(());
+        }
+        let kept = crate::undo::revert::recover_writes(root).await;
+        self.call(move |_, st| notice_kept(st, trunk, kept)).await?
+    }
+
     /// The project's folder opened by an editor: its branch's trunk (made once), and the cursor to follow the store from.
     pub async fn open_project(
         &self,
@@ -369,6 +390,22 @@ impl Service {
         branch: &str,
     ) -> villa::Result<(StreamId, Cursor)> {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
+        // a write that a crash cut short is ended before the editor reads the files; where there is no git folder to
+        // hold the records, the folders are searched for them after the answer ([`Service::end_cut_writes`])
+        let at = root.to_path_buf();
+        let listed = crate::clock::blocking(move |_| eitri::safe::lists_records(&at)).await?;
+        let mut kept = if listed {
+            crate::undo::revert::recover_writes(root).await
+        } else {
+            Vec::new()
+        };
+        saman::lock(&self.untold).retain(|(of, path, note)| {
+            let theirs = of == root;
+            if theirs {
+                kept.push((path.clone(), note.clone()));
+            }
+            !theirs
+        });
         let journals = self.journal_dir(root);
         let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self
@@ -376,7 +413,9 @@ impl Service {
                 // on the store's own thread: the one place that may block
                 eitri::fs::create_dir_all(b, &journals)?;
                 let key = sessions::repo_branch(b, &at, &branch);
-                Ok((st.trunk(&key)?, st.version()?, st.instance().to_owned()))
+                let trunk = st.trunk(&key)?;
+                notice_kept(st, trunk, kept)?;
+                Ok((trunk, st.version()?, st.instance().to_owned()))
             })
             .await??;
         Ok((
@@ -648,6 +687,15 @@ fn kept_key(b: &saman::Blocking, dir: &Path) -> villa::Result<Secret<[u8; 32]>> 
     key_in(b, dir)?.ok_or_else(|| {
         villa::Error::not_found(format!("{} is missing", dir.join(SEAL_KEY).display()))
     })
+}
+
+/// Each of KEPT, a file and what a write set aside of it, as a notice of TRUNK's project.
+fn notice_kept(st: &mut Store, trunk: StreamId, kept: Vec<(PathBuf, String)>) -> villa::Result<()> {
+    for (path, note) in kept {
+        let told = format!("{}: {note}.", path.display());
+        st.notice(trunk, &format!("safe-write-kept:{}", path.display()), &told)?;
+    }
+    Ok(())
 }
 
 /// The key that seals the batches of this store: 32 random bytes made once, kept in a file only its owner reads. A key is

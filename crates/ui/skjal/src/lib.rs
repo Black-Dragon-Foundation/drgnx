@@ -26,8 +26,8 @@ mod view;
 pub use context::{ViewKind, context_of};
 pub use cursors::{Cursors, Sel};
 pub use document::{
-    Docs, Document, JournalPlan, JournalSync, LANGUAGE_KEY, LanguageId, SaveJob, SaveReceipt, Slot,
-    Staged, edit_in, scratch_stream,
+    Docs, Document, JournalPlan, JournalSync, LANGUAGE_KEY, LanguageId, SaveFailed, SaveJob,
+    SaveReceipt, Slot, Staged, edit_in, scratch_stream,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

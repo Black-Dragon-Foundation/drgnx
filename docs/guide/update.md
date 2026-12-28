@@ -12,6 +12,18 @@ drgnx cannot tell which files an agent's shell command changed and which you cha
 for every file that the agent's edit tool did not name, keep mine and the revert of a single change show both texts and
 ask you. Your text stays until you answer.
 
+## Undo is switched off
+
+Until the new undo is built, drgnx writes no file back from its history: "revert to here", the revert of a single
+change, redo and taking a change across branches are refused with that reason. Your files stay as they are. Use git,
+or the undo of your editor.
+
+## A save that is refused
+
+drgnx replaces a file only when it holds the text that drgnx last read. When another program changed or removed the
+file, the save is refused and says so. Your text stays in the window, and drgnx keeps it over a restart. A file of
+an agent's commit, or of Replace in Search, is refused the same way: read the file again, then make the change again.
+
 ## The install
 
 Everything is in your data folder:

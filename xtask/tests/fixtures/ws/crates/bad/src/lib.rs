@@ -18,6 +18,8 @@ mod open;
 mod place;
 mod prim;
 mod print;
+mod project_write;
+mod removal;
 mod runtime_token;
 mod secret;
 mod strings;
