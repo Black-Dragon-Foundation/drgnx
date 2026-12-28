@@ -834,7 +834,12 @@ impl skyggna::host::History for Steps {
                 }
                 let version = st.version_at(b, s, take.index + take.count)?;
                 let mut texts = Vec::new();
-                for (path, doc) in st.paths(b, s)? {
+                // a path that is not in the step's texts keeps what the base tree has
+                let walk = st.walk(b, s)?;
+                for (path, why) in &walk.left_out {
+                    tracing::info!(path = %path.display(), "agent steps leave a file out: {why}");
+                }
+                for (path, doc) in walk.files {
                     let d = st.doc_at(b, s, doc, &version)?;
                     if d.exists {
                         texts.push((

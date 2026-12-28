@@ -49,6 +49,14 @@ const STANDS: &str = "((why like ?2 or why like ?3 or (why like ?4 and unsaved))
      select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
      and (k.segment, k.offset) > (j.segment, j.offset) and k.why is null and k.anchor is not null)))";
 
+/// The files of a stream for a walk over all of it. A file that is left out is neither gone nor empty: the walk does
+/// nothing to it, on the disk or in a tree that it writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Walk {
+    pub files: BTreeMap<PathBuf, DocId>,
+    /// Each file whose text the store does not have, with why.
+    pub left_out: BTreeMap<PathBuf, String>,
+}
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocAt {
@@ -486,9 +494,55 @@ impl Store {
             };
         };
         self.known_text(b, s, doc)?;
+        self.held(b, s, doc).map(Some)
+    }
+
+    fn held(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<Vec<u8>> {
         let bytes = self.doc_is_bytes(b, s, doc)?;
         let eng = self.engine(b, s, doc)?;
-        Ok(Some(chars_to_bytes(eng.text(), bytes)?))
+        chars_to_bytes(eng.text(), bytes)
+    }
+
+    /// [`Store::text`] also for a text that is not known: for the store's own comparisons, never for a reader.
+    pub(crate) fn text_held(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<Option<Vec<u8>>> {
+        match self.paths(b, s)?.get(path).copied() {
+            Some(doc) => self.held(b, s, doc).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The one place that says which files a walk over all of stream `s` reads, and which it leaves out.
+    pub fn walk(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Walk> {
+        let mut walk = Walk::default();
+        for (path, doc) in self.paths(b, s)? {
+            match self.why_not_known(doc)? {
+                Some(why) => {
+                    walk.left_out.insert(path, why);
+                }
+                None => {
+                    walk.files.insert(path, doc);
+                }
+            }
+        }
+        Ok(walk)
+    }
+
+    /// Whether a walk leaves out the one file at `path` of stream `s`, also one that the stream has no document for.
+    pub fn left_out(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<bool> {
+        match self.paths(b, s)?.get(path).copied() {
+            Some(doc) => self.not_known(doc),
+            None => self.not_known_at(s, path),
+        }
     }
 
     /// Where the position `pos` of the text of `doc` at version `from` is in the text now.

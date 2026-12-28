@@ -80,7 +80,13 @@ fn unlogged(
     let mut diff = Vec::new();
     for path in on_disk.union(&in_stream) {
         let disk = eitri::fs::read(b, dir.join(path)).ok();
-        if disk != st.text(b, s, path)? {
+        // a left-out file that is not here is not a deleted one; one that is here keeps the worktree, as nothing says
+        // that the stream has its text
+        let differs = match st.left_out(b, s, path)? {
+            true => disk.is_some(),
+            false => disk != st.text(b, s, path)?,
+        };
+        if differs {
             diff.push(path.clone());
         }
     }

@@ -111,9 +111,14 @@ the store drops the events it has by id. A job that panics on the store's thread
   (`Store::not_known_for_disk`). While it is not, the take is refused too, and a save brings the file's text in. Typing
   that stands on such a row has no version and stays out, and it sets `unsaved`. A file that becomes private later
   keeps what the stream had; nothing of it is removed. The store never prunes such a row while no version stands
-  after it.
+  after it; of those rows it keeps the newest one only, so typing does not make them grow.
   While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
   `streams/text` of a trunk answers from the file on the disk, unless the file is denied or secret. It keeps no copy.
+  A walk over all the files of a stream (`Store::walk`, the one place) leaves such a file out and does not fail. To
+  leave a file out is not to delete it or to empty it: a snapshot keeps the entry that the parent commit has, a
+  restore and a take of a commit do not change the file, a worktree keeps the file that it has, its check takes
+  nothing from it and does not put it back, and a materialise names it in `unknown`. The other walks write one log
+  line.
 - `not-known`, or nobody to ask: it takes nothing and does not move the position. A `journal_base` row
   (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next typing, save, agent claim or
   `unsaved_texts` asks again and drops the row, and so does a change of the deny list or a look at it that has an answer

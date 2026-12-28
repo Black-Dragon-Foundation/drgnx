@@ -350,3 +350,69 @@ fn ingest_during_typing_loses_no_keystroke() {
     })
     .unwrap();
 }
+
+/// The row that the intake writes for a file that the hub keeps no text of.
+fn keep_out(st: &mut spor::Store, root: &std::path::Path, doc: skra::DocId) {
+    let row = spor::JournalBase {
+        segment: 0,
+        offset: 0,
+        hash: [0; 32],
+        stream: st.trunk(&on("main")).unwrap(),
+        stream_doc: doc,
+        anchor: None,
+        why: Some(spor::WITHHELD.to_owned()),
+        unsaved: false,
+        rel: None,
+        replaces: None,
+    };
+    st.put_journal_base(root, doc, &row).unwrap();
+}
+
+#[test]
+fn a_snapshot_and_its_restore_leave_a_private_file_as_it_is() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = store(b, &dir.path().join("store"));
+        let ada = person(&mut st, "ada");
+        let s = st.trunk(&on("main")).unwrap();
+        put(b, &mut st, s, ada, "a.rs", b"one\n", false);
+        let doc = put(b, &mut st, s, ada, "key.txt", b"first\n", false);
+        let r = repo(&dir.path().join("repo"));
+        let before = bru::snapshot(b, &r, &mut st, s, None, "before").unwrap();
+        let parents = tip(b, &mut st, s, doc);
+        let more = Ins {
+            doc,
+            pos: 0,
+            text: "more ",
+            parents,
+        };
+        insert(b, &mut st, s, ada, more);
+        keep_out(&mut st, dir.path(), doc);
+        let at = st.stream_version(b, s).unwrap();
+
+        // the tree keeps what the parent has at the path, and a tree with no parent has no such file
+        let after = bru::snapshot(b, &r, &mut st, s, Some(before), "after").unwrap();
+        assert_eq!(tree_files(&r, after), tree_files(&r, before));
+        let alone = bru::snapshot(b, &r, &mut st, s, None, "alone").unwrap();
+        assert_eq!(
+            tree_files(&r, alone).into_keys().collect::<Vec<_>>(),
+            ["a.rs"]
+        );
+        // neither restore changes or removes it
+        for commit in [before, alone] {
+            let got = bru::ingest_commit(b, &mut st, s, &r, commit).unwrap();
+            assert_eq!(got.not_known, [p("key.txt")]);
+            assert_eq!(st.events(b, s, None, &at).unwrap(), Vec::new());
+        }
+
+        let root = dir.path().join("work");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        eitri::fs::write(b, root.join("key.txt"), b"on disk\n").unwrap();
+        bru::materialise(b, &mut st, s, &root).expect("a materialise");
+        assert_eq!(
+            eitri::fs::read(b, root.join("key.txt")).unwrap(),
+            b"on disk\n"
+        );
+    })
+    .unwrap();
+}

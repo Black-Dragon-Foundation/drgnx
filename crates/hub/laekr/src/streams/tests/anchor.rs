@@ -1602,6 +1602,32 @@ case!(a_file_that_becomes_secret_gives_the_hub_no_more_text, b, {
     assert_eq!(unsaved.unknown, Vec::new(), "{unsaved:?}");
 });
 
+case!(typing_in_a_private_file_keeps_one_row, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    for _ in 0..1000 {
+        p.type_text(b, &mut r, "x");
+        p.intake().await;
+    }
+    let bases = p.bases().await;
+    let kept: Vec<_> = bases
+        .iter()
+        .filter(|r| {
+            r.why
+                .as_deref()
+                .is_some_and(|w| w.starts_with(spor::WITHHELD))
+        })
+        .collect();
+    assert!(matches!(&kept[..], [r] if r.unsaved), "{}", bases.len());
+    assert!(bases.len() <= 2, "{}", bases.len());
+    let got = p.text_method().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("Save the file")),
+        "{got:?}"
+    );
+});
+
 // nobody can tell what the file is: nothing is taken and nothing is passed, so the answer comes with the word
 impl Proj {
     /// Types in the file that the hub has, while `hooks` cannot say what it is; then lets them say that it is normal.

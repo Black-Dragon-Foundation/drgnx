@@ -392,8 +392,9 @@ pub fn ingest_commit(
         .map_err(io_err("reading a git commit failed"))?
         .tree()
         .map_err(io_err("reading a git tree failed"))?;
+    let walk = st.walk(b, s)?;
     let mut files: BTreeMap<PathBuf, Option<Vec<u8>>> =
-        st.paths(b, s)?.into_keys().map(|p| (p, None)).collect();
+        walk.files.into_keys().map(|p| (p, None)).collect();
     let entries = tree
         .traverse()
         .breadthfirst
@@ -409,12 +410,15 @@ pub fn ingest_commit(
                 .map_err(io_err("reading a git blob failed"))?;
             let path = PathBuf::from(entry.filepath.to_string());
             plain(&path)?;
-            files.insert(path, Some(blob.data.clone()));
+            // a file that the walk leaves out is not changed, and not removed
+            if !walk.left_out.contains_key(&path) {
+                files.insert(path, Some(blob.data.clone()));
+            }
         }
     }
     let writer = git_writer(st, c)?;
     let seen = st.stream_version(b, s)?;
-    apply(
+    let mut out = apply(
         b,
         st,
         s,
@@ -426,5 +430,7 @@ pub fn ingest_commit(
         },
         TakeFrom::Git,
         false,
-    )
+    )?;
+    out.not_known.extend(walk.left_out.into_keys());
+    Ok(out)
 }

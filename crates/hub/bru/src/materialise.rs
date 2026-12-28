@@ -39,15 +39,13 @@ pub fn materialise(
     root: &Path,
 ) -> villa::Result<Written> {
     let at = st.stream_version(b, s)?;
-    let live = st.paths(b, s)?;
+    let spor::Walk {
+        files: known,
+        left_out,
+    } = st.walk(b, s)?;
     let mut files = 0;
-    let mut unknown = Vec::new();
-    for (path, doc) in &live {
+    for path in known.keys() {
         plain(path)?;
-        if st.not_known(*doc)? {
-            unknown.push(path.clone());
-            continue;
-        }
         let bytes = st
             .text(b, s, path)?
             .ok_or_else(|| villa::Error::internal("a listed path has no document"))?;
@@ -76,7 +74,7 @@ pub fn materialise(
         }
     }
     let mut removed = 0;
-    let live_paths: BTreeSet<PathBuf> = live.into_keys().collect();
+    let live_paths: BTreeSet<PathBuf> = known.keys().chain(left_out.keys()).cloned().collect();
     for path in ever.difference(&live_paths) {
         plain(path)?;
         let abs = root.join(path);
@@ -89,6 +87,6 @@ pub fn materialise(
         files,
         removed,
         at,
-        unknown,
+        unknown: left_out.into_keys().collect(),
     })
 }

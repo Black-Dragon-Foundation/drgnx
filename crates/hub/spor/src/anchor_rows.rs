@@ -204,17 +204,19 @@ impl Store {
     ) -> villa::Result<()> {
         let rows = self.journal_bases(root, doc)?;
         let newest = rows.len().saturating_sub(1);
-        // the rows from here on have no version after them
-        let unversioned = rows
+        // of the withheld rows with no version after them, the newest alone stays. Its `unsaved` is what the journal said
+        // at its pass, over all the typing so far, so the older ones carry nothing that it does not.
+        let version = |r: &JournalBase| r.why.is_none() && r.anchor.is_some();
+        let kept = rows
             .iter()
-            .rposition(|r| r.why.is_none() && r.anchor.is_some())
-            .map_or(0, |i| i + 1);
+            .rposition(|r| {
+                r.why
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with(crate::WITHHELD))
+            })
+            .filter(|&i| !rows[i..].iter().any(version));
         for (i, row) in rows[..newest].iter().enumerate() {
-            let withheld = row
-                .why
-                .as_deref()
-                .is_some_and(|w| w.starts_with(crate::WITHHELD));
-            if withheld && i >= unversioned {
+            if Some(i) == kept {
                 continue;
             }
             if (row.segment, row.offset) < (pos.segment, pos.offset) {

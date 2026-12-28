@@ -687,6 +687,7 @@ dependencies = [
  "straumr",
  "stund",
  "tempfile",
+ "tracing",
  "villa",
 ]
 

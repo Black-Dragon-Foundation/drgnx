@@ -983,6 +983,88 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
     })
 }
 
+/// The row that the intake writes for a file that the hub keeps no text of: by its document, or by its path.
+async fn keep_out(svc: &Service, s: StreamId, doc: DocId, rel: Option<&'static str>) {
+    let root = svc.dir().to_path_buf();
+    svc.call(move |_b, st| {
+        let row = spor::JournalBase {
+            segment: 0,
+            offset: 0,
+            hash: [0; 32],
+            stream: s,
+            stream_doc: doc,
+            anchor: None,
+            why: Some(spor::WITHHELD.to_owned()),
+            unsaved: false,
+            rel: rel.map(PathBuf::from),
+            replaces: None,
+        };
+        st.put_journal_base(&root, doc, &row)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// A worktree of a stream with a private file is made, checked and counted, and the file in it keeps its bytes.
+#[test]
+fn a_worktree_leaves_a_private_file_as_it_is() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, src, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        // a private file that the stream never had, outside the paths of the task
+        keep_out(&svc, s, DocId(9), Some("docs/key.md")).await;
+        let events = events_of(&svc, s).await.len();
+        // the folder is there already, with the file in it
+        let dir = svc.worktree_path(s);
+        eitri::fs::create_dir_all_async(dir.join("src"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(dir.join("src/key.rs"), "on disk\n")
+            .await
+            .unwrap();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        assert_eq!(wt, dir);
+        eitri::fs::create_dir_all_async(wt.join("docs"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(wt.join("docs/key.md"), "mine\n")
+            .await
+            .unwrap();
+        let changed = [PathBuf::from("src/key.rs"), PathBuf::from("docs/key.md")];
+        let v = svc.check_worktree(s, &ext(), &changed).await.unwrap();
+        assert!(v.is_empty(), "{v:?}");
+        for (path, text) in [("src/key.rs", "on disk\n"), ("docs/key.md", "mine\n")] {
+            let got = eitri::fs::read_to_string_async(wt.join(path)).await;
+            assert_eq!(got.unwrap(), text, "{path}");
+        }
+        assert_eq!(events_of(&svc, s).await.len(), events, "no text is taken");
+        // a private file that is not in the folder is not a deleted one
+        for file in ["src/key.rs", "docs/key.md"] {
+            eitri::fs::remove_file_async(wt.join(file)).await.unwrap();
+        }
+        items_of(&src, forseti::disk::ItemKind::StreamWorktree).await;
+        let state = svc
+            .call(move |_b, st| st.worktree_state(s))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(state, spor::WorktreeState::Materialised { .. }),
+            "{state:?}"
+        );
+    })
+}
+
 /// The store's thread answers while a worktree of many files is made: the files are written off it.
 #[test]
 fn the_store_answers_while_a_worktree_is_made() {

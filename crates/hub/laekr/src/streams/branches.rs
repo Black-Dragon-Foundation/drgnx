@@ -43,15 +43,14 @@ type Texts = (BTreeMap<PathBuf, String>, BTreeSet<PathBuf>);
 
 /// The text of every file of stream `s`.
 fn texts_of(b2: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Texts> {
-    let (mut out, mut unknown) = (BTreeMap::new(), BTreeSet::new());
-    for (path, doc) in st.paths(b2, s)? {
-        if st.not_known(doc)? {
-            unknown.insert(path);
-        } else if let Some(b) = st.text(b2, s, &path)? {
+    let mut out = BTreeMap::new();
+    let walk = st.walk(b2, s)?;
+    for path in walk.files.into_keys() {
+        if let Some(b) = st.text(b2, s, &path)? {
             out.insert(path, String::from_utf8_lossy(&b).into_owned());
         }
     }
-    Ok((out, unknown))
+    Ok((out, walk.left_out.into_keys().collect()))
 }
 
 /// Where each line of `text` starts, in characters, and the end: `lines + 1` offsets.

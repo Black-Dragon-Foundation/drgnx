@@ -69,7 +69,7 @@ pub fn mirror(
 ) -> villa::Result<gix::ObjectId> {
     let name = ref_of(task_slug)?;
     let parent = tip_of(repo, &name)?;
-    let tree = tree_of(b, repo, st, s)?;
+    let tree = tree_of(b, repo, st, s, parent)?;
     if let Some(p) = parent {
         let ptree = repo
             .find_commit(p)
