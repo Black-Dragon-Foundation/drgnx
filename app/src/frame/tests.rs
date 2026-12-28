@@ -9,6 +9,7 @@ use glitnir::geom::disjoint;
 use glitnir::pool::{Leases, Memory, Pool};
 use skel::event::{ConfigureEv, ShellEvent};
 
+pub(super) mod hub;
 const W: u64 = 7;
 const SIZE: (i32, i32) = (900, 600);
 

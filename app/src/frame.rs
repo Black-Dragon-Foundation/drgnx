@@ -379,6 +379,8 @@ impl App {
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         crate::workbench::install_documents(docs.documents(), &welcome, &palette);
+        #[cfg(test)]
+        tests::hub::before_the_watch();
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {

@@ -237,6 +237,16 @@ fn boxes(app: &mut App) -> Vec<Value> {
         .collect()
 }
 
+/// The link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state.
+pub(crate) fn first_failure(b: &saman::Blocking, app: &mut App) -> villa::Result<()> {
+    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+    while app.hub_state().is_some_and(|s| s.failure().is_none()) && stund::Instant::now() < deadline
+    {
+        app.poll_hub(b)?;
+        stund::sleep_blocking(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
@@ -276,14 +286,7 @@ pub fn render(
             &pool,
         );
         let mut app = App::with_hub(b, hub, pool)?;
-        // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
-        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-        while app.hub_state().is_some_and(|s| s.failure().is_none())
-            && stund::Instant::now() < deadline
-        {
-            app.poll_hub(b)?;
-            stund::sleep_blocking(std::time::Duration::from_millis(10));
-        }
+        first_failure(b, &mut app)?;
         app
     };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
