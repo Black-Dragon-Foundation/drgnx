@@ -1,7 +1,7 @@
 //! The `file` scenes with several cursors (the look's `typing-index.html`, states 1 to 4) and the ones of the notices of
 //! typing and saving: their files, and what is done in them once the view has the focus.
 
-use super::made::{MAIN, NAMES, ROOT, open, open_typed};
+use super::made::{MAIN, NAMES, ROOT, open, open_typed, to_first_group};
 use crate::frame::App;
 use mynd::TooMany;
 use smidja::How;
@@ -75,6 +75,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
                 let docs = app.docs.documents();
                 docs.goto_line(&mut app.engine, view, 8, 38);
             }
+            to_first_group(app)?;
         }
         "folds" => open_typed(b, app, "src/gateway.rs", &folded(), (0, 0, ""))?,
         "columns" | "replaced" => open_typed(b, app, "src/rates.rs", RATES, (0, 0, ""))?,

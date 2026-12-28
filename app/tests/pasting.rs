@@ -123,3 +123,20 @@ run!(
         at(&mut app, 1, 4);
     }
 );
+
+run!(
+    a_paste_for_a_tab_that_closed_changes_nothing,
+    "one",
+    |b, rt, app, file| {
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v"]);
+        app.close_file_tab(1, &file).unwrap();
+        common::turn(&mut app, b, 1);
+        clip.give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |_| !clip.wanted());
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+        app.pin_file_tab(1, &file).unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["one"]);
+        assert!(app.unsaved_tabs().is_empty());
+    }
+);

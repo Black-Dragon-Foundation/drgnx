@@ -128,8 +128,20 @@ fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
                 let docs = app.docs.documents();
                 docs.goto_line(&mut app.engine, view, 0, 25);
             }
+            to_first_group(app)?;
         }
     }
+    Ok(())
+}
+
+/// The first group of the window is the one worked in last.
+pub(super) fn to_first_group(app: &mut App) -> villa::Result<()> {
+    let first = app.group_ids(super::WINDOW).first().copied();
+    let first = first.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
+    app.intent(super::WINDOW, |d, w| {
+        d.focus(w, smidja::FocusTarget::Group(first), smidja::Origin::User)
+    })
+    .map_err(|r| villa::Error::refused(r.to_string()))?;
     Ok(())
 }
 
