@@ -611,14 +611,14 @@ impl Queue {
         if let Some(r) = st.runners.get_mut(name) {
             let left = r.ready.as_ref().map(|x| x.state.ceiling_left_mib());
             let state = r.ready.as_ref().map(|x| &x.state);
-            let need_here = |need: u64| state.map_or(need, |s| s.need_here(need));
             r.busy_held.retain(|_, why| match why {
                 WaitReason::NoRoom { need_mib, .. } => {
-                    free_mib < i64::try_from(need_here(*need_mib)).unwrap_or(i64::MAX)
+                    let need = state.map_or(*need_mib, |s| s.need_here(*need_mib));
+                    free_mib < i64::try_from(need).unwrap_or(i64::MAX)
                 }
                 // a runner that said no state covers nothing yet; one with no ceiling holds nothing for it
                 WaitReason::OverCeiling { need_mib, .. } => {
-                    left.is_none_or(|l| l.is_some_and(|l| l < need_here(*need_mib)))
+                    left.is_none_or(|l| l.is_some_and(|l| l < *need_mib))
                 }
                 WaitReason::DiskNeed {
                     need_mib,

@@ -794,15 +794,15 @@ fn proj(f: &Facts, s: &SizingSettings) -> u64 {
 
 fn fits(f: &Facts, s: &SizingSettings, cand: &KeyEstimate) -> bool {
     let (free, _) = free_for_jobs(f, s);
-    // with no job's memory on the machine, an estimate counts up to what an empty machine admits
-    let most = if f.ceiling_mib > 0 && proj(f, s) == 0 {
+    let e = est_mib(cand, f);
+    // with no job's memory on the machine, the need counts up to what an empty machine admits
+    let most = if f.ceiling_mib > 0 && proj(f, s) == 0 && e <= f.ceiling_mib {
         largest_admitted(f.ceiling_mib, s.cache_margin_mib)
     } else {
         u64::MAX
     };
-    let e = est_mib(cand, f);
     let need = (e + cache_margin(e)).min(most);
-    free > need as i64 && proj(f, s) + e.min(most) <= f.ceiling_mib
+    free > need as i64 && proj(f, s) + e <= f.ceiling_mib
 }
 
 fn named(a: &Action) -> Option<&JobId> {

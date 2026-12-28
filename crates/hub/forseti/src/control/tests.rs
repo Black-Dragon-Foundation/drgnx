@@ -2020,20 +2020,28 @@ fn the_largest_admitted_estimate_fits_a_free_machine_and_one_more_does_not() {
 }
 
 /// [D] (the desktop, 2026-12-27) One build reached 27,650 MiB, and with its margin the next one asked for 30,415 of the
-/// 28,250 MiB that the idle machine has free: no build started any more. A job whose estimate is over what an empty
-/// machine admits starts when it is alone there; it waits while another job holds memory, and while other programs hold
-/// what an empty machine has. The memory that a job declares counts whole.
+/// 28,250 MiB that the idle machine has free: no build started any more. A job whose need is over what an empty machine
+/// admits starts when it is alone there; it waits while another job holds memory, also one that the frame does not count
+/// yet, and while other programs hold what an empty machine has. The memory that a job declares counts whole, and an
+/// estimate over the machine's ceiling keeps the job off it.
 #[test]
 fn a_job_over_the_empty_machine_starts_alone_and_does_not_wait_for_ever() {
     let ceiling = 29_169;
     let room = |mib, min, free, held| {
         admit_room(&est(mib), min, &room_frame(ceiling, 1024, free, held)).is_ok()
     };
-    for mib in [26_000, 27_650, 29_169, 40_000] {
+    for mib in [26_000, 27_650, 29_169] {
         assert!(room(mib, 0, 28_250, 0), "{mib} MiB, alone");
         assert!(!room(mib, 0, 28_250, 1), "{mib} MiB, beside a job");
         assert!(!room(mib, 0, 20_000, 0), "{mib} MiB, beside other programs");
+        let late = room_frame(ceiling, 1024, 28_250, 0).beside_a_job();
+        assert!(admit_room(&est(mib), 0, &late).is_err(), "{mib} MiB, late");
     }
+    // the limit itself, and an estimate that no cap of this machine lets run
+    assert_eq!(largest_admitted(ceiling, 1024), 26_516);
+    assert!(!room(27_650, 0, 26_516, 0));
+    assert!(room(27_650, 0, 26_517, 0));
+    assert!(!room(29_170, 0, 28_250, 0), "over the ceiling");
     assert!(
         !room(15_000, 0, 16_500, 0),
         "a job that fits keeps its margin"
