@@ -154,6 +154,7 @@ pub fn shape(
                 x: at as i32,
                 adv: g.adv.round() as i32,
                 kind: g.kind,
+                cluster: g.cluster,
             }
         })
         .collect();

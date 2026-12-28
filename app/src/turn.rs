@@ -42,6 +42,9 @@ impl App {
                 Err(e) if matches!(act, WindowAct::Copy(_)) => {
                     out = self.command_failed("file.copy-path", &e);
                 }
+                Err(e) if matches!(act, WindowAct::CopyText(_)) => {
+                    out = self.command_failed("edit.copy", &e);
+                }
                 Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
                 Ok(()) => {}
             }

@@ -770,7 +770,7 @@ impl App {
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         Ok(self.all_dirty())
     }
-    fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
+    pub(crate) fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
         self.shell_acts.push((os, act));
         Changed::Shell
     }

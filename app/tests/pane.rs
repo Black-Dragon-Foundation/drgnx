@@ -21,7 +21,7 @@ pub(crate) fn read_done(b: &saman::Blocking, rt: &saman::Executor, app: &mut App
 
 /// An editor that was started with the file NAME of bytes TEXT, drawn once; the file's path. GONE: the file is deleted
 /// after the editor knows its project and before its tab opens.
-fn started(
+pub(crate) fn started(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -536,8 +536,8 @@ fn the_keys_scroll_the_file_and_the_status_bar_says_its_words(b) {
         common::draw(app, b, 1);
         app.window_rows(1)
     };
-    assert_eq!(press(&mut app, lykill::Named::Down, false)[0], "    let x1 = 1;");
-    assert_eq!(press(&mut app, lykill::Named::Up, false)[0], "    let x0 = 0;");
+    assert_eq!(press(&mut app, lykill::Named::Down, true)[0], "    let x1 = 1;");
+    assert_eq!(press(&mut app, lykill::Named::Up, true)[0], "    let x0 = 0;");
     assert_ne!(press(&mut app, lykill::Named::PageDown, false)[0], "    let x1 = 1;");
     let end = press(&mut app, lykill::Named::End, true);
     assert_eq!(end.last().map(String::as_str), Some("    let x199 = 199;"));
@@ -1662,7 +1662,7 @@ fn one_notice(title: &str, text: &str) -> Vec<(String, String)> {
 }
 
 /// Turn the app until its window's rows are WANT.
-fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
+pub(crate) fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
     until_app(b, rt, app, |app| app.window_rows(1) == want);
 }
 

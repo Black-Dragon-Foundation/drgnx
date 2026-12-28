@@ -44,13 +44,83 @@ keys = "ctrl+alt+0"
 
 # The keys of a file's view. They work when no field takes the keys (`fileView`).
 [[bind]]
-command = "view.scroll-up"
+command = "cursor.up"
 keys = "up"
 when = "fileView"
 
 [[bind]]
-command = "view.scroll-down"
+command = "cursor.down"
 keys = "down"
+when = "fileView"
+
+[[bind]]
+command = "select.up"
+keys = "shift+up"
+when = "fileView"
+
+[[bind]]
+command = "select.down"
+keys = "shift+down"
+when = "fileView"
+
+[[bind]]
+command = "cursor.left"
+keys = "left"
+when = "fileView"
+
+[[bind]]
+command = "cursor.right"
+keys = "right"
+when = "fileView"
+
+[[bind]]
+command = "select.left"
+keys = "shift+left"
+when = "fileView"
+
+[[bind]]
+command = "select.right"
+keys = "shift+right"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-left"
+keys = "ctrl+left"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-right"
+keys = "ctrl+right"
+when = "fileView"
+
+[[bind]]
+command = "select.word-left"
+keys = "ctrl+shift+left"
+when = "fileView"
+
+[[bind]]
+command = "select.word-right"
+keys = "ctrl+shift+right"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-start"
+keys = "home"
+when = "fileView"
+
+[[bind]]
+command = "cursor.line-end"
+keys = "end"
+when = "fileView"
+
+[[bind]]
+command = "select.line-start"
+keys = "shift+home"
+when = "fileView"
+
+[[bind]]
+command = "select.line-end"
+keys = "shift+end"
 when = "fileView"
 
 [[bind]]
@@ -64,23 +134,53 @@ keys = "ctrl+down"
 when = "fileView"
 
 [[bind]]
-command = "view.page-up"
+command = "cursor.page-up"
 keys = "pageup"
 when = "fileView"
 
 [[bind]]
-command = "view.page-down"
+command = "cursor.page-down"
 keys = "pagedown"
 when = "fileView"
 
 [[bind]]
-command = "view.top"
+command = "select.page-up"
+keys = "shift+pageup"
+when = "fileView"
+
+[[bind]]
+command = "select.page-down"
+keys = "shift+pagedown"
+when = "fileView"
+
+[[bind]]
+command = "cursor.doc-start"
 keys = "ctrl+home"
 when = "fileView"
 
 [[bind]]
-command = "view.bottom"
+command = "cursor.doc-end"
 keys = "ctrl+end"
+when = "fileView"
+
+[[bind]]
+command = "select.doc-start"
+keys = "ctrl+shift+home"
+when = "fileView"
+
+[[bind]]
+command = "select.doc-end"
+keys = "ctrl+shift+end"
+when = "fileView"
+
+[[bind]]
+command = "select.all"
+keys = "ctrl+a"
+when = "fileView"
+
+[[bind]]
+command = "edit.copy"
+keys = "ctrl+c"
 when = "fileView"
 
 [[bind]]

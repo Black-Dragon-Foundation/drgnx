@@ -1132,15 +1132,17 @@ fn the_pointer_and_the_caret_stop_where_the_text_stops() {
         let mut docs = Documents::new();
         let text = format!("{}\n", "x".repeat(300));
         // the cursor is at a column that does not show
-        let (block, v, _) = long_file(b2, &sb, (&mut docs, &mut e, &mut w), &text, 200);
+        let (block, v, commits) = long_file(b2, &sb, (&mut docs, &mut e, &mut w), &text, 200);
         assert_eq!(docs.caret(block), None, "a caret past the edge of the text");
-        let cell = w
-            .cache
-            .get(b2, &w.fonts, stafr::Role::Code, "0", None, &scale(1.0))
-            .width() as f32;
+        let run = row_run(&content_prims(&commits), 0, line_h(b2, &w));
         // the strip of the thumb, in a file that has none: the last whole column, so that the caret shows
         docs.click_focus(&mut e, 1, (Lp(796.0), Lp(5.0)));
-        let last = ((800.0 - 12.0 - 53.0) / cell).floor() as usize;
+        let room = 800 - 12 - 53 - 2;
+        let last = run
+            .glyphs
+            .iter()
+            .rposition(|g| g.x <= room)
+            .expect("a column in view");
         assert_eq!(docs.view_cursor(v), Some((0, last)));
         let shown = docs.instances();
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &shown);
@@ -1185,6 +1187,235 @@ fn each_window_ends_the_text_of_its_view_12_px_before_its_own_edge() {
                 .expect("the frame");
             let edges = text_right_edges(&commits, 53);
             assert_eq!(edges.iter().max(), Some(&(width as i32 - 12)), "{window}");
+        }
+    })
+    .unwrap();
+}
+
+/// The drawn run of the text of row ROW of a view at the window's top, rows LH device px high: the longest run of the
+/// row (its number is short).
+fn row_run(prims: &[Prim], row: i32, lh: i32) -> glitnir::text::TextRun {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } if run.clip.y == row * lh => Some(run),
+            _ => None,
+        })
+        .max_by_key(|run| run.glyphs.len())
+        .cloned()
+        .expect("the text of the row")
+}
+
+/// The x of the edge before the drawn char AT of RUN (device px, the run's end for the char after the last).
+fn edge(run: &glitnir::text::TextRun, at: usize) -> i32 {
+    run.x + run.glyphs.get(at).map_or_else(|| run.width(), |g| g.x)
+}
+
+/// The prims on the screen: a frame that draws the text again gives them all, one that moves the caret only gives none.
+fn keep(screen: &mut Vec<Prim>, commits: &[glitnir::layer::LayerCommit]) {
+    let now = content_prims(commits);
+    if !now.is_empty() {
+        *screen = now;
+    }
+}
+
+const WIDE: &str = "\tab 返信 cd\t\tefgh 返信 ij";
+
+#[test]
+fn the_caret_stands_at_the_edge_of_the_drawn_text_and_a_click_there_gives_its_column() {
+    saman::entry(|b2| {
+        let long = "0123456789".repeat(20);
+        let text = format!("{long}\n{WIDE}\n");
+        let drawn = skuggsja::tabs::offsets(WIDE, 4);
+        // the columns of the long line: the start, in the view, past the view's edge and the end; then each of the line
+        // with tabs and wide characters
+        let places: Vec<(usize, usize, usize)> = [0, 45, 89, 150, 173, 200]
+            .into_iter()
+            .map(|col| (0, col, col))
+            .chain(drawn.iter().enumerate().map(|(col, at)| (1, col, *at)))
+            .collect();
+        for s in [1.0f32, 1.25, 2.0] {
+            let (sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "wide.txt", &text));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+                ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+            });
+            docs.set_user_writer(ME);
+            let mut screen = Vec::new();
+            keep(&mut screen, &frame(b2, &mut docs, &mut e, &mut w, s, &[i]));
+            let block = view_block(&docs, i);
+            assert!(docs.set_focus(1, block), "a view does not take the focus");
+            keep(&mut screen, &frame(b2, &mut docs, &mut e, &mut w, s, &[i]));
+            let lh = w
+                .fonts
+                .metrics(b2, stafr::Role::Code, &scale(s))
+                .line_height
+                .0;
+            // the text of a line that the view is not moved to the side of starts here
+            let origin = row_run(&screen, 0, lh).x;
+            for &(line, col, at) in &places {
+                docs.goto_line(&mut e, v, line, col);
+                keep(&mut screen, &frame(b2, &mut docs, &mut e, &mut w, s, &[i]));
+                let run = row_run(&screen, line as i32, lh);
+                let caret = docs.caret(block).expect("the caret shows");
+                let x = (caret.x.0 * s).round() as i32;
+                assert_eq!(x, edge(&run, at), "scale {s}, line {line}, column {col}");
+                assert!(x >= origin, "scale {s}: the caret is out of the view");
+                let y = Lp((line as f32 * lh as f32 + 4.0) / s);
+                docs.click_focus(&mut e, 1, (caret.x, y));
+                assert_eq!(
+                    docs.view_cursor(v),
+                    Some((line, col)),
+                    "scale {s}: a click at the caret"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn both_ends_of_a_selection_stand_at_the_edges_of_the_drawn_text() {
+    saman::entry(|b2| {
+        let drawn = skuggsja::tabs::offsets(WIDE, 4);
+        let wide: Vec<usize> = WIDE
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '返')
+            .map(|(i, _)| i)
+            .collect();
+        for s in [1.0f32, 1.25, 2.0] {
+            for (from, to) in [(wide[0], wide[1] + 4), (wide[1] + 1, wide[1] + 5)] {
+                let (sb, mut e) = engine();
+                let mut w = win("dark");
+                let mut docs = Documents::new();
+                let doc = docs.open_text(document(b2, &sb, "wide.txt", WIDE));
+                let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+                    ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+                });
+                docs.set_user_writer(ME);
+                let mut screen = Vec::new();
+                keep(&mut screen, &frame(b2, &mut docs, &mut e, &mut w, s, &[i]));
+                docs.set_cursors(
+                    &mut e,
+                    v,
+                    ME,
+                    &[Sel {
+                        anchor: from,
+                        head: to,
+                    }],
+                )
+                .expect("the selection");
+                keep(&mut screen, &frame(b2, &mut docs, &mut e, &mut w, s, &[i]));
+                let lh = w
+                    .fonts
+                    .metrics(b2, stafr::Role::Code, &scale(s))
+                    .line_height
+                    .0;
+                let run = row_run(&screen, 0, lh);
+                let block = view_block(&docs, i);
+                let (_, r) = docs
+                    .view_decorations(block)
+                    .into_iter()
+                    .find(|(d, _)| *d == Deco::Selection)
+                    .expect("the selection is drawn");
+                let ends = (
+                    (r.x.0 * s).round() as i32,
+                    ((r.x.0 + r.w.0) * s).round() as i32,
+                );
+                assert_eq!(
+                    ends,
+                    (edge(&run, drawn[from]), edge(&run, drawn[to])),
+                    "scale {s}, chars {from}..{to}"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn high_contrast_draws_selected_code_in_the_text_colour() {
+    saman::entry(|b2| {
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        for theme in ["high-contrast", "dark"] {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let grammars = skald::registry::Grammars::load_lock(
+                b2,
+                std::path::Path::new(&lock),
+                std::path::Path::new(&dir),
+            )
+            .expect("the pack job's grammars");
+            saman::block_on_current(async {
+                let (tx, rx) = std::sync::mpsc::channel();
+                docs.set_highlighting(mynd::Highlighting {
+                    grammars: Arc::new(grammars),
+                    pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                    limit: 1 << 20,
+                    wake: Arc::new(move || {
+                        saman::delivered(tx.send(()), "the wake");
+                    }),
+                });
+                let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() { return; }\n"));
+                let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+                docs.set_user_writer(ME);
+                let mut screen = Vec::new();
+                keep(
+                    &mut screen,
+                    &frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]),
+                );
+                a_turn().await;
+                rx.try_recv().expect("the parse never ended");
+                keep(
+                    &mut screen,
+                    &frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]),
+                );
+                // `fn` and `main`: a keyword and a function's name
+                docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 7 }])
+                    .expect("the selection");
+                keep(
+                    &mut screen,
+                    &frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]),
+                );
+                let block = view_block(&docs, i);
+                let (_, r) = docs
+                    .view_decorations(block)
+                    .into_iter()
+                    .find(|(d, _)| *d == Deco::Selection)
+                    .expect("the selection is drawn");
+                let end = (r.x.0 + r.w.0) as i32;
+                // the colours of the text that shows in the selection, and past it
+                let (mut inside, mut past) = (Vec::new(), Vec::new());
+                for p in &screen {
+                    let Prim::Text { run, .. } = p else {
+                        continue;
+                    };
+                    for g in run.visible() {
+                        let x = run.x + g.x;
+                        if x >= run.clip.x && x + g.adv <= run.clip.x + run.clip.w {
+                            if x + g.adv <= end {
+                                inside.push(run.color);
+                            } else if x >= end {
+                                past.push(run.color);
+                            }
+                        }
+                    }
+                }
+                let fg = w.theme.colour(mot::Token::Fg).to_argb();
+                let kw = w.theme.colour(mot::Token::Kw).to_argb();
+                assert!(!inside.is_empty(), "{theme}: no text in the selection");
+                if theme == "high-contrast" {
+                    assert!(inside.iter().all(|c| *c == fg), "{inside:?}");
+                } else {
+                    assert!(inside.contains(&kw), "{inside:?}");
+                }
+                assert!(past.contains(&kw), "{theme}: {past:?}");
+            });
         }
     })
     .unwrap();

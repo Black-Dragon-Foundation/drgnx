@@ -87,7 +87,7 @@ impl App {
     }
 
     /// The view of the file that shows in window OS.
-    fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
+    pub(crate) fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;

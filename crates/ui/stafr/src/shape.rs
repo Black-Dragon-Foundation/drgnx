@@ -16,6 +16,8 @@ pub(crate) struct G {
     pub x: f32,
     pub adv: f32,
     pub kind: AtlasKind,
+    /// The byte of the shaped text where the glyph's cluster starts.
+    pub cluster: u32,
 }
 
 /// The open state: fontconfig's lists, the open faces and one shaping buffer.
@@ -117,6 +119,7 @@ impl Inner {
                     x: pen + gp.x_offset as f32 * k,
                     adv,
                     kind: face.kind(gi.glyph_id),
+                    cluster: u32::try_from(a + gi.cluster as usize).unwrap_or(u32::MAX),
                 });
                 pen += adv;
             }

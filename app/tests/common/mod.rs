@@ -76,7 +76,9 @@ struct Recording;
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
         ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
-        if matches!(act, WindowAct::Copy(_)) && ASKED.with_borrow(|r| r.copy_fails) {
+        if matches!(act, WindowAct::Copy(_) | WindowAct::CopyText(_))
+            && ASKED.with_borrow(|r| r.copy_fails)
+        {
             return Err(villa::Error::refused("the clipboard is taken"));
         }
         Ok(())
@@ -199,6 +201,11 @@ pub fn break_clipboard() {
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
+}
+
+/// The turn after the events, as the run loop runs it ([`App::turn`]), with no frame: a test that looks at the frames.
+pub fn turn_only(app: &mut App, b: &saman::Blocking) -> Changed {
+    app.turn(b, &mut Recording).expect("the turn")
 }
 
 /// The turn after the events, as the run loop runs it ([`App::turn`]), and the frame.

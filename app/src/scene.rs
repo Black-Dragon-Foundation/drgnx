@@ -26,9 +26,10 @@ use std::process::ExitCode;
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
-/// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so. A
-/// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 79] = [
+/// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so;
+/// `file-select` has a selection over several lines, `file-code-select` one over coloured code, and `file-side` a view
+/// that is moved to the side for its cursor. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 88] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -104,6 +105,15 @@ pub const SCENES: [(&str, &str); 79] = [
     ("file-loading-dark", "dark"),
     ("file-loading-light", "light"),
     ("file-loading-hc", "high-contrast"),
+    ("file-select-dark", "dark"),
+    ("file-select-light", "light"),
+    ("file-select-hc", "high-contrast"),
+    ("file-code-select-dark", "dark"),
+    ("file-code-select-light", "light"),
+    ("file-code-select-hc", "high-contrast"),
+    ("file-side-dark", "dark"),
+    ("file-side-light", "light"),
+    ("file-side-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
@@ -321,6 +331,9 @@ pub fn render(
             }
             None => {}
         }
+    }
+    for id in made::moves(name) {
+        app.cursor_command(WINDOW, id)?;
     }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;

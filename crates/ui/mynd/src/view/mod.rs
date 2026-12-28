@@ -11,9 +11,11 @@
 //! IME's preedit.
 
 mod a11y;
+mod columns;
 mod deco;
 mod excerpts;
 mod ime;
+mod motion;
 mod nav;
 mod rows;
 
@@ -31,6 +33,7 @@ use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
+pub use motion::{Grip, Motion};
 pub use nav::ScrollBy;
 pub(crate) use rows::ViewIn;
 
@@ -62,6 +65,10 @@ pub(crate) struct Pane {
     pub preedit: Option<String>,
     /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
     pub seen: Option<Seen>,
+    /// Where the columns of the rows of the last frame are.
+    pub rows: columns::Rows,
+    /// The cursor is to show at the next frame: the column that was at the left edge when it moved.
+    pub reveal: Option<usize>,
     /// The part of a line that a touchpad's scroll has not moved yet.
     pub wheel_rest: f32,
     /// What the last good draw stood on: what a text that is read again is found by.
@@ -69,6 +76,10 @@ pub(crate) struct Pane {
     /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
     /// is read. A scroll, a click or another jump ends it.
     pub target: Option<(usize, usize)>,
+    /// The column that Up and Down keep, set by the first of them; any other move and a press end it.
+    pub goal: Option<u32>,
+    /// The mark is set: the moves select from it.
+    pub mark: bool,
 }
 
 /// What a view's last frame drew, logical px.
@@ -78,12 +89,14 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
-    pub cell: f32,
     /// The left edge of the text's first column, and the view's top.
     pub x: f32,
     pub y: f32,
     /// How wide the text is: it ends before the strip of the scroll bar.
     pub width: f32,
+    /// How high the view is, and how high its scroll bar's thumb is (0 with no bar).
+    pub height: f32,
+    pub thumb: f32,
     /// The left edge of the scroll bar, when the view has one.
     pub bar_x: Option<f32>,
 }
@@ -339,9 +352,13 @@ impl Documents {
                 cfg: None,
                 preedit: None,
                 seen: None,
+                rows: columns::Rows::default(),
+                reveal: None,
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,
+                goal: None,
+                mark: false,
             },
         );
         Ok(obj)

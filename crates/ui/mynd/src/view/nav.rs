@@ -137,6 +137,8 @@ impl Documents {
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
                 p.map = None;
+                // the selection was of the text before
+                p.mark = false;
                 if let (Some(seen), Some((_, _, total))) = (p.seen.as_mut(), found) {
                     seen.total = total;
                 }
@@ -189,7 +191,7 @@ impl Documents {
     }
 
     /// Put line LINE at the top of view V, as far as the text allows; whether the view moved.
-    fn scroll_top(&mut self, v: Obj<ViewModel>, line: i64) -> bool {
+    pub(super) fn scroll_top(&mut self, v: Obj<ViewModel>, line: i64) -> bool {
         let Some((n, seen)) = self.seen(v.key()) else {
             return false;
         };
@@ -221,7 +223,7 @@ impl Documents {
     }
 
     /// The jump of view V that waits for its text ends.
-    fn end_target(&mut self, v: Obj<ViewModel>) {
+    pub(super) fn end_target(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.target = None;
         }
@@ -292,6 +294,8 @@ impl Documents {
                 i64::try_from(line.saturating_sub(seen.rows / 2)).unwrap_or(0),
             );
         }
+        // and to the side, when the column is out of it
+        self.show_cursor(v);
     }
 
     /// Whether view V's text is the start of a file whose whole is not there yet.
@@ -331,17 +335,20 @@ impl Documents {
         let buf = st.docs.get(view.doc).ok()?.buffer();
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
         let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
-        // no further than the last whole column: a cursor past it would not show
-        let cell = seen.cell.max(1.0);
-        let col = ((at.0.0 - seen.x) / cell)
-            .round()
-            .min((seen.width / cell).floor())
-            .max(0.0) as u32;
+        // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
+        let edges = p.rows.row(row);
+        let origin = edges.x_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
+        let width = (seen.width * p.rows.eff).round() as i32;
+        let x = (((at.0.0 - seen.x) * p.rows.eff).round() as i32).clamp(0, width);
+        let col = edges.col_near(
+            origin.saturating_add(x),
+            origin.saturating_add(width - p.rows.caret()),
+        );
         Some(map.to_buffer(buf, DisplayPoint { row, col }))
     }
 
-    /// A primary press at AT on view block B: on its scroll bar the view jumps there, else the cursor goes to the
-    /// character under the pointer. Whether B is a view.
+    /// A primary press at AT on view block B: on its scroll bar the thumb comes under the pointer, else the cursor goes
+    /// to the character under the pointer. Whether B is a view.
     pub(crate) fn view_click(&mut self, e: &mut Engine, b: BlockId, at: (Lp, Lp)) -> bool {
         let Some(v) = self.view_at_block(b) else {
             return false;
@@ -351,19 +358,69 @@ impl Documents {
         };
         self.end_target(v);
         if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
-            // the thumb's middle goes where the pointer is
-            let height = seen.rows as f32 * seen.line_h;
-            let part = ((at.1.0 - seen.y) / height.max(1.0)).clamp(0.0, 1.0);
-            let line = (part * seen.total as f32 - seen.rows as f32 / 2.0).round();
-            self.scroll_top(v, line as i64);
+            self.hold_thumb(v, at.1);
         } else if let Some(c) = self.view_char_at(v, at) {
             self.put_cursor(e, v, c);
         }
         true
     }
+
+    /// A press of the primary button at AT in window WINDOW on the scroll bar of a view: the view has the focus, the
+    /// thumb is held, and it comes under the pointer when the press was beside it. The view, and how far under the
+    /// thumb's top the pointer holds it ([`Documents::drag_thumb`]); none when AT is on no scroll bar.
+    pub fn press_bar(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, f32)> {
+        let (block, v) = self.view_under(window, at)?;
+        let (_, seen) = self.seen(v.key())?;
+        seen.bar_x.filter(|x| at.0.0 >= *x)?;
+        self.inp.wanted.remove(&window);
+        self.choose_block(window, block);
+        self.end_target(v);
+        Some((v, self.hold_thumb(v, at.1)?))
+    }
+
+    /// The pointer at the height Y (window logical px) takes hold of view V's thumb; a thumb that is not there comes,
+    /// with its middle, to the pointer. How far under the thumb's top the pointer is.
+    fn hold_thumb(&mut self, v: Obj<ViewModel>, y: Lp) -> Option<f32> {
+        let (_, seen) = self.seen(v.key())?;
+        let top = self.top_line(v)? as f32;
+        let last = seen.total.saturating_sub(seen.rows).max(1) as f32;
+        let under = y.0 - seen.y - (seen.height - seen.thumb) * top.min(last) / last;
+        if under >= 0.0 && under < seen.thumb {
+            return Some(under);
+        }
+        let grab = seen.thumb / 2.0;
+        self.drag_thumb(v, grab, y);
+        Some(grab)
+    }
+
+    /// View V's thumb is held GRAB under its top by a pointer at the height Y (window logical px); whether the view
+    /// moved. The pointer may be anywhere, outside the window too: the thumb stays at its end.
+    pub fn drag_thumb(&mut self, v: Obj<ViewModel>, grab: f32, y: Lp) -> bool {
+        let Some((_, seen)) = self.seen(v.key()) else {
+            return false;
+        };
+        let room = seen.height - seen.thumb;
+        if room <= 0.0 {
+            return false;
+        }
+        let last = seen.total.saturating_sub(seen.rows) as f32;
+        let line = ((y.0 - seen.y - grab) / room * last).round();
+        self.scroll_top(v, line as i64)
+    }
 }
 
 impl crate::DocStore {
+    /// Column COL is at the left edge of view N; whether that changed.
+    pub(crate) fn scroll_left(&self, n: u64, col: usize) -> bool {
+        self.update(|s| {
+            s.views.get_mut(&n).is_some_and(|v| {
+                let moved = v.scroll.left_col != col;
+                v.scroll.left_col = col;
+                moved
+            })
+        })
+    }
+
     /// Line LINE is at the top of view N; whether that changed.
     pub(crate) fn scroll(&self, n: u64, line: usize) -> bool {
         self.update(|s| {

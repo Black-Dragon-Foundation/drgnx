@@ -16,15 +16,18 @@ keeps the tab.
 
 | To | Do this |
 |---|---|
-| scroll | turn the wheel, or press `Up` and `Down` |
-| move one page | press `PageUp` and `PageDown` |
-| go to the start or the end | press `ctrl+home` and `ctrl+end` |
+| scroll | turn the wheel, drag the scroll bar, or press `ctrl+up` and `ctrl+down` |
+| move the cursor | press the arrow keys; with `ctrl` it moves by words |
+| go to the start or the end of a line | press `home` and `end` |
+| move one page | press `pageup` and `pagedown` |
+| go to the start or the end of the file | press `ctrl+home` and `ctrl+end` |
 | go to a line | press `ctrl+g`, type the number, and press `Enter` |
 | put the cursor | click in the text |
-| show a different part | click on the scroll bar |
+
+Press `shift` with any of these keys to select. You can also drag in the text. Click two times to select a word, and
+three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the selection. One copy takes at most 8 MiB.
 
 These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
-The arrow keys scroll the file. They do not move the cursor.
 
 ## What you see in special cases
 
@@ -56,8 +59,4 @@ line goes away when the file is there again.
 These come in later versions:
 
 - typing and saving;
-- a drag of the scroll bar's thumb;
-- selection and copy with the pointer;
-- find in a file;
-- scroll to the side for a long line;
-- cursor movement with the arrow keys.
+- find in a file.
