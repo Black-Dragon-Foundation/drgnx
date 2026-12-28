@@ -78,9 +78,10 @@ fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
         skald::registry::from_lock(&eitri::fs::read(b, &lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
-            .find(|e| e.name == name)
+            .find(|e| e.name() == name)
             .unwrap_or_else(|| panic!("{name} is not in the lock"))
-            .lib
+            .lib()
+            .to_path_buf()
     };
     let sha = skald::job::file_sha256(b, &path).unwrap();
     (path, sha)

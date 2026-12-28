@@ -178,10 +178,6 @@ pub enum JobError {
         found: u32,
         min: u32,
     },
-    LibHash {
-        expected: String,
-        got: String,
-    },
     Query {
         file: String,
         message: String,
@@ -209,9 +205,6 @@ impl fmt::Display for JobError {
                     f,
                     "the {name} grammar is ABI {found}, below the floor {min}"
                 )
-            }
-            JobError::LibHash { expected, got } => {
-                write!(f, "the library hash is {got}, the lock has {expected}")
             }
             JobError::Query { file, message } => write!(f, "{file}: {message}"),
             JobError::Io(m) => f.write_str(m),
@@ -505,8 +498,10 @@ fn build(
 }
 
 /// The library at PATH and its `tree_sitter_NAME` language. The library must outlive the language and anything
-/// built from it (a tree, a query): never drop it while either is in use.
-pub fn load(path: &Path, name: &str) -> Result<(libloading::Library, Language), JobError> {
+/// built from it (a tree, a query): never drop it while either is in use. Loading a library runs its code, so only this
+/// crate calls it: the registry for a shipped pin, and the two sandboxed children by name ([`load_for_worker`] and
+/// [`load_check_main`]).
+pub(crate) fn load(path: &Path, name: &str) -> Result<(libloading::Library, Language), JobError> {
     let l = |m: String| JobError::Load(format!("{}: {m}", path.display()));
     let symbol = format!("tree_sitter_{}\0", name.replace('-', "_"));
     // SAFETY: loading a grammar library runs its initialisers, as every tree-sitter host's loader does; the symbol is
@@ -520,32 +515,21 @@ pub fn load(path: &Path, name: &str) -> Result<(libloading::Library, Language), 
     }
 }
 
-/// The local integrity check the hub and the editor's loader run: the library's hash is the lock's and its ABI is at
-/// least MIN_ABI. Returns the ABI.
-pub fn verify_lib(
-    b: &saman::Blocking,
+/// [`load`] for the parse worker, which runs under the sandbox with the one library that it was given.
+pub fn load_for_worker(
     path: &Path,
     name: &str,
-    expected_sha256: &str,
-    min_abi: u32,
-) -> Result<u32, JobError> {
-    let got = file_sha256(b, path)?;
-    if got != expected_sha256 {
-        return Err(JobError::LibHash {
-            expected: expected_sha256.into(),
-            got,
-        });
-    }
-    let (_lib, language) = load(path, name)?;
-    let abi = language.abi_version() as u32;
-    if abi < min_abi {
-        return Err(JobError::Abi {
-            name: name.into(),
-            found: abi,
-            min: min_abi,
-        });
-    }
-    Ok(abi)
+) -> Result<(libloading::Library, Language), JobError> {
+    load(path, name)
+}
+
+/// [`load`] for tests that build a grammar of their own.
+#[cfg(feature = "test-support")]
+pub fn load_for_tests(
+    path: &Path,
+    name: &str,
+) -> Result<(libloading::Library, Language), JobError> {
+    load(path, name)
 }
 
 /// Loads the library at PATH, checks its ABI against MIN_ABI and compiles QUERIES (file name, text) against it.

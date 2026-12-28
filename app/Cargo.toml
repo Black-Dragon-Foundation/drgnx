@@ -21,6 +21,10 @@ name = "ui_scene"
 path = "benches/ui/ui_scene.rs"
 harness = false
 
+[features]
+# The editor reads a test run's grammars (the pictures of the scenes, `.drgnx/jobs.toml`).
+test-grammars = ["skald/test-grammars"]
+
 [dependencies]
 villa.workspace = true
 annall.workspace = true

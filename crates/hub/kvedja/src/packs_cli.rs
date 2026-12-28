@@ -324,48 +324,41 @@ fn build_builtin(
     names: &[String],
     sources: Option<&Path>,
 ) -> villa::Result<Vec<skald::lock::LockGrammar>> {
-    let mut units: Vec<skald::job::Unit> = Vec::new();
+    let mut units: Vec<skald::builtin::ShippedUnit> = Vec::new();
     for n in names {
-        let m = skald::builtin::get(n)
+        let pinned = skald::builtin::units(n)
             .ok_or_else(|| villa::Error::not_found(format!("{n} is not a built-in pack")))?;
-        for g in &m.grammars {
-            let (Some(repo), Some(commit), Some(tree)) = (&g.repo, &g.commit, &g.tree_sha256)
-            else {
-                continue;
-            };
-            if units.iter().any(|u| u.name == g.name) {
-                continue;
+        for u in pinned {
+            if units.iter().all(|have| have.unit().name != u.unit().name) {
+                units.push(u);
             }
-            units.push(skald::job::Unit {
-                name: g.name.clone(),
-                repo: repo.clone(),
-                commit: commit.clone(),
-                tree_sha256: tree.clone(),
-                src: g.src.clone().unwrap_or_else(|| "src".into()),
-            });
         }
     }
     let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
     let mut opts = skald::job::Options::new(staging.to_path_buf(), 14, launch);
     opts.sources = sources.map(Path::to_path_buf);
-    let laid = skald::job::run(b, &units, &[], &opts)
+    let plain: Vec<skald::job::Unit> = units.iter().map(|u| u.unit().clone()).collect();
+    let laid = skald::job::run(b, &plain, &[], &opts)
         .map_err(|e| villa::Error::internal(e.to_string()))
-        .and_then(|staged| lay_out(b, grammars, &staged));
+        .and_then(|staged| lay_out(b, grammars, &units, &staged));
     // the staging folder goes whatever the job gave
     annall::done(eitri::fs::remove_dir_all(b, staging), "remove_dir_all");
     laid
 }
 
-/// Each library of STAGED copied to `GRAMMARS/NAME/COMMIT/`: to a temporary name first, then renamed, so a running
-/// drgnx that has the old library mapped keeps its bytes. The answer is the lock's grammar rows.
+/// Each library of STAGED (the job's answer for UNITS, in their order) copied to `GRAMMARS/NAME/COMMIT/`: to a temporary
+/// name first, then renamed, so a running drgnx that has the old library mapped keeps its bytes. The answer is the
+/// lock's grammar rows: a row is made only for a shipped unit.
 fn lay_out(
     b: &saman::Blocking,
     grammars: &Path,
+    units: &[skald::builtin::ShippedUnit],
     staged: &[skald::job::Staged],
 ) -> villa::Result<Vec<skald::lock::LockGrammar>> {
     let mut rows = Vec::new();
-    for s in staged {
-        let dir = grammars.join(&s.name).join(&s.commit);
+    for (u, s) in units.iter().zip(staged) {
+        let (grammar, commit) = (&u.unit().name, &u.unit().commit);
+        let dir = grammars.join(grammar).join(commit);
         eitri::fs::create_dir_all(b, &dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
         let name = s
@@ -384,8 +377,8 @@ fn lay_out(
                 villa::Error::io(format!("{}: {e}", s.lib.display()))
             })?;
         rows.push(skald::lock::LockGrammar {
-            name: s.name.clone(),
-            commit: s.commit.clone(),
+            name: grammar.clone(),
+            commit: commit.clone(),
             lib_sha256: s.lib_sha256.clone(),
         });
     }
@@ -610,22 +603,24 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         saman::entry(|b| {
             let d = temp(b, "lay-out");
-            let dir = d.join("grammars/x/c1");
+            let units = skald::builtin::units("json").unwrap();
+            let commit = units[0].unit().commit.clone();
+            let dir = d.join("grammars/json").join(&commit);
             eitri::fs::create_dir_all(b, &dir).unwrap();
-            let last = dir.join("libtree-sitter-x.so");
+            let last = dir.join("libtree-sitter-json.so");
             eitri::replace_file(b, &last, b"the old library").unwrap();
-            let built = d.join("libtree-sitter-x.so");
+            let built = d.join("libtree-sitter-json.so");
             eitri::replace_file(b, &built, b"the new library").unwrap();
             let before = eitri::fs::symlink_metadata(b, &last).unwrap().ino();
             let staged = skald::job::Staged {
-                name: "x".into(),
-                commit: "c1".into(),
+                name: "json".into(),
+                commit,
                 tree_sha256: "t".into(),
                 lib: built,
                 lib_sha256: "s".into(),
                 abi: 15,
             };
-            lay_out(b, &d.join("grammars"), &[staged]).unwrap();
+            lay_out(b, &d.join("grammars"), &units, &[staged]).unwrap();
             assert_ne!(
                 eitri::fs::symlink_metadata(b, &last).unwrap().ino(),
                 before,
@@ -639,18 +634,26 @@ mod tests {
 
     #[test]
     fn an_install_into_no_lock_writes_a_lock_of_its_grammars() {
-        let lock = merged_lock(lock_of("schema = 1\n"), vec![row("rust", "c1", "s1")], &[]);
+        let units = skald::builtin::units("rust").unwrap();
+        let commit = &units[0].unit().commit;
+        let lock = merged_lock(
+            lock_of("schema = 1\n"),
+            vec![row("rust", commit, "s1")],
+            &[],
+        );
         let text = skald::lock::to_text(&lock).unwrap();
         assert_eq!(
             text,
-            "schema = 1\n\n[[grammars]]\nname = \"rust\"\ncommit = \"c1\"\nlib_sha256 = \"s1\"\n"
+            format!(
+                "schema = 1\n\n[[grammars]]\nname = \"rust\"\ncommit = \"{commit}\"\nlib_sha256 = \"s1\"\n"
+            )
         );
         let entries = skald::registry::from_lock(text.as_bytes(), Path::new("/g")).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(
-            entries[0].lib,
+            entries[0].lib(),
             PathBuf::from(format!(
-                "/g/rust/c1/libtree-sitter-rust.{}",
+                "/g/rust/{commit}/libtree-sitter-rust.{}",
                 skald::job::LIB_EXT
             ))
         );

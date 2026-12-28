@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use skald::job::{
-    JobError, Options, Query, Unit, load, plain_launch_for_tests, run, tree_hash, verify_lib,
+    JobError, Options, Query, Unit, load_for_tests, plain_launch_for_tests, run, tree_hash,
 };
 
 fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
@@ -166,18 +166,10 @@ fn a_fixture_grammar_builds_loads_and_stages() {
                 skald::job::LIB_EXT
             ))
         );
-        // the library hash is its file's, and the local load check passes on it and refuses any other
+        // the library hash is its file's
         assert_eq!(s.lib_sha256, skald::job::file_sha256(b, &s.lib).unwrap());
-        assert_eq!(
-            verify_lib(b, &s.lib, "json", &s.lib_sha256, 14).unwrap(),
-            14
-        );
-        assert!(matches!(
-            verify_lib(b, &s.lib, "json", &"0".repeat(64), 14),
-            Err(JobError::LibHash { .. })
-        ));
         // it parses
-        let (_lib, language) = load(&s.lib, "json").unwrap();
+        let (_lib, language) = load_for_tests(&s.lib, "json").unwrap();
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&language).unwrap();
         let t = parser.parse("{\"a\": [1, 2]}", None).unwrap();

@@ -380,9 +380,11 @@ pub fn fetched(
         return Vec::new();
     };
     let grammars = runstav::paths::data_dir(env).join("grammars");
+    // every row, shipped or not: a fetched pack's library is loaded only by its sandboxed worker
     let locked = eitri::fs::read(b2, runstav::paths::config_dir(env).join(skald::lock::FILE))
         .ok()
-        .and_then(|b| skald::registry::from_lock(&b, &grammars).ok())
+        .and_then(|b| skald::lock::read(&b).ok())
+        .map(|l| l.grammars)
         .unwrap_or_default();
     let mut out = Vec::new();
     for p in packs {
@@ -400,12 +402,13 @@ pub fn fetched(
         let Some(chunks) = h.chunks.as_deref() else {
             continue;
         };
-        let Some(entry) = locked.iter().find(|e| e.name == g.name) else {
+        let Some(row) = locked.iter().find(|r| r.name == g.name) else {
             continue;
         };
+        let lib = skald::registry::lib_path(&grammars, &row.name, &row.commit);
         let (Ok(chunks_scm), true) = (
             eitri::fs::read_to_string(b2, dir.join(chunks)),
-            eitri::fs::is_file(b2, &entry.lib),
+            eitri::fs::is_file(b2, &lib),
         ) else {
             continue;
         };
@@ -418,9 +421,9 @@ pub fn fetched(
         out.push(Fetched {
             spec: hrafn::chunk::worker::WorkerSpec {
                 pack: p.name.clone(),
-                lib: entry.lib.clone(),
+                lib,
                 grammar: g.name.clone(),
-                sha256: entry.sha256.clone(),
+                sha256: row.lib_sha256.clone(),
             },
             init: Init {
                 // the fold ranges' query is `queries/folds.scm` when the pack has one, else its `tags.scm`'s definitions
@@ -603,7 +606,7 @@ pub mod fixture {
         let entry = skald::registry::from_lock(&eitri::fs::read(b, lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
-            .find(|e| e.name == "c-sharp")
+            .find(|e| e.name() == "c-sharp")
             .expect("c-sharp is in the lock");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let m = skald::builtin::get("csharp").expect("the csharp pack");
@@ -613,9 +616,9 @@ pub mod fixture {
             vec![Fetched {
                 spec: WorkerSpec {
                     pack: pack.into(),
-                    lib: entry.lib,
+                    lib: entry.lib().to_path_buf(),
                     grammar: "c-sharp".into(),
-                    sha256: entry.sha256,
+                    sha256: entry.sha256().to_owned(),
                 },
                 init: Init {
                     folds_scm: Some(read("queries/folds.scm")),

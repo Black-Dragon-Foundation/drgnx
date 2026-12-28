@@ -1176,6 +1176,19 @@ classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_block
 # but the API's own. A `syncfs` writes every dirty page of the file system, so its time follows what other jobs wrote (the
 # merge's 90 s, the artifact commit's 201 s, desktop 2026-12-21/22): only the runner's quiet-band sync, which runs when
 # the machine is quiet, may wait so. Any other path commits its own writes (`eitri::commit_metadata`, `eitri::sync::data`).
+# Loading a grammar library runs its code, so only the registry (for a shipped pin) and two sandboxed children do it.
+[[one_caller]]
+api = "skald::job::load_for_worker"
+file = "crates/hub/hrafn/src/chunk/worker.rs"
+caller = "serve_inner"
+why = "the parse worker, which runs under the sandbox with the one library it was given"
+
+[[one_caller]]
+api = "skald::job::load_check_main"
+file = "crates/hub/kvedja/src/packs_cli.rs"
+caller = "load_check"
+why = "the load check's child, which the sandboxed launcher starts"
+
 [[one_caller]]
 api = "eitri::sync_fs"
 file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"

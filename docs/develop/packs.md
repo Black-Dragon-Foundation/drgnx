@@ -87,7 +87,8 @@ bad arguments. Fetching, building and loading grammars, and compiling the querie
 4. **Load check.** The library is opened, `tree_sitter_LANG` is found, and its ABI must be at least the floor
    (`Options::min_abi`: 14 in `packs sync --builtin` and `packs install`, the registry's own floor
    `skald::registry::MIN_ABI`). The library's sha256 is recorded as the lock's `lib_sha256`, a local
-   integrity check (`verify_lib`) the hub and the editor's loader repeat; it is not reproducible across compilers.
+   integrity check that the registry repeats when the hub or the editor loads the library; it is not reproducible across
+   compilers.
 5. **Queries.** Every query file of the pack is compiled against its grammar, so a node the grammar lacks fails the
    job, not a buffer.
 6. **Stage.** Work happens in a folder of the staging folder that is always removed. Only when every unit passed are
@@ -144,6 +145,11 @@ name = "rust"
 commit = "18b0515f…"
 lib_sha256 = "…"
 ```
+
+**Which libraries the hub and the editor open.** To load a grammar library is to run its code. So the registry opens a
+row of the lock only when its `name` and `commit` are a pin that this binary ships (`skald::builtin::ships`). Each other
+row is `Missing::NotShipped`, and the files read as text. A row of the lock is made only from a
+`skald::builtin::ShippedUnit`. Only two sandboxed children open any other library: the load check and the parse worker.
 
 `<state>/packs/active.toml` names the fetched packs a hub chunks with a worker (`skald::registry::active_from`):
 `schema = 1` and one `[[packs]]` per pack with its `name`, its `manifest` file and the folders of its built grammars
@@ -263,7 +269,9 @@ and a hub restart, symbols, outlines and references come without an edit.
 **Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
 job (`drgnx packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
-those two variables. An unchanged set of pins reuses the folder; a pin change builds a new one. Run it in a container
+those two variables, in a test build only (feature `test-grammars` of `skald`, which the `test-hooks` of `ratatoskr`
+and `muninn` turn on; a released binary reads the lock of the config folder and nothing else). An unchanged set of pins
+reuses the folder; a pin change builds a new one. Run it in a container
 (it needs network, git and a C compiler); `chunk_golden.rs` and the other Hrafn goldens run on these libraries, so a
 golden that changes points at a pin or ABI mismatch between a pack and its mode's pin, not at the loader.
 
