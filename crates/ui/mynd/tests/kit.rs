@@ -384,9 +384,7 @@ fn a_text_cut_in_the_middle_keeps_its_end() {
     let drawn: Vec<Vec<u32>> = prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Text { run, .. } => {
-                Some(run.glyphs.iter().map(|g| u32::from(g.key.glyph)).collect())
-            }
+            Prim::Text { run, .. } => Some(run.glyphs.iter().map(|g| g.key.glyph).collect()),
             _ => None,
         })
         .collect();
