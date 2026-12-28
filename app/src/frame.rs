@@ -948,6 +948,13 @@ impl App {
         self.windows.get(&id)
     }
 
+    /// The open windows, and whether each one shows (a hidden one draws no frame): what the raster keeps pictures for
+    /// ([`crate::raster::Raster::windows`]).
+    pub fn on_screen(&self) -> BTreeMap<u64, bool> {
+        let each = self.windows.iter();
+        each.map(|(id, w)| (*id, !w.suspended)).collect()
+    }
+
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
     pub fn window_closed(&mut self, id: u64) -> Changed {
         if self.pick_window() == Some(id) {

@@ -9,26 +9,31 @@ use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps, Move};
 use glitnir::prim::Work;
 use kvardi::Px;
-use skel::event::{ConfigureEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 const W: u64 = 7;
 
 fn configure(serial: u32) -> Record {
+    configure_window(W, serial, 0)
+}
+
+/// The compositor's configure of window ID, whose state bits are STATES.
+fn configure_window(id: u64, serial: u32, states: u32) -> Record {
     Record::new(
         ShellEvent::Configure(ConfigureEv {
             w: 64,
             h: 48,
-            states: 0,
+            states,
             serial,
         }),
-        W,
+        id,
         0,
     )
 }
@@ -156,6 +161,77 @@ fn the_ui_thread_never_waits_on_the_raster() {
             0,
             "the raster took a second frame"
         );
+    })
+    .unwrap();
+}
+
+/// The next N pictures of RASTER, shown by APP at once.
+fn pictures(app: &mut App, raster: &Raster, n: usize) -> Vec<Composed> {
+    let mut out = Vec::new();
+    while out.len() < n {
+        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
+        out.extend(raster.composed());
+    }
+    for pic in &out {
+        crate::common::shown(app, pic.window);
+    }
+    out
+}
+
+/// An app with the windows W and 8, both drawn once by the raster; the memory of window 8's picture, which only the
+/// raster holds now, and its pixels.
+fn two_windows(b: &saman::Blocking) -> (App, Raster, Weak<Vec<u32>>, Vec<u32>) {
+    let mut app = App::new(b).unwrap();
+    let raster = Raster::start(Scenes::new(0xff20_2020)).unwrap();
+    for id in [W, 8] {
+        app.add_window(id, (64, 48), 120);
+        app.step(configure_window(id, 1, 0)).unwrap();
+    }
+    drgnx::run::submit(b, &mut app, &raster);
+    let first = pictures(&mut app, &raster, 2);
+    let of = first.iter().find(|p| p.window == 8).unwrap();
+    let (memory, pixels) = (Arc::downgrade(&of.pixels), of.pixels.to_vec());
+    drop(first);
+    assert!(memory.upgrade().is_some(), "the raster keeps the memory");
+    (app, raster, memory, pixels)
+}
+
+/// A picture of window W, after which the raster has done all that it was told before; W's own picture was kept.
+fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster) {
+    app.step(configure(2)).unwrap();
+    drgnx::run::submit(b, app, raster);
+    let pic = pictures(app, raster, 1).remove(0);
+    assert_eq!((pic.window, pic.work.composed_px), (W, 0));
+}
+
+#[test]
+fn a_closed_window_gives_the_memory_of_its_picture_back() {
+    saman::entry(|b| {
+        let (mut app, raster, memory, _) = two_windows(b);
+        app.window_closed(8);
+        picture_of_w(b, &mut app, &raster);
+        assert!(memory.upgrade().is_none(), "the memory is still held");
+        raster.end();
+    })
+    .unwrap();
+}
+
+/// A hidden window has no picture in memory; when it shows again, all of it is painted, and it is the same.
+#[test]
+fn a_hidden_window_gives_the_memory_of_its_picture_back() {
+    saman::entry(|b| {
+        let (mut app, raster, memory, pixels) = two_windows(b);
+        app.step(configure_window(8, 2, NHSHELL_STATE_SUSPENDED))
+            .unwrap();
+        picture_of_w(b, &mut app, &raster);
+        assert!(memory.upgrade().is_none(), "the memory is still held");
+        app.step(configure_window(8, 3, 0)).unwrap();
+        drgnx::run::submit(b, &mut app, &raster);
+        let pic = pictures(&mut app, &raster, 1).remove(0);
+        assert_eq!(pic.window, 8);
+        assert_eq!(pic.damage, [Rect::new(Px(0), Px(0), Px(64), Px(48))]);
+        assert!(*pic.pixels == pixels, "the window shows another picture");
+        raster.end();
     })
     .unwrap();
 }

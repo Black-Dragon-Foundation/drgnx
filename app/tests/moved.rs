@@ -25,6 +25,8 @@ use crate::common;
 use crate::explorer::{Wire, pool};
 use crate::thumb::{file_of, views};
 
+mod random;
+
 /// The colour below everything. The window's own background covers it.
 const BELOW: u32 = 0xff12_3456;
 /// The height of a line of code, logical px.
@@ -77,6 +79,25 @@ impl Painter {
         out
     }
 
+    /// The picture of window ID is the one that APP draws when it forgets what it drew before: no layer of it has an
+    /// out-of-date scene. Nothing waits to be drawn.
+    #[track_caller]
+    fn is_fresh(&mut self, app: &mut App, b: &saman::Blocking, id: u64, what: &str) {
+        let (frame, full) = fresh(app, b, id);
+        let size = app.size_px(id).unwrap();
+        let had = self.backings.get(id).unwrap();
+        assert_eq!(had.size(), size, "{what}: the size");
+        same(
+            had.pixels(),
+            &full,
+            size.0,
+            &format!("{what}: a new drawing"),
+        );
+        self.paint(b, &frame, size, what);
+        common::shown(app, id);
+        self.settle(app, b, what);
+    }
+
     #[track_caller]
     fn paint(
         &mut self,
@@ -127,6 +148,18 @@ fn whole(last: &Layers, window: u64, (w, h): (i32, i32)) -> Vec<u32> {
     let mut fresh = Backing::new(w, h);
     fresh.compose_layers(&scenes, BELOW, None);
     fresh.pixels().to_vec()
+}
+
+/// Window ID as APP draws it when it forgets what it drew before: the frame, and the picture of its scenes alone.
+/// Nothing else waits to be drawn.
+fn fresh(app: &mut App, b: &saman::Blocking, id: u64) -> (Frame, Vec<u32>) {
+    app.uncommitted(id);
+    let frame = app.commit(b).expect("a picture");
+    assert_eq!(frame.window, id);
+    let mut scenes = Layers::new();
+    keep(&mut scenes, &frame);
+    let full = whole(&scenes, id, app.size_px(id).unwrap());
+    (frame, full)
 }
 
 /// GOT equals WANT, two pictures W px wide; WHAT names them.

@@ -217,8 +217,9 @@ fn say_open(announce: &mut bool, detach: bool) {
     }
 }
 
-/// Hand the raster every frame the app commits now.
-fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster) {
+/// Tell the raster which windows show, and hand it every frame the app commits now.
+pub fn submit(b: &saman::Blocking, app: &mut App, raster: &Raster) {
+    raster.windows(app.on_screen());
     while let Some(frame) = app.commit(b) {
         if let Some(size) = app.size_px(frame.window) {
             raster.submit(frame, size);

@@ -355,6 +355,9 @@ impl Raster {
         saman::lock(q).mode = Some(m);
     }
 
+    /// The open windows are NOW, and whether each one shows.
+    pub fn windows(&self, _now: BTreeMap<u64, bool>) {}
+
     /// The plan's cost model is M from the next frame on (the first start's calibration, or the kept one, came in).
     pub fn set_cost_model(&self, m: CostModel) {
         let (q, _) = &*self.queue;
