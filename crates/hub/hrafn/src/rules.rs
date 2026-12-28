@@ -10,7 +10,7 @@
 //! root (otherwise it matches at any depth), a trailing `/` names a directory (everything below it), `*` and `?` stay
 //! within one path component, `**` crosses them. A pattern that names a directory matches everything below it.
 
-use crate::files::{Tok, dot_path, sensitive_name, tok_match, tokens};
+use crate::files::{Tok, dot_path, tok_match, tokens};
 
 /// The hub's deny-list as Hrafn gets it: whether PATH may be listed at all. It runs on a blocking thread (the token),
 /// because the deny-list reads files.
@@ -302,7 +302,7 @@ impl Rules {
             Some("a newline in the name")
         } else if dot_path(path) {
             Some("a dot path")
-        } else if sensitive_name(path) {
+        } else if stig::secret::named(path) {
             Some("the name of a key or secret")
         } else if self.nested.iter().any(|p| path.starts_with(p)) {
             Some("inside a nested repository")
@@ -328,7 +328,7 @@ impl Rules {
         if self.out_whatever(b, path, allow) {
             return Admit::Out;
         }
-        if dot_path(path) || sensitive_name(path) {
+        if dot_path(path) || stig::secret::named(path) {
             return Admit::Unparsed;
         }
         match self.decide(b, path, allow).verdict {
