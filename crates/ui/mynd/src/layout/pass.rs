@@ -33,7 +33,9 @@ pub(crate) struct Cons {
 }
 
 /// A block's last layout: what it was laid out for, its size, its children with their offsets in it (`None`: hidden by
-/// the drop order), the text it showed, its baseline, and for a list the anchor and length it was laid out at.
+/// the drop order), the text it showed, its baseline, for a list the anchor and length it was laid out at, and the lines
+/// that a text which wraps was set in: the drawing takes them from here and never breaks the text itself, so it has the
+/// lines that the height is of.
 pub(crate) struct Entry {
     pub cons: Cons,
     pub size: (f32, f32),
@@ -41,6 +43,7 @@ pub(crate) struct Entry {
     pub content: Option<String>,
     pub baseline: Option<f32>,
     pub list: Option<(Option<Anchor>, usize)>,
+    pub lines: Vec<String>,
 }
 
 /// What laying a block out gives, before it is kept.
@@ -49,15 +52,22 @@ struct Out {
     kids: Vec<(BlockId, Option<(f32, f32)>)>,
     baseline: Option<f32>,
     list: Option<(Option<Anchor>, usize)>,
+    lines: Vec<String>,
 }
 
 impl Out {
     fn leaf(size: (f32, f32)) -> Out {
+        Out::of(size, Vec::new())
+    }
+
+    /// A box of SIZE with the children KIDS.
+    fn of(size: (f32, f32), kids: Vec<(BlockId, Option<(f32, f32)>)>) -> Out {
         Out {
             size,
-            kids: Vec::new(),
+            kids,
             baseline: None,
             list: None,
+            lines: Vec::new(),
         }
     }
 }
@@ -445,6 +455,7 @@ impl<'a> Pass<'a> {
                 content: self.content.get(&b).cloned(),
                 baseline: out.baseline,
                 list: out.list,
+                lines: out.lines,
             },
         );
         size
@@ -469,18 +480,19 @@ impl<'a> Pass<'a> {
                 let eff = self.scale.effective();
                 let line = m.line_height.0 as f32 / eff;
                 let lines = match c.w {
-                    Some(room) if n.mods.wrap => {
+                    _ if !n.mods.wrap => Vec::new(),
+                    Some(room) => {
                         let room = Lp(room).to_px(self.scale).0;
-                        wrap_lines(b2, self.fonts, role, &text, room, self.scale).len()
+                        wrap_lines(b2, self.fonts, role, &text, room, self.scale)
                     }
-                    _ => 1,
+                    // its own width: one line, whatever the rounding to px gives the box
+                    None => vec![text],
                 };
-                let h = c.h.unwrap_or(line * lines.max(1) as f32);
+                let h = c.h.unwrap_or(line * lines.len().max(1) as f32);
                 Out {
-                    size: (c.w.unwrap_or(w), h),
-                    kids: Vec::new(),
                     baseline: Some((h + (m.ascent.0 - m.descent.0) as f32 / eff) / 2.0),
-                    list: None,
+                    lines,
+                    ..Out::leaf((c.w.unwrap_or(w), h))
                 }
             }
             Kind::Icon(_) => Out::leaf((c.w.unwrap_or(ICON), c.h.unwrap_or(ICON))),
@@ -654,15 +666,11 @@ impl<'a> Pass<'a> {
             out.push((*k, Some((p.left + x, p.top + dy))));
             x += size[i].0;
         }
-        Out {
-            size: (
-                outer.w.unwrap_or(x + p.left + p.right),
-                outer.h.unwrap_or(tall + p.top + p.bottom),
-            ),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        let size = (
+            outer.w.unwrap_or(x + p.left + p.right),
+            outer.h.unwrap_or(tall + p.top + p.bottom),
+        );
+        Out::of(size, out)
     }
 
     /// A strip: an icon, words and buttons. All on one line, the buttons at the right, when they fit; else the buttons go
@@ -737,12 +745,10 @@ impl<'a> Pass<'a> {
             }
             y + line + size::STRIP_PAD
         };
-        Out {
-            size: (outer.w.unwrap_or(whole + p.left + p.right), high),
-            kids: kids.into_iter().zip(at.into_iter().map(Some)).collect(),
-            baseline: None,
-            list: None,
-        }
+        Out::of(
+            (outer.w.unwrap_or(whole + p.left + p.right), high),
+            kids.into_iter().zip(at.into_iter().map(Some)).collect(),
+        )
     }
 
     /// A split: its two sides share its width half and half and take its height (each scrolls inside it).
@@ -760,12 +766,7 @@ impl<'a> Pass<'a> {
             out.push((*k, Some((half.unwrap_or(s.0) * i as f32, 0.0))));
             tall = tall.max(s.1);
         }
-        Out {
-            size: (c.w.unwrap_or(0.0), c.h.unwrap_or(tall)),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        Out::of((c.w.unwrap_or(0.0), c.h.unwrap_or(tall)), out)
     }
 
     /// A stack: its blocks over each other at its top left, in z order; a `place`d one takes its content's size (its
@@ -809,12 +810,7 @@ impl<'a> Pass<'a> {
         }
         // in z order again
         out.sort_by_key(|(k, _)| kids.iter().position(|x| x == k));
-        Out {
-            size: (c.w.unwrap_or(wide), c.h.unwrap_or(tall)),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        Out::of((c.w.unwrap_or(wide), c.h.unwrap_or(tall)), out)
     }
 
     /// A column (and a card, a branch, an item, a presentation, a root): its blocks stretch to its width unless they
@@ -921,15 +917,11 @@ impl<'a> Pass<'a> {
             y += size[i].1;
             wide = wide.max(size[i].0);
         }
-        Out {
-            size: (
-                outer.w.unwrap_or(wide + p.left + p.right),
-                outer.h.unwrap_or(y + p.top + p.bottom),
-            ),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        let size = (
+            outer.w.unwrap_or(wide + p.left + p.right),
+            outer.h.unwrap_or(y + p.top + p.bottom),
+        );
+        Out::of(size, out)
     }
 
     /// A windowed list: its built rows are measured, then placed from its anchor (the anchor's row at its offset, the
@@ -1048,10 +1040,8 @@ impl<'a> Pass<'a> {
             })
             .collect();
         Out {
-            size: (c.w.unwrap_or(wide), height),
-            kids,
-            baseline: None,
             list: Some((anchor, len)),
+            ..Out::of((c.w.unwrap_or(wide), height), kids)
         }
     }
 }

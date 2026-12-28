@@ -285,6 +285,12 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.cut();
                 }
             }
+            // a path: its folder is cut, and its last name stays whole
+            "cut_folder" => {
+                if truthy(&v) {
+                    b.cut_folder();
+                }
+            }
             "share" => {
                 b.share(num(&v).ok_or_else(|| err("`share` is a number"))? as f32);
             }

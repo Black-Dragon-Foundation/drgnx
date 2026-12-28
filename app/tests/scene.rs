@@ -85,7 +85,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 )
                 .unwrap();
                 assert_eq!(facts["scene"], name);
-                assert_eq!(facts["scale"], m);
+                assert_eq!(facts["scale"], f64::from(m));
                 assert_eq!(facts["gap"], 6 * m);
                 assert_eq!(facts["radius"], 10 * m);
                 let cards = facts["cards"].as_array().unwrap();
@@ -327,7 +327,7 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
         let s = a.scene.unwrap();
         assert_eq!(
             (s.name.as_str(), s.scale, s.theme),
-            ("window-dark", 2, None)
+            ("window-dark", "2", None)
         );
         assert!(
             Args::parse(os(&["scene", "--out", "x"])).is_err(),

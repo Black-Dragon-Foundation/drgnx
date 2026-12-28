@@ -6,7 +6,7 @@
 //! notice, never an error; a failed write is the state of the document, which the app shows above the text. A save that is
 //! asked while one runs is made when that one ends.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -88,17 +88,21 @@ pub fn run(
     Ok(())
 }
 
-/// The notice of a save that found another text at its path and set it aside: KEPT are the files that have it now.
-pub fn kept_beside(kept: &[PathBuf]) -> tidindi::Notice {
-    let kept: Vec<String> = kept.iter().map(|k| k.display().to_string()).collect();
+/// The notice of a save that found another text at its path and set it aside: KEPT is the file that has it now. Its path is
+/// the last line, and the app has a button that copies it.
+pub fn kept_beside(kept: &Path) -> tidindi::Notice {
+    let kept = kept.display();
     tidindi::Notice {
         source: "editor".into(),
         level: tidindi::Level::Warning,
         title: "Another text of the file is kept".into(),
         text: format!(
-            "The file is saved. A text that came to its place at the same time is in {}",
-            kept.join(" and ")
+            "The file is saved. A text that came to its place at the same time is kept in:\n{kept}"
         ),
+        actions: vec![tidindi::Action {
+            id: "notices.copy-path".into(),
+            label: "Copy the path".into(),
+        }],
         ..tidindi::Notice::default()
     }
 }
@@ -108,8 +112,8 @@ pub fn kept_beside(kept: &[PathBuf]) -> tidindi::Notice {
 fn post(res: Ended, says: bool, notices: &Notices) -> bool {
     match res {
         Ok(kept) => {
-            if !kept.is_empty() {
-                notices.post(kept_beside(&kept));
+            for kept in &kept {
+                notices.post(kept_beside(kept));
             }
             true
         }

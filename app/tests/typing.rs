@@ -3,6 +3,7 @@
 //! ones in a temp folder, the keys come in as queued keys, and what the user sees is read from the app's window.
 
 use drgnx::frame::App;
+use serde_json::json;
 use std::path::Path;
 
 use crate::common::{self, Told};
@@ -88,8 +89,12 @@ fn the_explorer_keeps_the_row_of_a_deleted_file_while_a_tab_has_its_text() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        // b.txt is made after the listing, which has it no more when it is deleted again
-        let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.txt", "c.txt"]));
+        // b.txt is made after the listing, which has it no more when it is deleted again; git has a letter for a.txt
+        let listed = json!({"total": 2, "entries": [
+            {"name": "a.txt", "folder": false, "git": "modified"},
+            {"name": "c.txt", "folder": false},
+        ]});
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), listed);
         for name in ["a.txt", "b.txt"] {
             let file = root.join(name);
             eitri::fs::write(b, &file, "one").unwrap();
@@ -106,6 +111,22 @@ fn the_explorer_keeps_the_row_of_a_deleted_file_while_a_tab_has_its_text() {
         until_app(b, &rt, &mut app, |app| app.gone_rows().len() == 2);
         assert_eq!(app.gone_rows(), ["a.txt", "b.txt"]);
         assert_eq!(app.unsaved_rows(), ["a.txt", "b.txt"]);
+        // a row that the listing still has keeps its letter; one that it has no more has none, and is there still
+        common::draw(&mut app, b, 1);
+        let boxes = app.window_boxes(1);
+        let list = boxes
+            .iter()
+            .find(|x| x.kind == "list")
+            .expect("the list")
+            .rect;
+        let rows = boxes.iter().filter(|x| {
+            let r = x.rect;
+            x.kind == "text" && r.x.0 < list.x.0 + list.w.0 && r.y.0 >= list.y.0
+        });
+        let said: Vec<&str> = rows.map(|x| x.text.as_str()).collect();
+        let of = |text: &str| said.iter().filter(|t| **t == text).count();
+        assert_eq!((of("a.txt"), of("b.txt"), of("M")), (1, 1, 1), "{said:?}");
+        assert_eq!(["D", "U", "A"].map(of), [0, 0, 0], "{said:?}");
         // the file is there again
         eitri::fs::write(b, root.join("a.txt"), "one").unwrap();
         until_app(b, &rt, &mut app, |app| app.gone_rows() == ["b.txt"]);

@@ -357,17 +357,14 @@ fn a_start_with_a_damaged_safety_copy_names_the_folder_that_it_is_kept_in() {
         let moved = at.with_file_name(format!("{name}.damaged-1"));
         let moved = moved.display().to_string();
         assert!(said[0].1.ends_with(&format!("\n{moved}")), "{said:?}");
-        // the path has one row, whose last name is never cut, and the button copies all of it
+        // the path has one row, and the button copies all of it
         common::draw(&mut app, b, 1);
         let boxes = app.notice_boxes(1);
         let part = |text: &str| {
             let found = boxes.iter().find(|x| x.text == text);
             found.unwrap_or_else(|| panic!("no {text}: {boxes:?}")).rect
         };
-        let folder = part(&at.parent().unwrap().display().to_string());
-        let last = part(&format!("/{name}.damaged-1"));
-        assert_eq!(folder.y.0, last.y.0);
-        assert!(folder.x.0 + folder.w.0 <= last.x.0 + 0.5);
+        assert_eq!(part(&moved).h.0, 16.0, "one line");
         let button = part("Copy the path");
         let middle = (button.x.0 + button.w.0 / 2.0, button.y.0 + button.h.0 / 2.0);
         common::acts();

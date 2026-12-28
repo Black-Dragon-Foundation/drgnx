@@ -223,7 +223,7 @@ pub(super) fn state(
         }
         "kept" => app.say_text_kept(&at(name)),
         "beside" => {
-            let beside = [at("src/.gateway.rs.mirror-save-1")];
+            let beside = at("src/.gateway.rs.mirror-save-1");
             app.notices.post(mynd::save::kept_beside(&beside));
         }
         _ => {}

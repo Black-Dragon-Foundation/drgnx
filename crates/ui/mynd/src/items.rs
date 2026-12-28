@@ -14,10 +14,10 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, BlockName, Kind, Size, Tree};
+use crate::block::{BlockId, BlockName, Cut, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
+use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -102,8 +102,8 @@ impl Emit<'_> {
         let Some(en) = self.lay.cache.get(&b) else {
             return Ok(());
         };
-        let (size, kids, baseline, content) =
-            (en.size, en.kids.clone(), en.baseline, en.content.clone());
+        let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
+        let (content, lines) = (en.content.clone(), en.lines.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -130,7 +130,8 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
+            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
@@ -222,14 +223,15 @@ impl Emit<'_> {
             .any(|x| self.tree.get(x).is_some_and(|n| f(n, x)))
     }
 
-    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
+    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
+    /// when it wraps.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        text: &str,
+        (text, lines): (&str, &[String]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -522,9 +524,8 @@ impl Emit<'_> {
                 let style = (role, ink(n.mods.colour.unwrap_or(colour)));
                 if n.mods.wrap {
                     let line = self.fonts.metrics(b2, role, s).line_height.0;
-                    let lines = wrap_lines(b2, self.fonts, role, text, r.w, s);
                     // the sub ids 16.. are the lines'; a text of more lines than the ids hold shows the first
-                    for (i, words) in (0u8..200).zip(&lines) {
+                    for (i, words) in (0u8..200).zip(lines) {
                         let y = r.y + i32::from(i) * line;
                         let at = Placed {
                             r: Rect { y, h: line, ..r },
@@ -537,10 +538,10 @@ impl Emit<'_> {
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
                     // cached shaped line has, not by the sum of the rounded glyph advances
-                    let cut = if n.mods.cut_middle {
-                        ellipsize_middle
-                    } else {
-                        ellipsize
+                    let cut = match n.mods.cut_at {
+                        Cut::End => ellipsize,
+                        Cut::Middle => ellipsize_middle,
+                        Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;

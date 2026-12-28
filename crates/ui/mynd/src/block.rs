@@ -239,6 +239,17 @@ impl Kind {
     }
 }
 
+/// Where a text that is narrower than its words is cut.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Cut {
+    #[default]
+    End,
+    /// Its middle goes: its start and its end stay.
+    Middle,
+    /// It is a path: the end of its folder goes, and its last name stays whole.
+    Folder,
+}
+
 /// A block's modifiers.
 #[derive(Clone, Default)]
 pub(crate) struct Mods {
@@ -287,8 +298,8 @@ pub(crate) struct Mods {
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.
     pub cut: bool,
-    /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
-    pub cut_middle: bool,
+    /// Where such a text is cut.
+    pub cut_at: Cut,
     /// The most of its row (0 to 1) that a block has while the row is too narrow for all of its blocks.
     pub share: Option<f32>,
     /// The most width that a block of a row has when it has no width of its own.

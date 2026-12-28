@@ -1,5 +1,5 @@
-//! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
-//! 900 logical px (a `narrow` one at 640 by 900), written as `NAME.png` and `NAME-facts.json` (the geometry that the rows
+//! `drgnx scene NAME --out DIR [--scale 1|1.25|1.5|1.75|2] [--theme dark|light|hc]`: a named look scene drawn off screen
+//! at 1440 by 900 logical px (a `narrow` one at 640 by 900), written as `NAME.png` and `NAME-facts.json` (the geometry that the rows
 //! assert).
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
@@ -292,13 +292,16 @@ fn size_of(name: &str) -> (i32, i32) {
 /// The scene's one window.
 const WINDOW: u64 = 1;
 
+/// The scales that a scene is drawn at: the ones that a desktop offers.
+pub const SCALES: [&str; 5] = ["1", "1.25", "1.5", "1.75", "2"];
+
 /// What `drgnx scene` was asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SceneArgs {
     pub name: String,
     pub out: PathBuf,
-    /// 1 or 2.
-    pub scale: u32,
+    /// One of [`SCALES`].
+    pub scale: &'static str,
     /// `dark`, `light` or `hc`: instead of the scene's own.
     pub theme: Option<String>,
 }
@@ -306,7 +309,7 @@ pub struct SceneArgs {
 impl SceneArgs {
     /// The arguments after `scene`.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SceneArgs> {
-        let (mut name, mut out, mut scale, mut theme) = (None, None, 1, None);
+        let (mut name, mut out, mut scale, mut theme) = (None, None, SCALES[0], None);
         let mut it = args.into_iter();
         let value = |it: &mut dyn Iterator<Item = OsString>, opt: &str| {
             it.next()
@@ -317,15 +320,14 @@ impl SceneArgs {
             match a.to_str() {
                 Some("--out") => out = Some(PathBuf::from(value(&mut it, "--out")?)),
                 Some("--scale") => {
-                    scale = match value(&mut it, "--scale")?.as_str() {
-                        "1" => 1,
-                        "2" => 2,
-                        other => {
-                            return Err(villa::Error::invalid(format!(
-                                "--scale is 1 or 2, not {other}."
-                            )));
-                        }
-                    }
+                    let asked = value(&mut it, "--scale")?;
+                    let known = SCALES.into_iter().find(|s| *s == asked);
+                    scale = known.ok_or_else(|| {
+                        villa::Error::invalid(format!(
+                            "--scale is one of {}, not {asked}.",
+                            SCALES.join(", ")
+                        ))
+                    })?;
                 }
                 Some("--theme") => theme = Some(value(&mut it, "--theme")?),
                 Some(s) if s.starts_with("--") => {
@@ -415,13 +417,14 @@ pub(crate) fn first_dial(
     }
 }
 
-/// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
+/// Draw scene NAME at SCALE (1 to 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
     name: &str,
-    scale: u32,
+    scale: impl Into<f64>,
     theme: Option<&str>,
 ) -> villa::Result<Rendered> {
+    let scale: f64 = scale.into();
     let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
@@ -461,7 +464,7 @@ pub fn render(
         first_dial(b, &mut app, FIRST_DIAL)?;
         app
     };
-    app.add_window(WINDOW, window, kvardi::snap::scale_120ths(f64::from(scale)));
+    app.add_window(WINDOW, window, kvardi::snap::scale_120ths(scale));
     if ["start", "explorer", "file", "goto-line"]
         .iter()
         .any(|p| name.starts_with(p))
@@ -687,7 +690,11 @@ pub fn png(r: &Rendered) -> villa::Result<Vec<u8>> {
 
 /// Draw the scene A asks for and write its two files.
 pub fn run(b: &saman::Blocking, a: &SceneArgs) -> villa::Result<ExitCode> {
-    let r = render(b, &a.name, a.scale, a.theme.as_deref())?;
+    let scale: f64 = a
+        .scale
+        .parse()
+        .map_err(|e| villa::Error::invalid(format!("{} is no scale.", a.scale)).with_source(e))?;
+    let r = render(b, &a.name, scale, a.theme.as_deref())?;
     let out = std::path::absolute(&a.out).map_err(|e| {
         villa::Error::invalid(format!("{} is no path.", a.out.display())).with_source(e)
     })?;

@@ -33,10 +33,8 @@ tafl::model! {
         pub action: String,
         /// The words of a second button that only takes the notice away (empty: it has none).
         pub later: String,
-        /// The path that the notice names, on a line of its own under the words: its folder, which is cut when it is long,
-        /// and the rest, which is not. Both are empty when it names none.
-        pub folder: String,
-        pub file: String,
+        /// The path that the notice names, on one line of its own under the words; empty when it names none.
+        pub path: String,
     }
 }
 
@@ -68,15 +66,13 @@ fn row_of(e: &Entry) -> NoticeRow {
         Some(parts) if action == COPY_PATH => parts,
         _ => (whole, ""),
     };
-    let (folder, file) = path.split_at(path.rfind('/').unwrap_or(0));
     NoticeRow {
         id: e.id.0,
         level: e.notice.level.name().to_owned(),
         source: e.notice.source.clone(),
         title: e.notice.title.clone(),
         text: text.to_owned(),
-        folder: folder.to_owned(),
-        file: file.to_owned(),
+        path: path.to_owned(),
         count: e.count,
         line: e.line(),
         command: e.notice.command.clone(),

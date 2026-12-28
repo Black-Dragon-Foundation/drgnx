@@ -95,6 +95,31 @@ pub fn ellipsize_middle(
     }
 }
 
+/// The path TEXT as it fits ROOM device px: itself when it fits, else as much of the start of its folder as fits before
+/// the ellipsis and its whole last name. A last name that has no room of its own is cut in the middle with the rest.
+pub fn ellipsize_folder(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> String {
+    let width = |t: &str| stafr::advance(b, fonts, role, t, None, scale);
+    if width(text) <= room as f32 {
+        return text.to_string();
+    }
+    let (folder, name) = text.split_at(text.rfind('/').unwrap_or(0));
+    let cut = |end: usize| format!("{}{ELLIPSIS}{name}", &folder[..end]);
+    // where the clusters of the folder start: the widths grow with what is kept
+    let ends: Vec<usize> = folder.grapheme_indices(true).map(|(i, _)| i).collect();
+    let fits = ends.partition_point(|end| width(&cut(*end)) <= room as f32);
+    match fits.checked_sub(1) {
+        Some(last) => cut(ends[last]),
+        None => ellipsize_middle(b, fonts, role, text, room, scale),
+    }
+}
+
 /// TEXT in lines no wider than ROOM device px, broken at spaces. A word wider than ROOM (a long path) goes on in the next
 /// line: after a slash when one is in the second half of what fits, else between two grapheme clusters.
 pub fn wrap_lines(

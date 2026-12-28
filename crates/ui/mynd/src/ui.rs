@@ -14,7 +14,9 @@ use tafl::{
     Value,
 };
 
-use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::block::{
+    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+};
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
@@ -195,11 +197,18 @@ impl BlockRef<'_> {
     pub fn cut(&mut self) -> &mut Self {
         self.mods(|m| m.cut = true)
     }
-    /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
+    /// As [`Self::cut`], but the middle of the text goes and its end stays.
     pub fn cut_middle(&mut self) -> &mut Self {
         self.mods(|m| {
             m.cut = true;
-            m.cut_middle = true;
+            m.cut_at = Cut::Middle;
+        })
+    }
+    /// As [`Self::cut`], for a path: the end of its folder goes, and its last name stays whole.
+    pub fn cut_folder(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_at = Cut::Folder;
         })
     }
     /// As [`Self::cut`]; in a row that is too narrow the text has at most SHARE (0 to 1) of the row, before a block goes

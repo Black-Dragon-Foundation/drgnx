@@ -790,7 +790,7 @@ pub(crate) fn toasts_height(
     let room = Lp(TOAST_WORDS).to_px(scale).0;
     let high = rows.iter().map(|row| {
         let words = mynd::layout::text::wrap_lines(b, fonts, role, &row.text, room, scale).len();
-        let lines = words + usize::from(!row.file.is_empty());
+        let lines = words + usize::from(!row.path.is_empty());
         let button = if row.action.is_empty() {
             0.0
         } else {

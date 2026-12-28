@@ -808,7 +808,7 @@ impl App {
         let rows = self.rows.rows(&mut self.engine).into_iter();
         let path = rows
             .filter(|r| id.is_none_or(|id| r.id == id))
-            .map(|r| r.folder + &r.file)
+            .map(|r| r.path)
             .find(|path| !path.is_empty())
             .ok_or_else(|| villa::Error::invalid("No notice names a path."))?;
         Ok(self.shell_act(os, WindowAct::Copy(path)))

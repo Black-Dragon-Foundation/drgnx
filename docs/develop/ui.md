@@ -30,7 +30,8 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
   `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `share`, `at_most`, `wrap`.
 - Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
-  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height. A block of a
+  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height; the layout
+  keeps the lines that it set, and the drawing draws these and never breaks the text itself. A block of a
   row with `share` has at most that part of the row while the row is too narrow, and one with `at_most` (`most` in Luau) is
   never wider than that: the tabs of a strip have both.
 - `when`, `switch` and `each` have no box of their own: their blocks are blocks of the track that holds them, with its
@@ -99,7 +100,8 @@ A window with no project shows only the hub there. While a tab's file is read, t
 indent, encoding, line ending, language) keep their room and are not drawn (`unseen`), so no other part moves. An
 `input` that is the head of its card (`head`) has no ring of its own, in any theme: the caret and the line under it
 show where the keys are. A `text` with `cut` ends in an ellipsis where it does not fit; with `cut_middle` its middle
-goes and its end stays (a path). A block with `stale` draws its marks as strong as the `stale` token says.
+goes and its end stays, and with `cut_folder` (a path) the end of its folder goes and its last name stays whole. A block
+with `stale` draws its marks as strong as the `stale` token says.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and

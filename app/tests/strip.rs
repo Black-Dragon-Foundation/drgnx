@@ -200,7 +200,16 @@ run!(
             titled(&app, KEPT),
             [(KEPT.to_owned(), "Your text is in Kept texts.".to_owned())]
         );
-        command(&mut app, b, "file.show-kept");
+        // the button of the notice opens the list, and the notice goes
+        common::draw(&mut app, b, 1);
+        let boxes = app.notice_boxes(1);
+        let show = boxes.iter().find(|x| x.text == "Show it");
+        let show = show.unwrap_or_else(|| panic!("no button: {boxes:?}")).rect;
+        let middle = (show.x.0 + show.w.0 / 2.0, show.y.0 + show.h.0 / 2.0);
+        common::click(&mut app, b, 1, middle);
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+        common::draw(&mut app, b, 1);
+        assert!(app.notice_boxes(1).iter().all(|x| x.text != "Show it"));
         until_app(b, &rt, &mut app, |app| {
             app.palette_text(1).contains("long.txt")
         });

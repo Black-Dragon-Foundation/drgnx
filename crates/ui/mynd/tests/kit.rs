@@ -504,6 +504,43 @@ fn a_text_cut_in_the_middle_keeps_its_end() {
     assert_eq!(drawn[3], [a, a, z], "a name that fits is cut");
 }
 
+// Proves: a path that is cut gives up the end of its folder only: its last name is whole, right after the ellipsis, and a
+// last name with no room of its own is cut too.
+#[test]
+fn a_path_that_is_cut_keeps_its_last_name() {
+    let folder = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let path = |name: &str| format!("{folder}/{name}");
+    let (short, long) = (path("zzzz"), path(&"z".repeat(80)));
+    let (prims, _, _) = drawn(move |ui| {
+        for words in [short.as_str(), long.as_str(), "a/z"] {
+            ui.row(|ui| {
+                ui.label(words).cut_folder();
+            })
+            .width(Lp(100.0));
+        }
+        ui.label("a\u{2026}/z");
+    });
+    let drawn: Vec<Vec<u32>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => {
+                Some(run.glyphs.iter().map(|g| g.key.glyph & 0xffff).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let [a, dots, slash, z] = drawn[3][..] else {
+        panic!("{drawn:?}");
+    };
+    let kept = drawn[0].len() - 6;
+    assert!(kept > 0 && kept < folder.len(), "{drawn:?}");
+    let mut want = vec![a; kept];
+    want.extend([dots, slash, z, z, z, z]);
+    assert_eq!(drawn[0], want);
+    assert!(drawn[1].len() < 80 && drawn[1].last() == Some(&z));
+    assert_eq!(drawn[2], [a, slash, z], "a path that fits is cut");
+}
+
 // Proves: the marks of a row that is stale are drawn at the look's strength (55 %), except in high contrast.
 #[test]
 fn a_stale_mark_is_weaker_except_in_high_contrast() {

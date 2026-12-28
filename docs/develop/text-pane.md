@@ -292,7 +292,8 @@ thread of its own. A tab that closes stops its read.
 
 `App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark; `Explorer::set_marks` gives the Explorer
 the same truth. A notice is dismissed by its close button (`notices.dismiss`). A notice that names a path has the path as its
-last line and the action `notices.copy-path`: the card gives the path one row, cut in the middle, and the button copies it.
+last line and the action `notices.copy-path`: the card gives the path one row, whose folder is cut and whose last name is
+whole, and the button copies it. A save that set another text aside has one such notice for each file that it kept.
 
 ## The strip
 

@@ -96,7 +96,15 @@ fn a_save_that_sets_a_text_aside_says_where_it_is() {
             .expect("write the side file");
         mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
         docs.settle_saves(&notices);
-        assert_eq!(notices.len(), 1, "the text set aside is not told");
+        let said = notices.window(0, 2).entries;
+        assert_eq!(said.len(), 1, "the text set aside is not told");
+        // the path is the last line, and a button copies it
+        let (said, folder) = (&said[0].notice, sb.home().display());
+        let path = said.text.rsplit_once('\n').expect("a last line").1;
+        assert!(path.starts_with(&format!("{folder}/")), "{said:?}");
+        let kept = eitri::read_string(b, std::path::Path::new(path), 1 << 20);
+        assert_eq!(kept.expect("the text set aside"), "unseen\n");
+        assert_eq!(said.actions[0].id, "notices.copy-path");
     })
     .unwrap();
 }
