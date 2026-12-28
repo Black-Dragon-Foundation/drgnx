@@ -3,6 +3,7 @@
 //! foreign target (`drag_target`, `drag_drop`, `drag_cancel`, `drag_log`).  The harness is `common/mod.rs`.
 
 use crate::common::*;
+use rustix::process::Signal;
 use skel::api::*;
 use skel::event::*;
 use skel::wayland::WaylandShell;
@@ -494,6 +495,35 @@ mod dnd {
             for ev in collect(&mut shell, 300) {
                 assert_ne!(ev.kind(), Kind::DndLeave, "a second leave");
                 assert_ne!(ev.kind(), Kind::DragDone, "a DRAG_DONE after our cancel");
+            }
+            assert!(!shell.dragging());
+        })
+        .unwrap();
+    }
+
+    /// Our cancel before the compositor's enter of our own drag is read: the drag is over, so the host hears nothing of
+    /// that enter. The order is forced: the compositor is stopped while we start the drag and cancel it.
+    #[test]
+    fn a_late_enter_of_our_cancelled_drag_is_no_drag() {
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b);
+            press(b, &rec, &mut shell);
+            rec.signal(Signal::STOP);
+            shell
+                .drag_start(id, &[(TEXT, b"own")], NHSHELL_DND_COPY)
+                .unwrap();
+            shell.drag_cancel().unwrap();
+            assert!(!shell.dragging());
+            rec.signal(Signal::CONT);
+            for ev in collect(&mut shell, 300) {
+                assert!(
+                    !matches!(
+                        ev.kind(),
+                        Kind::DndEnter | Kind::DndMotion | Kind::DndLeave | Kind::DragDone
+                    ),
+                    "{:?} after our cancel",
+                    ev.kind()
+                );
             }
             assert!(!shell.dragging());
         })

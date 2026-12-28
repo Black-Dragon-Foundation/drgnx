@@ -177,23 +177,23 @@ impl Rig<'_> {
     fn rows(&mut self) {
         self.top();
         let view = self.views()[0];
-        let x = view.x.0 + view.w.0 / 2;
-        self.click((x, view.y.0 + 3));
+        let x = view.x + view.w / 2;
+        self.click((x, view.y + 3));
         let first = self.current_line();
         for _ in 0..3 {
             let row = 1 + self.dice.roll(8) as i32;
-            let y = first.y.0 + row * first.h.0 - self.dice.roll(2) as i32;
-            let want = ((y - first.y.0) / first.h.0) as usize + 1;
+            let y = first.y + row * first.h - self.dice.roll(2) as i32;
+            let want = ((y - first.y) / first.h) as usize + 1;
             self.click((x, y));
             assert_eq!(self.line(), want, "{:?}: a click at y {y}", self.case);
             let painted = self.current_line();
             assert!(
-                painted.y.0 <= y && y < painted.y.0 + painted.h.0,
+                painted.y <= y && y < painted.y + painted.h,
                 "{:?}: {y} is not in {painted:?}",
                 self.case
             );
-            let end = view.x.0 + view.w.0 - self.px(12.0) - 2;
-            self.drag((view.x.0 + 2, first.y.0 + 1), (end, y));
+            let end = view.x + view.w - self.px(12.0) - 2;
+            self.drag((view.x + 2, first.y + 1), (end, y));
             let got = copy(self.app, self.b).concat();
             assert_eq!(
                 got.matches('\n').count() + 1,
@@ -207,14 +207,14 @@ impl Rig<'_> {
     /// The wheel on the edge columns and rows of a view moves that view, and one px past them it does not.
     fn wheel_edges(&mut self) {
         let [l, r] = self.views();
-        let mid = l.y.0 + l.h.0 / 2;
+        let mid = l.y + l.h / 2;
         let checks = [
-            ((l.x.0 + l.w.0 - 1, mid), (true, false)),
-            ((l.x.0 + l.w.0, mid), (false, false)),
-            ((r.x.0, mid), (false, true)),
-            ((r.x.0 - 1, mid), (false, false)),
-            ((l.x.0 + 9, l.y.0), (true, false)),
-            ((l.x.0 + 9, l.y.0 - 1), (false, false)),
+            ((l.x + l.w - 1, mid), (true, false)),
+            ((l.x + l.w, mid), (false, false)),
+            ((r.x, mid), (false, true)),
+            ((r.x - 1, mid), (false, false)),
+            ((l.x + 9, l.y), (true, false)),
+            ((l.x + 9, l.y - 1), (false, false)),
         ];
         for (p, (left, right)) in checks {
             self.top();
@@ -234,8 +234,8 @@ impl Rig<'_> {
     fn thumb(&mut self) {
         self.top();
         let view = self.views()[0];
-        let mid = (view.x.0 + view.w.0 / 2, view.y.0 + view.h.0 / 2);
-        let (right, inset, strip) = (view.x.0 + view.w.0, self.px(3.0), self.px(12.0));
+        let mid = (view.x + view.w / 2, view.y + view.h / 2);
+        let (right, inset, strip) = (view.x + view.w, self.px(3.0), self.px(12.0));
         for edge in 0..6 {
             self.top();
             self.wheel(mid, 200 + self.dice.roll(200) as i32);
@@ -243,15 +243,15 @@ impl Rig<'_> {
                 .quads()
                 .into_iter()
                 .map(|(r, _)| r)
-                .find(|r| r.x.0 + r.w.0 + inset == right && r.y >= view.y && r.h.0 >= inset * 4)
+                .find(|r| r.x + r.w + inset == right && r.y >= view.y && r.h >= inset * 4)
                 .unwrap_or_else(|| panic!("{:?}: no thumb", self.case));
             let (x, held) = match edge {
-                0 => ((thumb.x.0, thumb.y.0), true),
-                1 => ((thumb.x.0, thumb.y.0 + thumb.h.0 - 1), true),
-                2 => ((thumb.x.0, thumb.y.0 - 2), false),
-                3 => ((thumb.x.0, thumb.y.0 + thumb.h.0 + 1), false),
-                4 => ((right - strip, thumb.y.0 - 40), false),
-                _ => ((right - strip - 1, thumb.y.0 - 40), true),
+                0 => ((thumb.x, thumb.y), true),
+                1 => ((thumb.x, thumb.y + thumb.h - 1), true),
+                2 => ((thumb.x, thumb.y - 2), false),
+                3 => ((thumb.x, thumb.y + thumb.h + 1), false),
+                4 => ((right - strip, thumb.y - 40), false),
+                _ => ((right - strip - 1, thumb.y - 40), true),
             };
             let was = self.tops();
             let at = self.inside(x);
@@ -274,10 +274,10 @@ impl Rig<'_> {
         let s = self.scale();
         let cards = self.app.cards(1);
         let (left, next) = (cards[0].to_px(&s), cards[1].to_px(&s));
-        let (end, mid) = (left.x.0 + left.w.0, left.y.0 + left.h.0 / 2);
+        let (end, mid) = (left.x + left.w, left.y + left.h / 2);
         for (x, resizes) in [
             (end, true),
-            (next.x.0 - 1, true),
+            (next.x - 1, true),
             (end - self.px(12.0), false),
         ] {
             let was = self.app.cards(1)[0].w.0;
@@ -312,12 +312,12 @@ impl Rig<'_> {
             })
             .map(|x| x.rect.to_px(&s))
             .collect();
-        tabs.sort_by_key(|r| r.x.0);
+        tabs.sort_by_key(|r| r.x);
         tabs.dedup();
         assert_eq!(tabs.len(), 2, "{:?}: {tabs:?}", self.case);
-        let y = tabs[0].y.0 + tabs[0].h.0 / 2;
-        let (first, second) = ((tabs[0].x.0, y), (tabs[1].x.0, y));
-        let gap = (tabs[1].x.0 - 1, y);
+        let y = tabs[0].y + tabs[0].h / 2;
+        let (first, second) = ((tabs[0].x, y), (tabs[1].x, y));
+        let gap = (tabs[1].x - 1, y);
         self.click(first);
         for (p, over) in [(second, true), (gap, false)] {
             self.move_to((1, 1));
@@ -329,9 +329,9 @@ impl Rig<'_> {
                 .filter(|q| !was.contains(q))
                 .map(|q| q.0)
                 .collect();
-            let there = new.iter().any(|r| {
-                r.x.0 <= p.0 && p.0 < r.x.0 + r.w.0 && r.y.0 <= p.1 && p.1 < r.y.0 + r.h.0
-            });
+            let there = new
+                .iter()
+                .any(|r| r.x <= p.0 && p.0 < r.x + r.w && r.y <= p.1 && p.1 < r.y + r.h);
             assert_eq!(there, over, "{:?}: a hover at {p:?}: {new:?}", self.case);
         }
         for (p, shows) in [(gap, "line "), (second, "other "), (first, "line ")] {
