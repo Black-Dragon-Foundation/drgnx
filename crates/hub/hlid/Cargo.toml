@@ -37,6 +37,7 @@ tokio-util.workspace = true  # the cancel token of a session
 tracing.workspace = true
 
 [dev-dependencies]
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
 libc.workspace = true
 stund = { path = "../stund", version = "0.1.0" }
 straumr = { path = "../straumr", version = "0.1.0" }  # the fake hub's bus

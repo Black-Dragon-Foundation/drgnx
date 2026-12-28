@@ -22,6 +22,8 @@
 //! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
 //!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
 //! - `one-door`: a store's database file (or, for a templated `db`, its folder) is named only by its owner.
+//! - `store-path`: the path of a store whose folder has a number is built by one file only, and only a short list of
+//!   files asks it for the stores of an install (`[store_paths]`).
 //! - `raw-graph-write`: `entity::create`, `link::add` and `EntityNew` only from the graph's writers.
 //! - `no-raw-connection`: a struct field, a `static` or a typed `let` outside the owner's crate that holds a SQLite
 //!   `Connection` (rusqlite's or urdr's) by value; a `&Connection` lent for a call is not held.
@@ -40,7 +42,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, UseTree};
 
 use super::scan::{Aliases, Hit, segments};
-use super::stores::{self, Class, RawGraph, Store};
+use super::stores::{self, Class, RawGraph, Store, StorePaths};
 
 /// The rules this module implements.
 const RULES: &[&str] = &[
@@ -53,6 +55,7 @@ const RULES: &[&str] = &[
     "publish-in-transition",
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -76,6 +79,28 @@ const SQLITE_OPENS: &[&str] = &[
     "open_with_flags_and_vfs",
     "open_in_memory_with_flags",
 ];
+
+/// E without its references and parentheses.
+fn bare(e: &Expr) -> &Expr {
+    match e {
+        Expr::Reference(r) => bare(&r.expr),
+        Expr::Paren(p) => bare(&p.expr),
+        e => e,
+    }
+}
+
+/// A constant, or a field of one, as the code writes it: `urdr::graph::WORK_DB`, `jobs_db::SCHEMA.file`.
+fn constant_name(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Path(p) => Some(segments(&p.path).join("::")),
+        Expr::Field(syn::ExprField {
+            base,
+            member: syn::Member::Named(field),
+            ..
+        }) => Some(format!("{}.{field}", constant_name(base)?)),
+        _ => None,
+    }
+}
 
 /// Whether V is a message's header block, ending in the `Content-Length` line and the blank one (not an HTTP request or
 /// answer: those start with a line that has no `Name: value`, or go on after the length).
@@ -242,12 +267,16 @@ pub struct Ctx<'a> {
     pub rel: &'a str,
     /// The file is a test file (`tests/`, `tests.rs`, a bench, a fuzz target).
     pub test_file: bool,
+    /// The file is a test's module by its declaration in the parent's file; looked up only for a file that names a store of
+    /// `[store_paths]`, and read only by `store-path`.
+    pub test_module: bool,
     /// The file talks to SQLite (its text names `rusqlite`, `WTx` or `.sql()`): its `execute` calls are SQL.
     pub uses_sql: bool,
     /// The file's text: a timer's typed reason is a comment, which the syntax tree drops.
     pub source: &'a str,
     pub stores: &'a [Store],
     pub raw: &'a RawGraph,
+    pub store_paths: &'a StorePaths,
     /// The owner of the `store` standard (its row's `owner`), named in the findings of `no-sqlite-open`.
     pub store_owner: &'a str,
     /// The file is in the owner's crate: `no-sqlite-open` skips it (it is the crate that opens); the other store rules do not.
@@ -680,6 +709,35 @@ impl State<'_> {
                 st.writers.join(", ")
             );
             self.hit(m.method.span(), &id, "one-door", message);
+        }
+    }
+
+    /// `store-path`: a call that puts a store's file or folder on a path (`.join`, `.with_file_name`, …) outside the one
+    /// file that knows the store's folder number (`[store_paths]`), also in the store's own modules.
+    fn check_store_path(&mut self, m: &syn::ExprMethodCall) {
+        let builds = ["join", "push", "with_file_name", "set_file_name"]
+            .iter()
+            .any(|n| m.method == n);
+        let (true, 1, Some(id)) = (builds, m.args.len(), self.rule("store-path")) else {
+            return;
+        };
+        let (paths, rel) = (self.ctx.store_paths, self.ctx.rel);
+        if paths.owner.is_empty() || paths.owner == rel || self.ctx.test_module {
+            return;
+        }
+        let what = match bare(&m.args[0]) {
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) => paths.literal(rel, &s.value()),
+            arg => constant_name(arg).filter(|n| paths.constant(n)),
+        };
+        if let Some(what) = what {
+            let message = format!(
+                "`.{}(…{what}…)` builds the path of a store whose folder has a number: only {} does (`Stores::file`, `Stores::folder`)",
+                m.method, paths.owner
+            );
+            self.hit(m.method.span(), &id, "store-path", message);
         }
     }
 
@@ -1306,6 +1364,21 @@ impl<'ast> Visit<'ast> for State<'_> {
                 }
             }
         }
+        if !self.ctx.test_module
+            && let Some(id) = self.rule("store-path")
+        {
+            let written = segments(&e.path);
+            let mut all = self.aliases.resolve(&written);
+            all.push(written);
+            let (paths, rel) = (self.ctx.store_paths, self.ctx.rel);
+            if let Some(maker) = all.iter().find_map(|full| paths.maker(rel, full)) {
+                let message = format!(
+                    "`{maker}` says where the stores are: only the files of `made_in` ([store_paths]) use it, and give the \
+                     stores on. A process that reads or guesses the numbers by itself can open an older store"
+                );
+                self.hit(e.path.span(), &id, "store-path", message);
+            }
+        }
         if !self.ctx.owns_store
             && let Some(id) = self.rule("no-sqlite-open")
         {
@@ -1503,6 +1576,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         }
         self.check_dynamic_sql(m);
         self.check_store_dir(m);
+        self.check_store_path(m);
         visit::visit_expr_method_call(self, m);
     }
 
@@ -1608,6 +1682,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                 .iter()
                 .filter(on_file)
                 .any(|st| st.writes_in(rel) || st.migrates_in(rel))
+                || ctx.store_paths.owner == rel
             {
                 None
             } else {

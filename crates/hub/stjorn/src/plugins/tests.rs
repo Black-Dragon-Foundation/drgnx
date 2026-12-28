@@ -170,6 +170,7 @@ async fn install_alpha(dir: &Path) {
 // the hashes of the files on disk and the plugins' stores, and no decision) leaves a plugin approved, or disabled
 #[test]
 fn an_approval_and_a_disable_survive_a_rebuild_of_runtime_db() {
+    urdr::schema::testing::as_the_update();
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         install_alpha(dir.path()).await;

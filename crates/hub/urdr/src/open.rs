@@ -41,6 +41,10 @@ impl Mode {
 pub struct StoreSpec {
     pub path: PathBuf,
     pub mode: Mode,
+    /// The file must be there, with its tables: one that is missing or empty is refused ([`schema::RefuseWhy::Missing`]) at
+    /// each open and each open again, and nothing is made in its place. False: such a file is made. Only
+    /// `Mode::ReadWrite` reads it: the other modes never make a file.
+    pub must_exist: bool,
     /// The file's schema chain (`schema::open` makes, keeps or migrates the file by it). `None` only for
     /// `Mode::ReadOnly`, which never writes a schema. [`Mode::Offline`] takes it as the file's kind.
     pub schema: Option<&'static Schema>,
@@ -245,6 +249,7 @@ pub fn open_store_within(
     let cfg = Cfg {
         file_mode,
         busy: Duration::ZERO,
+        must_exist: spec.must_exist,
     };
     let began = stund::now();
     let opened = loop {
@@ -271,6 +276,17 @@ pub fn open_store_within(
             keys_on(&conn)?;
             Ok(conn)
         }
+        (
+            None,
+            schema::Opened::Refused {
+                found,
+                why: schema::RefuseWhy::NeedsUpdate,
+            },
+        ) => Err(Error::Refused(format!(
+            "{} at {}",
+            schema::needs_update(chain.file, found, chain.target()),
+            spec.path.display()
+        ))),
         (None, opened) => Err(Error::Refused(format!(
             "{} at {}: {opened:?}",
             chain.file,
@@ -343,6 +359,7 @@ mod tests {
                 let spec = || StoreSpec {
                     path: file.clone(),
                     mode: Mode::ReadWrite { file_mode: 0o600 },
+                    must_exist: false,
                     schema: Some(schema),
                 };
                 let want = if full { 2 } else { 1 };
@@ -370,6 +387,7 @@ mod tests {
             let spec = || StoreSpec {
                 path: file.clone(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             for round in 0..200 {
@@ -404,6 +422,7 @@ mod tests {
             let spec = StoreSpec {
                 path: file.clone(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             let wait = Duration::from_millis(100);
@@ -435,6 +454,7 @@ mod tests {
             let spec = StoreSpec {
                 path: file,
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             let clock = stund::Manual::default();

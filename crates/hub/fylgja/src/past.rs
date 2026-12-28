@@ -370,6 +370,7 @@ fn open_db(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> villa
         urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&SCHEMA_CHAIN),
         },
         disks,
@@ -837,6 +838,7 @@ impl History {
             mode: urdr::Mode::ReadOnly {
                 readers: urdr::READERS,
             },
+            must_exist: false,
             schema: None,
         };
         urdr::open_store(b, &spec)

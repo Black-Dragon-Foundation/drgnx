@@ -108,6 +108,7 @@ impl Reopen {
             let spec = StoreSpec {
                 path,
                 mode: Mode::ReadOnly { readers },
+                must_exist: false,
                 schema: None,
             };
             let (store, handle) = Store::spawn_on(b, spec, &disks, saman::beat::Health::Shown)?;

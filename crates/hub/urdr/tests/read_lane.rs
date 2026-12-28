@@ -32,6 +32,7 @@ fn read_only(b: &saman::Blocking, file: &Path, readers: usize) -> (Store, Handle
         StoreSpec {
             path: file.to_path_buf(),
             mode: Mode::ReadOnly { readers },
+            must_exist: false,
             schema: None,
         },
     )
@@ -289,6 +290,7 @@ fn a_version_counts_every_answered_write() {
         let spec = || StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&VERSIONED),
         };
         let (store, handle) = Store::spawn(b, spec()).unwrap();

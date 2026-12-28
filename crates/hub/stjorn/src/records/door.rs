@@ -56,7 +56,7 @@ pub(crate) async fn if_moved(
     };
     let report = match lane {
         Some(lane) => mirror::apply_privacy(lane, db, writer, now).await,
-        None => norn::privacy::apply(writer, now).await,
+        None => norn::privacy::apply_in(writer, now, db.hub_folder()).await,
     }
     .map_err(structure::wire_of)?;
     if let Some(notice) = report.notice {

@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use runstav::paths::{self, Env};
+use runstav::stores::Kind;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreCommand {
@@ -22,12 +23,33 @@ pub enum StoreCommand {
     Plan { json: bool },
     /// `apply [--accept-loss] [--json]`: open every store file as the update does (the update's step; no hub may run).
     /// HELD_LOCK_FD (`--held-lock-fd N`, the update's own): the update holds the hub's lock and passed it as descriptor
-    /// N, so this command takes none and lets none go.
+    /// N, so this command takes none and lets none go. COPIES (`--copies work=3,…`, the update's own): the kept stores
+    /// that the update copied into new folders, each with its folder number; only these kept stores are opened.
     Apply {
         accept_loss: bool,
         json: bool,
         held_lock_fd: Option<i32>,
+        copies: Option<Vec<(Kind, u32)>>,
     },
+}
+
+/// The `--copies` list: `name=number` words with commas, none for an empty text.
+fn parse_copies(said: &str) -> villa::Result<Vec<(Kind, u32)>> {
+    said.split(',')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            word.split_once('=')
+                .and_then(|(name, n)| {
+                    let kind = Kind::ALL.into_iter().find(|k| k.name() == name)?;
+                    Some((kind, n.parse().ok()?))
+                })
+                .ok_or_else(|| {
+                    villa::Error::invalid(format!(
+                        "store: --copies takes name=number, not {word:?}"
+                    ))
+                })
+        })
+        .collect()
 }
 
 /// `reset NAME [--yes]`, `restore NAME FILE [--yes]`, `plan [--json]` or `apply [--accept-loss] [--json]`.
@@ -37,6 +59,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
     let mut json = false;
     let mut accept_loss = false;
     let mut held_lock_fd = None;
+    let mut copies = None;
     let mut args = args;
     while let Some(a) = args.next() {
         let a = a
@@ -57,6 +80,15 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
                         })?,
                 );
             }
+            "--copies" => {
+                let said = args
+                    .next()
+                    .and_then(|n| n.into_string().ok())
+                    .ok_or_else(|| {
+                        villa::Error::invalid("store: --copies takes a list of stores")
+                    })?;
+                copies = Some(parse_copies(&said)?);
+            }
             w if w.starts_with("--") => {
                 return Err(villa::Error::invalid(format!("store: unknown option {w}")));
             }
@@ -75,6 +107,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
             accept_loss,
             json,
             held_lock_fd,
+            copies,
         }),
         (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
         (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
@@ -89,7 +122,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
 }
 
 /// The file kind NAME names, and where its one file is under ENV.
-fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), String> {
+fn locate(
+    b: &saman::Blocking,
+    env: &Env,
+    name: &str,
+) -> Result<(&'static urdr::Schema, PathBuf), String> {
     let Some(s) = urdr::schema::all().find(|s| s.file == name) else {
         let known: Vec<&str> = urdr::schema::all().map(|s| s.file).collect();
         return Err(format!(
@@ -97,18 +134,15 @@ fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), Str
             known.join(", ")
         ));
     };
-    match s.place {
-        urdr::schema::Place::One(root, rel) => {
-            let base = match root {
-                urdr::schema::Root::Data => paths::data_dir(env),
-                urdr::schema::Root::State => paths::state_dir(env),
-            };
-            Ok((s, base.join(rel)))
-        }
-        urdr::schema::Place::Pattern(..) => Err(format!(
-            "store {name}: one file for each project; this command takes a store with one file"
-        )),
-    }
+    let stores = runstav::stores::Stores::of(b, env).map_err(|e| e.to_string())?;
+    crate::update::plan::one_file(env, &stores, s)
+        .map_err(|e| e.to_string())?
+        .map(|file| (s, file))
+        .ok_or_else(|| {
+            format!(
+                "store {name}: one file for each project; this command takes a store with one file"
+            )
+        })
 }
 
 /// An error line on stderr and exit 1.
@@ -153,8 +187,9 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             accept_loss,
             json,
             held_lock_fd,
+            copies,
         } => {
-            // the update's own: its lock, held across stop, backup, apply and swap, is passed in; ours is a copy of the
+            // the update's own: its lock, held across stop, copy, apply and swap, is passed in; ours is a copy of the
             // descriptor, dropped without an unlock
             let (_taken, _passed) = match held_lock_fd {
                 Some(fd) => {
@@ -169,10 +204,10 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
                     Err(why) => return failed(&why),
                 },
             };
-            return crate::update::plan::run_apply(b, env, *accept_loss, *json);
+            return crate::update::plan::run_apply(b, env, *accept_loss, *json, copies.as_deref());
         }
     };
-    let (schema, path) = match locate(env, name) {
+    let (schema, path) = match locate(b, env, name) {
         Ok(found) => found,
         Err(why) => return failed(&why),
     };
@@ -324,17 +359,31 @@ mod tests {
             StoreCommand::Apply {
                 accept_loss: true,
                 json: false,
-                held_lock_fd: None
+                held_lock_fd: None,
+                copies: None,
             }
         );
         assert_eq!(
-            words(&["apply", "--held-lock-fd", "7"]).unwrap(),
+            words(&[
+                "apply",
+                "--held-lock-fd",
+                "7",
+                "--copies",
+                "work=3,streams=1"
+            ])
+            .unwrap(),
             StoreCommand::Apply {
                 accept_loss: false,
                 json: false,
-                held_lock_fd: Some(7)
+                held_lock_fd: Some(7),
+                copies: Some(vec![(Kind::Work, 3), (Kind::Streams, 1)]),
             }
         );
+        assert!(matches!(
+            words(&["apply", "--copies", ""]).unwrap(),
+            StoreCommand::Apply { copies: Some(c), .. } if c.is_empty()
+        ));
+        assert!(words(&["apply", "--copies", "cache=1"]).is_err());
         for bad in [
             &["apply", "--held-lock-fd"][..],
             &["apply", "--held-lock-fd", "x"],
@@ -500,6 +549,7 @@ mod tests {
                     accept_loss: true,
                     json: false,
                     held_lock_fd: None,
+                    copies: None,
                 },
                 false,
             );
@@ -518,7 +568,8 @@ mod tests {
                     &StoreCommand::Apply {
                         accept_loss: true,
                         json: false,
-                        held_lock_fd: None
+                        held_lock_fd: None,
+                        copies: None,
                     },
                     false
                 ),
@@ -550,6 +601,7 @@ mod tests {
                 accept_loss: true,
                 json: false,
                 held_lock_fd: Some(fd),
+                copies: None,
             },
             false,
         )
@@ -669,7 +721,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let (_, live) = locate(&env, "jobs.db").unwrap();
+            let (_, live) = locate(b, &env, "jobs.db").unwrap();
             eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
             let make = |name: &str, value: &str| {
                 let file = d.path().join(name);
@@ -770,7 +822,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let (_, live) = locate(&env, "jobs.db").unwrap();
+            let (_, live) = locate(b, &env, "jobs.db").unwrap();
             eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
             let beside = |p: &std::path::Path| PathBuf::from(format!("{}-wal", p.display()));
             let make = |name: &str| {
