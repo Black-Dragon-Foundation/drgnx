@@ -33,6 +33,8 @@ a zoom itself has a second clamp: use these. The app's zoom is the setting `ui.z
 **Several displays.** Each display has its own output scale (mixed DPI is the normal case).
 - A window takes the scale of the display that holds most of it (the lowest id on a tie), and lays out once when it
   crosses to another (`Window::layouts`). Moving about on one display lays out nothing.
+- The output scale is the one the compositor prefers for the window, in 120ths (`SCALE`), not the display record's:
+  Wayland gives a display's scale as an integer (1.25 is 2 there). The display says where the window's zoom is kept.
 - A pane's or panel's own zoom is the window's, and it is kept across the move.
 - The window's zoom is remembered per display and per window preset, so a window that returns to a display has that
   display's zoom again.

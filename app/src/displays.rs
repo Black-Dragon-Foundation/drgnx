@@ -93,15 +93,14 @@ fn display_id(o: &OutputEv) -> Option<DisplayId> {
     u32::try_from(o.id).ok().map(DisplayId)
 }
 
-/// The scale of window WIN: the model's, with the compositor's own scale PREFERRED120 (times 120) as the output's while
-/// the window is on no known display.
+/// The scale of window WIN: the model's zooms, with the compositor's own scale for the window, PREFERRED120 (times
+/// 120), as the output's. A display's own record says only an integer on Wayland (1.25 is 2 there), and the shell draws
+/// and measures the pointer at PREFERRED120.
 fn scale_of(screens: &Screens, win: &Window, preferred120: u32) -> Scale {
-    let mut s = screens.scale(win, Some(FOCUSED_PANE), None);
-    let known = win.display().is_some_and(|d| screens.display(d).is_some());
-    if !known && preferred120 > 0 {
-        s.output = preferred120 as f32 / 120.0;
+    Scale {
+        output: preferred120 as f32 / 120.0,
+        ..screens.scale(win, Some(FOCUSED_PANE), None)
     }
-    s
 }
 
 impl Displays {

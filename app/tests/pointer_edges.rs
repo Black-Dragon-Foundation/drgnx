@@ -193,7 +193,8 @@ impl Rig<'_> {
                 self.case
             );
             let end = view.x + view.w - self.px(12.0) - 2;
-            self.drag((view.x + 2, first.y + 1), (end, y));
+            // past the 2 px that the divider beside the view reaches over its edge
+            self.drag((view.x + self.px(4.0), first.y + 1), (end, y));
             let got = copy(self.app, self.b).concat();
             assert_eq!(
                 got.matches('\n').count() + 1,
@@ -285,8 +286,10 @@ impl Rig<'_> {
             let by = self.px(40.0);
             self.drag((x, mid), (x + by, mid));
             let now = self.app.cards(1)[0].w.0;
+            // the card's edge comes to the pointer, from wherever in the gap the drag started
+            let want = was + (x + by - end) as f32 / s.effective();
             assert_eq!(
-                (now - was - 40.0).abs() <= 3.0,
+                (now - want).abs() <= 3.0,
                 resizes,
                 "{:?}: a drag from x {x}, the card ends at {end}: {was} then {now}",
                 self.case
@@ -361,6 +364,7 @@ fn the_item_under_the_pointer_is_the_one_that_is_painted_there() {
         app.pin_file_tab(1, &file).unwrap();
         app.split_file_tab(1, &file).unwrap();
         common::draw(&mut app, b, 1);
+        crate::pointer_scale::on_a_display(&mut app, 1);
         let mut dice = Dice(7);
         for (i, case) in cases(&mut dice).into_iter().enumerate() {
             apply(&mut app, b, case);

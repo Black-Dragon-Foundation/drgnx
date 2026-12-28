@@ -7,7 +7,8 @@
 use drgnx::chrome::Mode;
 use drgnx::frame::App;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_SCROLL_FINGER, PointerEv, Record, ScaleEv, ScrollEv, ShellEvent,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_SCROLL_FINGER, OutputEv, PointerEv, Record, ScaleEv, ScrollEv,
+    ShellEvent,
 };
 
 use crate::chrome::{self, W};
@@ -32,12 +33,32 @@ const CHROME_CASES: [(u32, u32); 5] = [(120, 0), (150, 0), (180, 0), (240, 0), (
 
 /// Window ID takes the output scale SCALE120 from the compositor, is zoomed by STEPS and draws.
 fn scaled(app: &mut App, b: &saman::Blocking, id: u64, (scale120, steps): (u32, u32)) {
+    on_a_display(app, id);
     app.step(Record::new(ShellEvent::Scale(ScaleEv { scale120 }), id, 0))
         .expect("the scale");
+    app.command(b, id, "zoom.window-reset").expect("the zoom");
     for _ in 0..steps {
         app.command(b, id, "zoom.window-in").expect("the zoom");
     }
     common::draw(app, b, id);
+}
+
+/// Window ID is on a display, so that it has a zoom of its own (a window's zoom is kept for its display). As on Wayland,
+/// the display's record says an integer scale.
+pub(crate) fn on_a_display(app: &mut App, id: u64) {
+    let display = OutputEv {
+        id: 1,
+        w: 1920,
+        h: 1080,
+        scale120: 240,
+        ..OutputEv::default()
+    };
+    for (window, ev) in [
+        (0, ShellEvent::OutputAdd(display)),
+        (id, ShellEvent::EnterOutput(display)),
+    ] {
+        app.step(Record::new(ev, window, 0)).expect("the display");
+    }
 }
 
 /// The point P of window ID's documents as the shell says it: device px.
@@ -197,7 +218,9 @@ fn a_selection_ends_where_the_button_comes_up() {
     let text = "alpha beta\nsecond line here\nthird\n\nlast";
     each_case(text, |b, app, case| {
         let view = views(app)[0];
-        press_at(app, 1, device(app, 1, start_of(view, 0)));
+        // past the 2 px that the divider beside the view reaches over its edge
+        let (x, y) = start_of(view, 0);
+        press_at(app, 1, device(app, 1, (x + 2.0, y)));
         let to = device(app, 1, end_of(view, 2));
         motion(app, 1, to);
         button(app, 1, to, false);
@@ -267,8 +290,9 @@ fn a_divider_follows_the_pointer() {
             button(&mut app, W, to, false);
             common::draw(&mut app, b, W);
             let now = app.cards(W)[0];
+            // the card's edge comes to the pointer, which was 3 px past it at the press
             assert!(
-                (now.w.0 - left.w.0 - 60.0).abs() <= 2.0,
+                (now.w.0 - left.w.0 - 63.0).abs() <= 2.0,
                 "{case:?}: {} then {}",
                 left.w.0,
                 now.w.0

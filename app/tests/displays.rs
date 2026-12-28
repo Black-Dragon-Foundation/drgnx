@@ -114,6 +114,29 @@ fn a_window_moved_to_the_1_5_display_draws_hairlines_at_2px() {
     assert_eq!(Lp(1.0).to_px(&s).0, 2, "a hairline on the 1.5 display");
 }
 
+/// Wayland gives a display's scale as an integer (1.25 is 2 there): the window's scale is the one that the compositor
+/// prefers for it.
+#[test]
+fn the_windows_scale_is_the_compositors_not_the_displays_rounded_one() {
+    let mut d = Displays::new().unwrap();
+    feed(&mut d, &[rec(0, ShellEvent::OutputAdd(output(A, 0, 240)))]);
+    d.add_window(W, 120);
+    feed(
+        &mut d,
+        &[
+            rec(
+                W,
+                ShellEvent::EnterOutput(OutputEv {
+                    id: A,
+                    ..OutputEv::default()
+                }),
+            ),
+            rec(W, ShellEvent::Scale(ScaleEv { scale120: 150 })),
+        ],
+    );
+    assert_eq!(d.scale(W).unwrap().output, 1.25);
+}
+
 #[test]
 fn one_relayout_per_crossing() {
     let mut d = on_a();
