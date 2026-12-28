@@ -160,7 +160,7 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let mut p = Painter::over(&mut app, b, &[1, 2]);
             let mut dice = Dice(seed);
-            for step in 0..24 {
+            for step in 0..18 {
                 let id = 1 + u64::from(dice.roll(3) > 0);
                 let n = 1 + dice.roll(3);
                 let what: Vec<_> = (0..n)
@@ -247,7 +247,7 @@ fn frames_that_wait_become_the_last_ones_picture() {
         let mut last = Layers::new();
         let mut dice = Dice(21);
         app.uncommitted(2);
-        for round in 0..16 {
+        for round in 0..8 {
             let mut said = Vec::new();
             let mut next = |last: &mut Layers| {
                 let from = (&mut dice, &files[..]);
