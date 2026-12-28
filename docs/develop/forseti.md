@@ -475,7 +475,9 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   5. Two or more jobs run.
   6. The job holds memory, and it is not frozen, not protected, not in its cooldown and not asked to end.
   7. The job is not near its end, or it holds more (with its swap) than the need that a start of it is admitted with
-     (`start_need`: the figure that counts and its cache margin, the one that the room formula reads).
+     (`start_need`: the figure that counts and its cache margin, the one that the room formula reads). The declared minimum
+     of a job is not in this figure (`Running` does not carry it), so a job whose minimum is over its estimate can be paused
+     near its end inside the room that it was given.
   8. The job may use swap, the user did not pause it, it shares no lock, and the free swap holds what is missing.
   9. It is the first such job of the rank.
 

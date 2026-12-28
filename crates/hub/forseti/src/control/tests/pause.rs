@@ -273,6 +273,7 @@ fn a_job_near_its_end_in_the_room_of_its_start_is_not_paused() {
 
 /// [D] Only a shortage of memory takes the protection of its end from a job that is over its start's need: with memory free,
 /// the pressure of the user's session or of the disk leaves it alone, and with no swap to pause it no shed names it.
+#[test]
 fn a_job_over_its_usual_need_near_its_end_is_left_alone_when_no_pause_gives_memory() {
     let mut f = two_builds(16_000);
     with_held(&mut f, 5000);
