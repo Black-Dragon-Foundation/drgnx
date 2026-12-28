@@ -170,12 +170,10 @@ impl Crew {
                 match caught(|| f(item)) {
                     Ok(answer) => lock(&done).0.push(answer),
                     Err(panicked) => {
+                        // kept before the items go: the drop of one can panic too
+                        lock(&done).1.get_or_insert(panicked);
                         let rest = std::mem::replace(&mut *lock(&left), Vec::new().into_iter());
                         drop(rest);
-                        let mut done = lock(&done);
-                        if done.1.is_none() {
-                            done.1 = Some(panicked);
-                        }
                     }
                 }
             }
