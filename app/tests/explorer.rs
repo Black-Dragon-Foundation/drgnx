@@ -980,7 +980,7 @@ fn an_opens_answer_leaves_the_keys_where_the_user_went(b) {
     let path = other.to_str().unwrap();
     app.open_command(1, "project.open", serde_json::json!({ "path": path }))
         .unwrap();
-    // to the Explorer by its filter: `explorer.focus` has no handler yet, so it takes no keys
+    // to the Explorer by its filter: its field takes the keys, and the answer must leave them there
     app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
     common::turn(&mut app, b, 1);
     assert_eq!(app.keys_in(1), None, "the user did not get to the Explorer");

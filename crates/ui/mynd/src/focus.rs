@@ -261,11 +261,20 @@ impl Documents {
             .insert(window, Wanted::Field(group.to_owned()));
     }
 
+    /// Window WINDOW's focus goes to the list of group GROUP, at the first frame in which that list is there (a dock
+    /// that was hidden builds it then).
+    pub fn want_list(&mut self, window: u64, group: &str) {
+        self.inp.focus.remove(&window);
+        self.inp
+            .wanted
+            .insert(window, Wanted::List(group.to_owned()));
+    }
+
     /// The view that window WINDOW's focus waits for ([`Documents::focus_view`]).
     pub fn wanted_view(&self, window: u64) -> Option<&Rc<Cell<Option<Obj<ViewModel>>>>> {
         match self.inp.wanted.get(&window)? {
             Wanted::View(view) => Some(view),
-            Wanted::Field(_) => None,
+            Wanted::Field(_) | Wanted::List(_) => None,
         }
     }
 

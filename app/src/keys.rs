@@ -430,6 +430,7 @@ impl App {
             i if i.starts_with("view.") => self.view_command(os, i, &args),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
+            "explorer.focus" => self.explorer_focus(os),
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
                 if self.explorer.is_none() {
                     return Err(villa::Error::invalid(

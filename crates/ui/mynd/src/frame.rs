@@ -126,6 +126,10 @@ impl Documents {
                         matches!(n.kind, Kind::Input { .. })
                             && n.mods.group.as_deref() == Some(group.as_str())
                     }
+                    Wanted::List(group) => {
+                        matches!(n.kind, Kind::Each { windowed: true, .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
                 }
             };
             let built = mine

@@ -119,13 +119,15 @@ pub(crate) enum Wanted {
     View(Rc<Cell<Option<Obj<ViewModel>>>>),
     /// The field of the group.
     Field(String),
+    /// The windowed list of the group.
+    List(String),
 }
 
 impl Wanted {
     pub(crate) fn is(&self, other: &Wanted) -> bool {
         match (self, other) {
             (Wanted::View(a), Wanted::View(b)) => Rc::ptr_eq(a, b),
-            (Wanted::Field(a), Wanted::Field(b)) => a == b,
+            (Wanted::Field(a), Wanted::Field(b)) | (Wanted::List(a), Wanted::List(b)) => a == b,
             _ => false,
         }
     }
