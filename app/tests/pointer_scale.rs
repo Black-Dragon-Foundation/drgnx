@@ -313,7 +313,7 @@ fn the_hover_is_on_the_block_under_the_pointer() {
             common::draw(&mut app, b, W);
             scaled(&mut app, b, W, (120, steps));
             // the blocks of the chrome, found at the output scale 1, where device px are the window's
-            let mut found: Vec<_> = (0..30)
+            let found: Vec<_> = (0..30)
                 .flat_map(|y| (0..36).map(move |x| (x as f32 * 40.0 + 3.0, y as f32 * 30.0 + 7.0)))
                 .filter_map(|p| {
                     let at = device(&app, W, p);
@@ -322,10 +322,6 @@ fn the_hover_is_on_the_block_under_the_pointer() {
                 })
                 .collect();
             assert!(found.len() > 3, "blocks of the chrome: {found:?}");
-            // a zoom lays the chrome out again, so only the block nearest the corner is sure to stay
-            if steps > 0 {
-                found.truncate(1);
-            }
             motion(&mut app, W, (-50.0, -50.0));
             scaled(&mut app, b, W, (scale120, steps));
             for (p, site) in &found {

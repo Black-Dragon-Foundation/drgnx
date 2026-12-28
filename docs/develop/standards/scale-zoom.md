@@ -31,10 +31,10 @@ a zoom itself has a second clamp: use these. The app's zoom is the setting `ui.z
 `tafl` (`app::displays`, its one writer); a scale change is one layout, and a frame made for an older scale is dropped.
 
 **Several displays.** Each display has its own output scale (mixed DPI is the normal case).
-- A window takes the scale of the display that holds most of it (the lowest id on a tie), and lays out once when it
-  crosses to another (`Window::layouts`). Moving about on one display lays out nothing.
-- The output scale is the one the compositor prefers for the window, in 120ths (`SCALE`), not the display record's:
-  Wayland gives a display's scale as an integer (1.25 is 2 there). The display says where the window's zoom is kept.
+- A window's output scale is the one that the compositor prefers for it, in 120ths (`SCALE`), not a display record's:
+  Wayland gives a display's scale as an integer (1.25 is 2 there). Moving about on one display lays out nothing.
+- The display that holds most of the window (the lowest id on a tie) says where the window's zoom is kept, and the
+  window lays out once when it crosses to another (`Window::layouts`).
 - A pane's or panel's own zoom is the window's, and it is kept across the move.
 - The window's zoom is remembered per display and per window preset, so a window that returns to a display has that
   display's zoom again.

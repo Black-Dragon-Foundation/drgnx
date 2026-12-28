@@ -107,7 +107,8 @@ pub struct Win {
 }
 
 impl Win {
-    /// Its size in device pixels at its display's scale OUTPUT (the window's zoom changes the layout, not the buffer).
+    /// Its size in device pixels at its output scale OUTPUT, the one that the compositor prefers for it (the window's
+    /// zoom changes the layout, not the buffer).
     pub fn size_px(&self, output: f32) -> (i32, i32) {
         let s = Scale {
             output,
@@ -838,7 +839,7 @@ impl App {
         self.settings.skipan()
     }
 
-    /// Window ID's size in device pixels, at the scale of its display.
+    /// Window ID's size in device pixels, at the output scale that the compositor prefers for it.
     pub fn size_px(&self, id: u64) -> Option<(i32, i32)> {
         let w = self.windows.get(&id)?;
         Some(w.size_px(self.displays.scale(id).map_or(1.0, |s| s.output)))
@@ -1024,8 +1025,8 @@ impl App {
                 }
                 true
             }
-            // the wheel says no place of its own: it is where the pointer came in until it moves
-            // the shell's device px become the window's place here, and nowhere else
+            // the shell's device px become the window's place here, and nowhere else. The place is kept, because the
+            // wheel says none of its own.
             ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) => {
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer.insert(ev.window, at);
@@ -1168,7 +1169,7 @@ impl App {
             .is_some_and(|w| w.flight == Flight::Free && !w.dirty)
     }
 
-    /// The scale of window OS: its display's and its zooms.
+    /// The scale of window OS: the output scale that the compositor prefers for it, and its zooms.
     pub(crate) fn scale_of(&self, os: u64) -> kvardi::Scale {
         self.displays.scale(os).unwrap_or_default()
     }

@@ -22,12 +22,14 @@ use crate::thumb::{button, file_of, motion, numbered_lines, press_at, views};
 const NAMED: [u32; 9] = [121, 132, 160, 200, 210, 223, 270, 360, 480];
 const RANDOM: usize = 27;
 
-/// One window: its output scale times 120, the steps of its zoom, and its size in logical px.
+/// One window: its output scale times 120, the steps of its zoom, its size in logical px, and the seed of its checks,
+/// which a failure says with the rest.
 #[derive(Clone, Copy, Debug)]
 struct Case {
     scale120: u32,
     zoom: u32,
     size: (i32, i32),
+    seed: u32,
 }
 
 fn cases(dice: &mut Dice) -> Vec<Case> {
@@ -35,10 +37,12 @@ fn cases(dice: &mut Dice) -> Vec<Case> {
     NAMED
         .into_iter()
         .chain(random)
-        .map(|scale120| Case {
+        .zip(100..)
+        .map(|(scale120, seed)| Case {
             scale120,
             zoom: dice.roll(3),
             size: (1301 + dice.roll(400) as i32, 801 + dice.roll(200) as i32),
+            seed,
         })
         .collect()
 }
@@ -233,22 +237,63 @@ impl Rig<'_> {
         }
     }
 
+    /// The painted thumb of the scroll bar of VIEW.
+    fn painted_thumb(&mut self, view: Rect) -> Rect {
+        let (right, inset) = (view.x + view.w, self.px(3.0));
+        self.quads()
+            .into_iter()
+            .map(|(r, _)| r)
+            .find(|r| r.x + r.w + inset == right && r.y >= view.y && r.h >= inset * 4)
+            .unwrap_or_else(|| panic!("{:?}: no thumb", self.case))
+    }
+
+    /// A press on any px of the painted thumb, a move sideways and the release keep the top line, at random lines of a
+    /// file of LINES lines, also when the press is made again. What moved.
+    fn sideways(&mut self, lines: u32) -> Vec<String> {
+        let view = views(self.app)[0].to_px(&self.scale());
+        let mid = (view.x + view.w / 2, view.y + view.h / 2);
+        let mut moved = Vec::new();
+        for _ in 0..4 {
+            self.wheel(mid, -100_000);
+            let notches = 1 + self.dice.roll(lines / 3 - 30) as i32;
+            self.wheel(mid, notches);
+            let thumb = self.painted_thumb(view);
+            for _ in 0..3 {
+                let was = self.app.window_rows(1)[0].clone();
+                let on = (
+                    thumb.x + self.dice.roll(thumb.w as u32) as i32,
+                    thumb.y + self.dice.roll(thumb.h as u32) as i32,
+                );
+                let at = self.inside(on);
+                press_at(self.app, 1, at);
+                let aside = (at.0 - 30.0 - self.dice.roll(200) as f32, at.1);
+                motion(self.app, 1, aside);
+                button(self.app, 1, aside, false);
+                common::turn_only(self.app, self.b);
+                common::draw(self.app, self.b, 1);
+                let now = self.app.window_rows(1)[0].clone();
+                if now != was {
+                    moved.push(format!(
+                        "{:?}, {lines} lines: a press at {on:?} on the thumb {thumb:?}: {was} then {now}",
+                        self.case
+                    ));
+                }
+            }
+        }
+        moved
+    }
+
     /// A press on the first or the last px of the painted thumb holds it; a press beside it moves it there.
     fn thumb(&mut self) {
         self.top();
         let view = self.views()[0];
         let mid = (view.x + view.w / 2, view.y + view.h / 2);
-        let (right, inset, strip) = (view.x + view.w, self.px(3.0), self.px(12.0));
+        let (right, strip) = (view.x + view.w, self.px(12.0));
         for edge in 0..6 {
             self.top();
             let notches = 200 + self.dice.roll(200) as i32;
             self.wheel(mid, notches);
-            let thumb = self
-                .quads()
-                .into_iter()
-                .map(|(r, _)| r)
-                .find(|r| r.x + r.w + inset == right && r.y >= view.y && r.h >= inset * 4)
-                .unwrap_or_else(|| panic!("{:?}: no thumb", self.case));
+            let thumb = self.painted_thumb(view);
             let (x, held) = match edge {
                 0 => ((thumb.x, thumb.y), true),
                 1 => ((thumb.x, thumb.y + thumb.h - 1), true),
@@ -401,13 +446,13 @@ fn the_item_under_the_pointer_is_the_one_that_is_painted_there() {
         crate::pointer_scale::on_a_display(&mut app, 1);
         let mut dice = Dice(7);
         let mut failed = Vec::new();
-        for (i, case) in cases(&mut dice).into_iter().enumerate() {
+        for case in cases(&mut dice) {
             apply(&mut app, b, case);
             for (name, check) in CHECKS {
                 let mut rig = Rig {
                     app: &mut app,
                     b,
-                    dice: Dice(100 + i as u32),
+                    dice: Dice(case.seed),
                     case,
                 };
                 // one run says every case that fails, so a failed check does not end the test
@@ -424,6 +469,41 @@ fn the_item_under_the_pointer_is_the_one_that_is_painted_there() {
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
         drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+/// A press on the thumb and a move sideways keep the top line, also after more presses, at random lines of long files.
+#[test]
+fn a_press_on_the_thumb_and_a_move_sideways_keep_the_line() {
+    saman::entry(|b| {
+        let rt = pool();
+        let mut moved = Vec::new();
+        for (lines, seed) in [(2_000, 31), (20_000, 32), (100_000, 33)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (stub, mut app, _file) =
+                file_of(b, &rt, dir.path(), &numbered_lines(lines as usize));
+            crate::pointer_scale::on_a_display(&mut app, 1);
+            for (scale120, zoom) in [(120, 0), (150, 0), (210, 1), (289, 1), (480, 0)] {
+                let case = Case {
+                    scale120,
+                    zoom,
+                    size: (1440, 900),
+                    seed,
+                };
+                apply(&mut app, b, case);
+                let mut rig = Rig {
+                    app: &mut app,
+                    b,
+                    dice: Dice(seed + scale120),
+                    case,
+                };
+                moved.extend(rig.sideways(lines));
+            }
+            drop((stub, app));
+        }
+        assert!(moved.is_empty(), "{}", moved.join("\n"));
+        drop(rt);
     })
     .unwrap();
 }

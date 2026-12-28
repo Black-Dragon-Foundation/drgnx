@@ -244,12 +244,6 @@ impl App {
         }
     }
 
-    /// Whether the pointer of window OS holds a scroll bar's thumb (the random tests look at it).
-    #[doc(hidden)]
-    pub fn holds_thumb(&self, os: u64) -> bool {
-        matches!(&self.active_drag, Some(a) if a.os == os && matches!(a.held, Held::Thumb { .. }))
-    }
-
     /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window
     /// is closed.
     pub(crate) fn end_view_drag(&mut self, os: u64) {

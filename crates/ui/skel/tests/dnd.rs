@@ -124,6 +124,30 @@ fn start_drag(
     wait_reply(b, rec, r#"{"cmd":"drag_log"}"#, &["\"result\":\"started\""]);
 }
 
+/// Reads records until the pointer is at X, X, and none of them may be of a drag.
+fn until_pointer_at(shell: &mut WaylandShell, x: f64) {
+    let deadline = Instant::now() + HANG;
+    loop {
+        while let Some(ev) = shell.next_event().unwrap() {
+            assert!(
+                !matches!(
+                    ev.kind(),
+                    Kind::DndEnter | Kind::DndMotion | Kind::DndLeave | Kind::DragDone
+                ),
+                "{:?} after our cancel",
+                ev.kind()
+            );
+            if let ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) = ev.event
+                && p.x == x
+            {
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "no pointer at {x}");
+        readable_within(shell.wake_fd(), 50);
+    }
+}
+
 /// The records up to and including the first `DRAG_DONE`.
 fn until_done(shell: &mut WaylandShell) -> Vec<Record> {
     let mut out = Vec::new();
@@ -502,7 +526,8 @@ mod dnd {
     }
 
     /// Our cancel before the compositor's enter of our own drag is read: the drag is over, so the host hears nothing of
-    /// that enter. The order is forced: the compositor is stopped while we start the drag and cancel it.
+    /// that enter, and once the cancel is answered another program's drag is a drag again. The order is forced: the
+    /// compositor is stopped while we start the drag and cancel it.
     #[test]
     fn a_late_enter_of_our_cancelled_drag_is_no_drag() {
         saman::entry(|b| {
@@ -515,17 +540,25 @@ mod dnd {
             shell.drag_cancel().unwrap();
             assert!(!shell.dragging());
             rec.signal(Signal::CONT);
-            for ev in collect(&mut shell, 300) {
-                assert!(
-                    !matches!(
-                        ev.kind(),
-                        Kind::DndEnter | Kind::DndMotion | Kind::DndLeave | Kind::DragDone
-                    ),
-                    "{:?} after our cancel",
-                    ev.kind()
-                );
+            // the recorder has read the drag and its cancel, and it sends the enter of that drag as it reads them
+            wait_reply(
+                b,
+                &rec,
+                r#"{"cmd":"drag_log"}"#,
+                &["\"result\":\"cancelled\""],
+            );
+            // the button comes up, which ends the drag's grab: the pointer is the window's again
+            rec.control_ok(b, r#"{"cmd":"button","button":272,"state":"release"}"#);
+            // two places of the pointer: what the recorder sent before them has been read, and the shell has sent the
+            // second sync of its cancel before the second one is read
+            for pos in [6, 7] {
+                rec.control_ok(b, &format!(r#"{{"cmd":"pointer","pos":[{pos},{pos}]}}"#));
+                until_pointer_at(&mut shell, f64::from(pos));
             }
+            rec.control_ok(b, r#"{"cmd":"drag_log"}"#);
             assert!(!shell.dragging());
+            let foreign = plain_offer(b, &rec, &mut shell);
+            assert_eq!(foreign.own, 0, "another program's drag");
         })
         .unwrap();
     }

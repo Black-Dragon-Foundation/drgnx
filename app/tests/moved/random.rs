@@ -35,8 +35,21 @@ const CHANGES: [&str; 27] = [
     "lost",
 ];
 
-/// What [`change`] says when its press on a scroll bar took hold of the thumb.
-const HELD: &str = "bar held";
+/// A press on the scroll bar of PANE of window ID, at the fraction FROM of its height, a move to the fraction TO, and
+/// the release there.
+fn bar_drag(app: &mut App, id: u64, pane: mynd::LpRect, scale: f64, (from, to): (f32, f32)) {
+    let x = pane.x.0 + pane.w.0 - 6.0;
+    let at = |part: f32, state| pointer_at((x, pane.y.0 + part * pane.h.0), scale, state);
+    let (from, to) = (at(from, NHSHELL_BUTTON_PRESSED), at(to, 0));
+    for ev in [
+        ShellEvent::PointerMotion(from),
+        ShellEvent::Button(from),
+        ShellEvent::PointerMotion(to),
+        ShellEvent::Button(to),
+    ] {
+        app.step(Record::new(ev, id, 0)).unwrap();
+    }
+}
 
 /// One random change of window ID, with no frame; what it was. FILES are the files that its tabs can show.
 fn change(
@@ -68,26 +81,10 @@ fn change(
         }
         // the thumb of the scroll bar is dragged
         "bar" => {
-            let x = pane.x.0 + pane.w.0 - 6.0;
-            let mut at = |state| {
-                let y = pane.y.0 + dice.roll(20) as f32 / 100.0 * pane.h.0;
-                pointer_at((x, y), scale, state)
-            };
-            let (from, to) = (at(NHSHELL_BUTTON_PRESSED), at(0));
-            let mut held = false;
-            for ev in [
-                ShellEvent::PointerMotion(from),
-                ShellEvent::Button(from),
-                ShellEvent::PointerMotion(to),
-                ShellEvent::Button(to),
-            ] {
-                app.step(Record::new(ev, id, 0)).unwrap();
-                held |= app.holds_thumb(id);
-            }
+            let from = dice.roll(20) as f32 / 100.0;
+            let to = dice.roll(20) as f32 / 100.0;
+            bar_drag(app, id, pane, scale, (from, to));
             common::turn_only(app, b);
-            if held {
-                return HELD;
-            }
         }
         "down" | "shift+down" | "shift+end" | "end" | "home" => keys(app, b, id, what),
         "notice" => {
@@ -162,12 +159,24 @@ fn two_windows(
 #[test]
 fn changes_that_join_in_one_picture_equal_a_full_one() {
     saman::entry(|b| {
-        let (mut moves, mut mixed, mut held) = (0, 0, 0);
+        let (mut moves, mut mixed) = (0, 0);
         for (seed, scale120) in [(11, 150), (13, 210)] {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, files) = two_windows(b, &rt, dir.path(), scale120);
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            // the changes' presses on a scroll bar take the thumb in the scaled window too
+            let pane = views_of(&mut app, 2)[0];
+            let scale = f64::from(app.displays().scale(2).unwrap().effective());
+            let was = app.window_rows(2);
+            bar_drag(&mut app, 2, pane, scale, (0.05, 0.19));
+            common::turn_only(&mut app, b);
+            common::draw(&mut app, b, 2);
+            assert_ne!(
+                app.window_rows(2),
+                was,
+                "scale {scale120}: the bar was not met"
+            );
             let mut p = Painter::over(&mut app, b, &[1, 2]);
             let mut dice = Dice(seed);
             for step in 0..18 {
@@ -181,10 +190,9 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
                 for _ in 0..1 + dice.roll(2) {
                     what.push(change(&mut app, b, &mut dice, id, &files));
                 }
-                // window 2 is the one at the output scale: its bar must be met there
-                held += usize::from(id == 2 && what.contains(&HELD));
                 let n = what.len();
-                let what = format!("scale {scale120}, step {step}, window {id}, {what:?}");
+                let what =
+                    format!("scale {scale120}, seed {seed}, step {step}, window {id}, {what:?}");
                 for got in p.settle(&mut app, b, &what) {
                     moves += got.moves.len();
                     mixed += usize::from(!got.moves.is_empty() && n > 1);
@@ -196,7 +204,6 @@ fn changes_that_join_in_one_picture_equal_a_full_one() {
             drop((stub, app, rt));
         }
         assert!(moves > 10 && mixed > 5, "{moves} moves, {mixed} joined");
-        assert!(held > 0, "no press took the thumb in the scaled window");
     })
     .unwrap();
 }

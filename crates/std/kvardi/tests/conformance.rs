@@ -302,13 +302,15 @@ fn a_logical_length_reaches_pixels_only_through_the_scale() {
 #[test]
 fn the_place_of_a_pixel_is_in_what_is_painted_there_and_in_nothing_else() {
     for scale120 in 120..=480u16 {
-        for window in [1.0, 1.1, 1.2] {
+        for window in [0.5, 0.7, 1.0, 1.1, 1.2] {
             let s = Scale {
                 output: f32::from(scale120) / 120.0,
                 window,
                 ..Scale::default()
             };
-            for p in (0..4000).step_by(19) {
+            // before the window too (a drag that left it), and far into a very wide one
+            let large = [10_000, 32_767, 65_535, 100_000];
+            for p in (-400..4000).step_by(19).chain(large) {
                 let centre = f64::from(p) + 0.5;
                 let at = s.window_pos(DevicePos { x: centre, y: 0.0 });
                 let place = s.lp_at(at).0.0;
@@ -320,6 +322,10 @@ fn the_place_of_a_pixel_is_in_what_is_painted_there_and_in_nothing_else() {
                     near.next_up(),
                     near.next_up().next_up(),
                 ] {
+                    // before the window a length at an exact half rounds away from zero; nothing is painted there
+                    if p < 0 && f64::from(edge) * f64::from(s.effective()) == centre {
+                        continue;
+                    }
                     assert_eq!(
                         edge > place,
                         Lp(edge).to_px(&s).0 > p,

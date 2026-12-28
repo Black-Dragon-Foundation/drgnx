@@ -6,8 +6,8 @@
 //!
 //! The scale is four zoom levels on top of the display's own: [`Scale`] holds the display's `output` scale and the
 //! `app`, `window`, `pane` and `panel` zooms, and [`Scale::effective`] is their product. Each display has its own
-//! output scale ([`Screens`]); a window takes the scale of the display that holds most of it, and its zoom is
-//! remembered per display and per window preset.
+//! output scale ([`Screens`]). A window's `output` scale is the one that the compositor prefers for it; the display
+//! that holds most of the window says where its zoom is remembered, per display and per window preset.
 
 mod screens;
 pub mod snap;
@@ -158,8 +158,9 @@ impl Scale {
     }
 
     /// The logical place of this scale that the pixel at AT stands for: the pixel's centre, as near from below as an
-    /// [`Lp`] can say it. A rectangle that [`Lp::to_px`] paints over that pixel holds the place, and no other does: what
-    /// is under the pointer is what is painted there.
+    /// [`Lp`] can say it. For a pixel from 0 up, a rectangle that [`Lp::to_px`] paints over it holds the place, and no
+    /// other does: what is under the pointer is what is painted there. Before the window (a drag that left it) an edge at
+    /// an exact half rounds the other way, and nothing is painted there.
     pub fn lp_at(&self, at: WindowPos) -> (Lp, Lp) {
         let (x, y) = self.pixel(at);
         let scale = f64::from(self.effective());
