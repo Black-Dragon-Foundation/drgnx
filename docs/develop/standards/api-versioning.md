@@ -57,6 +57,24 @@ each call into the API is `refused`, and the extension's commands, keys, open qu
 types and handles go. The hosts turn an extension off after `Limits.failures` calls of its exports failed one after
 another (3 unless the user says otherwise). `Editor::start_extension` gives a new flag to a new host.
 
+**Threads** (`sattr::fleet`). Each extension has its own thread, started at its first call. The thread makes the
+extension's editor and host, runs `init`, and then runs the calls of its inbox one at a time. `Fleet::post` never waits
+for an extension: an inbox holds 64 calls that wait, and a full one answers `busy`. Each call that is taken ends once
+with an `Outcome`. A call that is not taken has the error of `post` and no outcome.
+
+| What happens | The call that runs | The calls that wait | A later `post` |
+|---|---|---|---|
+| `Fleet::stop` | `failed(refused)` when it did not succeed | dropped, `refused` | `refused` |
+| The editor turns it off, or its calls fail too often | its own outcome | dropped, `refused` | `refused` |
+| Its host or its `init` fails | | dropped, `invalid` | `invalid` |
+| A panic on its thread | `failed(internal)` | dropped, `internal` | `internal` |
+| `Fleet::end` | `failed(unavailable)` when it did not succeed | dropped, `unavailable` | `unavailable` |
+
+A thread that ends takes its extension's commands, keys and questions out of its editor. `Fleet::end` waits for all
+threads together for at most the time that its caller gives. It leaves a thread that does not end, answers its call and
+gives its name. If the editor turns an extension off while its thread is idle, the thread ends at the next `post` or at
+the end of the fleet. The fleet does not yet put answers back into an inbox, number the requests of `ui.show`, `read`
+and `commands.run`, or count the memory of all extensions together.
 **Memory.** A component's limit counts all of its memories together. An extension gets 8 MiB unless the user says
 otherwise.
 

@@ -139,7 +139,7 @@ pub(crate) fn err(kind: ErrorKind, message: &str) -> Error {
     }
 }
 
-fn kind(k: villa::Kind) -> ErrorKind {
+pub(crate) fn kind(k: villa::Kind) -> ErrorKind {
     match k {
         villa::Kind::NotFound => ErrorKind::NotFound,
         villa::Kind::Conflict => ErrorKind::Conflict,
