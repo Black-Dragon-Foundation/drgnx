@@ -410,9 +410,9 @@ pub struct DiskPolicy {
     pub max_pass_s: u64,
     pub pace_io_pct: f64,
     pub pace_max_s: u64,
-    /// A tree removal goes in slices of this many bytes (and one entry more), the wait for IO pressure between them
-    /// ([`SLICE_BYTES`]): one big tree never holds a pass for as long as it takes to remove. Not a setting: the
-    /// resolver gives every policy the same.
+    /// A tree removal goes in slices of this many bytes (and one entry more; the bytes also set the most entries of a
+    /// slice), the wait for IO pressure between them ([`SLICE_BYTES`]): one big tree never holds a pass for as long as it
+    /// takes to remove. Not a setting: the resolver gives every policy the same.
     #[serde(default = "default_slice_bytes")]
     pub slice_bytes: u64,
     pub idle_delay_s: u64,

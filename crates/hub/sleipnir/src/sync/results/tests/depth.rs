@@ -260,7 +260,7 @@ fn a_size_that_was_read_before_a_join_is_not_kept_after_it() {
             c.join(2, &BTreeSet::new())
                 .is_some_and(|t| t.flat.is_some())
         );
-        assert_eq!(reg.keep_sizes(b, read), 2, "it read both parts");
+        assert_eq!(reg.keep_sizes(b, read).unwrap(), 2, "it read both parts");
         assert_eq!(c.files_counted(), 2, "{:?}", c.counted());
     })
     .unwrap();

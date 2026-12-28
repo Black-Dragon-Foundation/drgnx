@@ -227,7 +227,7 @@ pub fn history_of(r: Ranged) -> Answered {
     Answered {
         history,
         next: r.next,
-        place: None,
+        place: r.place,
     }
 }
 

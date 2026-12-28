@@ -407,8 +407,9 @@ pub fn remove_one(
     remove_one_sliced(b, reg, id, evict, rm_image, &mut Slicing::whole())
 }
 
-/// How a tree removal is cut: each slice frees SLICE bytes (and one entry more), and BETWEEN runs after each slice that
-/// leaves more to do (the disk guard waits for IO pressure there).
+/// How a tree removal is cut: each slice frees SLICE bytes (and one entry more), or removes the number of entries that
+/// `eitri::remove_tree_slice` sets for them, and BETWEEN runs after each slice that leaves more to do (the disk guard waits for
+/// IO pressure there).
 pub struct Slicing<'a> {
     pub slice: u64,
     pub between: Option<&'a mut dyn FnMut()>,

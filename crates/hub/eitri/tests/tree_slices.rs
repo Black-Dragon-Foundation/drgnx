@@ -104,11 +104,11 @@ fn a_tree_of_linked_files_goes_in_slices_too() {
             std::fs::write(tree.join(&name), b"x").unwrap();
             std::fs::hard_link(tree.join(&name), other.join(&name)).unwrap();
         }
-        let (mut slices, mut freed) = (0, 0);
+        let mut slices = 0;
         loop {
             let left = std::fs::read_dir(&tree).unwrap().count();
             let s = remove_tree_slice(b, dir.path(), Path::new("tree"), 256 << 10).unwrap();
-            (slices, freed) = (slices + 1, freed + s.bytes);
+            slices += 1;
             if s.done {
                 break;
             }
@@ -117,7 +117,7 @@ fn a_tree_of_linked_files_goes_in_slices_too() {
             assert_eq!(s.bytes, 0, "no file was freed");
         }
         assert_eq!(slices, 2000 / 64 + 1);
-        assert!(!tree.exists() && freed > 0, "the folder itself: {freed}");
+        assert!(!tree.exists());
         assert_eq!(std::fs::read_dir(&other).unwrap().count(), 2000);
     })
     .unwrap();

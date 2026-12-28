@@ -135,9 +135,10 @@ fn begin(
             .iter()
             .map(|p| shared_lock(b, &dir_of(root, p).join(LOCK)))
             .collect::<villa::Result<Vec<_>>>()?;
+        // a removal of a folder that had the name may still go on in the trash: its restart would take a new one of this name
         let flat = (1..)
             .map(|k| Part(format!("{}{FLAT}{k}", parts[0].0)))
-            .find(|p| !eitri::fs::present(b, dir_of(root, p)))
+            .find(|p| !s.knows(&item_id(&p.0)) && !eitri::fs::present(b, dir_of(root, p)))
             .unwrap_or_else(|| parts[0].clone());
         let now = epoch_s();
         let id = item_id(&flat.0);

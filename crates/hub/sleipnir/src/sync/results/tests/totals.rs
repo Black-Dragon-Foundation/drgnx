@@ -437,7 +437,7 @@ proptest! {
                     10 => early = Some(c.reg().read_sizes(b, Duration::ZERO)),
                     _ => match early.take() {
                         Some(read) => {
-                            c.reg().keep_sizes(b, read);
+                            c.reg().keep_sizes(b, read).unwrap();
                         }
                         None => {
                             c.reg().measure(b, Duration::ZERO);

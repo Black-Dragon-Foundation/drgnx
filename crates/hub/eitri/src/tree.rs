@@ -192,16 +192,47 @@ pub struct Slice {
     pub done: bool,
 }
 
-/// [`remove_tree`] in a slice: removes entries of `root/rel` until MAX_BYTES are freed (a slice ends after the entry
-/// that passes it, so it frees at most MAX_BYTES and one entry more), then returns with `done` false. The next call
-/// goes on with what is left. A caller that waits between the calls (the disk guard, for the disk's IO pressure) is
-/// never held by one big tree. The same rules as [`remove_tree`]: no link is followed, a read-only folder is made
-/// writable by its owner.
+/// The bytes of a slice that stand for one entry: the removal of a name costs the disk about one block, also when it frees none.
+const ENTRY_BYTES: u64 = 4096;
+
+/// [`remove_tree`] in a slice: removes entries of `root/rel` until MAX_BYTES are freed, or until one entry for each 4 KiB of
+/// MAX_BYTES is gone (a tree of files that have other names frees nothing), then returns with `done` false. A slice ends after
+/// the entry that passes its bound. The next call goes on with what is left. A caller that waits between the calls (the disk
+/// guard, for the disk's IO pressure) is never held by one big tree. The same rules as [`remove_tree`]: no link is followed, a
+/// read-only folder is made writable by its owner.
 pub fn remove_tree_slice(root: &Path, rel: &Path, max_bytes: u64) -> io::Result<Slice> {
     let (dir, last) = parent_of(root, rel)?;
-    let mut bytes = 0;
-    let done = remove_at(&dir, last, max_bytes, &mut bytes)?;
-    Ok(Slice { bytes, done })
+    let mut cut = Cut {
+        bytes: 0,
+        entries: 0,
+        max_bytes,
+        max_entries: (max_bytes / ENTRY_BYTES).max(1),
+    };
+    let done = remove_at(&dir, last, &mut cut)?;
+    Ok(Slice {
+        bytes: cut.bytes,
+        done,
+    })
+}
+
+/// What a slice did so far, and its bounds.
+struct Cut {
+    bytes: u64,
+    entries: u64,
+    max_bytes: u64,
+    max_entries: u64,
+}
+
+impl Cut {
+    /// One more entry is gone, and with it BYTES.
+    fn removed(&mut self, bytes: u64) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries += 1;
+    }
+
+    fn full(&self) -> bool {
+        self.bytes >= self.max_bytes || self.entries >= self.max_entries
+    }
 }
 
 pub(crate) const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
@@ -247,9 +278,9 @@ fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// NAME in DIR removed, whole, or until the bytes it freed (added to FREED, `st_blocks × 512` of each folder and of each file
-/// that has no other name) reach MAX and an entry is left: false then, and the next call goes on. True when NAME is gone.
-fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Result<bool> {
+/// NAME in DIR removed, whole, or until CUT is full and an entry is left: false then, and the next call goes on. True when NAME
+/// is gone. The bytes are `st_blocks × 512` of each folder and of each file that has no other name.
+fn remove_at(dir: &OwnedFd, name: &OsStr, cut: &mut Cut) -> io::Result<bool> {
     let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         // a folder without the owner's read bit (mode 000) cannot be opened by its owner (only root can): it is made
@@ -273,18 +304,16 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Resu
         }
         let names = entries(&sub)?;
         for (i, n) in names.iter().enumerate() {
-            if !remove_at(&sub, n, max, freed)? || (*freed >= max && i + 1 < names.len()) {
+            if !remove_at(&sub, n, cut)? || (cut.full() && i + 1 < names.len()) {
                 return Ok(false);
             }
         }
         unlinkat(dir, name, AtFlags::REMOVEDIR)?;
-        *freed = freed.saturating_add(blocks(&st));
+        cut.removed(blocks(&st));
     } else {
         unlinkat(dir, name, AtFlags::empty())?;
         // a file that has another name keeps its blocks
-        if st.st_nlink < 2 {
-            *freed = freed.saturating_add(blocks(&st));
-        }
+        cut.removed(if st.st_nlink < 2 { blocks(&st) } else { 0 });
     }
     Ok(true)
 }

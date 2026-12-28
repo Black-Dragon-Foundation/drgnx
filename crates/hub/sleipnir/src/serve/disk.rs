@@ -135,7 +135,7 @@ pub(super) struct DiskState {
     pub pass: fpass::PassState,
     /// What the disk still counts of the last passes' removals.
     pub settling: Arc<super::real::Settling>,
-    /// The hub's orders that came while a pass ran.
+    /// The hub's orders that came while a pass ran, or whose pass the full class refused.
     pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
     pub next_check: Option<Duration>,
@@ -144,8 +144,11 @@ pub(super) struct DiskState {
     /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
     /// (`job-waiting`); none: the hub holds none.
     pub wanted_mib: Option<u64>,
-    /// An event came while a pass or the reads of another event ran: what it changed is looked at after them.
+    /// An event came while a pass or the reads of another event ran, or it failed: what it changed is looked at after the next
+    /// call of the guard.
     pub event_owed: bool,
+    /// An event read sizes that no `disk` report has yet.
+    pub sized_owed: bool,
     /// The free bytes at the last check, and when: the fill rate is read from two checks.
     pub last_free: Option<(Instant, u64)>,
     /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.
@@ -233,6 +236,7 @@ impl DiskState {
             first_check,
             wanted_mib: None,
             event_owed: false,
+            sized_owed: false,
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
@@ -791,24 +795,24 @@ impl Ctx {
     }
 
     /// An event's reads, on the guard class: the items whose size is not known are read (a job ended in them, they are
-    /// new), then why a pass is due, if it is.
-    fn event_read(&self, b: &saman::Blocking, pins: &Pins, held: BTreeSet<String>) -> EventRead {
+    /// new), then why a pass is due, if it is. An error: the register or the disk could not be read, or the sizes that were read
+    /// are not on record.
+    fn event_read(
+        &self,
+        b: &saman::Blocking,
+        pins: &Pins,
+        held: BTreeSet<String>,
+    ) -> villa::Result<EventRead> {
         let root = &self.cfg.root;
-        let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
-            return EventRead {
-                why: None,
-                measured: 0,
-                more: false,
-            };
-        };
+        let (mut reg, df) = (Register::open(b, root)?, self.platform.df(b, root)?);
         let policy = self.pass_policy(b, df.total);
-        let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
-        EventRead {
+        let measured = reg.try_measure(b, Duration::from_secs(policy.measure_budget_s))?;
+        Ok(EventRead {
             why: self.why_due(b, &reg, &policy, df, pins, held),
             measured,
             // an event that read nothing owes no other: what is left has an event of its own
             more: measured > 0 && !reg.unread().is_empty(),
-        }
+        })
     }
 
     /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
@@ -1497,21 +1501,25 @@ impl<W: Write + 'static> Serve<W> {
             "disk-event",
             None,
             move |b| ctx.event_read(b, &pins, held),
-            |s, _b, read| match read {
+            |s, _b, read| match read.and_then(|r| r) {
                 Ok(EventRead {
                     why,
                     measured,
                     more,
                 }) => {
+                    s.disk.sized_owed |= measured > 0;
                     // the same event goes on until every size is read: only then a limit can be judged
                     s.disk.event_owed |= more;
-                    // a size that was read is a change the hub hears whole, with or without a pass
-                    let sized = measured > 0 && !s.disk.pass.running();
+                    let runs = s.disk.pass.running();
                     // a pass started meanwhile: it may not take what this reason is for (an upkeep or order's pass)
-                    s.disk.event_owed |= why.is_some() && s.disk.pass.running();
+                    s.disk.event_owed |= why.is_some() && runs;
                     let next = match why {
-                        Some(why) if !s.disk.pass.running() => s.guard_pass(None, why),
-                        _ if sized || s.health_owed => s.disk_report(),
+                        Some(why) if !runs => s.guard_pass(None, why),
+                        // a size that was read is a change the hub hears whole: once, at the event's last turn (a pass ends with
+                        // a report of its own)
+                        _ if !more && !runs && (s.disk.sized_owed || s.health_owed) => {
+                            s.disk_report()
+                        }
                         _ => Next::Go,
                     };
                     match next {
@@ -1521,17 +1529,29 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Err(e) => {
                     annall::eline!("sleipnir serve: the disk event: {e}");
-                    // the guard's class refused it: the end of the guard's next call serves it
+                    // the class refused it, or the register or the disk could not be read or written: it stays owed, and the
+                    // end of the guard's next call serves it. At once it would fail again, and for ever.
                     s.disk.event_owed = true;
-                    Next::Go
+                    match s.health_owed {
+                        true => s.disk_report(),
+                        false => Next::Go,
+                    }
                 }
             },
         )
     }
 
-    /// The event that came while a pass or another event's reads ran, when neither runs now.
+    /// What waited while a pass or another event's reads ran, when no pass runs now: the first order, else the event.
     pub(super) fn owed_event(&mut self) -> Next {
-        match self.disk.event_owed && !self.disk.pass.running() {
+        if self.disk.pass.running() {
+            return Next::Go;
+        }
+        if !self.disk.pending.is_empty() {
+            let next = self.disk.pending.remove(0);
+            let number = next.0;
+            return self.guard_pass(Some(next), fpass::Why::Order { number });
+        }
+        match self.disk.event_owed {
             true => self.disk_event(),
             false => Next::Go,
         }
@@ -1633,6 +1653,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             return Next::Go;
         }
+        let again = order.clone();
         let (looks_tx, looks) = std::sync::mpsc::channel();
         self.disk.looks = Some(looks_tx);
         let g = GuardIn {
@@ -1671,7 +1692,10 @@ impl<W: Write + 'static> Serve<W> {
                 Ok(None) => s.guard_idle(),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the disk guard: {e}");
-                    s.guard_idle()
+                    match e.kind() {
+                        villa::Kind::Unavailable => s.guard_refused(again),
+                        _ => s.guard_idle(),
+                    }
                 }
             },
         )
@@ -1765,12 +1789,19 @@ impl<W: Write + 'static> Serve<W> {
         if self.disk_report() == Next::Stop {
             return Next::Stop;
         }
-        if self.disk.pending.is_empty() {
-            return self.owed_event();
+        self.owed_event()
+    }
+
+    /// The guard's class was full, so the pass did not run: ORDER waits in front of the others, and a pass that had none owes
+    /// its event. The end of the class's next call starts it ([`Self::owed_event`]): at once it would be refused again.
+    fn guard_refused(&mut self, order: Option<(u64, Vec<fplan::Evict>)>) -> Next {
+        self.disk.looks = None;
+        self.pass_step(fpass::Event::Nothing);
+        match order {
+            Some(o) => self.disk.pending.insert(0, o),
+            None => self.disk.event_owed = true,
         }
-        let next = self.disk.pending.remove(0);
-        let number = next.0;
-        self.guard_pass(Some(next), fpass::Why::Order { number })
+        Next::Go
     }
 
     /// A pass ended with DONE (for the hub's order NUMBER): the hub hears what went and what stayed, and the disk now;
@@ -1820,6 +1851,7 @@ impl<W: Write + 'static> Serve<W> {
         if !self.hello {
             return Next::Go;
         }
+        self.disk.sized_owed = false;
         let ctx = self.ctx();
         let probe = !self.disk.pass.running();
         let costs = self.disk.pins.costs.clone();
@@ -2599,7 +2631,8 @@ mod tests {
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
             assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
             let event = s.ctx().event_read(b, &Pins::default(), BTreeSet::new());
-            assert_eq!(event.measured, 1, "a budget of 0 sizes one item, not both");
+            let measured = event.unwrap().measured;
+            assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
             let held = BTreeSet::new();
             let read = s
                 .ctx()

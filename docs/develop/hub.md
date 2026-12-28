@@ -642,7 +642,7 @@ restarts, with one WARN in the log and one `notice` event
 - **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
   `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
   stdout are the control channel of the runner's session; the jobs service, whose child it is, holds no runner thread, no
-  `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
+  `serve-link`, `serve-telemetry` or `serve-history` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
   `hello-ok`. A `serve` that is refused since another runner has the account (exit status 3) is no crash: the run
   goes on without a process, `status` has `runners/local: account-taken`, and the next one starts at the service's next
@@ -1492,7 +1492,9 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
   - `runners/telemetry/range` pages by time: `limit` is the points of a series (default 1024, at most 4096) and `cursor`
     is the start of the next window. A window past the points, the 1000 markers or half of `REPLY_BUDGET` ends early with
     `next`, never silently. With a `step_ms` the window is cut before the runner is asked. The runner is told the room of a page
-    (`room_bytes`), and where it stopped is the next page's start. `missing` names the days that it could not read.
+    (`room_bytes`) and its `points`, and where it stopped is the next page's start; the cursor also has the place in the
+    runner's day files (`place`), so the next page does not read them from the start. `missing` names the days that it could not
+    read.
   - `search/usages` takes `limit` and the shared cursor (key `[epoch, offset]`; a cursor of an older epoch is refused).
     With `names`, the answer has only `by_name` (each group has its own `defined` and `usages`).
   - `streams/events` returns the store's `version` on each page; while `next` is there the client has not read every event
