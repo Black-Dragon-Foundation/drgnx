@@ -110,7 +110,10 @@ the store drops the events it has by id. A job that panics on the store's thread
   row's `unsaved` says only if the file on the disk is the full truth. While it is, a take of the disk is that version
   (`Store::not_known_for_disk`). While it is not, the take is refused too, and a save brings the file's text in. Typing
   that stands on such a row has no version and stays out, and it sets `unsaved`. A file that becomes private later
-  keeps what the stream had; nothing of it is removed.
+  keeps what the stream had; nothing of it is removed. The store never prunes such a row while no version stands
+  after it.
+  While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
+  `streams/text` of a trunk answers from the file on the disk, unless the file is denied or secret. It keeps no copy.
 - `not-known`, or nobody to ask: it takes nothing and does not move the position. A `journal_base` row
   (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next typing, save, agent claim or
   `unsaved_texts` asks again and drops the row, and so does a change of the deny list or a look at it that has an answer

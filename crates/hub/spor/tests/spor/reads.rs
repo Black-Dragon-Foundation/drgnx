@@ -124,3 +124,49 @@ fn char_authors_name_the_event_of_each_char() {
     })
     .unwrap();
 }
+
+/// The reads of a text that the hub kept out hang on the withheld row, so the prune leaves it until a version of the file
+/// stands after it, whatever other rows stand there.
+#[test]
+fn a_withheld_row_with_no_version_after_it_stays() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let (root, doc) = (d.path(), skra::DocId(7));
+        let row = |offset, why: Option<&str>, version: bool| spor::JournalBase {
+            segment: 0,
+            offset,
+            hash: [0; 32],
+            stream: skra::StreamId(1),
+            stream_doc: doc,
+            anchor: version.then(|| Version::of(Vec::new())),
+            why: why.map(str::to_owned),
+            unsaved: false,
+            rel: None,
+            replaces: None,
+        };
+        for r in [
+            row(0, None, true),
+            row(10, Some(spor::WITHHELD), false),
+            row(20, Some(spor::CHANGED_OUTSIDE), false),
+            row(30, None, false),
+        ] {
+            st.put_journal_base(root, doc, &r).expect("a row");
+        }
+        let past = skra::JournalPos {
+            segment: 0,
+            offset: 100,
+        };
+        let left = |st: &spor::Store| {
+            let rows = st.journal_bases(root, doc).expect("the rows");
+            rows.iter().map(|r| r.offset).collect::<Vec<_>>()
+        };
+        st.prune_journal_bases(root, doc, past).expect("a prune");
+        assert_eq!(left(&st), [10, 30]);
+        st.put_journal_base(root, doc, &row(40, None, true))
+            .expect("a version");
+        st.prune_journal_bases(root, doc, past).expect("a prune");
+        assert_eq!(left(&st), [40]);
+    })
+    .unwrap();
+}

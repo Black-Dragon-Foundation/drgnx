@@ -1481,7 +1481,57 @@ impl Proj {
     async fn held(&self) -> String {
         format!("{:?} {:?}", self.events().await, self.rows().await)
     }
+
+    /// What `streams/text` answers for the file.
+    async fn text_method(&self) -> Result<Option<String>, String> {
+        let p = runstav::methods::streams::TextParams {
+            stream: self.trunk.0,
+            path: "a.txt".to_owned(),
+            from_byte: None,
+            max_bytes: None,
+        };
+        self.svc
+            .text(p, false)
+            .await
+            .map(|(answer, ..)| answer.text)
+            .map_err(|e| e.message().to_owned())
+    }
 }
+
+case!(a_saved_private_file_is_read_from_the_disk, b, {
+    // with a text that the hub had before, and with a file that it never had
+    for had in [true, false] {
+        let mut p = proj("v0\n", b).await;
+        if had {
+            p.takes_the_file(b).await;
+        }
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Ignored));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.intake().await;
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("Save the file")),
+            "{had}: {got:?}"
+        );
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.text_method().await, Ok(Some("v0\nx".to_owned())), "{had}");
+        let history = p.read().await;
+        assert!(
+            matches!(&history, Err(why) if why.contains("keeps no history")),
+            "{had}: {history:?}"
+        );
+        // a denied file is read by nobody
+        *saman::lock(&word) = Privacy::Denied;
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("keeps no history")),
+            "{had}: {got:?}"
+        );
+    }
+});
 
 case!(
     the_intake_keeps_no_text_of_a_secret_file_in_a_stream_or_in_the_quarantine,

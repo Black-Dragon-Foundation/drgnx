@@ -195,7 +195,7 @@ impl Store {
         Ok(())
     }
     /// Removes the rows of records before `pos` (the journal is taken past them), but the newest row, which the events
-    /// after it stand on.
+    /// after it stand on, and a withheld row with no version of the file after it: the reads hang on that one.
     pub fn prune_journal_bases(
         &mut self,
         root: &Path,
@@ -204,7 +204,19 @@ impl Store {
     ) -> villa::Result<()> {
         let rows = self.journal_bases(root, doc)?;
         let newest = rows.len().saturating_sub(1);
-        for row in &rows[..newest] {
+        // the rows from here on have no version after them
+        let unversioned = rows
+            .iter()
+            .rposition(|r| r.why.is_none() && r.anchor.is_some())
+            .map_or(0, |i| i + 1);
+        for (i, row) in rows[..newest].iter().enumerate() {
+            let withheld = row
+                .why
+                .as_deref()
+                .is_some_and(|w| w.starts_with(crate::WITHHELD));
+            if withheld && i >= unversioned {
+                continue;
+            }
             if (row.segment, row.offset) < (pos.segment, pos.offset) {
                 self.owned
                     .conn()

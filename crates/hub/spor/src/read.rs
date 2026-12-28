@@ -440,7 +440,29 @@ impl Store {
             || format!("document {}", doc.0),
             |p| p.display().to_string(),
         );
+        if !self.not_known_for_disk(doc)? {
+            return Err(no_history(&name));
+        }
         Err(unknown_text(&name, &why))
+    }
+
+    /// Whether the file at `path` of stream `s` is not known only because the hub keeps no text of it: the file on the
+    /// disk is the full truth, and a reader that is allowed to read it can answer from there.
+    pub fn kept_out_of_history(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<bool> {
+        self.paths_update(b, s)?;
+        match self
+            .pathidx
+            .get(&s)
+            .and_then(|i| i.paths.get(path).copied())
+        {
+            Some(doc) => Ok(self.not_known(doc)? && !self.not_known_for_disk(doc)?),
+            None => Ok(self.not_known_at(s, path)? && !self.not_known_for_disk_at(s, path)?),
+        }
     }
 
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
@@ -456,8 +478,10 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
+            let name = path.display().to_string();
             return match self.why_not_known_at(s, path, false)? {
-                Some(why) => Err(unknown_text(&path.display().to_string(), &why)),
+                Some(_) if !self.not_known_for_disk_at(s, path)? => Err(no_history(&name)),
+                Some(why) => Err(unknown_text(&name, &why)),
                 None => Ok(None),
             };
         };
@@ -499,6 +523,13 @@ impl Store {
         }
         Ok(at)
     }
+}
+
+/// The error of a read of the history of a file that the hub keeps no text of, while the disk has its text.
+pub fn no_history(name: &str) -> villa::Error {
+    villa::Error::invalid(format!(
+        "{name}: drgnx keeps no history of this file, because it is private or ignored."
+    ))
 }
 
 /// The bytes of a text: its UTF-8, or one byte for each char of a document held as bytes.
