@@ -2052,7 +2052,8 @@ impl Runner<'_> {
     /// `conn`.  The registry is the one the code holds (`runstav::registry::methods_json`, what `ratatoskr methods
     /// --json` prints); a step that names `registry` reads that file instead (a relative path is from the current
     /// directory), as a test of the runner itself does.  Each must be refused
-    /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
+    /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key or a place in it
+    /// (`source.kind`: a value with a tag reads `[]` as one with no tag).  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
     fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
@@ -2123,9 +2124,13 @@ impl Runner<'_> {
                     Ok(a) => {
                         let code = a["error"]["code"].as_str();
                         let path = a["error"]["path"].as_str();
-                        if code != Some("invalid-params")
-                            || !path.is_some_and(|x| want.contains(&x))
-                        {
+                        let there = |x: &str| {
+                            want.iter().any(|w| {
+                                x.strip_prefix(w)
+                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                            })
+                        };
+                        if code != Some("invalid-params") || !path.is_some_and(there) {
                             failed.push(format!(
                                 "{name} {p}: wanted invalid-params at one of {want:?}, got {a}"
                             ));
