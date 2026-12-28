@@ -159,7 +159,12 @@ proptest! {
 // [D] pure: a look that is left out moves nothing, whatever it says, and one with more jobs than the limit never lowers it
 #[test]
 fn what_says_nothing_of_the_disk_teaches_nothing() {
-    let rule = Rule::default();
+    // a rule of its own: the figures below are of three jobs, whatever the lowest number is
+    let rule = Rule {
+        start: 3,
+        floor: 3,
+        ..Rule::default()
+    };
     let start = State::start(&rule);
     for skip in [
         Skip::ByHand,
@@ -221,7 +226,11 @@ fn a_minute_is_left_out_for_its_own_reason() {
 // much as a disk job, and the urgent job that waits too much is protected
 #[test]
 fn a_start_that_would_wait_says_why() {
-    let rule = Rule::default();
+    let rule = Rule {
+        start: 3,
+        floor: 3,
+        ..Rule::default()
+    };
     let of = |runs: &[Run]| shadows(runs, &looks(runs, &rule), &rule);
     let mut runs = vec![
         run("a", 0, 30, 30),
@@ -516,12 +525,13 @@ fn a_replay_gives_the_time_with_the_wait_for_a_place() {
 #[test]
 fn a_job_that_waited_lets_the_number_go_up() {
     let rule = Rule::default();
-    assert_eq!(learned(&[], &[], &rule), 3, "no facts");
-    let runs: Vec<Run> = (0..3).map(|i| run(&format!("j{i}"), 0, 30, 5)).collect();
-    assert_eq!(learned(&runs, &[], &rule), 3, "nothing waited");
+    let n = rule.start.max(rule.floor);
+    assert_eq!(learned(&[], &[], &rule), n, "no facts");
+    let runs: Vec<Run> = (0..n).map(|i| run(&format!("j{i}"), 0, 30, 5)).collect();
+    assert_eq!(learned(&runs, &[], &rule), n, "nothing waited");
     // the minutes that end at 120, 180 and 240 s had a job that waited
-    assert_eq!(learned(&runs, &[(90, 200)], &rule), 4);
-    assert_eq!(learned(&runs, &[(90, 100)], &rule), 3, "one minute only");
+    assert_eq!(learned(&runs, &[(90, 200)], &rule), n + 1);
+    assert_eq!(learned(&runs, &[(90, 100)], &rule), n, "one minute only");
     let mut looks = looks(&runs, &rule);
     mark_waited(&mut looks, &[(90, u64::MAX)]);
     let queued: Vec<u64> = looks.iter().filter(|l| l.queued).map(|l| l.at).collect();

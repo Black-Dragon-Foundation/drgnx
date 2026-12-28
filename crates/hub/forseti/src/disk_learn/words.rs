@@ -190,8 +190,9 @@ fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
         ),
     };
     out.push(format!(
-        "  the learned number: {limit} disk jobs at one time (start value {}; {moved}).",
-        rule.start
+        "  the learned number: {limit} disk jobs at one time (start value {}; {moved}). It is never under {}: with fewer at \
+         one time the jobs take longer in all.",
+        rule.start, rule.floor
     ));
     let count = |s: Option<Skip>| looks.iter().filter(|l| l.skip == s).count();
     let mut why = vec![];

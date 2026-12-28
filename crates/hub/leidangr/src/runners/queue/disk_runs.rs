@@ -173,7 +173,10 @@ impl Queue {
             )?;
             Ok(())
         });
-        Self::publish_disk_limits(st, now);
+        // the job's end computes the numbers; a result that comes after it has none to wait for
+        if st.job(&r.job).is_none() {
+            st.disk_limit.due = Some(now);
+        }
     }
 
     /// The attempts of JOB are over at NOW, whatever ended them. One whose result came has its end already, and one that
@@ -198,7 +201,7 @@ impl Queue {
             }
             Ok(())
         });
-        Self::publish_disk_limits(st, now);
+        st.disk_limit.due = Some(now);
     }
 
     /// The runs that ended since SINCE or run now. From a reader of the file: no write waits for it, and it for none.

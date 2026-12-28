@@ -593,9 +593,10 @@ controller of the runner reads it.
 - **A look** (`looks`): one minute of the machine, with the disk jobs that ran and how many of them only waited (the sum
   of their waiting shares). A look teaches nothing (`Skip`) when a job was paused by hand or frozen, when the facts of a
   disk job are missing, when it holds minutes that were not measured (over 90 s in one), in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
-- **The number** (`State::after`, `learned`): it starts at 3. Three looks with under 0.75 jobs waiting raise it by one, if as many
+- **The number** (`State::after`, `learned`): it starts at 6. Three looks with under 0.75 jobs waiting raise it by one, if as many
   jobs as the number ran and one more was there or waited for a place (`mark_waited`); two looks with over 1.5 lower it by one,
-  never under 3 (`Rule::floor`: with one job at a time the replay of two days gave 20,237 s for the mean, with three 354 s). A look
+  never under 6 (`LOWEST_LIMIT`: with fewer at one time the jobs take longer in all, 366 s in the mean at 3 and 233 s at 6 in
+  the replay of 447 disk jobs). Nothing caps it. A look
   with more jobs than the number can only raise it. So jobs that run one by one never move it.
 - **A shadow decision** (`shadows`): for each start of a disk job, what the rule would have done: start, wait because the
   number was reached, or wait because the most urgent disk job waited for over half of its time. It reads only the looks that

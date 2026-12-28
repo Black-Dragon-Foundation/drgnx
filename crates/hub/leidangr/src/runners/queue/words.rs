@@ -230,9 +230,19 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::LogAside => {
             "waits until the hub has put the log of its last attempt aside".into()
         }
-        WaitReason::DiskLimit { running, limit } => format!(
-            "the disk limit: {running} disk jobs run and the disk takes {limit} well at one time; it starts when one of \
-             them ends"
+        WaitReason::DiskLimit {
+            running,
+            limit,
+            kept_mib: 0,
+        } => format!(
+            "the disk limit: {running} disk jobs of its priority or higher run or wait for a place, and the disk takes \
+             {limit} well at one time (never under {}: with fewer, jobs take longer in all); it starts when one of them \
+             ends",
+            forseti::disk_learn::LOWEST_LIMIT
+        ),
+        WaitReason::DiskLimit { kept_mib, .. } => format!(
+            "{kept_mib} MiB are kept for a more urgent disk job that waits for the disk limit; it starts when it fits \
+             beside them, or when that job starts"
         ),
     }
 }

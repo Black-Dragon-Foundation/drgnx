@@ -22,6 +22,11 @@ pub const LOOK_S: u64 = 60;
 /// so older runs add nothing to it.
 pub const LIMIT_WINDOW_S: u64 = 2 * 86_400;
 
+/// The lowest number of disk jobs that a machine is limited to, and the number that it has before anything is learned.
+/// With fewer at one time the jobs take longer in all: in the replay of 447 disk jobs of the desktop the mean time was
+/// 366 s at 3, 242 s with no limit and 233 s at 6 (2026-12-28). The rule raises a number over it; nothing caps it.
+pub const LOWEST_LIMIT: u32 = 6;
+
 /// The most minutes that one run keeps; a longer run says only how long it was after them.
 pub const MAX_MINUTES: usize = 360;
 
@@ -154,8 +159,8 @@ pub struct Rule {
 impl Default for Rule {
     fn default() -> Rule {
         Rule {
-            start: 3,
-            floor: 3,
+            start: LOWEST_LIMIT,
+            floor: LOWEST_LIMIT,
             disk_mib: 1000,
             rows: 10,
             low: 0.75,

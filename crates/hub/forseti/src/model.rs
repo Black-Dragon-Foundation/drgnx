@@ -827,13 +827,16 @@ pub enum WaitReason {
     /// The hub has not put the log of the job's last attempt aside yet: no machine gets the job before, so the next attempt
     /// never writes into that log.
     LogAside,
-    /// RUNNING disk jobs run on the machine, and LIMIT is the number that its disk takes well
-    /// ([`crate::disk_learn`]): a disk job starts there when one of them ends. The hub decides it; no runner says it.
+    /// RUNNING disk jobs run on the machine or wait for their place there, and LIMIT is the number that its disk takes
+    /// well ([`crate::disk_learn`]): a disk job starts there when one of them ends. With KEPT_MIB, the job does not fit
+    /// beside the memory that is kept for a more urgent disk job that waits so. The hub decides it; no runner says it.
     DiskLimit {
         #[serde(default)]
         running: u32,
         #[serde(default)]
         limit: u32,
+        #[serde(default)]
+        kept_mib: u64,
     },
 }
 

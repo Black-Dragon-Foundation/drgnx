@@ -429,10 +429,16 @@ memory from the p95 of its last 10 runs' peaks, so the declared memory is only t
 Jobs that read and write much help each other only up to a number; one more then makes all of them slower. Each runner
 measures, minute by minute, how long its jobs waited for the disk. The hub learns that number for each machine from these
 figures and **applies it**: it gives a machine no more such jobs than the number at one time. A job that reads and writes
-little (under 1,000 MiB in most of its last runs) is not counted and does not wait. The number starts at 3, moves by one,
-and is never under 3. A job that waits says it in `drgnx jobs why J` ("the disk limit: 4 disk jobs run and the disk takes 4
-well at one time"), and the machine's line in `drgnx jobs` says the number and how many jobs wait. A job that has no earlier
-run counts as a disk job. A job that you started with `--force` does not wait for this limit.
+little (under 1,000 MiB in most of its last runs) is not counted and does not wait. The number starts at 6, moves by one,
+and is never under 6: with fewer at one time the jobs take longer in all (in a replay of 447 jobs the mean time was
+366 s at 3, 242 s with no limit and 233 s at 6). A job that waits says it in `drgnx jobs why J` ("the disk limit: 6 disk
+jobs of its priority or higher run or wait for a place, and the disk takes 6 well at one time"), and the machine's line
+in `drgnx jobs` says the number and how many jobs wait. A job that has no earlier run counts as a disk job. A job that
+you started with `--force` does not wait for this limit.
+
+A more urgent job does not wait for a less urgent one: only the jobs of its priority or higher count. While a more urgent
+disk job waits, one place is kept for it, and while it waits for the limit, its memory too: a less urgent job starts
+beside it only when it fits beside that memory or usually ends within a minute.
 
 To switch the limit off for a kind of machine, set `disk-limit = false` under `jobs.sizing.control.dedicated`, `away` or
 `present` (or under the machine's own `control`). The figures are recorded all the same.

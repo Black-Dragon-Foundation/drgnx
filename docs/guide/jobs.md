@@ -266,7 +266,7 @@ comes from these keys:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent), `runner-weight`, `disk-freeze` (below) and `disk-limit` (`false` switches off the [limit of the disk jobs](runners.md), "What the disk can do") |
+| `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent), `runner-weight`, `disk-freeze` (below) and `disk-limit` (`false` switches off the [limit of the disk jobs](runners.md), "What the disk can do"; the limit is never under 6 jobs, because with fewer at one time the jobs take longer in all) |
 | `freeze-max` | `10m` | the longest pause of a job: after it the job goes on (on a machine that you use now, it is stopped) |
 | `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs, until it runs longer than nearly all its earlier runs (their p95) |
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |

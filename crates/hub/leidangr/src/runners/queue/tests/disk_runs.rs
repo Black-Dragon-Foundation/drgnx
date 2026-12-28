@@ -84,7 +84,12 @@ fn the_shadow_says_wait_for_a_fourth_disk_job() {
         )
         .await;
         let runs = runs(&q).await;
-        let rule = Rule::default();
+        // a rule of three, whatever the lowest number is
+        let rule = Rule {
+            start: 3,
+            floor: 3,
+            ..Rule::default()
+        };
         let shadows = disk_learn::shadows(&runs, &disk_learn::looks(&runs, &rule), &rule);
         let x4 = shadows.iter().find(|s| s.job == "x4").unwrap();
         assert_eq!(

@@ -97,6 +97,7 @@ impl Core {
     /// acknowledged runs (and what that makes, until nothing more is ready).
     pub(super) fn end_turn(&mut self, b: &saman::Blocking, q: &Queue) {
         loop {
+            Queue::publish_due(self);
             self.store.seal();
             self.gate.bind(self.store.written_in());
             self.store.publish_acked();

@@ -251,6 +251,7 @@ impl Queue {
             .map(|j| Self::forseti_job(j))
             .collect();
         let eff = Self::effective_in(st, &all);
+        st.disk_limit.eff = eff.clone();
         Self::tell_priorities(st, &eff);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
@@ -551,7 +552,9 @@ impl Queue {
                 // the disk limit holds it: a drain or free room there would not start it
                 let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
                 if q.place.forced_by.is_none()
-                    && ready.is_some_and(|rd| st.disk_limit_wait(&job.spec, &c.name, rd).is_some())
+                    && ready.is_some_and(|rd| {
+                        st.disk_limit_wait(&job.spec, *prio, &c.name, rd).is_some()
+                    })
                 {
                     continue;
                 }
@@ -700,14 +703,21 @@ impl Queue {
             rd.state.clone()
         };
         let fit = forseti::control::fits(&est, min, &state, free);
+        // a job started past its soft holds is held by no limit of the disk
+        let forced = q.place.forced_by.is_some();
+        let limit = (r.pull.is_some() && !forced)
+            .then(|| st.disk_limit_wait(&job.spec, eff, name, rd))
+            .flatten();
         match (fit, r.pull) {
+            // a job that the limit holds says so also while it lacks memory: its memory is kept while it waits so
+            (Err(WaitReason::NoRoom { .. }), Some(_)) if limit.is_some() => limit,
             (Err(why), _) => Some(why),
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
             // MiB; 18969 MiB is free")
             (Ok(()), None) => Some(WaitReason::NoPull),
-            // a job started past its soft holds is held by no limit of the disk
-            (Ok(()), Some(_)) if q.place.forced_by.is_some() => None,
-            (Ok(()), Some(_)) => st.disk_limit_wait(&job.spec, name, rd),
+            (Ok(()), Some(_)) if forced => None,
+            (Ok(()), Some(_)) => limit
+                .or_else(|| st.disk_memory_kept((&job.spec, eff), &est, (&state, free), name, rd)),
         }
     }
 

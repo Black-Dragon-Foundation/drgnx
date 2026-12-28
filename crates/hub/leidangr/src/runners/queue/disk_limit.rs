@@ -1,17 +1,19 @@
 //! The learned limit of a machine's disk jobs, applied to the hub's offers: a disk job is offered to a runner only while
-//! fewer disk jobs run there than the number that its disk takes well ([`forseti::disk_learn`]). A light job passes.
+//! fewer disk jobs of its priority or higher run there than the number that its disk takes well
+//! ([`forseti::disk_learn`]). A light job passes. A more urgent disk job that waits there keeps one place, and while it
+//! waits for the limit, its memory too.
 //!
 //! **One owner and one writer.** The number is a function of `jobs.db` alone: the recorded runs of the last
 //! [`LIMIT_WINDOW_S`] (`rq_disk`) and the times that a disk job waited for a place (the `meta` key [`WAITED`]). The
-//! store's writer computes it when one of them changes (a result, the end of a job) and when the queue starts, and
-//! publishes it here. Nothing else writes it, no timer refreshes it, and a restart computes it again from the file.
-//! Until that first computation is done, a machine has the start value.
+//! store's writer computes it when a job ends and when the queue starts, and publishes it here. Nothing else writes it,
+//! no timer refreshes it, and a restart computes it again from the file. Until that first computation is done, a machine
+//! has the start value.
 //!
 //! **Only the hub decides.** Every job on a runner starts from the hub's offer, so the runner needs no second check, and
 //! no offer is refused for the disk.
 
 use super::*;
-use forseti::disk_learn::{self, LIMIT_WINDOW_S, Rule};
+use forseti::disk_learn::{self, LIMIT_WINDOW_S, LOOK_S, Rule};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -19,8 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 /// The `meta` key of the times that a disk job waited for a place, by machine.
 const WAITED: &str = "disk_waited";
 
-/// How long a time of waiting is kept, in seconds: as long as `jobs/disk` may read.
-const WAITED_KEPT_S: u64 = 30 * 86_400;
+/// How long a time of waiting is kept, in seconds: as long as the number reads.
+const WAITED_KEPT_S: u64 = LIMIT_WINDOW_S + LOOK_S;
 
 /// By machine: the times that a disk job waited for a place there, from and to in seconds since the epoch (to
 /// `u64::MAX`: it waits now).
@@ -35,6 +37,10 @@ pub(super) struct DiskLimit {
     moved: Arc<AtomicBool>,
     /// The machines that the owner last wrote as waiting; none: nothing written since it started.
     told: Option<BTreeSet<String>>,
+    /// The priority that each job counts with, as the last pass computed it before it placed.
+    pub(super) eff: HashMap<JobId, Priority>,
+    /// A job ended at this time: the turn that says it computes the numbers once, when it ends.
+    pub(super) due: Option<u64>,
 }
 
 impl DiskLimit {
@@ -42,7 +48,7 @@ impl DiskLimit {
     pub(super) fn number(&self, machine: &str) -> u32 {
         let rule = Rule::default();
         let learned = saman::lock(&self.learned).get(machine).copied();
-        learned.unwrap_or(rule.start.max(rule.floor))
+        learned.unwrap_or(rule.start).max(rule.floor)
     }
 
     /// Whether a number changed since the last call.
@@ -91,15 +97,35 @@ impl Core {
         disk_learn::is_disk_job(&io, &Rule::default())
     }
 
-    /// How many disk jobs work on runner MACHINE (offered, running, detached or stopping there). A frozen job does no disk
-    /// work and holds no place; when it goes on, more may run than the number, and only new starts wait then.
-    fn disk_jobs_on(&self, machine: &str) -> u32 {
-        let live = self.store.live_arcs();
-        let on = live.iter().filter(|j| {
-            let frozen = matches!(j.phase, Phase::Frozen { .. });
-            !frozen && j.phase.runner() == Some(machine) && !is_canary(&j.id)
-        });
-        on.filter(|j| self.is_disk_job_on(&j.spec, machine)).count() as u32
+    /// The priority that JOB counts with now: what the last pass computed, else its own.
+    fn counts_with(&self, job: &QJob) -> Priority {
+        let lifted = self.disk_limit.eff.get(&JobId(job.id.clone()));
+        lifted.copied().unwrap_or(job.own)
+    }
+
+    /// The places of runner MACHINE that a disk job of priority PRIO finds taken, and whether any disk job works there.
+    /// Taken: each disk job of its priority or a higher one that works there (offered, running, detached or stopping),
+    /// and one more while a disk job of a higher priority waits there for room or for a place. A frozen job does no disk
+    /// work and holds none; when it goes on, more may run than the number, and only new starts wait then.
+    fn disk_places(&self, machine: &str, prio: Priority) -> (u32, bool) {
+        let (mut taken, mut works, mut first_waits) = (0, false, false);
+        for j in self.store.live_arcs() {
+            let on = j.phase.runner() == Some(machine) && !matches!(j.phase, Phase::Frozen { .. });
+            let waits = matches!(
+                wait_on(&j, machine),
+                Some(WaitReason::NoRoom { .. } | WaitReason::DiskLimit { kept_mib: 0, .. })
+            );
+            if !(on || waits) || is_canary(&j.id) || !self.is_disk_job_on(&j.spec, machine) {
+                continue;
+            }
+            if on {
+                works = true;
+                taken += u32::from(self.counts_with(&j) >= prio);
+            } else {
+                first_waits |= self.counts_with(&j) > prio;
+            }
+        }
+        (taken + u32::from(first_waits), works)
     }
 
     /// The number that limits the disk jobs of runner MACHINE, whose last state is RD; none: the settings switch the limit
@@ -110,11 +136,13 @@ impl Core {
         on.unwrap_or(true).then(|| self.disk_limit.number(machine))
     }
 
-    /// Why SPEC waits for the disk limit of runner MACHINE, whose last state is RD: it is a disk job, and as many disk
-    /// jobs run there as the number. A light job never waits, and a machine with no disk job takes one.
+    /// Why SPEC, of priority PRIO, waits for the disk limit of runner MACHINE, whose last state is RD: it is a disk job,
+    /// and as many places are taken there as the number. A light job never waits, and a machine where no disk job works
+    /// takes one.
     pub(super) fn disk_limit_wait(
         &self,
         spec: &JobSpec,
+        prio: Priority,
         machine: &str,
         rd: &ReadyNow,
     ) -> Option<WaitReason> {
@@ -122,11 +150,61 @@ impl Core {
         if !self.is_disk_job_on(spec, machine) {
             return None;
         }
-        let running = self.disk_jobs_on(machine);
-        (running >= limit).then_some(WaitReason::DiskLimit { running, limit })
+        let (running, works) = self.disk_places(machine, prio);
+        (works && running >= limit).then_some(WaitReason::DiskLimit {
+            running,
+            limit,
+            kept_mib: 0,
+        })
     }
 
-    /// How many queued jobs wait for the disk limit, by the machine whose limit holds them.
+    /// Why SPEC, of priority PRIO with estimate EST, waits for the memory that runner MACHINE keeps: a more urgent disk
+    /// job waits there for the disk limit, and SPEC does not fit beside its need in the FREE MiB that STATE has. A job
+    /// that ends within one look of the rule is not held: it gives the memory back before the number can move.
+    pub(super) fn disk_memory_kept(
+        &self,
+        (spec, prio): (&JobSpec, Priority),
+        est: &forseti::estimate::KeyEstimate,
+        (state, free): (&forseti::control::StateFrame, i64),
+        machine: &str,
+        rd: &ReadyNow,
+    ) -> Option<WaitReason> {
+        let limit = self.disk_limit_of(machine, rd)?;
+        if est.wall_p95_s.is_some_and(|s| s <= LOOK_S as f64) {
+            return None;
+        }
+        let held = |j: &QJob| {
+            self.counts_with(j) > prio
+                && matches!(
+                    wait_on(j, machine),
+                    Some(WaitReason::DiskLimit { kept_mib: 0, .. })
+                )
+        };
+        let need = |j: &QJob| {
+            let est = self.estimate_on(
+                &j.spec,
+                j.place.sizing.as_ref(),
+                machine,
+                j.evictions,
+                !j.oom_grants.is_empty(),
+            );
+            let counted = est.counted_mib(self.pause_swap_of(machine)).unwrap_or(0);
+            counted.max(j.spec.mem_mib.min)
+        };
+        let live = self.store.live_arcs();
+        let kept = live.iter().filter(|j| held(j)).map(|j| need(j)).max()?;
+        let beside = free.saturating_sub_unsigned(kept);
+        forseti::control::fits(est, spec.mem_mib.min, state, beside)
+            .is_err()
+            .then(|| WaitReason::DiskLimit {
+                running: self.disk_places(machine, prio).0,
+                limit,
+                kept_mib: kept,
+            })
+    }
+
+    /// How many queued disk jobs wait for the disk limit, by the machine whose limit holds them. A job that waits for
+    /// kept memory is not one.
     pub(super) fn disk_limit_waiters(&self) -> BTreeMap<String, usize> {
         let mut out: BTreeMap<String, usize> = BTreeMap::new();
         for j in self.store.live_arcs() {
@@ -138,12 +216,35 @@ impl Core {
                 continue;
             };
             for r in each {
-                if matches!(r.reason, WaitReason::DiskLimit { .. }) {
+                if matches!(r.reason, WaitReason::DiskLimit { kept_mib: 0, .. }) {
                     *out.entry(r.machine.clone()).or_default() += 1;
                 }
             }
         }
         out
+    }
+}
+
+/// Why queued job JOB waits for runner MACHINE, as the last placement said it.
+fn wait_on<'a>(job: &'a QJob, machine: &str) -> Option<&'a WaitReason> {
+    let Phase::Ready {
+        why: Why::Machines(each),
+        ..
+    } = &job.phase
+    else {
+        return None;
+    };
+    each.iter()
+        .find(|r| r.machine == machine)
+        .map(|r| &r.reason)
+}
+
+impl Queue {
+    /// Computes the numbers when a job of this turn ended: once, however many ended.
+    pub(super) fn publish_due(st: &mut Core) {
+        if let Some(now) = st.disk_limit.due.take() {
+            Self::publish_disk_limits(st, now);
+        }
     }
 }
 
