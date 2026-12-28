@@ -69,7 +69,7 @@ impl Start {
 impl Queue {
     /// OP on the recording's rows. An error of it is the recording's own: only one that took the whole transaction with it
     /// (a full disk) is the store's too.
-    fn record_disk(
+    pub(super) fn record_disk(
         st: &mut Core,
         op: impl FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send + 'static,
     ) {
