@@ -79,7 +79,7 @@ fn fill(a: &mut Atlases) {
             ),
             // premultiplied: no channel is over the alpha
             AtlasKind::Bgra => {
-                MaskData::Bgra(texels.map(|i| texel(i) << 24 | texel(i) / 2).collect())
+                MaskData::Bgra(texels.map(|i| (texel(i) << 24) | (texel(i) / 2)).collect())
             }
         };
         let mask = Mask {
@@ -146,7 +146,7 @@ fn prims(dice: &mut Dice, (w, h): (i32, i32), gaps: bool) -> Vec<Prim> {
             1 + dice.upto(h),
         );
         let strength = [0xff, 0xff, 0x90, 0x30][dice.roll(4) as usize];
-        let fill = strength << 24 | (dice.roll(0x100) * strength / 0xff) << 8 | (strength / 3);
+        let fill = (strength << 24) | ((dice.roll(0x100) * strength / 0xff) << 8) | (strength / 3);
         let radius = [0.0, 3.3, 9.0, 40.0][dice.roll(4) as usize];
         let (rect, argb) = (r, fill);
         out.push(match dice.roll(12) {
