@@ -4,12 +4,21 @@
 //! `nested.rs` and `resources.rs` are programs of their own (Cargo.toml says why).
 
 mod common;
+#[path = "common/grant.rs"]
+mod grant;
 #[path = "common/guest.rs"]
 mod guest;
+#[path = "common/world.rs"]
+mod world;
 
 mod buffers;
 mod conformance;
+mod ends;
 mod handles;
 mod limits;
+mod places;
+mod rights;
 mod runtime;
+mod texts;
+mod threads;
 mod ui;

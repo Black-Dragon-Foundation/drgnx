@@ -74,11 +74,15 @@ fn an_extension_cannot_extend_another_extensions_chord() {
         .expect_err("B's chord could never be reached");
     assert_eq!(e.kind(), villa::Kind::Refused);
     assert_eq!(run(&k, "C-y C-z"), Resolution::None);
-    // in another context it is reachable, so it is fine
+    // a context in which A's chord holds too is refused; one in which it cannot hold is fine
     k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "language == rust")
+        .expect_err("A's chord holds everywhere");
+    k.bind_by(&ext("a"), "C-u", "ext/a/undo", "language == go")
+        .expect("in go only");
+    k.bind_by(&ext("b"), "C-u C-z", "ext/b/zap", "language == rust")
         .expect("another context");
     assert_eq!(
-        k.resolve(&chord("C-y C-z"), &rust()),
+        k.resolve(&chord("C-u C-z"), &rust()),
         Resolution::Command("ext/b/zap".into())
     );
 }
@@ -215,8 +219,9 @@ fn the_users_level_wins_over_every_extension() {
             Resolution::None,
             "the extension's own chord is gone"
         );
-        // a later extension binding of the same chord does not take it back
-        k.bind_by(&ext("c"), "C-y", "ext/c/other", "").expect("C's");
+        // a later extension binding of the same chord is refused
+        k.bind_by(&ext("c"), "C-y", "ext/c/other", "")
+            .expect_err("the chord is bound");
         assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
         // deciding again replaces the earlier decision
         k.rebind_by_user("ext/b/tab", &chord("C-t"), "C-c t")
@@ -224,7 +229,7 @@ fn the_users_level_wins_over_every_extension() {
             .write(b)
             .expect("no file: nothing to write");
         assert_eq!(run(&k, "C-c t"), Resolution::Command("ext/b/tab".into()));
-        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/c/other".into()));
+        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/a/yank".into()));
         assert_eq!(k.overrides().len(), 1);
     })
     .unwrap();
@@ -501,4 +506,34 @@ fn a_chord_is_written_so_it_reads_back_the_same() {
         let keys = chord(c);
         assert_eq!(chord(&lykill::format_chord(&keys)), keys, "{c}");
     }
+}
+
+#[test]
+fn an_extension_cannot_take_a_chord_that_overlaps_a_bound_one() {
+    let mut k = Keymap::new();
+    k.bind("C-s", "save", "").expect("the editor's");
+    k.bind("C-t", "tab", "language == rust").expect("rust's");
+    k.bind("C-y", "go", "language == go").expect("go's");
+    let mut taken = Vec::new();
+    // equal, in the same context, in a narrower one, and in one that can hold at the same time
+    for (chord, when) in [
+        ("C-s", ""),
+        ("C-s", "view == editor"),
+        ("C-t", ""),
+        ("C-t", "view == editor"),
+    ] {
+        match k.bind_by(&ext("vim"), chord, "vim-take", when) {
+            Err(e) if e.kind() == villa::Kind::Refused => {}
+            other => taken.push(format!("{chord} where `{when}`: {other:?}")),
+        }
+    }
+    assert!(taken.is_empty(), "{taken:#?}");
+    // contexts that cannot both hold do not clash
+    k.bind_by(&ext("vim"), "C-y", "vim-yank", "language == rust")
+        .expect("another language");
+    // nobody takes another extension's chord either
+    let e = k
+        .bind_by(&ext("other"), "C-y", "other-yank", "language == rust")
+        .expect_err("vim's chord");
+    assert_eq!(e.kind(), villa::Kind::Refused);
 }

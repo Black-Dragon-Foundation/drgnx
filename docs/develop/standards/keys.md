@@ -38,15 +38,16 @@ so a test moves it by hand).
 started a chord with, by an extension: `Keymap::bind_by` refuses an extension origin with `Refused`.
 
 **An extension's bindings** (the API's `keys.bind`) name its own commands (`ext/<extension>/…`) or commands exposed to extensions, never
-the editor's, and may not be the start of a chord that is bound (`C-x` over `C-x C-f`).
+the editor's. An extension may not take a chord that is bound, that starts a bound chord (`C-x` over `C-x C-f`) or that
+extends one, wherever the two contexts can hold at once.
 
 When a profile is layered after an extension's binding (`Keymap::layer`), the prefix check runs again: an extension binding that
 the profile makes a prefix is dropped, and the editor posts a notice naming the extension and the command.
 
-**Contexts.** The prefix checks (`bind_by`, `layer`) compare two bindings only when they have the same context: a binding for
-Rust files is not a prefix of one for Go files. An extension also may not bind a chord that *extends* a bound chord (A binds
-`C-y`, B asks for `C-y C-z`: `C-y` is reached first, so B's chord could never run); that is refused with `refused`, in
-the same context only.
+**Contexts.** The checks (`bind_by`, `layer`) compare two bindings when some context can make both hold
+(`When::overlaps`): a binding for Rust files does not clash with one for Go files, but it does clash with a binding that
+has no context. An extension also may not bind a chord that *extends* a bound chord (A binds `C-y`, B asks for
+`C-y C-z`: `C-y` is reached first, so B's chord could never run). A refusal is `refused`.
 
 **The user rebinds a clash without touching the extension.** Every binding an extension asks for is kept as a `Wanted`
 (extension, command, chord, context, and what became of it: bound, refused, dropped, rebound or unbound). A refused or dropped

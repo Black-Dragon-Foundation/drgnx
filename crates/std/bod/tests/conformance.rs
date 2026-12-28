@@ -46,6 +46,7 @@ fn cmd(id: &'static str, exposure: Exposure) -> Command {
             line: line!(),
         },
         exposure,
+        needs: None,
     }
 }
 

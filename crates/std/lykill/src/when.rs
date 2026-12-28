@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 const MAX_TOKENS: usize = 256;
 const MAX_DEPTH: usize = 32;
+/// The most contexts [`When::overlaps`] tries.
+const MAX_CASES: usize = 10_000;
 
 /// A term's value in a context.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -53,6 +55,22 @@ enum Expr {
     Or(Box<Expr>, Box<Expr>),
     /// term, value, negated
     Cmp(String, Term, bool),
+}
+
+/// The terms of E, each with the strings and bools that E compares it with.
+fn collect<'a>(e: &'a Expr, terms: &mut BTreeMap<&'a str, Vec<Term>>) {
+    match e {
+        Expr::True => {}
+        Expr::Term(t) => {
+            terms.entry(t).or_default();
+        }
+        Expr::Not(e) => collect(e, terms),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            collect(a, terms);
+            collect(b, terms);
+        }
+        Expr::Cmp(t, v, _) => terms.entry(t).or_default().push(v.clone()),
+    }
 }
 
 /// A parsed context expression.
@@ -241,6 +259,41 @@ impl When {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether some context makes both A and B hold (none: always holds). Past [`MAX_CASES`] contexts to try, yes.
+    pub fn overlaps(a: Option<&When>, b: Option<&When>) -> bool {
+        let both = [a, b];
+        let mut terms: BTreeMap<&str, Vec<Term>> = BTreeMap::new();
+        for when in both.into_iter().flatten() {
+            collect(&when.expr, &mut terms);
+        }
+        let mut cases: usize = 1;
+        for values in terms.values_mut() {
+            values.extend([
+                Term::Bool(true),
+                Term::Bool(false),
+                Term::Str(String::new()),
+                // a string that no expression names
+                Term::Str("\u{0}".to_string()),
+            ]);
+            // one more: the context may not have the term
+            cases = cases.saturating_mul(values.len() + 1);
+        }
+        if cases > MAX_CASES {
+            return true;
+        }
+        (0..cases).any(|mut case| {
+            let mut cx = KeyContext::new();
+            for (name, values) in &terms {
+                let at = case % (values.len() + 1);
+                case /= values.len() + 1;
+                if let Some(value) = values.get(at) {
+                    cx.terms.insert((*name).to_string(), value.clone());
+                }
+            }
+            both.iter().all(|w| w.is_none_or(|w| w.holds(&cx)))
+        })
     }
 
     pub fn holds(&self, cx: &KeyContext) -> bool {

@@ -7,4 +7,6 @@
 pub const WIT: &str = include_str!("../drgnx.wit");
 
 /// The package line, as the file spells it.
-pub const PACKAGE: &str = "drgnx:api@0.1.0";
+pub const PACKAGE: &str = "drgnx:api@0.2.0";
+
+pub mod rights;
