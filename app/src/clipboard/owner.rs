@@ -575,7 +575,7 @@ impl Thread {
         let told = Told {
             number,
             pieces: log.pieces().to_vec(),
-            no_disk: log.no_disk().filter(|why| *why != NoDisk::NoFolder),
+            no_disk: log.no_disk(),
             deleted,
         };
         // the acts that are left go to the disk also when the UI is gone

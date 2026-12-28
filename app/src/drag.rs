@@ -9,9 +9,7 @@ use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
 use skel::event::{NHSHELL_MOD_ALT, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT};
-use smidja::{
-    Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
-};
+use smidja::{Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone};
 
 use crate::frame::{App, Changed};
 use crate::models::workbench::{Group, Tab};

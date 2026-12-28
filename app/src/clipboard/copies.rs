@@ -566,12 +566,12 @@ impl App {
         }
         // in the pause nothing is taken, so nothing is read
         if std::mem::take(&mut self.copies.opened) && !self.pieces.paused() {
-            self.look_at(desk.paste());
+            self.look_at_offer(desk.paste());
         }
     }
 
     /// GOT is on the clipboard: the text of another program is a piece.
-    fn look_at(&mut self, got: villa::Result<Option<Pasted>>) {
+    fn look_at_offer(&mut self, got: villa::Result<Option<Pasted>>) {
         let Pasted { clip, secret, .. } = match got {
             Ok(Some(pasted)) if !pasted.ours => pasted,
             Ok(_) => return,

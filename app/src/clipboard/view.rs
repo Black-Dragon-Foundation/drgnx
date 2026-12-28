@@ -46,6 +46,9 @@ enum Came {
     Text(Box<Document>),
 }
 
+/// The tab, the number of the search or the text, and what came.
+type Find = (u64, u64, Came);
+
 /// A search that runs.
 struct Waits {
     number: u64,
@@ -90,10 +93,7 @@ pub(crate) struct Views {
     /// The texts of each window that had the keys, the last one last ([`super::target`]).
     pub(super) targets: BTreeMap<u64, Vec<TabId>>,
     pub(super) presses: VecDeque<Press>,
-    came: (
-        mpsc::Sender<(u64, u64, Came)>,
-        mpsc::Receiver<(u64, u64, Came)>,
-    ),
+    came: (mpsc::Sender<Find>, mpsc::Receiver<Find>),
     /// The last number that a search or a text has.
     last: u64,
     /// The tab whose text shows a place once it is read, the line, and the text that was there.
@@ -117,7 +117,9 @@ impl Default for Views {
             came: mpsc::channel(),
             last: 0,
             place: None,
-            desktop: String::new(),
+            desktop: stig::var(stig::DESKTOP_VAR)
+                .and_then(|names| names.rsplit(':').next().map(str::to_owned))
+                .unwrap_or_default(),
         }
     }
 }
@@ -231,6 +233,7 @@ impl View {
             filter: Filter::All,
             here: false,
             opened: true,
+            front: false,
             filters_open: false,
             text_open: false,
             more_open: false,
@@ -1116,13 +1119,13 @@ impl App {
             return "Nothing new is kept now.".to_owned();
         }
         let words = match self.pieces.no_disk() {
-            None => "",
+            // the live editor always has a folder: only a test or a scene has none
+            None | Some(NoDisk::NoFolder) => "",
             Some(NoDisk::OtherProgram) => "History is not kept here: another drgnx has it.",
             Some(NoDisk::Newer { .. }) => "History is not kept here: a newer drgnx wrote it.",
             Some(NoDisk::Trouble(why)) => {
                 return format!("New pieces stay only until drgnx closes: {why}.");
             }
-            Some(NoDisk::NoFolder) => "New pieces stay only until drgnx closes.",
         };
         words.to_owned()
     }

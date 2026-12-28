@@ -307,6 +307,8 @@ impl Lua {
                         Some(b) => b.clone(),
                         None => docs.pres.by_type.get(t.name).cloned(),
                     };
+                    // what agents may not see stays so in another form too
+                    let user_only = before.as_ref().is_some_and(|e| e.user_only);
                     m.saved.insert(t.name, before);
                     let ctx = self.ctx.clone();
                     let form = Rc::new(
@@ -323,6 +325,7 @@ impl Lua {
                             form,
                             menu: menu.iter().map(|c| CommandId::from(c.as_str())).collect(),
                             default: default.as_deref().map(CommandId::from),
+                            user_only,
                         },
                     );
                 }
