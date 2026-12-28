@@ -219,7 +219,8 @@ fn the_scenes_of_a_files_states_show_them() {
                 "file-notsaved-light",
                 "Not saved: the file changed. Choose first.",
             ),
-            ("file-whole-dark", "Keep all of mine"),
+            ("file-whole-dark", "your text would replace all of it"),
+            ("file-whole-dark", "removes the red lines from the file"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             // a notice is a document of its own, over the window's

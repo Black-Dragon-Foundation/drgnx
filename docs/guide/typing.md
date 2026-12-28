@@ -152,8 +152,10 @@ With unsaved text, the editor compares the lines:
   button again, or `escape`, to go back.
 - "Keep mine" keeps your lines where you and the file changed the same ones. The other lines that changed in the file come in
   beside your text, with their marks. One undo takes the choice back, and the strip asks again.
-- When the editor cannot tell which lines changed, the strip says "The two texts cannot be merged". Then "Keep all of mine"
-  keeps your whole text, and a save writes it over all that the file has.
+  You cannot take it back after a save. After a new start of the editor you can do it only when the choice brought lines
+  in; when there is nothing to undo, a notice says so.
+- When the editor cannot tell which lines changed, the strip says that no merge is possible. Then "Keep all of mine"
+  keeps your whole text, and a save writes it over all that the file has. "See both" shows in red the lines that go away.
 - "Keep my text" keeps your whole text over the file of the other branch.
 - After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.

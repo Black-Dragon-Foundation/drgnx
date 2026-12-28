@@ -150,7 +150,7 @@ pub(crate) fn strip_of(state: &DocState, name: &str, mine: Option<&Head>, whole:
         ask => ask.word(),
     };
     let rest = if ask == WHOLE {
-        "The two texts cannot be merged.".to_owned()
+        "No merge is possible: your text would replace all of it.".to_owned()
     } else {
         rest
     };
@@ -676,7 +676,7 @@ strip_command!(
 strip_command!(
     "file.keep-mine",
     "Keep your text",
-    "Your unsaved text stays, and the file changes when you save. When the same lines changed in the file, your lines stay and the other lines of the file come in; one undo takes the choice back."
+    "Your unsaved text stays, and the file changes when you save. When the same lines changed in the file, your lines stay and the other lines of the file come in. Undo takes the choice back until you save."
 );
 strip_command!(
     "file.keep-disk",
@@ -840,7 +840,10 @@ mod tests {
         let state = conflicted(Conflict::DiskChanged { hash: [0; 32] });
         let strip = strip_of(&state, "a.rs", None, true);
         assert_eq!(strip.ask, "whole");
-        assert_eq!(strip.rest, "The two texts cannot be merged.");
+        assert_eq!(
+            strip.rest,
+            "No merge is possible: your text would replace all of it."
+        );
         // a question that has no merge anyway stays as it is
         let gone = strip_of(&conflicted(Conflict::Gone), "a.rs", None, true);
         assert_eq!(gone.ask, "gone");

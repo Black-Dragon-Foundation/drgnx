@@ -25,27 +25,33 @@ pub const KEEP_MINE: &str = "file.keep-mine";
 /// A "Keep mine" that no save has followed yet, to take it back.
 #[derive(Clone, Debug)]
 pub(super) struct Chosen {
-    /// The file as the document knew it before the choice.
-    file: FileText,
+    /// The hash of the file as the document knew it before the choice, and the text, when that was known.
+    disk: [u8; 32],
+    file: Option<Rope>,
     head: Option<Head>,
     /// The step with the lines that came in; none when no line did.
     step: Option<EventId>,
     /// The history's number of the text after the choice.
     node: u64,
+    /// No merge was possible ([`Document::keeps_whole`]).
+    whole: bool,
 }
 
 impl Chosen {
-    pub(super) fn new(
-        file: FileText,
+    /// The choice whose lines came in as STEP, over the file as it was (WAS), with the text number NODE after it.
+    pub(super) fn merged(
+        was: FileText,
         head: Option<Head>,
         step: Option<EventId>,
         node: u64,
     ) -> Chosen {
         Chosen {
-            file,
+            disk: was.hash,
+            file: Some(was.text),
             head,
             step,
             node,
+            whole: false,
         }
     }
 
@@ -61,13 +67,8 @@ impl Chosen {
         let Some((n, step)) = found else {
             return Ok(None);
         };
-        let file = taken_text(unsaved, n)?;
-        Ok(file.map(|file| Chosen {
-            file,
-            head: unsaved.head.clone(),
-            step: Some(step),
-            node: 0,
-        }))
+        let was = taken_text(unsaved, n)?;
+        Ok(was.map(|was| Chosen::merged(was, unsaved.head.clone(), Some(step), 0)))
     }
 }
 
@@ -76,8 +77,9 @@ impl Chosen {
 pub(super) struct Unchosen {
     record: Disk,
     journal: Option<Arc<Journal>>,
-    from: Option<Rope>,
-    to: Rope,
+    /// The file's text now, and the one before the choice. With one of them not known the record has no change, and a
+    /// restart does not know the text either.
+    texts: Option<(Rope, Rope)>,
     /// The choice brought lines in, which the undo takes out.
     pub(super) has_step: bool,
 }
@@ -90,12 +92,14 @@ impl Unchosen {
             return Ok(false);
         };
         let mut record = self.record;
-        if let Some(from) = &self.from {
-            record.edits = steps_from(&text_of(from)?, &text_of(&self.to)?);
+        let mut to = None;
+        if let Some((from, before)) = self.texts {
+            record.edits = steps_from(&text_of(&from)?, &text_of(&before)?);
+            to = Some(before);
         }
-        let to = self.to;
-        let put = journal.append_disk(b, record, Box::new(move || to.to_vec()));
-        Ok(put.is_ok())
+        // only a record that leaves nothing unsaved asks for the text
+        let text = Box::new(move || to.map_or_else(|| Ok(Vec::new()), |to| to.to_vec()));
+        Ok(journal.append_disk(b, record, text).is_ok())
     }
 }
 
@@ -133,14 +137,14 @@ impl Document {
         else {
             return None;
         };
-        let (hash, text) = self.disk.zip(self.file.clone())?;
-        let file = FileText { text, hash };
-        Some(Chosen::new(
-            file,
-            self.head.clone(),
-            None,
-            self.history.node(),
-        ))
+        Some(Chosen {
+            disk: self.disk?,
+            file: self.file.clone(),
+            head: self.head.clone(),
+            step: None,
+            node: self.history.node(),
+            whole: self.keeps_whole(),
+        })
     }
 
     /// Whether the next undo of the user takes back a choice.
@@ -167,15 +171,14 @@ impl Document {
                 doc: self.id,
                 path: self.binding.clone(),
                 step: None,
-                file: chosen.file.hash,
+                file: chosen.disk,
                 edits: Vec::new(),
                 clean: false,
                 head: chosen.head.clone(),
                 time_ms: now_ms(),
             },
             journal: self.journal_of_step(),
-            from: self.file.clone(),
-            to: chosen.file.text.clone(),
+            texts: self.file.clone().zip(chosen.file.clone()),
             has_step: chosen.step.is_some(),
         })
     }
@@ -192,11 +195,11 @@ impl Document {
                 hash: self.disk,
                 text: self.file.take(),
                 git: self.head.clone().map(crate::head::Git::at),
-                whole: false,
+                whole: chosen.whole,
             });
         }
-        self.disk = Some(chosen.file.hash);
-        self.file = Some(chosen.file.text);
+        self.disk = Some(chosen.disk);
+        self.file = chosen.file;
         self.head = chosen.head;
         self.saved_node = None;
         self.before = None;

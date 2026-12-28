@@ -172,16 +172,23 @@ fn groups(hunks: Vec<Hunk>, end: usize) -> Vec<(Range<usize>, Vec<Hunk>)> {
     out
 }
 
+/// What the view says when "Keep all of mine" would take away the lines that only the file has.
+const WHOLE_NOTE: &str = "\"Keep all of mine\" removes the red lines from the file when you save.";
+
+/// The row that says TEXT over the lines.
+fn heading_row(text: String) -> CompareRow {
+    CompareRow {
+        text,
+        ..CompareRow::default()
+    }
+}
 /// The rows that say how the text THEIRS became OURS, under headings that say TITLE.
 fn rows(theirs: &str, ours: &str, title: &str) -> Vec<CompareRow> {
     // the diff ends a line at a lone carriage return, and an editor does not
     let plain = |t: &str| t.replace("\r\n", "\n").replace('\r', "\u{240d}");
     let (a_text, b_text) = (plain(theirs), plain(ours));
     let (a, b) = (lines(&a_text), lines(&b_text));
-    let head = |text: String| CompareRow {
-        text,
-        ..CompareRow::default()
-    };
+    let head = heading_row;
     let of = |all: &[&str], at: usize, kind: u64| CompareRow {
         kind,
         number: at as u64 + 1,
@@ -283,6 +290,8 @@ struct Texts {
     theirs: Rope,
     ours: Rope,
     title: String,
+    /// What the user must know before a choice, above the rows.
+    note: Option<&'static str>,
 }
 
 /// What a view can compare now.
@@ -317,11 +326,13 @@ fn unsaved(d: &skjal::Document) -> Now {
         Some(Ask::Text | Ask::Read) => (d.file_text(), "the file before".to_owned()),
         Some(Ask::Absent | Ask::Gone | Ask::Save) | None => return Now::Nothing,
     };
+    let whole = d.keeps_whole() && ask_of(d.state()) == Some(Ask::Disk);
     Now::Texts(Box::new(Texts {
         key: (d.version().clone(), conflict_of(d)),
         theirs: theirs.cloned().unwrap_or_else(none),
         ours: d.buffer().rope().clone(),
         title: format!("{title} \u{2192} your text"),
+        note: whole.then_some(WHOLE_NOTE),
     }))
 }
 
@@ -388,6 +399,7 @@ impl App {
             theirs,
             ours: text,
             title: "the file \u{2192} your kept text".to_owned(),
+            note: None,
         }))
     }
 
@@ -427,11 +439,15 @@ impl App {
         let ask = c.ask;
         c.runs = true;
         c.asked = Some(texts.key);
-        let (theirs, ours, title) = (texts.theirs, texts.ours, texts.title);
+        let (theirs, ours, title, note) = (texts.theirs, texts.ours, texts.title, texts.note);
         let work = move |_: &saman::Blocking| {
             let (theirs, ours) = (theirs.to_vec()?, ours.to_vec()?);
             let text = String::from_utf8_lossy;
-            Ok(rows(&text(&theirs), &text(&ours), &title))
+            let mut all = rows(&text(&theirs), &text(&ours), &title);
+            if let Some(note) = note {
+                all.insert(0, heading_row(note.to_owned()));
+            }
+            Ok(all)
         };
         self.work_then("app:compare", work, move |app, got| {
             app.take_rows(TabId(tab), ask, got);

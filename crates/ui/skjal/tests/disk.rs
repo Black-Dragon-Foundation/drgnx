@@ -352,6 +352,17 @@ fn with_no_base_keep_mine_keeps_the_whole_text() {
         assert!(matches!(why(&d), Conflict::DiskChanged { .. }));
         assert!(d.keeps_whole());
         assert!(d.mine().is_none());
+        // the file's text may still be the choice: then the whole text is one to keep
+        let keeping = d.keeping(WhyKept::KeptFile).expect("a file's text");
+        let all = keeping.text().expect("the text").text;
+        assert_eq!(all, b"1 one\ntwo\nthree\n");
+        d = keep_mine(b, d);
+        is_dirty(&d);
+        // an undo gives the same question back
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        assert_eq!(text(&d), "1 one\ntwo\nthree\n");
+        assert!(matches!(why(&d), Conflict::DiskChanged { .. }));
+        assert!(d.keeps_whole());
         d = keep_mine(b, d);
         d.save(b).expect("saves");
         assert_eq!(

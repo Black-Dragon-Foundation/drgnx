@@ -219,7 +219,7 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
                 docs.place_cursors(&mut app.engine, view, &[[(4, 38), (4, 38)]]);
             }
         }
-        Some("compare" | "yours") => {
+        Some("compare" | "yours" | "whole") => {
             app.strip_command(WINDOW, "file.compare", None)?;
             wait_for_rows(b, app)?;
         }

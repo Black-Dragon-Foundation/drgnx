@@ -927,7 +927,7 @@ impl Document {
             self.chosen = None;
         } else if choice {
             let (step, node) = (s.step.as_ref().map(|s| s.first), self.history.node());
-            let of = |file| Chosen::new(file, self.head.clone(), step, node);
+            let of = |file| Chosen::merged(file, self.head.clone(), step, node);
             self.chosen = was.clone().map(of);
         }
         let same = self.disk == Some(s.now.hash);
