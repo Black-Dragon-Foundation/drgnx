@@ -343,6 +343,22 @@ fn boxes(b: &saman::Blocking, name: &str) -> Vec<Bx> {
         .collect()
 }
 
+// Proves: the made-up open of a recent project is said on that project's row, not at "Open folder…".
+#[test]
+fn an_opening_recent_project_says_so_on_its_own_row() {
+    saman::entry(|b| {
+        for name in [
+            "start-opening-dark",
+            "start-opening-light",
+            "start-opening-hc",
+        ] {
+            let all = boxes(b, name);
+            let row = |said: &str| row_of(&all, text(&all, said));
+            assert_eq!(row("Opening\u{2026}"), row("aurora"), "{name}");
+        }
+    })
+    .unwrap();
+}
 /// The box of the text that reads TEXT.
 fn text(all: &[Bx], text: &str) -> usize {
     all.iter()

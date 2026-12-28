@@ -331,22 +331,65 @@ fn a_rows_ring_lies_over_the_surface_of_its_state() {
         "surface {fill:?}, ring {edge:?}"
     );
 }
+// Proves: a dimmed text is in the theme's faded colour in every theme; on a selection high contrast keeps the
+// selection's own ink, and there each of the two is at least 7:1 on every ground that it is drawn on.
 #[test]
-fn a_dimmed_text_keeps_its_full_colour_in_high_contrast_only() {
-    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
-        let (prims, _, t) = drawn_in(theme, |ui| {
-            ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+fn a_dimmed_text_is_faded_and_on_a_selection_high_contrast_keeps_its_ink() {
+    for (theme, selected) in [
+        ("dark", false),
+        ("light", false),
+        ("high-contrast", false),
+        ("high-contrast", true),
+    ] {
+        let (prims, _, t) = drawn_in(theme, move |ui| {
+            let mut row = ui.row(move |ui| {
+                ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+            });
+            if selected {
+                row.shows(State::Selected);
+            }
         });
-        let fg = t.colour(Token::Fg).to_argb();
+        let want = if selected { Token::Fg } else { Token::Faded };
         let drawn = runs(&prims);
         assert_eq!(drawn.len(), 1, "{theme}");
         assert_eq!(
-            drawn[0].2 == fg,
-            full,
-            "{theme}: {:#x} of {fg:#x}",
-            drawn[0].2
+            drawn[0].2,
+            t.colour(want).to_argb(),
+            "{theme}, selected {selected}"
         );
+        if theme != "high-contrast" {
+            continue;
+        }
+        let grounds: &[Token] = if selected {
+            &[Token::Sel, Token::SelQuiet]
+        } else {
+            &[Token::Editor, Token::Panel, Token::Raised, Token::Hover]
+        };
+        for &ground in grounds {
+            let ratio = contrast(drawn[0].2, t.colour(ground).to_argb());
+            assert!(
+                ratio >= 7.0,
+                "{ratio:.2} on {ground:?}, selected {selected}"
+            );
+        }
     }
+}
+
+/// The contrast ratio of two opaque colours.
+fn contrast(a: u32, b: u32) -> f32 {
+    let light = |argb: u32| {
+        let channel = |shift: u32| {
+            let c = ((argb >> shift) & 0xff) as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 // Proves: the palette's card has the ring of the theme's modal width, and the field that is its head has no ring of
