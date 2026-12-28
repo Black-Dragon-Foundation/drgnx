@@ -80,6 +80,7 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 must not link tokio takes `stund` with `default-features = false`). Days and civil dates are `stund::civil_from_days(days)`
 and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-01), and the text forms are above. A leap
 year, a month's length or a weekday is worked out from those two, never written again in another crate.
+`stund::local(secs)` is the civil day and the minute of it in the time zone of this machine: what a user reads.
 
 **Enforced by:** clippy's `disallowed-methods` on the calls above and `disallowed-types` on the instants (xtask's test
 `a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), the scan rule `no-timeout-verdict` (the result of an awaited `timeout(..)` or `real_timeout(..)`, or of a channel's
