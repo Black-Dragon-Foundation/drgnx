@@ -69,15 +69,58 @@ enum Item {
     Others(Delta),
 }
 
+impl Item {
+    /// How much memory it takes.
+    fn bytes(&self) -> usize {
+        let held = match self {
+            Item::Own(g) => g.back.bytes() + (g.before.len() + g.after.len()) * size_of::<Caret>(),
+            Item::Others(r) => r.bytes(),
+        };
+        size_of::<Item>() + held
+    }
+}
+
 /// The steps of one side, the newest last: each one's way back is over the text that the items above it leave when they
 /// are taken back.
 #[derive(Clone, Debug, Default)]
-struct Side(Vec<Item>);
+struct Side {
+    items: Vec<Item>,
+    /// How much memory the items take.
+    bytes: usize,
+}
 
 impl Side {
+    fn push(&mut self, item: Item) {
+        self.bytes += item.bytes();
+        self.items.push(item);
+    }
+
+    fn pop_item(&mut self) -> Option<Item> {
+        let item = self.items.pop()?;
+        self.bytes -= item.bytes();
+        Some(item)
+    }
+
+    /// The oldest steps go when the side takes more than MOST bytes, down to a little less, so that not each new step
+    /// moves them all. The newest step stays, however large it is.
+    fn trim(&mut self, most: usize) {
+        if self.bytes <= most {
+            return;
+        }
+        let own = |i: &Item| matches!(i, Item::Own(_));
+        let newest = self.items.iter().rposition(own).unwrap_or(0);
+        let mut n = 0;
+        // what others did stands on a step: it goes with it
+        while n < newest && (self.bytes > most - most / 8 || !own(&self.items[n])) {
+            self.bytes -= self.items[n].bytes();
+            n += 1;
+        }
+        self.items.drain(..n);
+    }
+
     /// The newest step, and what others did after it.
     fn top(&self) -> Option<(&Group, Option<&Delta>)> {
-        match self.0.as_slice() {
+        match self.items.as_slice() {
             [.., Item::Own(g)] => Some((g, None)),
             [.., Item::Own(g), Item::Others(r)] => Some((g, Some(r))),
             _ => None,
@@ -86,26 +129,25 @@ impl Side {
 
     /// Others changed the text by `change`.
     fn others(&mut self, change: &Delta) {
-        match self.0.last_mut() {
+        match self.pop_item() {
             None => {}
-            Some(Item::Others(r)) => *r = r.compose(change),
-            Some(Item::Own(_)) => self.0.push(Item::Others(change.clone())),
+            Some(Item::Others(r)) => self.push(Item::Others(r.compose(change))),
+            Some(own) => {
+                self.push(own);
+                self.push(Item::Others(change.clone()));
+            }
         }
     }
 
     /// Takes the newest step off. What others did after it stays, as it is with the step taken back. Also gives what they
     /// did after the step, over the text with the step.
     fn pop(&mut self) -> Option<(Group, Delta)> {
-        let r = match self.0.last() {
-            Some(Item::Others(_)) => self.0.pop(),
-            _ => None,
+        let (r, own) = match self.pop_item() {
+            Some(Item::Others(r)) => (r, self.pop_item()),
+            own => (Delta::default(), own),
         };
-        let r = match r {
-            Some(Item::Others(r)) => r,
-            _ => Delta::default(),
-        };
-        let Some(Item::Own(mut g)) = self.0.pop() else {
-            self.0.clear();
+        let Some(Item::Own(mut g)) = own else {
+            *self = Side::default();
             return None;
         };
         let (back, left) = g.back.cross(&r);
@@ -122,7 +164,7 @@ impl Side {
     /// ([`History::drop_gone`]).
     fn take(&mut self, id: EventId) -> Option<(Group, Delta)> {
         let has = |i: &Item| matches!(i, Item::Own(g) if g.id == id);
-        if !self.0.iter().any(has) {
+        if !self.items.iter().any(has) {
             return None;
         }
         loop {
@@ -155,12 +197,28 @@ impl Stack {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// How much memory the undo steps of one writer in one text may take, and the steps that were taken back as much again.
+const UNDO_BYTES: usize = 64 << 20;
+
+#[derive(Clone, Debug)]
 pub(crate) struct History {
     stacks: BTreeMap<Whose, Stack>,
     /// The number of the text now, and the last number that was given.
     node: u64,
     last: u64,
+    /// [`UNDO_BYTES`].
+    most: usize,
+}
+
+impl Default for History {
+    fn default() -> History {
+        History {
+            stacks: BTreeMap::new(),
+            node: 0,
+            last: 0,
+            most: UNDO_BYTES,
+        }
+    }
 }
 
 impl History {
@@ -203,20 +261,26 @@ impl History {
             StepKind::Typed { continues } => {
                 let to = self.fresh();
                 stack.redo = Side::default();
-                match stack.undo.0.last_mut() {
-                    Some(Item::Own(g)) if continues => {
+                match stack.undo.pop_item() {
+                    Some(Item::Own(mut g)) if continues => {
                         g.back = back.compose(&g.back);
                         g.after.clone_from(&step.after);
                         g.to = to;
+                        stack.undo.push(Item::Own(g));
                     }
-                    _ => stack.undo.0.push(Item::Own(Group {
-                        id: step.first,
-                        back,
-                        before: step.before.clone(),
-                        after: step.after.clone(),
-                        from: was,
-                        to,
-                    })),
+                    top => {
+                        if let Some(top) = top {
+                            stack.undo.push(top);
+                        }
+                        stack.undo.push(Item::Own(Group {
+                            id: step.first,
+                            back,
+                            before: step.before.clone(),
+                            after: step.after.clone(),
+                            from: was,
+                            to,
+                        }));
+                    }
                 }
                 stack.open = grow.map(|g| (g, step.after.clone()));
             }
@@ -243,7 +307,7 @@ impl History {
                     Some((g, _)) => (g.after, g.before),
                     None => (step.before.clone(), step.after.clone()),
                 };
-                to_side.0.push(Item::Own(Group {
+                to_side.push(Item::Own(Group {
                     id: of,
                     back,
                     before,
@@ -254,6 +318,9 @@ impl History {
                 stack.open = None;
             }
         }
+        for side in [&mut stack.undo, &mut stack.redo] {
+            side.trim(self.most);
+        }
         self.stacks.insert(whose, stack);
     }
 
@@ -261,8 +328,10 @@ impl History {
     fn others_than(&mut self, whose: Option<Whose>, change: &Delta) {
         for (w, s) in &mut self.stacks {
             if Some(*w) != whose {
-                s.undo.others(change);
-                s.redo.others(change);
+                for side in [&mut s.undo, &mut s.redo] {
+                    side.others(change);
+                    side.trim(self.most);
+                }
                 s.open = None;
             }
         }
@@ -314,5 +383,82 @@ impl History {
     /// The number of the text now: the same number is the same text, back by undo and redo.
     pub(crate) fn node(&self) -> u64 {
         self.node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory).
+
+    use skra::{DocId, StepEdit, Version};
+
+    use super::*;
+
+    fn typed(by: u8, seq: u64, at: usize, text: String) -> Step {
+        let caret = |p| vec![Caret { anchor: p, head: p }];
+        Step {
+            doc: DocId(1),
+            first: EventId {
+                writer: WriterId([by; 16]),
+                seq,
+            },
+            parents: Version::default(),
+            time_ms: 0,
+            kind: StepKind::Typed { continues: false },
+            user: by == 1,
+            before: caret(at),
+            after: caret(at + text.chars().count()),
+            edits: vec![StepEdit {
+                at,
+                del: text,
+                ins: String::new(),
+            }],
+        }
+    }
+
+    fn held(h: &History) -> usize {
+        let items = &h.stacks[&Whose::User].undo.items;
+        items.iter().map(Item::bytes).sum()
+    }
+
+    #[test]
+    fn the_oldest_steps_go_when_the_undo_steps_take_too_much_memory() {
+        let mut h = History {
+            most: 100_000,
+            ..History::default()
+        };
+        for i in 0..500 {
+            h.record(&typed(1, i, 0, "x".repeat(1_000)), None);
+            // what another writer does between them counts too
+            h.record(&typed(2, i, 0, "y".repeat(100)), None);
+            let undo = &h.stacks[&Whose::User].undo;
+            assert!(undo.bytes <= 100_000, "{} bytes", undo.bytes);
+            assert_eq!(undo.bytes, held(&h), "the sum is the items'");
+            assert!(matches!(undo.items.first(), Some(Item::Own(_))));
+        }
+        let undo = &h.stacks[&Whose::User].undo;
+        let ids: Vec<u64> = undo
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Own(g) => Some(g.id.seq),
+                Item::Others(_) => None,
+            })
+            .collect();
+        assert!(ids.len() > 50, "{} steps are kept", ids.len());
+        let newest: Vec<u64> = (500 - ids.len() as u64..500).collect();
+        assert_eq!(ids, newest, "the oldest went");
+    }
+
+    #[test]
+    fn the_newest_step_stays_however_large_it_is() {
+        let mut h = History {
+            most: 1_000,
+            ..History::default()
+        };
+        h.record(&typed(1, 0, 0, "a".to_owned()), None);
+        h.record(&typed(1, 1, 0, "b".repeat(5_000)), None);
+        assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 1));
+        assert_eq!(h.stacks[&Whose::User].undo.items.len(), 1);
     }
 }

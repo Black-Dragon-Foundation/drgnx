@@ -313,6 +313,53 @@ mod selection {
     }).unwrap();
     }
 
+    /// The bytes of another client, read by a thread of ours for as long as the client may still give them.
+    #[test]
+    fn an_ask_waits_on_its_own_thread_until_the_offer_goes() {
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let (mut shell, _) = focused(b, &rec);
+            let offer = |types: &str, silent: bool| {
+                let reply = rec.control(
+                    b,
+                    &format!(
+                        r#"{{"cmd":"offer","kind":"clipboard","types":{{{types}}},"silent":{silent}}}"#
+                    ),
+                );
+                assert!(reply.contains("\"ok\":true"), "{reply}");
+            };
+            let ask = |shell: &mut WaylandShell, mime: &str| {
+                match shell.selection_ask(NHSHELL_SEL_CLIPBOARD, mime) {
+                    Ok(Asked::Later { read, stop }) => (read, stop),
+                    Ok(Asked::Now(bytes)) => panic!("{bytes:?} with no read"),
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            offer(r#""text/plain":"from the recorder""#, false);
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/plain"]);
+            let (read, _stop) = ask(&mut shell, "text/plain");
+            assert_eq!(read(b, 1000).as_deref(), Ok(&b"from the recorder"[..]));
+            let (read, _stop) = ask(&mut shell, "text/plain");
+            assert_eq!(read(b, 4), Err(ShellError::NoMem), "more than it may be");
+            // a client that never writes: a new selection ends the read
+            offer(r#""text/html":"never sent""#, true);
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/html"]);
+            let (read, _stop) = ask(&mut shell, "text/html");
+            let waits = saman::spawn_thread("ask", move |b| read(b, 1000)).unwrap();
+            offer(r#""text/plain":"new""#, true);
+            let ended = saman::join(b, waits).expect("the thread");
+            assert_eq!(ended, Err(ShellError::State));
+            // and so does the host that wants it no more
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/plain"]);
+            let (read, stop) = ask(&mut shell, "text/plain");
+            let waits = saman::spawn_thread("ask", move |b| read(b, 1000)).unwrap();
+            drop(stop);
+            let ended = saman::join(b, waits).expect("the thread");
+            assert_eq!(ended, Err(ShellError::State));
+        })
+        .unwrap();
+    }
+
     #[test]
     fn primary_selection_round_trip() {
         saman::entry(|b| {

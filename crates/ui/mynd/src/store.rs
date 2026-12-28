@@ -340,20 +340,22 @@ impl DocStore {
             d.state().editable()?;
             let mut sels = v.cursors.get(s.me, d.buffer())?;
             if sels.is_empty() {
-                sels.push(Sel { anchor: 0, head: 0 });
+                sels.push(Sel::caret(0));
             }
             let Some(typed) = make(d, &sels) else {
                 return Ok(false);
             };
+            // the cursors that the step brings together are one, in the undo step too
+            let after: Vec<Sel> = skjal::join(&typed.after).into_iter().map(|j| j.1).collect();
             let step = skjal::NewStep {
                 by: s.me,
                 user: true,
                 edits: typed.edits,
                 before: carets_of(&sels),
-                after: carets_of(&typed.after),
+                after: carets_of(&after),
                 how: typed.how,
             };
-            (v.doc, step, typed.after)
+            (v.doc, step, after)
         };
         let by = new.by;
         skjal::step_in(b, &Door { store: self, doc }, new)?;
@@ -362,7 +364,7 @@ impl DocStore {
     }
 
     /// The end of one write in document DOC by BY: the cursors of BY in a view go to CARETS (its number, and where they
-    /// are), and the one version is published. In the writer's turn.
+    /// are), the folds there that hide one of them open, and the one version is published. In the writer's turn.
     fn landed(
         &self,
         doc: DocId,
@@ -376,6 +378,8 @@ impl DocStore {
             let buf = s.docs.get(doc)?.buffer();
             if let Some(v) = s.views.get_mut(&at).filter(|v| v.doc == doc) {
                 v.cursors.set(by, buf, sels);
+                let heads: Vec<usize> = sels.iter().map(|s| s.head).collect();
+                v.folds.open_at(buf, &heads)?;
             }
         }
         self.shared.owner.transition(straumr::Delta::Docs {
@@ -474,17 +478,38 @@ impl DocStore {
     }
 
     /// Wait until every document's journal is on disk (a close, a test's restart): the handles are taken under the
-    /// lock, the wait is made off it.
+    /// lock, the wait is made off it. A journal that failed does not stop the others; the last failure is given.
     pub fn sync_journals(&self, b: &saman::Blocking) -> villa::Result<()> {
         let handles: Vec<skjal::JournalSync> = saman::lock(&self.shared.state)
             .docs
             .iter()
             .filter_map(Document::journal_sync)
             .collect();
+        let mut done = Ok(());
         for h in handles {
-            h.sync(b)?;
+            done = h.sync(b).and(done);
         }
-        Ok(())
+        done
+    }
+
+    /// Why the text of document DOC that is typed now is only in memory ([`Document::trouble`]).
+    pub fn trouble(&self, doc: DocId) -> Option<skra::Trouble> {
+        saman::lock(&self.shared.state)
+            .docs
+            .get(doc)
+            .ok()?
+            .trouble()
+    }
+
+    /// The journal of document DOC is tried again when it failed: it starts with the whole text of now.
+    pub(crate) fn keep(&self, b: &saman::Blocking, doc: DocId) -> villa::Result<()> {
+        let _turn = self.shared.writer.enter(b);
+        skjal::keep_in(b, &Door { store: self, doc })
+    }
+
+    /// The event numbers of the documents' set.
+    pub fn seq_space(&self) -> skjal::SeqSpace {
+        saman::lock(&self.shared.state).docs.seq_space()
     }
 
     /// Edits written through the one writer.

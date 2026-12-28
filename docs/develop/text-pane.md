@@ -76,7 +76,7 @@ tab (`App::refuse_edit`).
 
 ## The cursor and the selection
 
-Each view has its own cursor and selection (the view's in the document store), so two panes on one file keep two. The
+Each view has its own cursors and selections (the view's in the document store), so two panes on one file keep two sets. The
 moves are in `crates/ui/mynd/src/view/motion.rs`:
 
 - A step is one grapheme. A line ends before its `\r`. A move never goes past the last line that is drawn.
@@ -98,6 +98,40 @@ edge scrolls one line for each frame callback (`App::drag_tick`), so it takes no
 text; beyond a side edge the view follows the selection along a long line. The release, a leave of the pointer and the
 close of the window or view end the drag. A move changes its own window only.
 
+## Several cursors
+
+A view has a list of cursors (`skjal::Sel`), and the first of the list is the main one: the newest. The view, the status
+bar and an input method follow the main one only. `crates/ui/mynd/src/view/many.rs` makes them.
+
+- Every move, selection, delete and insert acts at each cursor. The edits of one command are one step of the journal and one
+  undo, and the undo gives all the cursors back.
+- Cursors that meet, and selections that overlap, become one (`skjal::join`).
+- Each cursor keeps the column that it wants for Up and Down.
+- `cursor.next-match` with nothing selected selects the word, and then looks for whole words only. With a selection it looks
+  for that text as it is.
+- A drag with `alt+shift` selects a column: one selection for each row that reaches the column.
+- `cursor.undo` takes back the last change of the cursors, 50 of them. An edit ends that.
+- A copy keeps one part for each cursor. A paste gives one part to each cursor when the counts are the same (parts of our
+  own copy, or the lines of a text of another program), else each cursor gets all of it.
+- `skjal::CURSORS_MOST` (10,000) is the limit. A command that would go over it changes nothing, and a notice says so
+  (`App::too_many`).
+- An edit in a closed fold opens the fold.
+
+The cost of a key grows with the number of cursors, not with the length of the file. `vefr::reads` counts the pieces of text
+that a thread reads, and `app/tests/many.rs` compares that count for files and cursors of two sizes.
+
+## Lines
+
+`crates/ui/mynd/src/view/lines.rs` has the edits that know lines: the indent, Enter, and the commands that delete, move, copy,
+join and open lines. A line that two cursors are in is changed once.
+
+- The indent of a file is what the status bar says (`indent_of`: the first 200 lines). A file with none gets 4 spaces.
+- Tab goes to the next level at a cursor. With a selection over more than one line it indents these lines, but not the empty
+  ones.
+- Enter starts the new line with the blanks of the line before. Between an opening bracket and its closing one it makes a
+  line with one level more. It knows no other rule of a language.
+- `tab` is an indent in a text, so `focus.next` and `focus.previous` (`f6`, `shift+f6`) move the focus out of it.
+
 ## Typing
 
 The path of a key: `App::key` gives a typed character to `App::view_input`, which calls `Documents::type_text`. That makes
@@ -105,19 +139,36 @@ one `skjal::NewStep`, and `DocStore` writes it to the journal and then changes t
 frame draws the rows that changed.
 
 - One press is one step, and one step is one record of the journal: after a crash it is there whole or not at all.
-- A run of typing is one undo step (`skjal::Grow`). `Documents::end_step` ends it; `App::run_id` calls that for each command
-  that is not a delete.
+- A run of typing is one undo step (`skjal::Grow`), however long it is. `Documents::end_step` ends it; `App::run_id` calls that
+  for each command that is not a delete.
 - An undo writes the inverse as a new step ([documents](documents.md), "Undo").
-- A paste is read from the clipboard between two keys (`App::turn`): the keys after it wait for its text, so they stay in
-  their order.
 - The first edit of a file copies the text that was opened to the journal's folder, so that a restart has the text that the
   steps stand on.
-- The composed text of an input method is an inlay of the view (`set_inlay`). It is in no document, no journal and no other
-  pane.
+- The composed text of an input method is an inlay of the view (`set_inlay`) at the main cursor. It is in no document, no
+  journal and no other pane. A press ends it.
+- An edit in a preview tab keeps the tab.
+
+**A paste never waits on the UI thread** (`app/src/paste.rs`). The place of the paste is taken at the key
+(`mynd::PastePlace`: an anchor for each cursor). Text that the editor itself copied goes in at once. Another program gives its
+text when it likes: a thread reads it (`skel`'s `selection_ask`), and a message brings it to the app.
+
+- What the user typed at the place since the key stays after the text of the paste. Two pastes stay in the order of their
+  keys, whichever text comes first.
+- The paste is one undo step. The cursors stay where the user has them, unless nothing happened since the key.
+- The wait ends when the text is there, when the offer is replaced or its program goes away (a notice says so), when the tab
+  closes, or with an undo when nothing was typed since. No timer is used.
+- One paste takes at most 64 MiB.
 
 What is not saved is told by the document's state. `App::mark_file_tabs` reads it for the tabs, the Explorer and the status
 bar. A text that is not saved outlives its tab and its window: `App::release` keeps such a document. At a start
-`skjal::unsaved_files` finds them in the journals, on a thread of the pool (`App::scan_unsaved`).
+`skjal::unsaved_files` finds them in the journals, on a thread of the pool (`App::scan_unsaved`). A journal that cannot be read
+is named to the user and kept.
+
+A journal that cannot be written (a full disk) stops neither typing nor a save. The status bar says "Your unsaved text is not
+protected" until it can be written again ([streams](streams.md), "When the journal cannot be written").
+
+`ctrl+s` during a save is remembered: the file is saved again when the first save ends. The end of the program waits for the
+text to be on the disk (`App::keep_unsaved`).
 
 ## The scroll bar
 

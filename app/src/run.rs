@@ -11,6 +11,7 @@ use crate::args::Args;
 use crate::chooser::Request;
 use crate::chrome::Mode;
 use crate::frame::{App, Changed, WindowAct};
+use crate::paste::Pasted;
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, start_step, trace};
@@ -18,8 +19,8 @@ use crate::turn::Desktop;
 use glitnir::layer::LayerKind;
 use glitnir::pool::Leases;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellResult,
-    WindowDesc,
+    Asked, NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend,
+    ShellError, ShellResult, WindowDesc,
 };
 use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
@@ -215,6 +216,12 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     }
     raster.end();
     shell.backend().close();
+    if app.saves_pending() > 0 {
+        // the disk of a file does not answer. The end of the pool would wait for it, and the process ends without that:
+        // the file is whole, old or new, and the text is in the journal
+        tracing::warn!("the editor ends while a file is written");
+        std::mem::forget(app);
+    }
     outcome
 }
 
@@ -349,8 +356,25 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -
     None
 }
 
-/// How long another program has to give the text of the clipboard, once it is asked: nothing says that it never will.
-const PASTE_WAIT_MS: u32 = 1000;
+/// The text of the clipboard's BYTES.
+fn clip_text(bytes: Vec<u8>) -> villa::Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| villa::Error::invalid("The text on the clipboard is not UTF-8."))
+}
+
+/// Why another program's text did not come.
+fn no_text(e: ShellError) -> villa::Error {
+    match e {
+        ShellError::State => villa::Error::unavailable(
+            "The clipboard changed before its program gave the text. Copy it again, then paste.",
+        ),
+        ShellError::NoMem => villa::Error::refused(format!(
+            "The text on the clipboard is larger than {} MiB.",
+            mynd::PASTE_MAX >> 20
+        )),
+        e => skel::shell::error(e, "read the clipboard"),
+    }
+}
 /// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
@@ -383,7 +407,7 @@ impl Desktop for ShellDesk<'_> {
         self.dialog.insert(request.window, request);
     }
 
-    fn paste(&mut self) -> villa::Result<Option<String>> {
+    fn paste(&mut self) -> villa::Result<Option<Pasted>> {
         const TEXT: &str = "text/plain;charset=utf-8";
         let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
         let backend = self.shell.backend();
@@ -395,12 +419,19 @@ impl Desktop for ShellDesk<'_> {
         else {
             return Ok(None);
         };
-        let bytes = backend
-            .selection_read(clipboard, mime, PASTE_WAIT_MS)
-            .map_err(read)?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| villa::Error::invalid("The text on the clipboard is not UTF-8."))
+        Ok(Some(
+            match backend.selection_ask(clipboard, mime).map_err(read)? {
+                Asked::Now(bytes) => Pasted::Now(clip_text(bytes)?),
+                Asked::Later { read, stop } => Pasted::Later {
+                    read: Box::new(move |b| {
+                        read(b, mynd::PASTE_MAX)
+                            .map_err(no_text)
+                            .and_then(clip_text)
+                    }),
+                    stop,
+                },
+            },
+        ))
     }
 
     fn text(&mut self, id: u32) -> Option<String> {

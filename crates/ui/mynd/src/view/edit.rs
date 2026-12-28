@@ -1,4 +1,4 @@
-//! What the user's keys do to the text of a view: typing, erasing, a new line, a paste, a cut, undo and redo. Each one is
+//! What the user's keys do to the text of a view: typing, erasing, a new line, a cut, undo and redo. Each one is
 //! one step through the one writer (`DocStore::step`), at every one of the user's cursors; the view then shows the cursor.
 //! A document that takes no edit refuses with the reason in words (`skjal::DocState::editable`), and nothing changes.
 
@@ -13,29 +13,39 @@ use super::motion::Body;
 use crate::host::Documents;
 use crate::store::Typed;
 
-/// The step that puts the text of PUT (by the cursor's place in SELS, and the selection) in place of its range at each of
-/// SELS; none when nothing changes. Ranges that meet share what goes. The cursors keep their order.
-fn at_each(
+/// What a delete key takes when nothing is selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Erase {
+    /// The character before the cursor, or after it: a whole grapheme, or a whole line ending.
+    Back,
+    Forward,
+    /// Up to the start of the word before the cursor, or to the end of the one after it, in the line; at the end of the
+    /// line that is there, its line ending.
+    WordBack,
+    WordForward,
+    /// Up to the end of the line; at the end of it, the line ending.
+    LineEnd,
+}
+
+/// The step that puts the text of PUT (by the cursor's place in the order of the text, and the selection) in place of its
+/// range at each of SELS; none when nothing changes. Ranges that meet share what goes. The cursors keep their order.
+pub(super) fn at_each(
     sels: &[Sel],
     how: How,
     mut put: impl FnMut(usize, &Sel) -> (Range<usize>, String),
 ) -> Option<Typed> {
     let mut order: Vec<usize> = (0..sels.len()).collect();
-    order.sort_by_key(|i| sels[*i].anchor.min(sels[*i].head));
+    order.sort_by_key(|i| sels[*i].range().start);
     let mut after = sels.to_vec();
     let mut edits = Vec::with_capacity(sels.len());
     // the end of what went, in the text before; and how many chars went and came until there
     let (mut end, mut gone, mut came) = (0, 0, 0);
-    for i in order {
-        let (range, ins) = put(i, &sels[i]);
+    for (place, i) in order.into_iter().enumerate() {
+        let (range, ins) = put(place, &sels[i]);
         let at = range.start.max(end);
         let del = range.end.max(at) - at;
         let n = ins.chars().count();
-        let caret = at - gone + came + n;
-        after[i] = Sel {
-            anchor: caret,
-            head: caret,
-        };
+        after[i] = Sel::caret(at - gone + came + n);
         gone += del;
         came += n;
         end = at + del;
@@ -46,12 +56,8 @@ fn at_each(
     (!edits.is_empty()).then_some(Typed { edits, after, how })
 }
 
-fn range_of(s: &Sel) -> Range<usize> {
-    s.anchor.min(s.head)..s.anchor.max(s.head)
-}
-
 /// The line ending of BUF: that of its first line.
-fn line_ending(buf: &Buffer) -> &'static str {
+pub(super) fn line_ending(buf: &Buffer) -> &'static str {
     let end = buf.line_chars(0).map_or(0, |r| r.end);
     if buf.lines() > 1 && end > 0 && buf.slice(end - 1..end) == "\r" {
         "\r\n"
@@ -61,7 +67,7 @@ fn line_ending(buf: &Buffer) -> &'static str {
 }
 
 /// TEXT with the line endings of BUF.
-fn with_endings(buf: &Buffer, text: &str) -> String {
+pub(super) fn with_endings(buf: &Buffer, text: &str) -> String {
     if !text.contains(['\n', '\r']) {
         return text.to_owned();
     }
@@ -74,7 +80,7 @@ fn with_endings(buf: &Buffer, text: &str) -> String {
 
 impl Documents {
     /// One step of the user in view V, as MAKE gives it; then the view shows the cursor.
-    fn step_view(
+    pub(super) fn step_view(
         &mut self,
         b: &saman::Blocking,
         e: &mut Engine,
@@ -128,56 +134,43 @@ impl Documents {
             } else {
                 How::Grow(Grow::Type)
             };
-            at_each(sels, how, |_, s| (range_of(s), text.clone()))
+            at_each(sels, how, |_, s| (s.range(), text.clone()))
         })
     }
 
-    /// A new line at the cursor of view V, with the line ending of the file.
+    /// A new line at each cursor of view V, with the line ending of the file and the blanks that its line starts with;
+    /// between an opening and a closing bracket, a line of one level more, and the closing bracket on its own line.
     pub fn new_line(
         &mut self,
         b: &saman::Blocking,
         e: &mut Engine,
         v: Obj<ViewModel>,
     ) -> villa::Result<()> {
-        self.type_text(b, e, v, "\n", true)
+        self.step_view(b, e, v, super::lines::new_line)
     }
 
-    /// TEXT comes in at the cursor of view V from the clipboard, as one undo step.
-    pub fn paste_text(
-        &mut self,
-        b: &saman::Blocking,
-        e: &mut Engine,
-        v: Obj<ViewModel>,
-        text: &str,
-    ) -> villa::Result<()> {
-        self.type_text(b, e, v, text, true)
-    }
-
-    /// The selection of view V goes; with none, the character before the cursor (BACK) or the one after it: a whole
-    /// grapheme, or a whole line ending.
+    /// The selections of view V go; with none, what WHAT says of each cursor. A run of deletes of characters to one side is
+    /// one undo step; each delete of a word or of the rest of a line is one of its own.
     pub fn erase(
         &mut self,
         b: &saman::Blocking,
         e: &mut Engine,
         v: Obj<ViewModel>,
-        back: bool,
+        what: Erase,
     ) -> villa::Result<()> {
         self.step_view(b, e, v, |d, sels| {
             let body = Body::of(d);
-            let how = if sels.iter().any(|s| s.anchor != s.head) {
-                How::Make
-            } else if back {
-                How::Grow(Grow::DeleteBack)
-            } else {
-                How::Grow(Grow::DeleteForward)
+            let how = match what {
+                _ if sels.iter().any(|s| !s.is_empty()) => How::Make,
+                Erase::Back => How::Grow(Grow::DeleteBack),
+                Erase::Forward => How::Grow(Grow::DeleteForward),
+                _ => How::Make,
             };
             at_each(sels, how, |_, s| {
-                let range = if s.anchor != s.head {
-                    range_of(s)
-                } else if back {
-                    body.left(s.head)..s.head
+                let range = if s.is_empty() {
+                    body.erased(s.head, what)
                 } else {
-                    s.head..body.right(s.head)
+                    s.range()
                 };
                 (range, String::new())
             })
@@ -201,7 +194,8 @@ impl Documents {
         })
     }
 
-    /// The selection of view V goes, and its text is given for the clipboard; none with nothing selected.
+    /// The selections of view V go, and their text is given for the clipboard; none with nothing selected. A cursor with
+    /// nothing selected deletes nothing.
     pub fn cut_selection(
         &mut self,
         b: &saman::Blocking,
@@ -211,7 +205,9 @@ impl Documents {
         self.editable(v)?;
         let text = self.copy_selection(v)?;
         if text.is_some() {
-            self.erase(b, e, v, true)?;
+            self.step_view(b, e, v, |_, sels| {
+                at_each(sels, How::Make, |_, s| (s.range(), String::new()))
+            })?;
         }
         Ok(text)
     }
@@ -256,34 +252,26 @@ impl Documents {
 mod tests {
     use super::*;
 
-    fn caret(at: usize) -> Sel {
-        Sel {
-            anchor: at,
-            head: at,
-        }
-    }
-
     #[test]
     fn a_change_at_each_cursor_moves_the_ones_after_it_and_keeps_their_order() {
-        let sels = [caret(9), Sel { anchor: 4, head: 2 }, caret(0)];
-        let t =
-            at_each(&sels, How::Make, |i, s| (range_of(s), "x".repeat(i + 1))).expect("a change");
+        let sels = [Sel::caret(9), Sel { anchor: 4, head: 2 }, Sel::caret(0)];
+        let t = at_each(&sels, How::Make, |i, s| (s.range(), "x".repeat(i + 1))).expect("a change");
         let edits: Vec<(usize, usize, usize)> =
             t.edits.iter().map(|e| (e.at, e.del, e.ins.len())).collect();
-        assert_eq!(edits, [(0, 0, 3), (2, 2, 2), (9, 0, 1)]);
-        assert_eq!(t.after, [caret(13), caret(7), caret(3)]);
+        assert_eq!(edits, [(0, 0, 1), (2, 2, 2), (9, 0, 3)]);
+        assert_eq!(t.after, [Sel::caret(13), Sel::caret(5), Sel::caret(1)]);
     }
 
     #[test]
     fn two_cursors_whose_changes_meet_take_each_character_once() {
         // backspace at 2 and 3, and at the start of the text, where nothing goes
-        let sels = [caret(0), caret(2), caret(3)];
+        let sels = [Sel::caret(0), Sel::caret(2), Sel::caret(3)];
         let back = |_: usize, s: &Sel| (s.head.saturating_sub(2)..s.head, String::new());
         let t = at_each(&sels, How::Make, back).expect("a change");
         let edits: Vec<(usize, usize)> = t.edits.iter().map(|e| (e.at, e.del)).collect();
         assert_eq!(edits, [(0, 2), (2, 1)]);
-        assert_eq!(t.after, [caret(0), caret(0), caret(0)]);
-        assert!(at_each(&[caret(0)], How::Make, back).is_none());
+        assert_eq!(t.after, [Sel::caret(0), Sel::caret(0), Sel::caret(0)]);
+        assert!(at_each(&[Sel::caret(0)], How::Make, back).is_none());
     }
 
     #[test]

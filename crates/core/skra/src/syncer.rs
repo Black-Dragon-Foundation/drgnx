@@ -3,21 +3,27 @@
 //! its queue (0 idle wakeups). An appender never waits on it: a send on an unbounded queue. A crash loses at most the
 //! records of the last batch.
 
+use std::fs::File;
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::segment::Inner;
+use crate::segment::{Inner, refused};
 
 /// Records written together.
 pub const BATCH: usize = 256;
 /// The longest the first record of a batch waits for company.
 pub const BATCH_WAIT: Duration = Duration::from_millis(4);
 
+/// What gives the first frame of a segment that the syncer makes, off the thread that asks for it.
+pub(crate) type First = Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>;
+
 pub(crate) enum Job {
     /// `bytes`, whole frames, to the end of the segment's file.
     Write { seg: Arc<Inner>, bytes: Vec<u8> },
+    /// The segment's file is made, empty, and `first` is written to it. A segment that cannot be made has failed.
+    Start { seg: Arc<Inner>, first: First },
     /// Everything queued before this is on disk: answer.
     Flush { reply: Sender<()> },
 }
@@ -85,6 +91,10 @@ fn process(b: &saman::Blocking, batch: Vec<Job>) {
                     None => pending.push((seg, bytes)),
                 }
             }
+            Job::Start { seg, first } => {
+                commit(b, &mut pending);
+                seg.start(b, first);
+            }
             Job::Flush { reply } => {
                 commit(b, &mut pending);
                 saman::delivered(reply.send(()), "a log flush's waiter");
@@ -104,16 +114,37 @@ impl Inner {
     /// Writes `bytes` to the end of the file and makes them durable; on a failure the segment is failed for good
     /// (its appenders and `sync` say so) and nothing more is written to it.
     fn write_out(&self, b: &saman::Blocking, bytes: &[u8]) {
-        if self.is_failed() {
+        let Some(file) = self.file().filter(|_| !self.is_failed()) else {
             return;
-        }
-        let mut f = &self.file;
-        let done = f
-            .write_all(bytes)
-            .and_then(|()| eitri::sync::data(b, &self.file));
-        match done {
+        };
+        match self.put(b, file, bytes) {
             Ok(()) => self.advance_flushed(bytes.len() as u64),
-            Err(e) => self.fail(&e.to_string()),
+            Err(e) => self.fail(&e.into()),
+        }
+    }
+
+    fn put(&self, b: &saman::Blocking, mut file: &File, bytes: &[u8]) -> std::io::Result<()> {
+        refused(self.path())?;
+        file.write_all(bytes)?;
+        eitri::sync::data(b, file)
+    }
+
+    /// Makes the segment's file and writes `first` to it.
+    fn start(&self, b: &saman::Blocking, first: First) {
+        let made = || -> villa::Result<(File, u64)> {
+            if let Some(dir) = self.path().parent() {
+                eitri::fs::create_dir_all(b, dir)?;
+            }
+            let file = eitri::open_append(b, self.path(), Some(0o600))?;
+            // what an earlier try left is no whole frame
+            file.set_len(0)?;
+            let bytes = first()?;
+            self.put(b, &file, &bytes)?;
+            Ok((file, bytes.len() as u64))
+        };
+        match made() {
+            Ok((file, n)) => self.started(file, n),
+            Err(e) => self.fail(&e),
         }
     }
 }

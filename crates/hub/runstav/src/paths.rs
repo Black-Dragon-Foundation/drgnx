@@ -165,6 +165,12 @@ pub fn journal_dir_in(streams: &Path, root: &Path) -> PathBuf {
     streams.join("journals").join(key)
 }
 
+/// The one folder of the journals of all the files that the editor opens, under the streams folder STREAMS: a file has one
+/// journal, whichever project opened it.
+pub fn file_journals_in(streams: &Path) -> PathBuf {
+    journal_dir_in(streams, Path::new("/"))
+}
+
 /// The cache folder: a name ending in "/" (Hrafn's models are under its `models/`).
 pub fn cache_dir(env: &Env) -> PathBuf {
     PathBuf::from(directory(&dirs(env).cache))

@@ -7,7 +7,7 @@ pub trait StreamPort: Send + Sync {
     fn journal_root(&self) -> PathBuf;
 
     /// How far the hub has taken the journal of `doc` (the `taken` rows of the hub's `streams/journal` answer). This asks
-    /// the hub and waits: only a save job's worker calls it, never the UI thread. `None`: the hub has not taken any of it,
-    /// or it did not answer; the caller then retires nothing.
+    /// the hub and waits: only a save job's worker calls it, never the UI thread. `None`: no hub reads it; a save then
+    /// retires all that the file has.
     fn taken(&self, doc: skra::DocId) -> Option<skra::JournalPos>;
 }

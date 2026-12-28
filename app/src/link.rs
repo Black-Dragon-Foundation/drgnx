@@ -18,14 +18,17 @@ pub enum Msg {
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
     Index(Box<crate::index::View>),
-    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
+    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the UI thread lands its result.
     Saved,
-    /// The journals of the project at ROOT were read at its opening (`app::unsaved`): these files have text that is not
-    /// saved.
+    /// A journal cannot be written, or can be again (`skjal::SeqSpace::on_trouble`): the texts say which.
+    Trouble,
+    /// The journals were read when the project at ROOT opened (`app::unsaved`): what they keep of its files.
     Unsaved {
         root: std::path::PathBuf,
-        files: Vec<std::path::PathBuf>,
+        found: skjal::Kept,
     },
+    /// The read of the clipboard for the paste of this number ended (`app::paste`): the paste has the text, or why not.
+    Pasted(u64),
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.

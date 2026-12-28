@@ -9,6 +9,7 @@
 
 mod anchor;
 mod buffer;
+mod find;
 mod mapped;
 mod original;
 mod rope;
@@ -22,3 +23,4 @@ pub use original::Original;
 pub use rope::Rope;
 pub use stamp::{Applied, Edit, Stamp, WriterKey};
 pub use summary::{Point, TextSummary};
+pub use text_tree::reads;

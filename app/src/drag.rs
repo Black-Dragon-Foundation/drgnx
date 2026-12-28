@@ -8,6 +8,7 @@
 use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
+use skel::event::{NHSHELL_MOD_ALT, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT};
 use smidja::{
     Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
 };
@@ -36,7 +37,7 @@ enum Held {
         grab: f32,
     },
     /// The text of a file's view: the selection goes from what the press selected (`grip`) to the pointer, last seen
-    /// at `at` (window px).
+    /// at `at` (window px); a drag of columns has a selection in each row.
     Select {
         view: Obj<ViewModel>,
         n: u64,
@@ -199,10 +200,14 @@ impl App {
             None if self.docs.docs().press_at(os, lp).is_some() => return None,
             None => {
                 let count = self.press_count(os, at, time_ns);
+                let press = (count, press_of(self.mods));
                 let docs = self.docs.documents();
-                let (view, grip) = docs.press_text(&mut self.engine, os, lp, count)?;
+                let (view, held) = docs.press_text(&mut self.engine, os, lp, press)?;
                 let n = docs.view_number(view);
-                Held::Select { view, n, grip, at }
+                match held {
+                    Ok(grip) => Held::Select { view, n, grip, at },
+                    Err(asked) => return Some(self.too_many(&asked)),
+                }
             }
         };
         let view = match held {
@@ -310,9 +315,13 @@ impl App {
                 }
                 let changed = docs.drag_text(&mut self.engine, view, grip, (x, y));
                 self.active_drag = Some(a);
-                if changed {
-                    self.sync_chrome();
-                    return self.dirty(os);
+                match changed {
+                    Ok(true) => {
+                        self.sync_chrome();
+                        return self.dirty(os);
+                    }
+                    Ok(false) => {}
+                    Err(asked) => return self.too_many(&asked),
                 }
                 // with no frame on its way, the first step beyond an edge is made here
                 if self.idle(os) {
@@ -339,8 +348,13 @@ impl App {
         };
         let lp = self.lp_at(os, at);
         let docs = self.docs.documents();
-        if docs.view_number(view) != n || !docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+        if docs.view_number(view) != n {
             return Changed::Nothing;
+        }
+        match docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+            Ok(true) => {}
+            Ok(false) => return Changed::Nothing,
+            Err(asked) => return self.too_many(&asked),
         }
         self.sync_chrome();
         self.dirty(os)
@@ -392,5 +406,17 @@ impl App {
                 Changed::Nothing
             }
         }
+    }
+}
+
+/// What a press on a text does with the shell's modifiers MODS held.
+fn press_of(mods: u32) -> mynd::Press {
+    let shift = mods & NHSHELL_MOD_SHIFT != 0;
+    let alt = mods & (NHSHELL_MOD_ALT | NHSHELL_MOD_META) != 0;
+    match (shift, alt) {
+        (false, false) => mynd::Press::One,
+        (false, true) => mynd::Press::Add,
+        (true, false) => mynd::Press::Extend,
+        (true, true) => mynd::Press::Columns,
     }
 }

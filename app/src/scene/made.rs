@@ -33,7 +33,9 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
     }
-    if let Some(scene) = typing(name) {
+    if let Some(scene) = super::many::scene(name) {
+        super::many::state(b, app, scene)?;
+    } else if let Some(scene) = typing(name) {
         typed(b, app, scene)?;
     } else if name.starts_with("file") || name.starts_with("goto-line") {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
@@ -70,12 +72,13 @@ fn typing(name: &str) -> Option<&str> {
         .then_some(scene)
 }
 
-const COMPANION: &str = "src/companion-window-header-and-toolbar.rs";
+pub(super) const COMPANION: &str = "src/companion-window-header-and-toolbar.rs";
+pub(super) const MAIN: &str = "// One reply for each request, oldest first.\nuse aurora::Gateway;\n\nfn main() {\n    \
+let mut gateway = Gateway::default()\n    gateway.run(30);\n}";
 
 /// The tabs and the texts of the typing scene SCENE. What is not saved was typed.
 fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
-    let main = "// One reply for each request, oldest first.\nuse aurora::Gateway;\n\nfn main() {\n    \
-                let mut gateway = Gateway::default()\n    gateway.run(30);\n}";
+    let main = MAIN;
     let companion = "//! The header of a companion window\n";
     match scene {
         "unsaved" => {
@@ -105,6 +108,10 @@ fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
             open(app, "README.md", "# aurora\n", smidja::How::Pin)?;
             let manifest = "[package]\nname = \"aurora\"\nversion = \"0.3.0\"\n";
             open(app, "Cargo.toml", manifest, smidja::How::Pin)?;
+            if let Some((_, view)) = app.shown_view(super::WINDOW) {
+                let docs = app.docs.documents();
+                docs.goto_line(&mut app.engine, view, 0, 9);
+            }
             app.say_window_unsaved(2, files.to_vec());
         }
         "next" => {
@@ -116,19 +123,23 @@ fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
             open_typed(b, app, "src/names.rs", NAMES, (0, 0, ""))?;
             let file = std::path::Path::new(ROOT).join("src/names.rs");
             app.split_file_tab(super::WINDOW, &file)?;
+            // the other pane keeps its own cursor
+            if let Some((_, view)) = app.shown_view(super::WINDOW) {
+                let docs = app.docs.documents();
+                docs.goto_line(&mut app.engine, view, 0, 25);
+            }
         }
     }
     Ok(())
 }
 
-/// The text of the `file-composing` scenes, and the place in it (line and column from 0) where the text is composed.
-const NAMES: &str = "// Names of the settings.\nconst TITLE: &str = \"\";\nconst SHORT: &str = \"\";\n\
+/// The text of the `file-composing` and `file-composed` scenes.
+pub(super) const NAMES: &str = "// Names of the settings.\nconst TITLE: &str = \"\";\nconst SHORT: &str = \"\";\n\
 const LONG: &str = \"The  page\";\n\nconst NEXT: &str = \"\u{5E9}\u{5DC}\u{5D5}\u{5DD} \";\n";
-pub(super) const COMPOSED_AT: (usize, usize) = (1, 21);
 
 /// The file NAME of the project, which takes edits, in a tab of its own: TEXT was read, and then the user typed at the line
 /// and the column (from 0) of TYPED.
-fn open_typed(
+pub(super) fn open_typed(
     b: &saman::Blocking,
     app: &mut App,
     name: &str,
@@ -152,6 +163,7 @@ fn open_typed(
     app.sync_chrome();
     Ok(())
 }
+
 /// The made-up home folder of the start page's scenes, so that a row shows it as `~`, and the first recent project.
 const HOME: &str = "/people/dev";
 const AURORA: &str = "/people/dev/src/aurora";
@@ -273,7 +285,7 @@ fn show_state(app: &mut App, state: &str) -> villa::Result<()> {
 }
 
 /// The file NAME of the project, with the text TEXT, in a tab (HOW).
-fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Result<()> {
+pub(super) fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Result<()> {
     let file = std::path::Path::new(ROOT).join(name);
     app.hold_made(file.clone(), skjal::Document::made(&file, text));
     app.open_tab(super::WINDOW, &file, how)?;
@@ -425,7 +437,19 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
                 item("main.rs", false, "modified"),
             ],
         ),
-        "composing" => (
+        "cursors" | "folds" => (
+            "modified",
+            vec![
+                item(companion, false, ""),
+                item("gateway.rs", false, "modified"),
+                item("main.rs", false, ""),
+            ],
+        ),
+        "columns" | "replaced" => (
+            "",
+            vec![item("main.rs", false, ""), item("rates.rs", false, "")],
+        ),
+        "composing" | "composed" => (
             "",
             vec![
                 item(companion, false, ""),
@@ -444,7 +468,8 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
     let mut top = vec![item("docs", true, ""), item("src", true, src_git)];
     match scene {
         "unsaved" => top.push(item("tests", true, "modified")),
-        "composing" => top.push(item("tests", true, "")),
+        "composing" | "composed" | "cursors" => top.push(item("tests", true, "")),
+        "limit" => top.insert(1, item("logs", true, "")),
         _ => {}
     }
     top.push(item("Cargo.toml", false, ""));
@@ -510,7 +535,8 @@ fn explorer(app: &mut App, name: &str) {
                 .collect(),
         ),
     ];
-    let folders = typing(name).map_or(folders, typing_folders);
+    let made = super::many::scene(name).or_else(|| typing(name));
+    let folders = made.map_or(folders, typing_folders);
     if let Some(x) = app.explorer.as_mut() {
         if empty {
             x.listed(root.clone(), Ok((Vec::new(), 0)));

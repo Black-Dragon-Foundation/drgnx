@@ -222,27 +222,32 @@ fn letter(
     );
 }
 
-/// The mark of a text that is not saved: a dot for a file, a ring (RING) for a closed folder that holds one. ALONE: no
-/// git mark is after it, so it stands in that mark's column.
-fn unsaved_mark(ui: &mut mynd::Ui, ring: bool, alone: bool) {
+/// A dot of SIDE px in TONE, filled, or a ring (RING).
+fn dot(ui: &mut mynd::Ui, side: f32, tone: mot::Token, ring: bool) {
+    let mut dot = ui.row(|_| {});
+    dot.width(Lp(side))
+        .height(Lp(side))
+        .round(mot::Token::RChip);
+    if ring {
+        dot.ring(tone).ring_width(1.5);
+    } else {
+        dot.fill(tone);
+    }
+}
+
+/// The mark of a folder that holds changes, in the column of the git letters; STALE: weaker.
+fn folder_mark(ui: &mut mynd::Ui, stale: bool) {
     use mynd::kit::size;
-    let mut row = ui.row(move |ui| {
+    let mut row = ui.row(|ui| {
         ui.spacer();
-        let mut dot = ui.row(|_| {});
-        dot.width(Lp(size::DOT))
-            .height(Lp(size::DOT))
-            .round(mot::Token::RChip);
-        if ring {
-            dot.ring(mot::Token::Muted).ring_width(1.5);
-        } else {
-            dot.fill(mot::Token::Muted);
-        }
+        dot(ui, size::GIT_DOT, mot::Token::Warn, false);
         ui.spacer();
     });
-    row.centre()
-        .width(Lp(if alone { size::GIT_MARK } else { size::DOT }));
+    row.centre().width(Lp(size::GIT_MARK));
+    if stale {
+        row.stale();
+    }
 }
-/// A folder the hub could not read: the reason in a box where its rows would be, with the folder's path to copy.
 fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     use mynd::kit::{Tone, size};
     ui.row(move |ui| {
@@ -356,32 +361,26 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
                     .colour(T::Error);
             },
         );
-        // before the git mark: 0 nothing, 1 a dot, 2 a ring, and 2 more when no git mark follows
+        // a text that is not saved, before the git mark: 1 a dot for a file, 2 a ring for a closed folder that holds one
         ui.switch(
             move |r| {
                 let f = f.get(r);
-                let folder = f.kind == "folder";
-                let marked = if folder {
-                    !f.git.is_empty()
-                } else {
-                    !mark_letter(&f.git).is_empty()
-                };
-                match (f.unsaved, folder) {
+                match (f.unsaved, f.kind == "folder") {
                     (false, _) => 0u8,
-                    (true, false) => 1 + if marked { 0 } else { 2 },
-                    (true, true) => 2 + if marked { 0 } else { 2 },
+                    (true, false) => 1,
+                    (true, true) => 2,
                 }
             },
             |ui, key| {
                 if *key != 0 {
-                    unsaved_mark(ui, *key % 2 == 0, *key > 2);
+                    dot(ui, mynd::kit::size::DOT, T::Muted, *key == 2);
                 }
             },
         );
         // a folder that holds changes has a dot; a file has its letter
         ui.when(
             move |r| f.get(r).kind == "folder" && !f.get(r).git.is_empty(),
-            move |ui| mark(ui, "\u{25cf}", T::Warn, stale),
+            move |ui| folder_mark(ui, stale),
         );
         letter(ui, f, &["modified"], "M", T::Warn, stale);
         letter(ui, f, &["added"], "A", T::Ok, stale);

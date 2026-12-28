@@ -1,16 +1,28 @@
 -- The status bar: the approved look's `.status`. 24 px high, 8 px of room at
--- each end, 2 px between the segments (20 px high, 6 px of room, radius 4). A segment with no text is not shown; the
--- ones at the right go first when the bar is narrow (the `drop` order).
+-- each end, 2 px between the segments (20 px high, 6 px of room, radius 4): each segment has 7 px of room, so that the
+-- two parts of the cursors' words stand together. A segment with no text is not shown; when the bar is narrow, the ones
+-- with the lowest `drop` go first, and no part is cut.
 local ui = require "drgnx.ui"
 
 local function seg(ui, opts, body)
   opts.height = 20
   opts.center = true
   opts.gap = 5
-  opts.pad = { x = 6 }
+  opts.pad = opts.pad or { x = 7 }
   opts.round = "r-chip"
   ui.row(opts, body)
 end
+
+-- the file's own words: the order in which they go, and the room of the two that are read as one
+local words = {
+  { name = "cursors", drop = 11, pad = { left = 7 } },
+  { name = "outside", drop = 9, pad = { right = 7 } },
+  { name = "cursor", drop = 12 },
+  { name = "indent", drop = 3 },
+  { name = "encoding", drop = 4 },
+  { name = "eol", drop = 5 },
+  { name = "language", drop = 6 },
+}
 
 local function tone(s)
   if s.hub_tone == "ok" then return "ok" end
@@ -20,16 +32,16 @@ local function tone(s)
 end
 
 ui.present("StatusBar", function(ui, s)
-  ui.row({ height = 24, center = true, gap = 2, pad = { x = 8 }, role = "status", label = "Status bar" }, function(ui)
+  ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
     ui.when(function() return s.branch ~= "" end, function(ui)
-      seg(ui, { drop = 7, press = "status.branch" }, function(ui)
+      seg(ui, { drop = 8, press = "status.branch" }, function(ui)
         ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.branch end, { style = "small" })
       end)
     end)
     -- a window with no project shows only the hub
     ui.when(function() return not s.empty end, function(ui)
-      seg(ui, { drop = 8 }, function(ui)
+      seg(ui, { drop = 10 }, function(ui)
         -- a count of zero is grey. The key of the switch says which counts are not zero: a build reads the key, never a field
         ui.switch(function() return "-" .. (s.errors > 0 and "e" or "") .. (s.warnings > 0 and "w" or "") end, function(ui, key)
           local errors = key:find("e", 1, true) and "error" or "zero-count"
@@ -45,7 +57,7 @@ ui.present("StatusBar", function(ui, s)
     end)
     -- an open that has no answer yet (`app/src/open.rs`), with the word that ends the wait
     ui.when(function() return s.opening ~= "" end, function(ui)
-      ui.row({ gap = 2, center = true }, function(ui)
+      ui.row({ center = true }, function(ui)
         seg(ui, {}, function(ui)
           ui.icon("folder-open", { width = 14, height = 14, colour = "muted" })
           ui.text(function() return "Opening " .. s.opening .. "\u{2026}" end, { style = "small" })
@@ -56,25 +68,32 @@ ui.present("StatusBar", function(ui, s)
       end)
     end)
     ui.when(function() return s.tests ~= "" end, function(ui)
-      seg(ui, { drop = 5 }, function(ui)
+      seg(ui, { drop = 7 }, function(ui)
         ui.icon("circle-check", { width = 14, height = 14, colour = "ok" })
         ui.text(function() return s.tests end, { style = "small", colour = "ok" })
       end)
     end)
     ui.when(function() return s.jobs > 0 end, function(ui)
-      seg(ui, { drop = 4 }, function(ui)
+      seg(ui, { drop = 7 }, function(ui)
         ui.icon("layers", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.jobs .. " jobs" end, { style = "small" })
       end)
     end)
     ui.spacer()
+    -- a crash would lose what is typed: it stays when the bar is narrow
+    ui.when(function() return s.not_kept ~= "" end, function(ui)
+      seg(ui, { drop = 13, role = "status" }, function(ui)
+        ui.icon("triangle-alert", { width = 14, height = 14, colour = "warn" })
+        ui.text(function() return s.not_kept end, { style = "small", colour = "warn" })
+      end)
+    end)
     ui.when(function() return s.unsaved ~= "" end, function(ui)
       seg(ui, { drop = 0 }, function(ui)
         ui.text(function() return s.unsaved end, { style = "small" })
       end)
     end)
     ui.when(function() return s.hub ~= "" end, function(ui)
-      seg(ui, { drop = 3 }, function(ui)
+      seg(ui, { drop = 1 }, function(ui)
         ui.icon("shield", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.hub end, { style = "small" })
       end)
@@ -85,13 +104,13 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.index end, { style = "small" })
       end)
     end)
-    -- the file's own words, one segment each. While the file is read they keep their room (`hold`), so that no other
+    -- one segment for each of the file's words. While the file is read they keep their room (`hold`), so that no other
     -- part of the bar moves
-    for _, name in ipairs({ "cursor", "indent", "encoding", "eol", "language" }) do
-      ui.when(function() return s[name] ~= "" end, function(ui)
+    for _, word in ipairs(words) do
+      ui.when(function() return s[word.name] ~= "" end, function(ui)
         ui.switch(function() return s.hold and "hold" or "shown" end, function(ui, key)
-          seg(ui, { drop = name == "cursor" and 9 or 1, unseen = key == "hold" }, function(ui)
-            ui.text(function() return s[name] end, { style = "small" })
+          seg(ui, { drop = word.drop, pad = word.pad, unseen = key == "hold" }, function(ui)
+            ui.text(function() return s[word.name] end, { style = "small" })
           end)
         end)
       end)

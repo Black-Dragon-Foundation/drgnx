@@ -9,8 +9,8 @@
 use kvardi::Lp;
 use tafl::{Obj, State};
 
-/// The funnel of the Explorer's filter, on its button and in its field.
-const FILTER: mynd::Icon = mynd::Icon("filter");
+/// The three lines of the Explorer's filter, on its button and in its field.
+const FILTER: mynd::Icon = mynd::Icon("list-filter");
 
 /// The head of a view: HEAD's title row, then its filter field (QUERY is the field's text, and the list of the group
 /// `explorer` is the one it drives) and the hub-away note.
@@ -165,7 +165,7 @@ pub fn install_agents(docs: &mut mynd::Documents) {
 }
 
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
-pub const ICONS: [&str; 4] = ["file-plus", "filter", "ellipsis", "unplug"];
+pub const ICONS: [&str; 4] = ["file-plus", "list-filter", "ellipsis", "unplug"];
 
 #[cfg(test)]
 mod tests;

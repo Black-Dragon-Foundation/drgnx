@@ -32,7 +32,7 @@ impl Documents {
     ) -> Handled {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         if plain && ev.key == KeyCode::Named(Named::Tab) {
-            return if self.tab(window, ev.shift) {
+            return if self.walk_focus(window, ev.shift) {
                 Handled::Yes
             } else {
                 Handled::No

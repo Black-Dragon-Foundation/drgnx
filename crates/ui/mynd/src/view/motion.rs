@@ -1,17 +1,20 @@
-//! The cursor and the selection of a view: the moves of the keys, the press and the drag of the pointer, and the view
-//! that follows the cursor. A view's selection is the store's ([`super::ViewModel`] shows that it changed); the pane
-//! keeps only the column that Up and Down want and the mark. A grapheme is one step, a move never goes past the last
-//! line that is drawn, and a line's end is before its `\r`.
+//! The cursors and the selections of a view: the moves of the keys, the press and the drag of the pointer, copy, and the
+//! view that follows the main cursor, which is the newest. Each one acts on all of the user's cursors (what makes more of
+//! them is in `many.rs`), and [`Documents::put`] is the one door through which they go. A view's selections are the
+//! store's ([`super::ViewModel`] shows that they changed); the pane keeps only the columns that Up and Down want, the mark
+//! and where the cursors were. A grapheme is one step, a move never goes past the last line that is drawn, and a line's
+//! end is before its `\r`.
 
 use std::ops::Range;
 
 use kvardi::Lp;
-use skjal::Sel;
+use skjal::{CURSORS_MOST, Sel};
 use skuggsja::{DisplayMap, DisplayPoint};
 use tafl::{Engine, Obj};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Seen, ViewModel, rows::sync_map};
+use super::many::TooMany;
+use super::{Erase, Seen, ViewModel, columns, rows::sync_map};
 use crate::block::BlockId;
 use crate::host::Documents;
 
@@ -24,7 +27,14 @@ const CLUSTER: usize = 128;
 /// The most bytes of text that one copy takes, and a larger selection is refused with its size. The frame thread makes
 /// the text, and the clipboard takes its bytes at once, once for each name it offers them under: it cannot ask for
 /// them when a paste comes.
-const COPY_MAX: usize = 8 << 20;
+pub(super) const COPY_MAX: usize = 8 << 20;
+
+/// What the user copied from several cursors: the text as the clipboard has it, and the part of each cursor in the order
+/// of the text. A paste of the same text at as many cursors gives one part to each.
+pub(crate) struct Copied {
+    pub text: String,
+    pub parts: Vec<String>,
+}
 
 /// Where a cursor goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,9 +53,22 @@ pub enum Motion {
     PageDown,
 }
 
+/// What a press on a text does to the cursors that are there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Press {
+    /// One cursor at the press, and no other.
+    One,
+    /// One more cursor, which is the main one.
+    Add,
+    /// The main selection goes to the press, and no other stays.
+    Extend,
+    /// One cursor at the press; its drag selects a rectangle of rows and columns.
+    Columns,
+}
+
 /// What a drag selects by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Unit {
+pub(super) enum Unit {
     Char,
     Word,
     Line,
@@ -57,23 +80,28 @@ pub struct Grip {
     unit: Unit,
     from: usize,
     to: usize,
+    /// The corner of the rectangle that a drag of columns selects.
+    corner: Option<DisplayPoint>,
 }
 
 /// The lines of a text, as a move and an edit walk over them.
 pub(super) struct Body<'a> {
     pub buf: &'a vefr::Buffer,
     /// The lines that are drawn ([`super::drawn_lines`]).
-    lines: usize,
+    pub lines: usize,
 }
 
 /// A view's text as a move reads it.
-struct Text<'a> {
+pub(super) struct Text<'a> {
     body: Body<'a>,
-    map: &'a DisplayMap,
-    sel: Sel,
-    seen: Seen,
-    top: usize,
-    left: usize,
+    pub map: &'a DisplayMap,
+    /// The user's selections, the main one first: never none.
+    pub sels: Vec<Sel>,
+    pub seen: Seen,
+    pub top: usize,
+    pub left: usize,
+    /// Where the columns of the rows of the last frame are.
+    pub rows: &'a columns::Rows,
 }
 
 impl<'a> std::ops::Deref for Text<'a> {
@@ -91,17 +119,18 @@ impl<'a> Body<'a> {
             lines: super::drawn_lines(doc),
         }
     }
-    fn line_of(&self, c: usize) -> usize {
+
+    pub(super) fn line_of(&self, c: usize) -> usize {
         self.buf
             .line_of_char(c.min(self.buf.len_chars()))
             .min(self.lines - 1)
     }
 
-    fn range(&self, line: usize) -> Range<usize> {
+    pub(super) fn range(&self, line: usize) -> Range<usize> {
         self.buf.line_chars(line).unwrap_or(0..0)
     }
 
-    fn end_of(&self, line: usize) -> usize {
+    pub(super) fn end_of(&self, line: usize) -> usize {
         let r = self.range(line);
         if r.end > r.start && self.buf.slice(r.end - 1..r.end) == "\r" {
             r.end - 1
@@ -200,6 +229,36 @@ impl<'a> Body<'a> {
         self.skip_left(at, 0, self.class_at(at - 1))
     }
 
+    /// What WHAT deletes at HEAD, with nothing selected.
+    pub(super) fn erased(&self, head: usize, what: Erase) -> Range<usize> {
+        let line = self.line_of(head);
+        let (start, end) = (self.range(line).start, self.end_of(line));
+        match what {
+            Erase::WordBack if head > start => self.word_left(head).max(start)..head,
+            Erase::Back | Erase::WordBack => self.left(head)..head,
+            Erase::WordForward if head < end => head..self.word_right(head).min(end),
+            Erase::LineEnd if head < end => head..end,
+            Erase::Forward | Erase::WordForward | Erase::LineEnd => head..self.right(head),
+        }
+    }
+
+    /// The word at AT, else the one that ends there; none between two blanks or signs.
+    pub(super) fn word_at(&self, at: usize) -> Option<Range<usize>> {
+        let r = self.range(self.line_of(at));
+        let letter = |c: usize| r.contains(&c) && self.class_at(c) == 1;
+        let c = [Some(at), at.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|c| letter(*c))?;
+        Some(self.skip_left(c, r.start, 1)..self.skip_right(c, r.end, 1))
+    }
+
+    /// Whether the chars R are a word with no letter of a word beside them.
+    pub(super) fn whole_word(&self, r: &Range<usize>) -> bool {
+        (r.start == 0 || self.class_at(r.start - 1) != 1)
+            && (r.end >= self.buf.len_chars() || self.class_at(r.end) != 1)
+    }
+
     /// What a press of UNIT at AT selects.
     fn unit_at(&self, at: usize, unit: Unit) -> (usize, usize) {
         let line = self.line_of(at);
@@ -231,8 +290,13 @@ impl<'a> Body<'a> {
 }
 
 impl Text<'_> {
+    /// The main selection: the newest one.
+    pub(super) fn main(&self) -> Sel {
+        self.sels[0]
+    }
+
     /// The place N rows from HEAD (up when UP) in the column COL.
-    fn vertical(&self, head: usize, up: bool, n: u64, col: u32) -> usize {
+    pub(super) fn vertical(&self, head: usize, up: bool, n: u64, col: u32) -> usize {
         let row = self.map.to_display(self.buf, head).row;
         let last = self.map.display_lines().max(1) - 1;
         // one step past an end goes to that end of the text
@@ -251,9 +315,59 @@ impl Text<'_> {
         at.min(self.end_of(self.line_of(at)))
     }
 
-    fn selected(&self) -> Option<Range<usize>> {
-        let (a, h) = (self.sel.anchor, self.sel.head);
-        (a != h).then(|| a.min(h)..a.max(h))
+    /// The place where MOTION brings the selection S (which it lets go, unless it EXTENDs it), and the column that it
+    /// wants there: COL, or the one it is in.
+    fn moved(&self, s: &Sel, motion: Motion, extend: bool, col: Option<u32>) -> (usize, u32) {
+        let head = s.head;
+        let chosen = !s.is_empty() && !extend;
+        let to = match motion {
+            // a selection that is let go ends at its side
+            Motion::Left if chosen => s.range().start,
+            Motion::Right if chosen => s.range().end,
+            Motion::Left => self.left(head),
+            Motion::Right => self.right(head),
+            Motion::WordLeft => self.word_left(head),
+            Motion::WordRight => self.word_right(head),
+            Motion::LineStart => self.range(self.line_of(head)).start,
+            Motion::LineEnd => self.end_of(self.line_of(head)),
+            Motion::DocStart => 0,
+            Motion::DocEnd => self.end(),
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
+                let col = col.unwrap_or_else(|| self.map.to_display(self.buf, head).col);
+                let up = matches!(motion, Motion::Up | Motion::PageUp);
+                let n = match motion {
+                    Motion::PageUp | Motion::PageDown => self.seen.rows.saturating_sub(1).max(1),
+                    _ => 1,
+                };
+                return (self.vertical(head, up, n, col), col);
+            }
+        };
+        (to, 0)
+    }
+
+    /// The selections of a drag of columns from FROM to TO: one for each row whose text goes into the columns, the row of
+    /// the pointer first. The cursor of each is at the side of the pointer.
+    fn columns(&self, from: DisplayPoint, to: DisplayPoint) -> Vec<Sel> {
+        let (lo, hi) = (from.col.min(to.col), from.col.max(to.col));
+        let part = |row: u64| {
+            let r = self.map.chars_in(self.buf, row, lo, hi)?;
+            Some(if to.col < from.col {
+                Sel {
+                    anchor: r.end,
+                    head: r.start,
+                }
+            } else {
+                Sel {
+                    anchor: r.start,
+                    head: r.end,
+                }
+            })
+        };
+        if to.row >= from.row {
+            (from.row..=to.row).rev().filter_map(part).collect()
+        } else {
+            (to.row..=from.row).filter_map(part).collect()
+        }
     }
 }
 
@@ -270,7 +384,11 @@ fn class(c: char) -> u8 {
 
 impl Documents {
     /// F over view V's text, its display map caught up with it. None for a view that no frame drew yet.
-    fn on_text<R>(&mut self, v: Obj<ViewModel>, f: impl FnOnce(&Text<'_>) -> R) -> Option<R> {
+    pub(super) fn on_text<R>(
+        &mut self,
+        v: Obj<ViewModel>,
+        f: impl FnOnce(&Text<'_>) -> R,
+    ) -> Option<R> {
         let me = self.user_writer();
         let store = self.text.store.clone();
         let st = store.state();
@@ -280,34 +398,47 @@ impl Documents {
         let body = Body::of(doc);
         let buf = body.buf;
         let (seen, cfg) = (p.seen?, p.cfg?);
-        let sel = view
-            .cursors
-            .get(me, buf)
-            .ok()?
-            .first()
-            .copied()
-            .unwrap_or(Sel { anchor: 0, head: 0 });
-        sync_map(p, buf, view, cfg, Some(sel.head)).ok()?;
+        let mut sels = view.cursors.get(me, buf).ok()?;
+        if sels.is_empty() {
+            sels.push(Sel::caret(0));
+        }
+        sync_map(p, buf, view, cfg, Some(sels[0].head)).ok()?;
         Some(f(&Text {
             body,
             map: p.map.as_ref()?,
-            sel,
+            sels,
             seen,
             top: view.scroll.top_line,
             left: view.scroll.left_col,
+            rows: &p.rows,
         }))
     }
 
-    /// The user's one selection in view V goes from ANCHOR to HEAD.
-    fn set_selection(&mut self, e: &mut Engine, v: Obj<ViewModel>, anchor: usize, head: usize) {
+    /// The user's selections in view V are SELS, the main one first. With KEEP the ones before come back with
+    /// [`Documents::undo_cursors`]; a drag keeps none of its steps.
+    pub(super) fn put(&mut self, e: &mut Engine, v: Obj<ViewModel>, sels: &[Sel], keep: bool) {
         let me = self.user_writer();
-        if let Err(err) = self.set_cursors(e, v, me, &[Sel { anchor, head }]) {
-            tracing::warn!("the selection was not set: {err}");
+        let was = self.cursors_of(v, me).unwrap_or_default();
+        if let Err(err) = self.set_cursors(e, v, me, sels) {
+            tracing::warn!("the cursors did not move: {err}");
+            return;
+        }
+        let version = self.text_version(v);
+        if let Some(p) = self.text.panes.get_mut(&v.key()) {
+            let was = (keep && was != sels).then_some(was);
+            p.many.moved(version, was);
         }
     }
 
-    /// The user's cursor of view V moves by MOTION, with its selection when EXTEND (or the mark) says so, and the view
-    /// follows it. Whether V is a view that was drawn.
+    /// The version of view V's text.
+    pub(super) fn text_version(&self, v: Obj<ViewModel>) -> u64 {
+        self.view_doc(v)
+            .and_then(|doc| self.text_doc(doc, |d| d.buffer().local_version()))
+            .unwrap_or(0)
+    }
+
+    /// The user's cursors of view V move by MOTION, with their selections when EXTEND (or the mark) says so, and the view
+    /// follows the main one. Those that meet become one. Whether V is a view that was drawn.
     pub fn move_cursor(
         &mut self,
         e: &mut Engine,
@@ -316,37 +447,34 @@ impl Documents {
         extend: bool,
     ) -> bool {
         self.end_target(v);
-        let Some((goal, mark)) = self.text.panes.get(&v.key()).map(|p| (p.goal, p.mark)) else {
+        let Some(p) = self.text.panes.get_mut(&v.key()) else {
             return false;
         };
-        let extend = extend || mark;
-        let Some((anchor, head, goal)) = self.on_text(v, |t| {
-            let head = t.sel.head;
-            let page = t.seen.rows.saturating_sub(1).max(1);
-            let col = goal.unwrap_or_else(|| t.map.to_display(t.buf, head).col);
-            let mut wanted = None;
-            let selected = t.selected().filter(|_| !extend);
-            let to = match motion {
-                // a selection that is let go ends at its side
-                Motion::Left => selected.map_or_else(|| t.left(head), |s| s.start),
-                Motion::Right => selected.map_or_else(|| t.right(head), |s| s.end),
-                Motion::WordLeft => t.word_left(head),
-                Motion::WordRight => t.word_right(head),
-                Motion::LineStart => t.range(t.line_of(head)).start,
-                Motion::LineEnd => t.end_of(t.line_of(head)),
-                Motion::DocStart => 0,
-                Motion::DocEnd => t.end(),
-                Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
-                    wanted = Some(col);
-                    let up = matches!(motion, Motion::Up | Motion::PageUp);
-                    let n = match motion {
-                        Motion::PageUp | Motion::PageDown => page,
-                        _ => 1,
-                    };
-                    t.vertical(head, up, n, col)
-                }
-            };
-            (if extend { t.sel.anchor } else { to }, to, wanted)
+        p.many.whole = None;
+        let extend = extend || p.mark;
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown
+        );
+        let goals = std::mem::take(&mut p.goal);
+        let Some((sels, goals)) = self.on_text(v, |t| {
+            // a cursor of another writer's change may be gone: the columns are of the cursors that they were kept for
+            let known = goals.len() == t.sels.len();
+            let moved: Vec<(Sel, u32)> = t
+                .sels
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let (to, col) = t.moved(s, motion, extend, known.then(|| goals[i]));
+                    let anchor = if extend { s.anchor } else { to };
+                    (Sel { anchor, head: to }, col)
+                })
+                .collect();
+            let all: Vec<Sel> = moved.iter().map(|m| m.0).collect();
+            let joined = skjal::join(&all);
+            let goals: Vec<u32> = joined.iter().map(|j| moved[j.0].1).collect();
+            let sels: Vec<Sel> = joined.into_iter().map(|j| j.1).collect();
+            (sels, goals)
         }) else {
             return false;
         };
@@ -360,23 +488,26 @@ impl Documents {
             }
             _ => {}
         }
-        self.set_selection(e, v, anchor, head);
-        if let Some(p) = self.text.panes.get_mut(&v.key()) {
-            p.goal = goal;
+        self.put(e, v, &sels, true);
+        if let Some(p) = self.text.panes.get_mut(&v.key())
+            && vertical
+        {
+            p.goal = goals;
         }
         self.show_cursor(v);
         true
     }
 
-    /// The view V moves as little as it must to show the user's cursor; whether it moved. The move to the side is told
+    /// The view V moves as little as it must to show the user's main cursor; whether it moved. The move to the side is told
     /// to the next frame too ([`super::Pane::reveal`]): the frame has the cursor's row shaped, so it sets the edge right
     /// for a row that the last frame did not draw.
     pub(super) fn show_cursor(&mut self, v: Obj<ViewModel>) -> bool {
         let Some((n, line, at, top, left, seen)) =
             self.text.panes.get(&v.key()).map(|p| p.n).and_then(|n| {
                 self.on_text(v, |t| {
-                    let line = t.line_of(t.sel.head);
-                    let at = t.map.to_display(t.buf, t.sel.head);
+                    let head = t.main().head;
+                    let line = t.line_of(head);
+                    let at = t.map.to_display(t.buf, head);
                     (n, line, at, t.top, t.left, t.seen)
                 })
             })
@@ -413,56 +544,75 @@ impl Documents {
             return false;
         };
         self.let_go(v);
-        self.set_selection(e, v, 0, end);
+        let all = Sel {
+            anchor: 0,
+            head: end,
+        };
+        self.put(e, v, &[all], true);
         true
     }
 
-    /// The mark is at the cursor of view V: the moves select from there, until a copy or a press.
+    /// The mark is at each cursor of view V: the moves select from there, until a copy or a press.
     pub fn set_mark(&mut self, e: &mut Engine, v: Obj<ViewModel>) -> bool {
-        let Some(head) = self.on_text(v, |t| t.sel.head) else {
+        let heads = |t: &Text<'_>| t.sels.iter().map(|s| Sel::caret(s.head)).collect();
+        let Some(heads) = self.on_text::<Vec<Sel>>(v, heads) else {
             return false;
         };
-        self.set_selection(e, v, head, head);
+        self.put(e, v, &heads, true);
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = true;
         }
         true
     }
 
-    /// View V has no mark and no wanted column.
+    /// View V has no mark, no wanted columns and no word that is looked for.
     pub(super) fn let_go(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = false;
-            p.goal = None;
+            p.goal.clear();
+            p.many.whole = None;
         }
     }
 
-    /// The text that the user selected in view V, for the clipboard; none with nothing selected. The mark ends. A
-    /// selection of more than [`COPY_MAX`] bytes is refused, and its text is not made.
+    /// The text that the user selected in view V, for the clipboard; none with nothing selected. Several cursors give one
+    /// part each, in the order of the text, with a new line between two. The mark ends. A selection of more than
+    /// [`COPY_MAX`] bytes is refused, and its text is not made.
     pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<String>> {
         let read = self.on_text(v, |t| {
-            t.selected().map(|r| {
-                let size = t.buf.char_to_byte(r.end) - t.buf.char_to_byte(r.start);
-                if size > COPY_MAX {
-                    Err(size)
-                } else {
-                    Ok(t.buf.slice(r))
-                }
+            let mut parts: Vec<Range<usize>> = t.sels.iter().map(Sel::range).collect();
+            parts.sort_by_key(|r| (r.start, r.end));
+            let size = |r: &Range<usize>| t.buf.char_to_byte(r.end) - t.buf.char_to_byte(r.start);
+            let size: usize = parts.iter().map(size).sum();
+            if size > COPY_MAX {
+                return Err(size);
+            }
+            Ok(if size == 0 {
+                Vec::new()
+            } else {
+                parts.into_iter().map(|r| t.buf.slice(r)).collect()
             })
         });
-        let Some(read) = read.flatten() else {
+        let Some(read) = read else {
             return Ok(None);
         };
-        let text = read.map_err(|size| {
+        let parts: Vec<String> = read.map_err(|size| {
             villa::Error::refused(format!(
                 "The selection is {} MiB. A copy takes at most {} MiB.",
                 size.div_ceil(1 << 20),
                 COPY_MAX >> 20
             ))
         })?;
+        if parts.is_empty() {
+            return Ok(None);
+        }
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = false;
         }
+        let text = parts.join("\n");
+        self.text.copied = (parts.len() > 1).then(|| Copied {
+            text: text.clone(),
+            parts,
+        });
         Ok(Some(text))
     }
 
@@ -478,68 +628,141 @@ impl Documents {
     }
 
     /// The CLICKS-th press of the primary button at AT on the text of a view of window WINDOW: the view has the focus,
-    /// and the cursor goes there; a second press selects the word, a third the line. None when AT is on no view's text.
+    /// and PRESS says what the cursors do; a second press selects the word, a third the line. None when AT is on no view's
+    /// text. A press that would add a cursor over the limit changes nothing.
     pub fn press_text(
         &mut self,
         e: &mut Engine,
         window: u64,
         at: (Lp, Lp),
-        clicks: u32,
-    ) -> Option<(Obj<ViewModel>, Grip)> {
+        (clicks, press): (u32, Press),
+    ) -> Option<(Obj<ViewModel>, Result<Grip, TooMany>)> {
         let (block, v) = self.view_under(window, at)?;
+        // a press ends a composition, in whichever view it is
+        for p in self.text.panes.values_mut() {
+            p.preedit = None;
+        }
         self.inp.wanted.remove(&window);
         self.choose_block(window, block);
         self.end_target(v);
         self.let_go(v);
-        let unit = match clicks {
-            0 | 1 => Unit::Char,
-            2 => Unit::Word,
+        let unit = match (press, clicks) {
+            (Press::Extend | Press::Columns, _) | (_, 0 | 1) => Unit::Char,
+            (_, 2) => Unit::Word,
             _ => Unit::Line,
         };
         // the map may be older than the text: the walk catches it up before the pointer is read
         self.on_text(v, |_| ())?;
-        let c = self.view_char_at(v, at)?;
-        let (from, to) = self.on_text(v, |t| t.unit_at(c, unit))?;
-        self.set_selection(e, v, from, to);
-        Some((v, Grip { unit, from, to }))
+        let point = self.view_point(v, at)?;
+        let (from, to, now) = self.on_text(v, |t| {
+            let (from, to) = t.unit_at(t.map.to_buffer(t.buf, point), unit);
+            (from, to, t.sels.clone())
+        })?;
+        let new = Sel {
+            anchor: from,
+            head: to,
+        };
+        let mut grip = Grip {
+            unit,
+            from,
+            to,
+            corner: None,
+        };
+        let mut others = Vec::new();
+        let sels = match press {
+            Press::One => vec![new],
+            Press::Columns => {
+                grip.corner = Some(point);
+                vec![new]
+            }
+            Press::Extend => {
+                let anchor = now[0].anchor;
+                (grip.from, grip.to) = (anchor, anchor);
+                vec![Sel { anchor, head: to }]
+            }
+            Press::Add => {
+                others.clone_from(&now);
+                let all: Vec<Sel> = std::iter::once(new).chain(now).collect();
+                if skjal::join(&all).len() > CURSORS_MOST {
+                    return Some((v, Err(TooMany::places(all.len()))));
+                }
+                all
+            }
+        };
+        self.put(e, v, &sels, true);
+        let version = self.text_version(v);
+        if let Some(p) = self.text.panes.get_mut(&v.key()) {
+            p.many.others = (version, others);
+        }
+        Some((v, Ok(grip)))
     }
 
-    /// The pointer that holds ANCHOR is at AT: the selection goes to the character under it, inside what view V shows.
-    /// Whether the selection changed.
+    /// The pointer that holds GRIP is at AT: the selection goes to the character under it, inside what view V shows, and
+    /// the ones that the press left stay; a drag of columns selects in each row. Whether a selection changed.
     pub fn drag_text(
         &mut self,
         e: &mut Engine,
         v: Obj<ViewModel>,
-        anchor: Grip,
+        grip: Grip,
         at: (Lp, Lp),
-    ) -> bool {
+    ) -> Result<bool, TooMany> {
         let Some(seen) = self.on_text(v, |t| t.seen) else {
-            return false;
+            return Ok(false);
         };
         let low = seen.y + (seen.rows as f32 * seen.line_h - 1.0).max(0.0);
         let inside = (
             Lp(at.0.0.clamp(seen.x, seen.x + seen.width)),
             Lp(at.1.0.clamp(seen.y, low)),
         );
-        let Some(c) = self.view_char_at(v, inside) else {
-            return false;
+        let Some(point) = self.view_point(v, inside) else {
+            return Ok(false);
         };
-        let Some((from, to, old)) = self.on_text(v, |t| {
-            let (from, to) = t.unit_at(c.min(t.buf.len_chars()), anchor.unit);
-            (from, to, t.sel)
+        let version = self.text_version(v);
+        let kept = self
+            .text
+            .panes
+            .get(&v.key())
+            .map(|p| &p.many.others)
+            .filter(|o| o.0 == version)
+            .map(|o| o.1.clone());
+        let Some((sels, now)) = self.on_text(v, |t| {
+            let sels = if let Some(corner) = grip.corner {
+                let sels = t.columns(corner, point);
+                if sels.is_empty() {
+                    vec![Sel::caret(grip.from)]
+                } else {
+                    sels
+                }
+            } else {
+                let (from, to) = t.unit_at(t.map.to_buffer(t.buf, point), grip.unit);
+                let new = if from >= grip.from {
+                    Sel {
+                        anchor: grip.from,
+                        head: to.max(grip.to),
+                    }
+                } else {
+                    Sel {
+                        anchor: grip.to,
+                        head: from,
+                    }
+                };
+                // another writer changed the text since the press: the places are the ones of now
+                let others = kept.unwrap_or_else(|| t.sels[1..].to_vec());
+                std::iter::once(new).chain(others).collect()
+            };
+            let sels: Vec<Sel> = skjal::join(&sels).into_iter().map(|j| j.1).collect();
+            (sels, t.sels.clone())
         }) else {
-            return false;
+            return Ok(false);
         };
-        let (a, head) = if from >= anchor.from {
-            (anchor.from, to.max(anchor.to))
-        } else {
-            (anchor.to, from)
-        };
-        if old.anchor == a && old.head == head {
-            return false;
+        if sels.len() > CURSORS_MOST {
+            return Err(TooMany::places(sels.len()));
         }
-        self.set_selection(e, v, a, head);
-        true
+        if sels == now {
+            return Ok(false);
+        }
+        self.put(e, v, &sels, false);
+        Ok(true)
     }
 
     /// One step of a drag whose pointer at AT is beyond view V: the view moves one line (and, at a side, one column) and
@@ -548,9 +771,9 @@ impl Documents {
         &mut self,
         e: &mut Engine,
         v: Obj<ViewModel>,
-        anchor: Grip,
+        grip: Grip,
         at: (Lp, Lp),
-    ) -> bool {
+    ) -> Result<bool, TooMany> {
         let Some((n, seen, top, left)) = self
             .text
             .panes
@@ -558,7 +781,7 @@ impl Documents {
             .map(|p| p.n)
             .and_then(|n| self.on_text(v, |t| (n, t.seen, t.top, t.left)))
         else {
-            return false;
+            return Ok(false);
         };
         let top = i64::try_from(top).unwrap_or(i64::MAX);
         let mut moved = false;
@@ -570,9 +793,9 @@ impl Documents {
         if at.0.0 < seen.x && left > 0 {
             moved |= self.text.store.scroll_left(n, left - 1);
         }
-        let selected = self.drag_text(e, v, anchor, at);
+        let selected = self.drag_text(e, v, grip, at)?;
         // past the right edge the view follows the selection, as far as its line goes
         let across = at.0.0 > seen.x + seen.width && self.show_cursor(v);
-        moved || selected || across
+        Ok(moved || selected || across)
     }
 }

@@ -17,8 +17,11 @@ mod deco;
 mod edit;
 mod excerpts;
 mod ime;
+mod lines;
+mod many;
 mod motion;
 mod nav;
+mod paste;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -35,8 +38,12 @@ use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
-pub use motion::{Grip, Motion};
+pub use edit::Erase;
+pub use lines::{Indent, LineOp, indent_of};
+pub use many::{TooMany, cursors_word, thousands};
+pub use motion::{Grip, Motion, Press};
 pub use nav::ScrollBy;
+pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::ViewIn;
 
 use crate::block::{BlockId, Kind, Size, Tree};
@@ -78,10 +85,13 @@ pub(crate) struct Pane {
     /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
     /// is read. A scroll, a click or another jump ends it.
     pub target: Option<(usize, usize)>,
-    /// The column that Up and Down keep, set by the first of them; any other move and a press end it.
-    pub goal: Option<u32>,
+    /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
+    /// move and a press end them.
+    pub goal: Vec<u32>,
     /// The mark is set: the moves select from it.
     pub mark: bool,
+    /// What the commands for several cursors keep.
+    pub many: many::Many,
 }
 
 /// What a view's last frame drew, logical px.
@@ -112,13 +122,16 @@ pub(crate) struct Set {
 }
 
 /// What a view drew in the last frame, for hits, a11y and tests: its rows (row, text, rect), its decorations, the
-/// other writers' name tags and the caret (logical px, window coordinates).
+/// other writers' name tags, the caret, all the user's carets and their marks on the scroll bar (logical px, window
+/// coordinates).
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Drawn {
     pub rows: Vec<(u64, String, LpRect)>,
     pub decos: Vec<(Deco, LpRect, Option<AnyObj>)>,
     pub tags: Vec<(String, LpRect)>,
     pub caret: Option<LpRect>,
+    pub carets: Vec<LpRect>,
+    pub marks: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -152,6 +165,8 @@ pub(crate) struct Texts {
     pub highlights: HashMap<DocId, Highlighter>,
     /// The models of closed views, for the next ones: the engine keeps a model for its life.
     pub spare: Vec<Obj<ViewModel>>,
+    /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
+    pub copied: Option<motion::Copied>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -180,6 +195,7 @@ impl Texts {
             colour: None,
             highlights: HashMap::new(),
             spare: Vec::new(),
+            copied: None,
         }
     }
 }
@@ -380,8 +396,9 @@ impl Documents {
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,
-                goal: None,
+                goal: Vec::new(),
                 mark: false,
+                many: many::Many::default(),
             },
         );
         Ok(obj)
@@ -431,6 +448,7 @@ impl Documents {
         text.names = std::mem::take(&mut old.text.names);
         text.saves = std::mem::take(&mut old.text.saves);
         text.save_wake = old.text.save_wake.clone();
+        text.copied = old.text.copied.take();
         Documents::with_text(text)
     }
 
@@ -601,9 +619,22 @@ impl Documents {
             .unwrap_or_default()
     }
 
-    /// Where view block B drew the user's caret in the last frame (none: blinked off, or unfocused).
+    /// Where view block B drew the user's main caret in the last frame (none: blinked off, or unfocused).
     pub fn caret(&self, b: BlockId) -> Option<LpRect> {
         self.text.drawn.get(&b).and_then(|d| d.caret)
+    }
+
+    /// Where view block B drew the user's carets in the last frame: all of them blink together, and in a file without the
+    /// focus they stay.
+    pub fn carets(&self, b: BlockId) -> Vec<LpRect> {
+        let drawn = self.text.drawn.get(&b);
+        drawn.map(|d| d.carets.clone()).unwrap_or_default()
+    }
+
+    /// The marks of the user's cursors that view block B drew on its scroll bar in the last frame.
+    pub fn cursor_marks(&self, b: BlockId) -> Vec<LpRect> {
+        let drawn = self.text.drawn.get(&b);
+        drawn.map(|d| d.marks.clone()).unwrap_or_default()
     }
 
     /// How many edits the one writer wrote.

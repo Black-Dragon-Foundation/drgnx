@@ -98,6 +98,33 @@ impl Folds {
         Ok(())
     }
 
+    /// Opens every fold that hides one of PLACES (chars now): the user changed the text there. A fold whose text is all
+    /// gone goes too.
+    pub fn open_at(&mut self, buf: &Buffer, places: &[usize]) -> villa::Result<()> {
+        if self.ranges.is_empty() {
+            return Ok(());
+        }
+        let mut places = places.to_vec();
+        places.sort_unstable();
+        let mut keep = Vec::with_capacity(self.ranges.len());
+        for (a, b) in std::mem::take(&mut self.ranges) {
+            let (from, to) = (buf.resolve(&a)?, buf.resolve(&b)?);
+            if from >= to {
+                continue;
+            }
+            // the line that a fold starts in shows
+            let head = buf
+                .line_chars(buf.line_of_char(from))
+                .map_or(from, |r| r.end);
+            let next = places.partition_point(|p| *p <= head);
+            if places.get(next).is_none_or(|p| *p > to) {
+                keep.push((a, b));
+            }
+        }
+        self.ranges = keep;
+        Ok(())
+    }
+
     /// Drops every fold.
     pub fn clear(&mut self) {
         self.ranges.clear();
@@ -126,7 +153,7 @@ pub struct View {
     pub scroll: Scroll,
     pub folds: Folds,
     pub wrap: Wrap,
-    /// The writer this pane follows: its scroll tracks that writer's first cursor.
+    /// The writer this pane follows: its scroll tracks that writer's main cursor.
     pub follow: Option<WriterId>,
 }
 
@@ -142,7 +169,7 @@ impl View {
         }
     }
 
-    /// Where the followed writer's first cursor is now (its head, in chars); `None` when nobody is followed or the
+    /// Where the followed writer's main cursor is now (its head, in chars); `None` when nobody is followed or the
     /// writer has no cursor.
     pub fn followed(&self, buf: &Buffer) -> villa::Result<Option<usize>> {
         let Some(w) = self.follow else {

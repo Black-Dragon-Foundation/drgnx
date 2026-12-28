@@ -3,15 +3,32 @@
 //! file that shows there. A text that takes no edit says why, once for its tab.
 
 use mynd::view::ViewModel;
-use mynd::{Obj, TextEv};
+use mynd::{Erase, LineOp, Obj, TextEv};
 use serde_json::json;
+use smidja::Origin;
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed, WindowAct};
 
+/// The commands that act on whole lines.
+const LINES: [(&str, LineOp); 12] = [
+    ("edit.tab", LineOp::Tab),
+    ("edit.indent", LineOp::Indent),
+    ("edit.outdent", LineOp::Outdent),
+    ("edit.delete-line", LineOp::Delete),
+    ("edit.move-line-up", LineOp::MoveUp),
+    ("edit.move-line-down", LineOp::MoveDown),
+    ("edit.copy-line-up", LineOp::CopyUp),
+    ("edit.copy-line-down", LineOp::CopyDown),
+    ("edit.join-lines", LineOp::Join),
+    ("edit.join-line-above", LineOp::JoinAbove),
+    ("edit.insert-line-below", LineOp::OpenBelow),
+    ("edit.insert-line-above", LineOp::OpenAbove),
+];
+
 impl App {
     /// The view that an edit in window OS is for.
-    fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
+    pub(crate) fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
         self.docs
             .docs()
             .focused_view(os)
@@ -19,8 +36,22 @@ impl App {
             .ok_or_else(|| villa::Error::invalid("No file is open."))
     }
 
-    /// The text of a file changed: every window that shows it, or a mark of it, draws again.
-    fn edited(&mut self) -> Changed {
+    /// The text of view VIEW in window OS changed: every window that shows it, or a mark of it, draws again. A preview tab
+    /// with a text that is not saved is a tab of its own from now on: the next preview does not take its place.
+    pub(crate) fn edited(&mut self, os: u64, view: Obj<ViewModel>) -> Changed {
+        if let Some(tab) = self.tab_of_view(view) {
+            let snap = self.workbench.snapshot(&mut self.engine);
+            let previews = snap.parts().tabs.get(&tab).is_some_and(|t| t.preview);
+            let doc = self.doc_of_tab(tab);
+            let docs = self.docs.documents();
+            let unsaved = |doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state()));
+            if previews
+                && doc.is_some_and(|doc| unsaved(doc).unwrap_or(false))
+                && let Err(why) = self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
+            {
+                tracing::warn!("the edited tab stays a preview: {why}");
+            }
+        }
         self.sync_chrome();
         self.all_dirty()
     }
@@ -36,10 +67,16 @@ impl App {
         if let Some(said) = self.refuse_edit(view) {
             return Ok(said);
         }
+        if id == "edit.undo" && self.give_up_paste(view) {
+            return Ok(Changed::Nothing);
+        }
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
-            "edit.delete-backward" => docs.erase(b, e, view, true)?,
-            "edit.delete-forward" => docs.erase(b, e, view, false)?,
+            "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
+            "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
+            "edit.delete-word-backward" => docs.erase(b, e, view, Erase::WordBack)?,
+            "edit.delete-word-forward" => docs.erase(b, e, view, Erase::WordForward)?,
+            "edit.delete-to-line-end" => docs.erase(b, e, view, Erase::LineEnd)?,
             "edit.newline" => docs.new_line(b, e, view)?,
             "edit.cut" => {
                 if let Some(text) = docs.cut_selection(b, e, view)? {
@@ -56,13 +93,18 @@ impl App {
                     skjal::Undone::Gone => self.say_undo(redo, true),
                 }
             }
-            _ => return Err(villa::Error::unavailable("The editor cannot do this yet.")),
+            _ => {
+                let op = LINES.iter().find(|(name, _)| *name == id);
+                let (_, op) =
+                    op.ok_or_else(|| villa::Error::unavailable("The editor cannot do this yet."))?;
+                docs.edit_lines(b, e, view, *op)?;
+            }
         }
-        Ok(self.edited())
+        Ok(self.edited(os, view))
     }
 
     /// Why an undo (or a REDO) changed nothing: there is no step, or its text is GONE.
-    fn say_undo(&mut self, redo: bool, gone: bool) {
+    pub(crate) fn say_undo(&mut self, redo: bool, gone: bool) {
         let verb = if redo { "redo" } else { "undo" };
         let (title, text) = if gone {
             (
@@ -73,9 +115,9 @@ impl App {
             (
                 format!("There is nothing to {verb}"),
                 if redo {
-                    "You took no step back in this file."
+                    "There is no step that you took back, or you changed the text since."
                 } else {
-                    "You made no change in this file."
+                    "The editor has no more of your changes in this file."
                 },
             )
         };
@@ -93,29 +135,7 @@ impl App {
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
         self.save_view(view)?;
-        Ok(self.edited())
-    }
-
-    /// GOT from the clipboard goes in at the cursor of window OS, as one step; a clipboard with no text changes nothing.
-    pub(crate) fn paste_from(
-        &mut self,
-        b: &saman::Blocking,
-        os: u64,
-        got: villa::Result<Option<String>>,
-    ) -> Changed {
-        let done = got.and_then(|text| {
-            let Some(text) = text.filter(|t| !t.is_empty()) else {
-                return Ok(());
-            };
-            let view = self.edited_view(os)?;
-            self.docs
-                .documents()
-                .paste_text(b, &mut self.engine, view, &text)
-        });
-        match done {
-            Ok(()) => self.edited(),
-            Err(e) => self.command_failed("edit.paste", &e),
-        }
+        Ok(self.edited(os, view))
     }
 
     /// TEXT (a typed character, or what an input method sends) for view VIEW, which has the focus of window OS.
@@ -138,22 +158,26 @@ impl App {
         let docs = self.docs.documents();
         let TextEv::Commit(t) = &text else {
             docs.text_input(b, &mut self.engine, os, text);
-            return self.edited();
+            return self.edited(os, view);
         };
         let composed = docs.composing(view).is_some();
         docs.drop_composing(view);
-        // a text that did not go in is never lost without a word
         if let Err(e) = docs.type_text(b, &mut self.engine, view, t, composed) {
-            self.notices.post(Notice {
-                source: "editor".into(),
-                level: Level::Error,
-                title: "The text did not go in".to_owned(),
-                text: e.to_string(),
-                key: Some(DedupTag("edit:type".to_owned())),
-                ..Notice::default()
-            });
+            self.say_not_in(&e);
         }
-        self.edited()
+        self.edited(os, view)
+    }
+
+    /// A typed text did not go in, because of WHY: it is never lost without a word.
+    pub(crate) fn say_not_in(&mut self, why: &villa::Error) {
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Error,
+            title: "The text did not go in".to_owned(),
+            text: why.to_string(),
+            key: Some(DedupTag("edit:type".to_owned())),
+            ..Notice::default()
+        });
     }
 }
 
@@ -183,7 +207,82 @@ edit_command!(
 edit_command!(
     "edit.newline",
     "New line",
-    "Start a new line at the cursor, with the line ending of the file."
+    "Start a new line at the cursor, with the line ending of the file and the indent of the line. Between an opening and a closing bracket the new line has one level more."
+);
+edit_command!(
+    "edit.delete-word-backward",
+    "Delete the word before the cursor",
+    "Delete the selection; with nothing selected, up to the start of the word before the cursor, or the end of the line before."
+);
+edit_command!(
+    "edit.delete-word-forward",
+    "Delete the word after the cursor",
+    "Delete the selection; with nothing selected, up to the end of the word after the cursor, or the end of its line."
+);
+edit_command!(
+    "edit.delete-to-line-end",
+    "Delete to the end of the line",
+    "Delete the selection; with nothing selected, the rest of the line, or at its end the end of the line."
+);
+edit_command!(
+    "edit.tab",
+    "Tab",
+    "Go to the next level of the indent at the cursor. With a selection over lines, indent those lines."
+);
+edit_command!(
+    "edit.indent",
+    "Indent the line",
+    "Move the lines of the cursors one level to the right."
+);
+edit_command!(
+    "edit.outdent",
+    "Outdent the line",
+    "Move the lines of the cursors one level to the left."
+);
+edit_command!(
+    "edit.delete-line",
+    "Delete the line",
+    "Delete the lines of the cursors."
+);
+edit_command!(
+    "edit.move-line-up",
+    "Move the line up",
+    "The lines of the cursors change places with the line before them."
+);
+edit_command!(
+    "edit.move-line-down",
+    "Move the line down",
+    "The lines of the cursors change places with the line after them."
+);
+edit_command!(
+    "edit.copy-line-up",
+    "Copy the line up",
+    "Put the lines of the cursors in a second time; the cursors are in the upper ones."
+);
+edit_command!(
+    "edit.copy-line-down",
+    "Copy the line down",
+    "Put the lines of the cursors in a second time; the cursors are in the lower ones."
+);
+edit_command!(
+    "edit.join-lines",
+    "Join the lines",
+    "Put the next line at the end of the line, or make the selected lines one line, with one blank between two texts."
+);
+edit_command!(
+    "edit.join-line-above",
+    "Join the line with the one above",
+    "Put the line at the end of the line before it, with one blank between the two texts."
+);
+edit_command!(
+    "edit.insert-line-below",
+    "Insert a line below",
+    "Start a new line below the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.insert-line-above",
+    "Insert a line above",
+    "Start a new line above the line of the cursor, with its indent."
 );
 edit_command!(
     "edit.undo",

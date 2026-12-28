@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{Caret, DocId, Event, EventId, Journal, Op, Step, StepEdit, StepKind, StreamId};
-use skra::{Version, WriterId};
+use skra::{Caret, DocId, Event, EventId, Journal, JournalPos, Op, Step, StepEdit, StepKind};
+use skra::{StreamId, Trouble, Version, WriterId};
 use vefr::{Buffer, Edit, Rope, Stamp, WriterKey};
 
 use crate::delta::Delta;
@@ -26,7 +26,7 @@ use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
 mod replay;
 
-pub use replay::unsaved_files;
+pub use replay::{Kept, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
@@ -149,6 +149,10 @@ pub struct Document {
     saving_node: Option<u64>,
     /// The cursors that a restart found ([`Document::restored_carets`]).
     carets: Vec<Caret>,
+    /// A step was made that no journal has: the journal starts again with the whole text before the next one.
+    unkept: bool,
+    /// Why the journal could not be opened the last time.
+    trouble: Option<Trouble>,
 }
 
 /// The numbers of each writer's events that a document has, as runs of numbers: a writer's events of one document have
@@ -191,48 +195,65 @@ pub struct SaveJob {
     /// Each writer's next event number when the job took its text.
     seqs: Vec<(WriterId, u64)>,
     journal: Option<Arc<Journal>>,
+    /// How many times the journal had started again when the job took its text.
+    starts: u32,
 }
 
 impl SaveJob {
     /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
     /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
-    /// queues the `Saved` record, the save point at the event the text reached. Without a journal only the file is written.
+    /// queues the `Saved` record, the save point at the event the text reached, and retires the segments that the file
+    /// makes needless.
+    ///
+    /// A save never depends on the journal: the file is written also when the journal cannot be, and what the journal did
+    /// not take is in the receipt ([`SaveReceipt::unkept`]).
     pub fn run(self, b: &saman::Blocking) -> villa::Result<SaveReceipt> {
+        self.write(b, |_| None)
+    }
+
+    /// [`Self::run`], and asks the hub through `port` how far it has taken this document's journal: no segment goes that
+    /// the hub still reads. All of it is on this thread, the job's worker, never the owner. With no answer the journal is
+    /// retired as [`Self::run`] does it.
+    pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
+        self.write(b, |doc| port.taken(doc))
+    }
+
+    fn write(
+        self,
+        b: &saman::Blocking,
+        taken: impl FnOnce(DocId) -> Option<JournalPos>,
+    ) -> villa::Result<SaveReceipt> {
         let hash = skra::content_hash(&self.bytes);
+        let mut said = false;
         if let Some(j) = &self.journal {
-            j.saving(self.doc, self.upto, hash, self.seqs.clone())?
-                .sync(b)?;
+            said = j
+                .saving(self.doc, self.upto, hash, self.seqs.clone())
+                .and_then(|seg| seg.sync(b))
+                .is_ok();
         }
         eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
             villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
         })?;
-        if let Some(j) = &self.journal {
-            j.mark_saved_text(b, self.doc, self.upto, self.seqs, self.bytes)?;
-        }
+        // the file has the text: nothing after this fails the save
+        let kept = self.journal.map_or(Ok(()), |j| {
+            let what = (self.doc, self.upto, hash);
+            j.save_reached(b, what, self.seqs, self.bytes, (self.starts, said))?;
+            let all = JournalPos {
+                segment: u32::MAX,
+                offset: 0,
+            };
+            j.retire(b, taken(self.doc).unwrap_or(all)).map(|_| ())
+        });
         Ok(SaveReceipt {
             doc: self.doc,
             upto: self.upto,
             hash,
+            unkept: kept.err(),
         })
-    }
-
-    /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal and retires the
-    /// segments the hub has and the file no longer needs (`Journal::retire`, which syncs the journal first). All of it is on
-    /// this thread, the job's worker, never the owner. A hub that does not answer gives no position and nothing is retired,
-    /// and the save is the same. A disk error in the retire is returned (the file and its save point are already written).
-    pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
-        let (doc, journal) = (self.doc, self.journal.clone());
-        let receipt = self.run(b)?;
-        if let Some(j) = journal
-            && let Some(taken) = port.taken(doc)
-        {
-            j.retire(b, taken)?;
-        }
-        Ok(receipt)
     }
 }
 
-/// What a finished [`SaveJob`] gives: the proof that the file and its save point are written.
+/// What a finished [`SaveJob`] gives: the proof that the file is written.
 /// [`Document::saved`] takes it. It has no public constructor.
 #[derive(Debug)]
 pub struct SaveReceipt {
@@ -240,6 +261,15 @@ pub struct SaveReceipt {
     upto: Option<EventId>,
     /// The hash of the bytes the file got.
     hash: [u8; 32],
+    unkept: Option<villa::Error>,
+}
+
+impl SaveReceipt {
+    /// Why the journal has no save point of this save, or keeps segments that it no longer needs: for a log. The file is
+    /// written.
+    pub fn unkept(&self) -> Option<&villa::Error> {
+        self.unkept.as_ref()
+    }
 }
 
 /// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
@@ -252,6 +282,8 @@ pub struct JournalPlan {
     owed: Option<(EventId, [u8; 32])>,
     base: Option<([u8; 32], Rope)>,
     path: Option<PathBuf>,
+    /// The journal does not have every step: it starts again with the whole text.
+    again: Option<skra::Start>,
 }
 
 impl JournalPlan {
@@ -262,9 +294,17 @@ impl JournalPlan {
             Some(j) => j,
             None => {
                 self.space.seed(b, &self.root)?;
-                Arc::new(Journal::open(b, &self.root, self.id)?)
+                let j = Journal::open(b, &self.root, self.id)?;
+                if let Some(told) = self.space.told() {
+                    j.on_trouble(told);
+                }
+                Arc::new(j)
             }
         };
+        if let Some(start) = self.again {
+            journal.start_again(b, start)?;
+            return Ok(journal);
+        }
         if let Some((upto, hash)) = self.owed {
             journal.settled(b, self.id, Some(upto), hash, self.space.snapshot())?;
         }
@@ -332,12 +372,20 @@ pub enum Undone {
 pub struct Staged {
     step: Step,
     grow: Option<Grow>,
+    /// The journal has it, or it is on its way there.
+    kept: bool,
 }
 
 impl Staged {
     /// The step, to queue in the journal.
     pub fn step(&self) -> &Step {
         &self.step
+    }
+
+    /// Queues the step in `journal` before the document takes it. The user's typing goes on also when the journal does not
+    /// take it: the document then keeps that in mind ([`Document::trouble`]).
+    pub fn queue(&mut self, b: &saman::Blocking, journal: Option<&Journal>) {
+        self.kept = journal.is_some_and(|j| j.append_step(b, &self.step).is_ok());
     }
 }
 
@@ -364,27 +412,30 @@ pub fn edit_in<S: Slot>(b: &saman::Blocking, slot: &S, by: WriterId, e: Edit) ->
 
 /// [`edit_in`] for a whole step.
 pub fn step_in<S: Slot>(b: &saman::Blocking, slot: &S, new: NewStep) -> villa::Result<()> {
-    let (space, plan) = slot.with(|d| {
+    let space = slot.with(|d| {
         d.state.editable()?;
-        Ok((d.space.clone(), d.journal_plan()))
+        Ok(d.space.clone())
     })?;
-    // the journal's open reads the root's journals in the space's turn itself: it runs before this step's turn
-    if let Some(plan) = plan {
-        let journal = plan.open(b)?;
-        slot.with(|d| {
-            d.adopt_journal(journal);
-            Ok(())
-        })?;
-    }
+    keep_in(b, slot)?;
     let _turn = space.enter(b);
-    let staged = slot.with(|d| Ok(d.stage(new)?.map(|s| (s, d.journal_handle()))))?;
-    let Some((staged, journal)) = staged else {
+    let staged = slot.with(|d| Ok(d.stage(new)?.map(|s| (s, d.journal_of_step()))))?;
+    let Some((mut staged, journal)) = staged else {
         return Ok(());
     };
-    if let Some(j) = journal {
-        j.append_step(b, staged.step())?;
-    }
+    staged.queue(b, journal.as_deref());
     slot.commit(staged)
+}
+
+/// The journal of the document `slot` holds is ready for its next step, or is started again when it failed
+/// ([`Document::journal_plan`]): before each step, and before a save. A journal that cannot be written leaves the text in
+/// memory, and [`Document::trouble`] says so; one that another process writes is `Conflict`.
+pub fn keep_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<()> {
+    // the journal's open reads the root's journals in the space's turn itself: it runs before the step's turn
+    let Some(plan) = slot.with(|d| Ok(d.journal_plan()))? else {
+        return Ok(());
+    };
+    let opened = plan.open(b);
+    slot.with(|d| d.take_journal(opened))
 }
 
 /// The next undo (or, with `redo`, the next redo) of `by` in the document `slot` holds, with the view's cursors `before`
@@ -542,6 +593,8 @@ impl Document {
             saved_node: Some(0),
             saving_node: None,
             carets: Vec::new(),
+            unkept: false,
+            trouble: None,
         }
     }
 
@@ -583,6 +636,7 @@ impl Document {
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
         // a document that was never edited has no journal open, and nothing of it to save a point in
         let journal = self.journal.clone();
+        let starts = journal.as_ref().map_or(0, |j| j.starts());
         self.state = next;
         self.saving_node = Some(self.history.node());
         self.history.seal_all();
@@ -593,6 +647,7 @@ impl Document {
             upto,
             seqs,
             journal,
+            starts,
         })
     }
 
@@ -771,11 +826,30 @@ impl Document {
     }
 
     fn open_journal(&mut self, b: &saman::Blocking) -> villa::Result<()> {
-        if let Some(plan) = self.journal_plan() {
-            let journal = plan.open(b)?;
-            self.adopt_journal(journal);
+        match self.journal_plan() {
+            Some(plan) => {
+                let opened = plan.open(b);
+                self.take_journal(opened)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// What the plan's open gave: the journal, or why there is none, which [`Document::trouble`] says from now on. A
+    /// journal that another process writes is refused (`Conflict`).
+    fn take_journal(&mut self, opened: villa::Result<Arc<Journal>>) -> villa::Result<()> {
+        match opened {
+            Ok(journal) => self.adopt_journal(journal),
+            Err(e) if e.kind() == villa::Kind::Conflict => return Err(e),
+            Err(e) => self.trouble = Some(Trouble::of(&e)),
         }
         Ok(())
+    }
+
+    /// Why what is typed now is only in memory, and a crash would lose it; none while the journal has everything.
+    pub fn trouble(&self) -> Option<Trouble> {
+        let of_journal = || self.journal.as_ref().and_then(|j| j.trouble());
+        self.trouble.clone().or_else(of_journal)
     }
 
     /// Applies `e` by writer `by`: to the buffer and, as one step, to the journal. Never calls the hub. `Refused` on a
@@ -789,7 +863,9 @@ impl Document {
     /// runs it with no lock held ([`JournalPlan::open`]) and hands the journal back ([`Document::adopt_journal`]).
     pub fn journal_plan(&self) -> Option<JournalPlan> {
         let root = self.journal_root.as_ref()?;
-        if self.journal.is_some() && self.base.is_none() {
+        let failed = self.journal.as_ref().is_some_and(|j| j.has_failed());
+        let again = failed || self.unkept;
+        if self.journal.is_some() && self.base.is_none() && !again {
             return None;
         }
         Some(JournalPlan {
@@ -800,26 +876,41 @@ impl Document {
             owed: self.owed,
             base: self.base.clone(),
             path: self.binding.clone(),
+            again: again.then(|| {
+                let text = self.buffer.rope().clone();
+                skra::Start {
+                    doc: self.id,
+                    path: self.binding.clone(),
+                    file: self.disk,
+                    upto: self.last_journaled,
+                    seqs: self.seqs_list(),
+                    text: Box::new(move || text.to_vec()),
+                    was: self.trouble.clone(),
+                }
+            }),
         })
     }
 
     /// The journal [`Document::journal_plan`] gave opened, for the document to use: it says what the next events stand on.
-    pub fn adopt_journal(&mut self, journal: Arc<Journal>) {
+    fn adopt_journal(&mut self, journal: Arc<Journal>) {
         self.journal.get_or_insert(journal);
         self.base = None;
+        self.unkept = false;
+        self.trouble = None;
         if let Some((upto, _)) = self.owed.take() {
             self.point = Some(upto);
         }
     }
 
-    /// The document's journal, when it is open.
-    pub fn journal_handle(&self) -> Option<Arc<Journal>> {
-        self.journal.clone()
+    /// The journal, when it can take the next step: it has every step before it, and what it stands on.
+    fn journal_of_step(&self) -> Option<Arc<Journal>> {
+        let ready = !self.unkept && self.base.is_none();
+        self.journal.clone().filter(|_| ready)
     }
 
     /// The start of a step for an owner that keeps the document behind a lock: `new` is checked and built with the writer's
     /// next numbers, which the document does not take yet; none when it changes nothing. The caller queues it in the journal
-    /// ([`Document::journal_handle`]) with no lock held, then [`Document::commit`]s. One caller at a time stages and commits
+    /// ([`Staged::queue`]) with no lock held, then [`Document::commit`]s. One caller at a time stages and commits
     /// for one writer: the numbers are drawn here and taken there.
     pub fn stage(&self, new: NewStep) -> villa::Result<Option<Staged>> {
         self.state.editable()?;
@@ -851,7 +942,11 @@ impl Document {
             before: new.before,
             after: new.after,
         };
-        Ok(Some(Staged { step, grow }))
+        Ok(Some(Staged {
+            step,
+            grow,
+            kept: false,
+        }))
     }
 
     /// EDITS as a step has them: from the last place to the first, with the text that goes, and those that touch as one.
@@ -888,8 +983,9 @@ impl Document {
     /// The end of a step: it goes into the buffer, the writer's number, the version, the undo steps, the save point's event
     /// and the state.
     pub fn commit(&mut self, staged: Staged) -> villa::Result<()> {
-        let Staged { step, grow } = staged;
+        let Staged { step, grow, kept } = staged;
         self.apply_step(&step)?;
+        self.unkept |= !kept && self.journal_root.is_some();
         self.history.record(&step, grow);
         let last = step.last();
         self.version = Version(vec![last]);
@@ -912,23 +1008,21 @@ impl Document {
 
     /// One local step: **the journal first, then the buffer** (spec 4.7.1). The step is checked, built and queued in the
     /// journal, and only then do the buffer, the writer's number, the version, the undo steps and the save point's event
-    /// change. A journal that refuses the step leaves the document as it was.
+    /// change. A journal that cannot be written does not stop the user: the step is in memory, and the journal starts
+    /// again with the whole text as soon as it can ([`Document::trouble`]).
     pub fn step(&mut self, b: &saman::Blocking, new: NewStep) -> villa::Result<()> {
         self.state.editable()?;
         // the journal opens first, before the turn: the open seeds the numbers from every journal under the root, and the
         // seed takes the space's turn itself
         self.open_journal(b)?;
-        let journal = self.journal.clone();
         // the space's turn, from the draw to the new value: two documents never draw the same number, and each journal
         // queues its events in number order. The numbers themselves are read and raised under short locks.
         let space = self.space.clone();
         let _turn = space.enter(b);
-        let Some(staged) = self.stage(new)? else {
+        let Some(mut staged) = self.stage(new)? else {
             return Ok(());
         };
-        if let Some(j) = &journal {
-            j.append_step(b, staged.step())?;
-        }
+        staged.queue(b, self.journal_of_step().as_deref());
         self.commit(staged)
     }
 
@@ -946,9 +1040,10 @@ impl Document {
             };
             self.check_range(&edit)?;
             self.open_journal(b)?;
-            if let Some(j) = &self.journal {
-                j.append_applied(b, ev)?;
-            }
+            let kept = self
+                .journal_of_step()
+                .is_some_and(|j| j.append_applied(b, ev).is_ok());
+            self.unkept |= !kept && self.journal_root.is_some();
             self.apply_event(ev)?;
             self.history.others(&Delta::of_op(&ev.op));
             self.last_journaled = Some(ev.id);

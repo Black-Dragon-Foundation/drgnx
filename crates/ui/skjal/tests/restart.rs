@@ -362,10 +362,9 @@ fn the_journals_name_the_files_with_unsaved_text() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        assert!(
-            skjal::unsaved_files(b, &root)
-                .expect("no journals")
-                .is_empty(),
+        assert_eq!(
+            skjal::unsaved_files(b, &root).expect("no journals"),
+            skjal::Kept::default(),
             "no folder yet"
         );
         let open = |name: &str| {
@@ -386,7 +385,10 @@ fn the_journals_name_the_files_with_unsaved_text() {
         }
         assert_eq!(
             skjal::unsaved_files(b, &root).expect("the journals read"),
-            [typed_path]
+            skjal::Kept {
+                files: vec![typed_path],
+                damaged: Vec::new(),
+            }
         );
     })
     .unwrap();
@@ -852,32 +854,6 @@ fn a_crash_before_the_file_write_replays_everything() {
     .unwrap();
 }
 
-#[test]
-fn a_journal_that_cannot_open_leaves_the_text_and_the_numbers_as_they_were() {
-    saman::entry(|b| {
-        let sb = raun::Sandbox::new();
-        let path = file(b, &sb, "a.txt", "hello");
-        let not_a_folder = file(
-            b,
-            &sb,
-            "journals",
-            "a file where the journal folder should be",
-        );
-        let mut d = Document::open_file(b, &path, false)
-            .expect("open")
-            .with_journal_root(not_a_folder);
-        d.edit(b, ME, ins(5, "!"))
-            .expect_err("the journal cannot be opened");
-        assert_eq!(
-            text(&d),
-            "hello",
-            "an edit the journal refused is not in the text"
-        );
-        assert!(d.writers().is_empty(), "and it used no event number");
-    })
-    .unwrap();
-}
-
 fn segment_exists(b: &saman::Blocking, root: &std::path::Path, doc: DocId, n: u32) -> bool {
     eitri::fs::present(
         b,
@@ -919,7 +895,7 @@ fn a_save_retires_the_segments_the_hub_has_taken() {
 }
 
 #[test]
-fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
+fn a_save_retires_what_the_file_has_also_with_no_hub() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
@@ -934,8 +910,8 @@ fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
         d.save_on(b, &silent).expect("the second save");
         d.sync_journal(b).expect("sync");
         assert!(
-            segment_exists(b, &root, d.id, 0),
-            "nothing was taken, so nothing goes"
+            !segment_exists(b, &root, d.id, 0),
+            "the file has all of segment 0"
         );
         assert_eq!(
             eitri::fs::read_to_string(b, &path).expect("reads"),

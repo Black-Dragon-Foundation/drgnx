@@ -113,6 +113,20 @@ keeps an old floor as a run that is not exact.
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.
 
+**When the journal cannot be written** (`skra::Trouble`: the disk is full, or another error). The segment that failed is left
+as it is, and it takes no more records. The next step or save tries to start a new segment, and no timer does. The first
+record of the new segment is `Whole` (kind 11): the text of the document as it is now, so that a restart does not need the
+records that were lost. Until then typing goes on in memory, a save writes the file as always, and `Document::trouble` says
+that the text is not protected.
+
+**What stays after a save.** The file has the text, so the journal needs its old segments no more, also with no hub
+(`Journal::save_reached`). These stay: the segment that holds the event of the newest save point, the segment that is
+written, and typed text that was set aside. A large text is not written to the journal again at each save: up to 32 small
+segments stay then (`SAVES_WITH_NO_TEXT`), and the next save drops them. Each file that was edited once keeps one small folder
+with its lock.
+
+**One place for a file.** The journal of a file is in one folder for each user, whichever project opened the file
+(`runstav::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

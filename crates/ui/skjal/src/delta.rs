@@ -174,6 +174,15 @@ impl Delta {
         self.0.is_empty()
     }
 
+    /// How much memory it takes.
+    pub(crate) fn bytes(&self) -> usize {
+        let text = |p: &Part| match p {
+            Part::Put(t, _) => t.len(),
+            _ => 0,
+        };
+        self.0.len() * size_of::<Part>() + self.0.iter().map(text).sum::<usize>()
+    }
+
     /// This change and then `next`, as one.
     pub(crate) fn compose(&self, next: &Delta) -> Delta {
         let (mut a, mut b, mut out) = (Walk::new(self), Walk::new(next), Build::default());

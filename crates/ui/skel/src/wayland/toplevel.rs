@@ -662,6 +662,12 @@ impl ShellBackend for WaylandShell {
         self.waited(r)
     }
 
+    fn selection_ask(&mut self, kind: u32, mime: &str) -> ShellResult<crate::api::Asked> {
+        self.live()?;
+        let r = self.sel_ask(kind, mime);
+        self.waited(r)
+    }
+
     fn dnd_status(&mut self, mime: Option<&str>, actions: u32, preferred: u32) -> ShellResult {
         self.live()?;
         self.dnd_status_impl(mime, actions, preferred)

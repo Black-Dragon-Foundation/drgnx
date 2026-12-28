@@ -949,6 +949,23 @@ fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
 }
 
 #[test]
+fn an_edit_in_a_closed_fold_opens_it() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        // the lines 3 to 9 are hidden, one cursor in them; each of these lines has 7 chars
+        docs.fold_text(&mut e, v, 2 * 7 + 6, 9 * 7 + 6);
+        docs.place_cursors(&mut e, v, &[[(0, 0); 2], [(5, 0); 2]]);
+        assert_eq!(docs.count_cursors(v), (2, 1), "the fold hides one");
+        docs.type_text(b2, &mut e, v, "x", false).expect("typing");
+        assert_eq!(docs.count_cursors(v), (2, 0));
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_cursor_is_2_by_17_and_the_current_line_and_the_bar_take_the_whole_width() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();

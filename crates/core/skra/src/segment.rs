@@ -5,11 +5,12 @@
 //! `open` drops and cuts a torn tail. A reader sees what the syncer has written; `sync` waits until everything queued
 //! so far is on disk (shutdown and tests; an editor path never calls it).
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::event::{Record, decode, encode};
 use crate::frame::{FRAME, frame, unframe};
@@ -18,40 +19,135 @@ use crate::syncer::{self, Job};
 /// The largest payload a reader accepts (a longer length is a torn or corrupt frame).
 const MAX_PAYLOAD: usize = 1 << 30;
 
+/// Why a log takes no records now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The disk is full, or the user's share of it.
+    DiskFull,
+    /// Anything else, in the system's words.
+    Other(String),
+}
+
+impl Trouble {
+    pub fn of(e: &villa::Error) -> Trouble {
+        use std::io::ErrorKind;
+        let mut at: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(e) = at {
+            if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+            }) {
+                return Trouble::DiskFull;
+            }
+            at = e.source();
+        }
+        Trouble::Other(e.message().to_owned())
+    }
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trouble::DiskFull => f.write_str("the disk is full"),
+            Trouble::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What a writer runs when a log's trouble begins or ends, on the thread that finds it.
+pub type Told = Arc<dyn Fn() + Send + Sync>;
+
+/// The folders under which every write fails, with the reason.
+static REFUSED: Mutex<BTreeMap<PathBuf, std::io::ErrorKind>> = Mutex::new(BTreeMap::new());
+
+/// For a test: from now on each write of a log under `dir` fails for the reason `why` (a full disk), or with none the
+/// writes go through again.
+pub fn refuse_writes_under(dir: &Path, why: Option<std::io::ErrorKind>) {
+    let mut refused = saman::lock(&REFUSED);
+    match why {
+        Some(why) => refused.insert(dir.to_path_buf(), why),
+        None => refused.remove(dir),
+    };
+}
+
+/// Whether a write to `path` is refused ([`refuse_writes_under`]).
+pub(crate) fn refused(path: &Path) -> std::io::Result<()> {
+    let refused = saman::lock(&REFUSED);
+    match refused.iter().find(|(dir, _)| path.starts_with(dir)) {
+        Some((_, why)) => Err((*why).into()),
+        None => Ok(()),
+    }
+}
+
 /// What the syncer thread and the appenders share.
 pub(crate) struct Inner {
     path: PathBuf,
-    /// The append handle: only the syncer thread writes through it.
-    pub(crate) file: File,
+    /// The append handle: only the syncer thread writes through it. None until the syncer has made the file of a segment
+    /// that [`Segment::start`] gave.
+    file: OnceLock<File>,
     /// The next offset to hand out. Held while a frame is queued, so queue order is offset order.
     next: Mutex<u64>,
     flushed: AtomicU64,
-    failed: AtomicBool,
-    why: Mutex<String>,
+    /// Set once: the segment is failed for good.
+    trouble: OnceLock<Trouble>,
+    told: OnceLock<Told>,
 }
 
 impl Inner {
+    fn new(path: PathBuf, valid: u64) -> Inner {
+        Inner {
+            path,
+            file: OnceLock::new(),
+            next: Mutex::new(valid),
+            flushed: AtomicU64::new(valid),
+            trouble: OnceLock::new(),
+            told: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn file(&self) -> Option<&File> {
+        self.file.get()
+    }
+
     pub(crate) fn is_failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.trouble.get().is_some()
     }
 
     pub(crate) fn advance_flushed(&self, n: u64) {
         self.flushed.fetch_add(n, Ordering::AcqRel);
     }
 
-    pub(crate) fn fail(&self, why: &str) {
-        *saman::lock(&self.why) = why.to_string();
-        self.failed.store(true, Ordering::Release);
+    /// The segment is failed for good, for the reason `e`; an earlier reason stays.
+    pub(crate) fn fail(&self, e: &villa::Error) {
+        if self.trouble.set(Trouble::of(e)).is_ok() {
+            self.tell();
+        }
+    }
+
+    /// The syncer made the segment's `file` with its first `n` bytes.
+    pub(crate) fn started(&self, file: File, n: u64) {
+        self.file.get_or_init(|| file);
+        *saman::lock(&self.next) += n;
+        self.advance_flushed(n);
+        self.tell();
+    }
+
+    fn tell(&self) {
+        if let Some(told) = self.told.get() {
+            told();
+        }
     }
 
     fn check(&self) -> villa::Result<()> {
-        if self.is_failed() {
-            let why = saman::lock(&self.why).clone();
-            return Err(villa::Error::io(format!(
+        match self.trouble.get() {
+            Some(why) => Err(villa::Error::io(format!(
                 "the log cannot be written: {why}"
-            )));
+            ))),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -86,16 +182,57 @@ impl Segment {
             file.set_len(valid)?;
             eitri::sync::data(b, &file)?;
         }
+        let inner = Inner::new(path, valid);
+        inner.file.get_or_init(|| file);
         Ok(Segment {
-            inner: Arc::new(Inner {
-                path,
-                file,
-                next: Mutex::new(valid),
-                flushed: AtomicU64::new(valid),
-                failed: AtomicBool::new(false),
-                why: Mutex::new(String::new()),
-            }),
+            inner: Arc::new(inner),
         })
+    }
+
+    /// The segment `name` in `dir`, new, with the record that `first` gives as its first one. The syncer makes both, so
+    /// this never waits on the disk; a file that cannot be made is a failed segment. What a segment of this name had is
+    /// gone.
+    pub(crate) fn start(
+        dir: &Path,
+        name: &str,
+        told: Option<Told>,
+        first: impl FnOnce() -> villa::Result<Record> + Send + 'static,
+    ) -> villa::Result<Segment> {
+        let seg = Segment {
+            inner: Arc::new(Inner::new(dir.join(name), 0)),
+        };
+        if let Some(told) = told {
+            seg.told(told);
+        }
+        let first = Box::new(move || {
+            let mut payload = Vec::new();
+            encode(&first()?, &mut payload);
+            let mut bytes = Vec::with_capacity(payload.len() + FRAME);
+            frame(&payload, &mut bytes);
+            Ok(bytes)
+        });
+        syncer::queue()?
+            .send(Job::Start {
+                seg: seg.inner.clone(),
+                first,
+            })
+            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        Ok(seg)
+    }
+
+    /// `told` runs when the segment fails, and when the file of a started segment is there.
+    pub(crate) fn told(&self, told: Told) {
+        self.inner.told.get_or_init(|| told);
+    }
+
+    /// Why the segment takes no records; none while it does.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.inner.trouble.get().cloned()
+    }
+
+    /// The segment takes no more records, for the reason `e`.
+    pub(crate) fn fail(&self, e: &villa::Error) {
+        self.inner.fail(e);
     }
 
     pub fn path(&self) -> &Path {
@@ -140,7 +277,10 @@ impl Segment {
 
     /// The file's size on disk now.
     pub fn bytes_on_disk(&self) -> u64 {
-        self.inner.file.metadata().map_or(0, |m| m.len())
+        self.inner
+            .file()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len())
     }
 
     /// Whether the last record on disk is an `End` (the writer left this segment). Call it when nothing is queued: a freshly

@@ -4,7 +4,7 @@
 
 use tafl::{Engine, Obj};
 
-use super::{Source, ViewModel};
+use super::{Erase, Source, ViewModel};
 use crate::block::BlockId;
 use crate::host::Documents;
 use crate::input::{Handled, TextEv};
@@ -70,7 +70,7 @@ impl Documents {
         b: BlockId,
     ) -> bool {
         self.typing_view(b)
-            .is_some_and(|v| self.erase(b2, e, v, true).is_ok())
+            .is_some_and(|v| self.erase(b2, e, v, Erase::Back).is_ok())
     }
 
     /// The composition of view V, when it has one.

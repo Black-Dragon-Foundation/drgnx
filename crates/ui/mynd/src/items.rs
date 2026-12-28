@@ -934,7 +934,7 @@ impl Emit<'_> {
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.
-    fn icon(&mut self, id: u64, name: &str, size: f32, r: Rect, colour: Token) {
+    pub(crate) fn icon(&mut self, id: u64, name: &str, size: f32, r: Rect, colour: Token) {
         let size = Lp(size).to_px(self.scale).0.max(1);
         let key = glitnir::icon::key(
             name,

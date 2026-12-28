@@ -65,7 +65,7 @@ and `ui.keycap`.
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's

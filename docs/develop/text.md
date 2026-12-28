@@ -44,8 +44,12 @@ through the edits made since.
 - At an insertion point, `Bias::Left` stays before the new text and `Bias::Right` moves after it.
 - An anchor older than the window is `Kind::Conflict`, never a wrong position: the caller takes a new anchor through
   the hub. An anchor from a version the buffer has not reached is `Kind::Invalid`.
+- `Buffer::edits_since` gives the edits since a version, so that a thousand places are moved in one walk.
 
 The window is keyed by the local version, so an old anchor is a miss and never a stale answer.
+
+`reads()` is the number of pieces of text (pages, parts of a mapped file) that the thread has read. A test takes it before and
+after a key press: the difference may not grow with the length of the file.
 
 ## Compare and merge
 

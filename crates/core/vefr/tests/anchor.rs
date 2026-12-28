@@ -203,3 +203,59 @@ fn anchor_older_than_the_window_is_conflict() {
     let fresh = b.anchor(3, Bias::Right);
     assert_eq!(b.resolve(&fresh).expect("fresh"), 3);
 }
+
+/// A step of more edits than the window has, from the end of the text to its start: the anchors before it go through it,
+/// and so do those before the step after it.
+#[test]
+fn an_anchor_goes_through_a_step_of_more_edits_than_the_window() {
+    let places = 2 * ANCHOR_WINDOW;
+    let mut b = Buffer::from_bytes("ab".repeat(places).as_bytes());
+    let old = b.local_version();
+    let anchors: Vec<Anchor> = (0..places).map(|i| b.anchor(2 * i, Bias::Right)).collect();
+    for step in 0..2 {
+        for i in (0..places).rev() {
+            b.apply(edit((2 + step) * i, 0, "x"), stamp(1, 0))
+                .expect("inside");
+        }
+    }
+    for (i, a) in anchors.iter().enumerate() {
+        // the first step puts its char before the place, and the second one after that at the start of the pair
+        let at = b.resolve(a).expect("in the window");
+        assert_eq!(at, 4 * i + 2, "anchor {i}");
+    }
+    assert_eq!(b.edits_since(old).expect("kept").len(), 2 * places);
+}
+
+proptest::proptest! {
+    /// An anchor goes through any edits as it goes through them one after the other.
+    #[test]
+    fn an_anchor_goes_through_runs_of_edits_as_through_each_edit(
+        edits in proptest::collection::vec((0usize..60, 0usize..4, 0usize..4), 1..40),
+        at in 0usize..60,
+        from in 0usize..40,
+        right in proptest::bool::ANY,
+    ) {
+        let bias = if right { Bias::Right } else { Bias::Left };
+        let mut b = Buffer::from_bytes("0123456789".repeat(6).as_bytes());
+        let mut held: Option<(Anchor, usize)> = None;
+        for (i, (p, del, ins)) in edits.iter().enumerate() {
+            if i == from.min(edits.len() - 1) {
+                let a = b.anchor(at, bias);
+                held = Some((a, a.at));
+            }
+            let p = (*p).min(b.len_chars());
+            let del = (*del).min(b.len_chars() - p);
+            b.apply(edit(p, del, &"x".repeat(*ins)), stamp(1, i as u64)).expect("inside");
+            if let Some((_, q)) = held.as_mut() {
+                *q = match *q {
+                    q if q < p => q,
+                    q if q > p + del => q + ins - del,
+                    _ if right => p + ins,
+                    _ => p,
+                };
+            }
+        }
+        let (a, want) = held.expect("an anchor");
+        proptest::prop_assert_eq!(b.resolve(&a).expect("kept"), want);
+    }
+}

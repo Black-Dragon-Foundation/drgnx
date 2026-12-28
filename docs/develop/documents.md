@@ -185,6 +185,9 @@ is worked out from the steps in the journal alone, live and at a restart by the 
   that the step did, the undo answers `Undone::Gone` and the text stays.
 - `NewStep` says whether the step goes on with the run before it (`Grow`). `Document::seal` ends the run.
 - Each step has the cursors before and after it, so an undo puts the cursor back.
+- The undo steps of a writer take at most 64 MiB of memory in a document, and the redo steps too (`UNDO_BYTES`). Above that
+  the oldest steps go first. The newest step always stays. The text and the journal are not touched by this.
+
 ## Event numbers
 
 The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same

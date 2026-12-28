@@ -139,8 +139,10 @@ impl Documents {
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
                 p.map = None;
-                // the selection was of the text before
+                // the selections were of the text before
                 p.mark = false;
+                p.goal.clear();
+                p.many = super::many::Many::default();
                 if let (Some(seen), Some((_, _, total))) = (p.seen.as_mut(), found) {
                     seen.total = total;
                 }
@@ -148,7 +150,7 @@ impl Documents {
             if let Some((top, at, _)) = found {
                 self.text.store.scroll(n, top);
                 if let Some(at) = at {
-                    self.put_cursor(e, v, at);
+                    self.put(e, v, &[Sel::caret(at)], false);
                 }
             }
             e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
@@ -246,7 +248,7 @@ impl Documents {
         whole != 0.0 && self.scroll_view(v, ScrollBy::Lines(whole as i64))
     }
 
-    /// The user's cursor in view V: its line and column, from 0.
+    /// The user's main cursor in view V: its line and column, from 0.
     pub fn view_cursor(&self, v: Obj<ViewModel>) -> Option<(usize, usize)> {
         let n = self.text.panes.get(&v.key())?.n;
         let st = self.text.store.state();
@@ -258,16 +260,10 @@ impl Documents {
         Some((line, head.saturating_sub(start)))
     }
 
-    /// Put the user's cursor of view V at char AT, and nothing else.
+    /// The user has one cursor in view V, at char AT, and nothing else.
     fn put_cursor(&mut self, e: &mut Engine, v: Obj<ViewModel>, at: usize) {
-        let me = self.user_writer();
-        let sel = Sel {
-            anchor: at,
-            head: at,
-        };
-        if let Err(err) = self.set_cursors(e, v, me, &[sel]) {
-            tracing::warn!("the cursor was not moved: {err}");
-        }
+        self.let_go(v);
+        self.put(e, v, &[Sel::caret(at)], true);
     }
 
     /// The user's cursor of view V goes to line LINE and column COL (from 0; past the end is the end), and the line
@@ -300,6 +296,27 @@ impl Documents {
         self.show_cursor(v);
     }
 
+    /// The user's cursors of view V are SELS, the main one first: the line and the column (from 0) of the anchor and of the
+    /// head of each. A picture and a test put them there so.
+    pub fn place_cursors(
+        &mut self,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        sels: &[[(usize, usize); 2]],
+    ) {
+        let at = |(line, col)| self.view_line_char(v, line, col).map(|(at, _)| at);
+        let sels: Vec<Sel> = sels
+            .iter()
+            .filter_map(|&[anchor, head]| {
+                Some(Sel {
+                    anchor: at(anchor)?,
+                    head: at(head)?,
+                })
+            })
+            .collect();
+        self.put_many(e, v, &sels, None);
+    }
+
     /// Whether view V's text is the start of a file whose whole is not there yet.
     fn is_partial(&self, v: Obj<ViewModel>) -> bool {
         let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
@@ -330,11 +347,19 @@ impl Documents {
 
     /// The char of view V's text at AT (window logical px): the nearest place between two characters.
     pub fn view_char_at(&self, v: Obj<ViewModel>, at: (Lp, Lp)) -> Option<usize> {
+        let point = self.view_point(v, at)?;
+        let p = self.text.panes.get(&v.key())?;
+        let st = self.text.store.state();
+        let buf = st.docs.get(st.view(p.n).ok()?.doc).ok()?.buffer();
+        Some(p.map.as_ref()?.to_buffer(buf, point))
+    }
+
+    /// The row and the column of view V at AT (window logical px), also past the end of the row's text.
+    pub(super) fn view_point(&self, v: Obj<ViewModel>, at: (Lp, Lp)) -> Option<DisplayPoint> {
         let p = self.text.panes.get(&v.key())?;
         let (seen, map) = (p.seen?, p.map.as_ref()?);
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
-        let buf = st.docs.get(view.doc).ok()?.buffer();
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
         let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
         // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
@@ -346,7 +371,7 @@ impl Documents {
             origin.saturating_add(x),
             origin.saturating_add(width - p.rows.caret()),
         );
-        Some(map.to_buffer(buf, DisplayPoint { row, col }))
+        Some(DisplayPoint { row, col })
     }
 
     /// A primary press at AT on view block B: on its scroll bar the thumb comes under the pointer, else the cursor goes

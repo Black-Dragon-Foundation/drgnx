@@ -27,10 +27,11 @@ pub mod surface;
 mod view;
 
 pub use context::{ViewKind, context_of};
-pub use cursors::{Cursors, Sel};
+pub use cursors::{CURSORS_MOST, Cursors, Sel, join};
 pub use document::{
-    Docs, Document, How, JournalPlan, JournalSync, LANGUAGE_KEY, LanguageId, NewStep, SaveJob,
-    SaveReceipt, Slot, Staged, Undone, edit_in, scratch_stream, step_in, undo_in, unsaved_files,
+    Docs, Document, How, JournalPlan, JournalSync, Kept, LANGUAGE_KEY, LanguageId, NewStep,
+    SaveJob, SaveReceipt, Slot, Staged, Undone, edit_in, keep_in, scratch_stream, step_in, undo_in,
+    unsaved_files,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};
@@ -38,6 +39,6 @@ pub use history::Grow;
 pub use port::StreamPort;
 pub use projection::{Output, TextProjection};
 pub use scope::{PaneId, STREAM_VERSION_KEY, load_stream_level, scope_of};
-pub use seq::SeqSpace;
+pub use seq::{SeedLater, SeqSpace};
 pub use state::{CloseWhy, Conflict, DocEvent, DocState, FileHash, ReadOnlyWhy};
 pub use view::{Folds, Scroll, View, Wrap};

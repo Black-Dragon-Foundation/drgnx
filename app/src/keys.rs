@@ -5,7 +5,8 @@
 //! 1. A key after the first keys of a chord ends the chord, or goes on with it; a key that no chord has there, and Esc,
 //!    drop them.
 //! 2. Esc closes the palette when it is open.
-//! 3. A file's view that has the focus takes every key but Tab: the keymap says a command, else a character is typed.
+//! 3. A file's view that has the focus takes every key: the keymap says a command, else a character is typed. Only in a file
+//!    that takes no edit Tab goes on to the next step.
 //! 4. The documents take it ([`mynd::Documents::key`]): Tab walks the focus, a list's keys move its selection, a field's
 //!    Backspace and Up and Down of a field in a group of a list, Enter on a field in such a group.
 //! 5. The keymap ([`lykill::Keymap`], the profile `vscode`) says a command: it runs ([`App::run_id`]).
@@ -232,8 +233,8 @@ impl App {
         self.docs.documents().preedits()
     }
 
-    /// The keys and the texts that came since the last call are done, in order. A paste stops them until the turn has the
-    /// text of the clipboard ([`App::turn`]): the ones after it wait.
+    /// The keys and the texts that came since the last call are done, in order. A paste stops them until the turn has asked
+    /// the desktop for the clipboard ([`App::turn`]), which never waits: the ones after it go on in the same turn.
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
         let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
@@ -335,10 +336,13 @@ impl App {
                 return self.all_dirty();
             }
         }
-        // 3. the text of a file has the focus: a command, else a typed character
+        // 3. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
+        // the focus, as there is nothing to indent
+        let tab = plain && ev.key == KeyCode::Named(Named::Tab);
+        let docs = self.docs.docs();
         if self.palette.at.is_none()
-            && self.docs.docs().focused_view(os).is_some()
-            && !(plain && ev.key == KeyCode::Named(Named::Tab))
+            && let Some(view) = docs.focused_view(os)
+            && !(tab && docs.editable(view).is_err())
         {
             self.quick.enter = false;
             if let Some(did) = self.run_chord(b, os, ev) {
@@ -445,11 +449,12 @@ impl App {
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
-        // a command ends the run of typing and a composition; a delete goes on with the run of deletes
+        // a command ends the run of typing and a composition; a delete goes on with the run of deletes, and a tab with the
+        // typing
         let docs = self.docs.documents();
         if let Some(view) = docs.focused_view(os) {
             docs.drop_composing(view);
-            if !id.starts_with("edit.delete-") {
+            if !id.starts_with("edit.delete-") && id != "edit.tab" {
                 docs.end_step(view);
             }
         }
@@ -523,6 +528,11 @@ impl App {
             }
             "file.save" => self.save_command(os),
             "file.open-unsaved" => self.open_unsaved(os),
+            "focus.next" | "focus.previous" => {
+                let docs = self.docs.documents();
+                docs.walk_focus(os, id == "focus.previous");
+                Ok(self.all_dirty())
+            }
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
@@ -548,6 +558,24 @@ pub(crate) fn digit_row(ev: &KeyEvent) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+bod::command! {
+    id: "focus.next",
+    title: "Move the focus to the next part",
+    doc: "Move the keys to the next part of the window that takes them, also out of the text of a file, where Tab is an indent.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "focus": "next" })),
+}
+
+bod::command! {
+    id: "focus.previous",
+    title: "Move the focus to the part before",
+    doc: "Move the keys to the part of the window before this one, also out of the text of a file.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "focus": "previous" })),
 }
 
 /// The text a key types: a character with no control key.

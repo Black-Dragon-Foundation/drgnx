@@ -254,7 +254,6 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("M16 17H8"),
         ],
     ),
-    ("filter", &[S::Path("M22 3H2l8 9.46V19l4 2v-8.54L22 3z")]),
     (
         "flag",
         &[S::Path(
@@ -438,6 +437,11 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("m3 17 2 2 4-4"),
             S::Path("m3 7 2 2 4-4"),
         ],
+    ),
+    // the look's drawing
+    (
+        "list-filter",
+        &[S::Path("M3 6h18"), S::Path("M7 12h10"), S::Path("M10 18h4")],
     ),
     ("loader-circle", &[S::Path("M21 12a9 9 0 1 1-6.219-8.56")]),
     (

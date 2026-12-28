@@ -4,6 +4,7 @@
 
 use crate::chooser::Request;
 use crate::frame::{App, Changed, WindowAct};
+use crate::paste::Pasted;
 
 /// What a turn asks of the desktop: the shell in the editor, a record in a test.
 pub trait Desktop {
@@ -11,8 +12,8 @@ pub trait Desktop {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()>;
     /// Ask the desktop's file chooser for REQUEST.
     fn choose(&mut self, request: Request);
-    /// The text on the clipboard; none when it holds no text.
-    fn paste(&mut self) -> villa::Result<Option<String>>;
+    /// The text on the clipboard; none when it holds no text. It never waits for another program.
+    fn paste(&mut self) -> villa::Result<Option<Pasted>>;
     /// The text that the shell names ID (a preedit or a commit of an input method), taken once; none when it has none.
     fn text(&mut self, id: u32) -> Option<String>;
     /// Let an input method compose in window WINDOW (ON), or not.
@@ -33,6 +34,10 @@ impl App {
             let mut did = vec![self.run_keys(b)?, self.run_palette(b), self.run_start()?];
             // a key, a row or a button asked: it is done in this turn, whatever ran the command
             for (window, act) in self.take_shell_acts() {
+                if act == WindowAct::Close && self.stays_open(window) {
+                    did.push(self.all_dirty());
+                    continue;
+                }
                 let done = desk.act(window, &act);
                 if act == WindowAct::Close {
                     did.push(self.window_closed(window));
@@ -48,7 +53,7 @@ impl App {
                     Ok(()) => {}
                 }
             }
-            // a paste reads the clipboard after what was copied before it, and the keys after it come after its text
+            // a paste takes the clipboard after what was copied before it, and its place before the keys after it
             let pasted = self.paste.take();
             if let Some(window) = pasted {
                 did.push(self.paste_from(b, window, desk.paste()));

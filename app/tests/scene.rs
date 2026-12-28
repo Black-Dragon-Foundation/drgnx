@@ -93,7 +93,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
                 // a split centre has one card more
-                let shown = if ["file-dock-focus", "file-composing"]
+                let shown = if ["file-dock-focus", "file-composing", "file-cursors"]
                     .iter()
                     .any(|p| name.starts_with(p))
                 {

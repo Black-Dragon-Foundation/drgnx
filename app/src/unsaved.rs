@@ -3,17 +3,27 @@
 //!
 //! The truth is the state of each open text ([`is_unsaved`]). A file that no tab has shown since the start has no text
 //! here: its journal says that it has some, which [`Unsaved`] keeps until the file is read.
+//!
+//! When a journal cannot be written, the typing goes on and only a crash would lose it: the status bar and a notice say
+//! so for as long as it lasts ([`App::say_trouble`]).
 
 use runstav::path_text;
 use serde_json::json;
-use skjal::DocState;
+use skjal::{DocState, Kept};
+use skra::Trouble;
 use smidja::{How, OpenOpts, Origin, Ref, WinId, WorkbenchRead};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use tidindi::{Action, DedupTag, Level, Notice};
+use std::sync::Arc;
+use std::time::Duration;
+use tidindi::{Action, DedupTag, Level, Life, Notice};
 
-use crate::frame::{App, Changed};
+use crate::frame::{App, Changed, WindowAct};
 use crate::link::Msg;
+
+/// How long the editor waits for a save at its end when no window is left to say so: the disk of the file may be gone,
+/// and nothing tells that. The text is in the journal.
+const SAVE_ENDS: Duration = Duration::from_secs(5);
 
 bod::command! {
     id: "file.open-unsaved",
@@ -27,18 +37,51 @@ bod::command! {
 /// What the journals say, beside the texts that are open.
 #[derive(Default)]
 pub(crate) struct Unsaved {
-    /// The folder of the journals; none in an app that keeps no text.
-    pub streams: Option<PathBuf>,
+    /// The folder of the journals, one for each file; none in an app that keeps no text.
+    pub journals: Option<PathBuf>,
     /// The project's files whose journal has text that is not saved, and that were not read since.
     kept: BTreeSet<PathBuf>,
     /// The files of the start that wait for a window.
     waiting: Vec<PathBuf>,
+    /// Why some text that is not saved is only in memory, as the user was told last ([`App::say_trouble`]).
+    trouble: Option<Trouble>,
+    /// A trouble that a picture makes up.
+    made: Option<Trouble>,
+    /// The last window, which closes when the saves have ended.
+    closing: Option<u64>,
 }
 
 impl Unsaved {
     /// The file PATH was read: its text says from now on whether it is saved.
     pub(crate) fn has_text(&mut self, path: &Path) {
         self.kept.remove(path);
+    }
+
+    /// What the status bar says while text that is not saved is only in memory; empty: it is kept.
+    pub(crate) fn not_kept(&self) -> String {
+        match self.trouble {
+            Some(_) => "Your unsaved text is not protected".to_owned(),
+            None => String::new(),
+        }
+    }
+}
+
+/// The notice for the file PATH whose journal cannot be read, and is in KEPT.
+pub(crate) fn damaged(path: &Path, kept: &Path) -> Notice {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Notice {
+        source: "editor".into(),
+        level: Level::Error,
+        title: format!(
+            "The unsaved text of {} cannot be read",
+            name.to_string_lossy()
+        ),
+        text: format!(
+            "Its journal is damaged. It is not deleted: it is in {}.",
+            kept.display()
+        ),
+        key: Some(DedupTag(format!("damaged:{}", path_text::encode(path)))),
+        ..Notice::default()
     }
 }
 
@@ -71,42 +114,54 @@ impl App {
         all
     }
 
-    /// The folder of the journal of the file PATH: the open project's, else that of the file's own folder.
-    pub(crate) fn journal_root(&self, path: &Path) -> Option<PathBuf> {
-        let streams = self.unsaved.streams.as_ref()?;
-        let root = match &self.project {
-            Some(p) => p.root(),
-            None => path.parent()?,
-        };
-        Some(runstav::paths::journal_dir_in(streams, root))
+    /// The texts that are not saved are kept under the streams folder STREAMS from now on. The numbers that the journals
+    /// hold are read off this thread: the edits of this run have a writer of their own, so no key waits for the read.
+    pub(crate) fn keep_texts_in(&mut self, streams: &Path) {
+        let root = runstav::paths::file_journals_in(streams);
+        let space = self.docs.documents().store().seq_space();
+        let seed = space.seed_later(&root);
+        self.io.run("app:journals", move |b| seed.read(b));
+        let post = self.post.clone();
+        space.on_trouble(Arc::new(move || post.send(Msg::Trouble)));
+        self.unsaved.journals = Some(root);
     }
 
-    /// A project opened: its journals are read off this thread for the files that have text from the last time
+    /// A project opened: the journals are read off this thread for its files that have text from the last time
     /// ([`Msg::Unsaved`]).
     pub(crate) fn scan_unsaved(&mut self) {
         self.unsaved.kept.clear();
         self.unsaved.waiting.clear();
-        let (Some(streams), Some(project)) = (&self.unsaved.streams, &self.project) else {
+        let (Some(journals), Some(project)) = (self.unsaved.journals.clone(), &self.project) else {
             return;
         };
         let root = project.root().to_path_buf();
-        let journals = runstav::paths::journal_dir_in(streams, &root);
         let post = self.post.clone();
         self.io.run("app:unsaved", move |b| {
-            let files = skjal::unsaved_files(b, &journals)?;
-            if !files.is_empty() {
-                post.send(Msg::Unsaved { root, files });
+            let mut found = skjal::unsaved_files(b, &journals)?;
+            found.files.retain(|p| p.starts_with(&root));
+            // a journal that does not say its file is named too: it may be of this project
+            found
+                .damaged
+                .retain(|p| p.starts_with(&root) || p.starts_with(&journals));
+            if found != Kept::default() {
+                post.send(Msg::Unsaved { root, found });
             }
             Ok(())
         });
     }
 
-    /// The journals of the project ROOT have text of FILES that is not saved: they have their marks, one notice says so,
-    /// and their tabs come. Whether something shows.
-    pub(crate) fn unsaved_found(&mut self, root: &Path, files: &[PathBuf]) -> bool {
+    /// The journals have text of files of the project ROOT that is not saved (FOUND): the files have their marks, one
+    /// notice says so, and their tabs come. A journal that cannot be read has a notice of its own. Whether something shows.
+    pub(crate) fn unsaved_found(&mut self, root: &Path, found: &Kept) -> bool {
         if self.project.as_ref().map(|p| p.root()) != Some(root) {
             return false;
         }
+        if let Some(journals) = &self.unsaved.journals {
+            for path in &found.damaged {
+                self.notices.post(damaged(path, journals));
+            }
+        }
+        let files = &found.files;
         // a file that was typed in since the start is not one of the last time
         let back: Vec<PathBuf> = files
             .iter()
@@ -114,7 +169,7 @@ impl App {
             .cloned()
             .collect();
         if back.is_empty() {
-            return false;
+            return !found.damaged.is_empty();
         }
         self.unsaved.kept = back
             .iter()
@@ -252,11 +307,99 @@ impl App {
         self.all_dirty();
     }
 
-    /// The saves on their way end, and the journals hold on the disk what was typed so far. The run loop calls it before
-    /// the editor ends.
+    /// Why some text that is not saved is only in memory, so that a crash would lose it.
+    fn trouble_now(&self) -> Option<Trouble> {
+        self.unsaved.made.clone().or_else(|| self.text_trouble())
+    }
+
+    /// The user knows whether the texts that are not saved are kept: a notice comes when one is not, is there again when
+    /// the reason is another one, and goes when all are. The status bar says it too ([`Unsaved::not_kept`]).
+    pub(crate) fn say_trouble(&mut self) {
+        let now = self.trouble_now();
+        if now == self.unsaved.trouble {
+            return;
+        }
+        let why = now.as_ref().map(ToString::to_string).unwrap_or_default();
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Warning,
+            life: Life::Condition,
+            title: "Your unsaved text is not protected against a crash".to_owned(),
+            text: match why.trim_end_matches('.') {
+                "" => String::new(),
+                why => {
+                    let mut why = why.to_owned();
+                    if let Some(first) = why.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    format!("{why}. Your text stays while the editor runs.")
+                }
+            },
+            clear: now.is_none(),
+            key: Some(DedupTag("unsaved:trouble".to_owned())),
+            ..Notice::default()
+        });
+        self.unsaved.trouble = now;
+    }
+
+    /// The texts are not kept for the reason WHY, for a picture.
+    pub(crate) fn made_trouble(&mut self, why: Trouble) {
+        self.unsaved.made = Some(why);
+        self.sync_chrome();
+    }
+
+    /// Window ID is to close. The last one stays while a save runs, and says so: the user sees the save end, or fail. A
+    /// second close waits for nothing. Whether the window stays.
+    pub(crate) fn stays_open(&mut self, id: u64) -> bool {
+        let last = self.windows.len() == 1 && self.windows.contains_key(&id);
+        let saves = self.docs.documents().saves_pending() > 0;
+        if !last || !saves || self.unsaved.closing == Some(id) {
+            return false;
+        }
+        self.unsaved.closing = Some(id);
+        self.say_closing(true);
+        true
+    }
+
+    /// The notice of a window that closes when the save has ended (ON), or none.
+    pub(crate) fn say_closing(&mut self, on: bool) {
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Info,
+            life: Life::Condition,
+            title: "The editor closes when the save ends".to_owned(),
+            text: "If you close it now, your text is kept.".to_owned(),
+            actions: vec![Action {
+                id: "window.close".to_owned(),
+                label: "Close now".to_owned(),
+            }],
+            clear: !on,
+            key: Some(DedupTag("unsaved:closing".to_owned())),
+            ..Notice::default()
+        });
+    }
+
+    /// A save ended, and WRITTEN: it wrote its file. The window that waits for the saves closes after the last one; after
+    /// one that failed it stays, with the notice that says why.
+    pub(crate) fn closing_goes_on(&mut self, written: bool) {
+        let Some(id) = self.unsaved.closing else {
+            return;
+        };
+        if !written {
+            self.unsaved.closing = None;
+            self.say_closing(false);
+        } else if self.docs.documents().saves_pending() == 0 {
+            self.shell_acts.push((id, WindowAct::Close));
+        }
+    }
+
+    /// The journals hold on the disk what was typed so far. The run loop calls it before the editor ends. A save that
+    /// still runs when the windows went without the user's word ends first, or its time does.
     pub fn keep_unsaved(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let docs = self.docs.documents();
-        docs.settle_saves(&self.notices);
+        if self.unsaved.closing.is_none() {
+            docs.settle_saves_within(&self.notices, SAVE_ENDS);
+        }
         docs.store().sync_journals(b)
     }
 

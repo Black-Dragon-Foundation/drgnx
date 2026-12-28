@@ -59,6 +59,17 @@ fn each_call_does_what_std_does() {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+        // the system's word, as an open for writing gets it (a root process may write a file of any mode)
+        for mode in [0o600, 0o400] {
+            let to = std::fs::Permissions::from_mode(mode);
+            fs::set_permissions(b, root.join("g"), to).unwrap();
+            let opens = std::fs::OpenOptions::new()
+                .append(true)
+                .open(root.join("g"))
+                .is_ok();
+            assert_eq!(fs::may_write(b, root.join("g")), opens, "{mode:o}");
+        }
+        assert!(!fs::may_write(b, root.join("none")));
         let mut text = String::new();
         fs::open(b, root.join("g"))
             .unwrap()

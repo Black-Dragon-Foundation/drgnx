@@ -3,6 +3,7 @@
 
 use drgnx::chooser::Request;
 use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::paste::Pasted;
 use drgnx::run::Targets;
 use drgnx::turn::Desktop;
 use glitnir::geom::Rect;
@@ -11,6 +12,7 @@ use lykill::KeyEvent;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak, mpsc};
 
 use skel::event::{
     ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent, TextEv,
@@ -137,6 +139,8 @@ struct Asked {
     copy_fails: bool,
     /// The text on the clipboard.
     clip: Option<String>,
+    /// The next pastes ask a program that has not given its text yet.
+    slow: std::collections::VecDeque<(mpsc::Receiver<villa::Result<String>>, Arc<()>)>,
     /// The input method's texts the app has not taken, by their ids; the last id given out.
     composed: Vec<(u32, String)>,
     named: u32,
@@ -166,12 +170,21 @@ impl Desktop for Recording {
         Ok(())
     }
 
-    fn paste(&mut self) -> villa::Result<Option<String>> {
-        ASKED.with_borrow(|r| {
+    fn paste(&mut self) -> villa::Result<Option<Pasted>> {
+        ASKED.with_borrow_mut(|r| {
             if r.copy_fails {
                 return Err(villa::Error::refused("the clipboard is taken"));
             }
-            Ok(r.clip.clone())
+            if let Some((text, stop)) = r.slow.pop_front() {
+                return Ok(Some(Pasted::Later {
+                    read: Box::new(move |b| {
+                        let gone = || Err(villa::Error::unavailable("its program closed"));
+                        saman::recv(b, &text).unwrap_or_else(|_| gone())
+                    }),
+                    stop: Box::new(stop),
+                }));
+            }
+            Ok(r.clip.clone().map(Pasted::Now))
         })
     }
 
@@ -293,6 +306,28 @@ pub fn break_clipboard() {
 pub fn set_clipboard(text: &str) {
     ASKED.with_borrow_mut(|r| r.clip = Some(text.to_owned()));
 }
+
+/// A program that the next paste asks, and that gives its text when the test sends it.
+pub struct SlowClip {
+    pub give: mpsc::Sender<villa::Result<String>>,
+    asked: Weak<()>,
+}
+
+impl SlowClip {
+    /// Whether a paste still waits for the text.
+    pub fn wanted(&self) -> bool {
+        self.asked.strong_count() > 0
+    }
+}
+
+/// The next paste (after the ones that were made slow before) waits for its text.
+pub fn slow_clipboard() -> SlowClip {
+    let (give, text) = mpsc::channel();
+    let stop = Arc::new(());
+    let asked = Arc::downgrade(&stop);
+    ASKED.with_borrow_mut(|r| r.slow.push_back((text, stop)));
+    SlowClip { give, asked }
+}
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
@@ -332,6 +367,12 @@ pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed
     }
     app.queue_key(id, ev);
     turn(app, b, id)
+}
+
+/// The compositor says that window ID is closed.
+pub fn step_close(app: &mut App, id: u64) -> Changed {
+    app.step(Record::new(ShellEvent::Close, id, 0))
+        .expect("the close")
 }
 
 /// The user types TEXT, one key at a time.

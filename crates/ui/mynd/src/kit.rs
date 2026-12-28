@@ -44,6 +44,8 @@ pub mod size {
     /// The icon of a state in the middle of the editor.
     pub const STATE_ICON: f32 = 24.0;
     pub const GIT_MARK: f32 = 12.0;
+    /// The dot of a folder that holds changes.
+    pub const GIT_DOT: f32 = 5.0;
     /// A chip, a field inside a card, and an empty state's room at its sides and above.
     pub const CHIP: f32 = 20.0;
     pub const FIELD: f32 = 28.0;
@@ -54,7 +56,7 @@ pub mod size {
 /// The text of a button and its room at each side; SMALL for the one of a notice or a strip.
 pub(crate) fn button_text(small: bool) -> (stafr::Role, f32) {
     if small {
-        (stafr::Role::Small, size::S2)
+        (stafr::Role::ButtonSmall, size::S2)
     } else {
         (stafr::Role::Button, size::S3)
     }

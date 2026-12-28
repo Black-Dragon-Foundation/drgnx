@@ -28,7 +28,7 @@ use skjal::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 use skra::DocId;
 use smidja::{Ref, TabId, WorkbenchRead as _};
 use tafl::{Obj, Origin};
-use tidindi::{DedupTag, Level, Notice};
+use tidindi::{DedupTag, Level, Notice, Notices};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -123,6 +123,8 @@ struct FileRead {
     stop: saman::Cancel,
     /// When its thread starts its work (after its wait).
     started: Option<stund::Instant>,
+    /// What the file had when the thread started, as the text that shows knew it.
+    began: Option<[u8; 32]>,
 }
 
 /// What a file's tabs show.
@@ -294,6 +296,30 @@ struct Wanted {
     editable: bool,
     /// The folder of the journals that have its unsaved text; none when the editor keeps no journals.
     journals: Option<PathBuf>,
+    /// Where the user hears of a journal that cannot be read.
+    notices: Arc<Notices>,
+}
+
+/// The document of the file that WANT names with its unsaved text of an earlier run, from the journals under ROOT. TEXT is
+/// what the file has now; none: it is gone. A journal that cannot be read is set aside, never deleted, and the user hears
+/// where it is; then the file's own text shows.
+fn restored(
+    b: &saman::Blocking,
+    want: &Wanted,
+    root: &Path,
+    text: Option<&[u8]>,
+    ro: Option<ReadOnlyWhy>,
+) -> villa::Result<skjal::Document> {
+    let path = &want.path;
+    match skjal::Document::restore_text(b, root, path, text, ro.clone()) {
+        Err(e) if e.kind() == villa::Kind::Invalid => {
+            tracing::warn!("the journal of {} is set aside: {e}", path.display());
+            let kept = skra::Journal::set_aside(b, root, skra::doc_id_of(path))?;
+            want.notices.post(crate::unsaved::damaged(path, &kept));
+            skjal::Document::restore_text(b, root, path, text, ro)
+        }
+        done => done,
+    }
 }
 
 /// The document of a file that is read into memory, with its unsaved text of an earlier run. READONLY: the user may not
@@ -320,7 +346,7 @@ fn text_of(
         let ro = ro.or(Some(ReadOnlyWhy::Elsewhere));
         return Ok(skjal::Document::open_bytes(path, bytes, ro));
     }
-    skjal::Document::restore_text(b, root, path, Some(bytes), ro)
+    restored(b, want, root, Some(bytes), ro)
 }
 
 /// Reads the file that WANT names, whose links are followed: the document of a file of at most `huge` bytes holds its
@@ -338,8 +364,7 @@ fn read_file(
         // the file is gone: its text that was not saved is not
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !want.editable => {
             return match &want.journals {
-                Some(root) => skjal::Document::restore_text(b, root, path, None, None)
-                    .map(|d| (named(d), None)),
+                Some(root) => restored(b, want, root, None, None).map(|d| (named(d), None)),
                 None => Err(e.into()),
             };
         }
@@ -351,7 +376,9 @@ fn read_file(
     if meta.len() <= want.huge
         && let Some(bytes) = read_to_limit(&mut file, head, want.huge, stop)?
     {
-        let doc = text_of(b, want, &bytes, meta.permissions().readonly())?;
+        // the mode bits, and what the system says of a file of another owner
+        let readonly = meta.permissions().readonly() || !eitri::fs::may_write(b, &real);
+        let doc = text_of(b, want, &bytes, readonly)?;
         let hash = want.editable.then(|| skra::content_hash(&bytes));
         return Ok((named(doc), hash));
     }
@@ -720,6 +747,18 @@ impl App {
             .unwrap_or(false)
     }
 
+    /// Why a text of the table that is not saved is only in memory: the first one that says so.
+    pub(crate) fn text_trouble(&self) -> Option<skra::Trouble> {
+        self.panes.files.values().find_map(|f| match f.shows {
+            Shows::Text(id) => self
+                .docs
+                .docs()
+                .text_doc(id, |d| is_unsaved(d.state()).then(|| d.trouble()).flatten())
+                .unwrap_or_default(),
+            Shows::Nothing | Shows::Why(_) => None,
+        })
+    }
+
     /// The files of the table whose text is not saved.
     pub(crate) fn unsaved_texts(&mut self) -> Vec<PathBuf> {
         let docs = self.docs.docs();
@@ -967,8 +1006,10 @@ impl App {
         }
     }
 
-    /// A save ended. A file that another program changed while it ran is read, so that the editor says so.
+    /// A save ended: its receipt lands, and a failure is a notice. A file that another program changed while it ran is
+    /// read, so that the editor says so.
     pub(crate) fn save_ended(&mut self) {
+        let written = self.docs.documents().land_saves(&self.notices);
         let docs = self.docs.docs();
         let changed: Vec<PathBuf> = self
             .panes
@@ -994,6 +1035,7 @@ impl App {
             self.start_read(path, None);
         }
         self.let_go_files();
+        self.closing_goes_on(written);
     }
 
     fn unbind_tab(&mut self, id: u64) {
@@ -1240,6 +1282,7 @@ impl App {
             tab,
             stop: saman::Cancel::new(),
             started: None,
+            began: None,
         });
         if now {
             self.spawn_read(path, look);
@@ -1310,15 +1353,16 @@ impl App {
         let hold = self.panes.hold.take();
         let huge = self.panes.huge;
         let now = stund::Instant::now();
-        let editable = match self.panes.files.get(&path).map(|f| &f.shows) {
+        let (editable, began) = match self.panes.files.get(&path).map(|f| &f.shows) {
             Some(Shows::Text(id)) => self
                 .docs
                 .docs()
-                .text_doc(*id, |d| !d.read_only())
-                .unwrap_or(false),
-            _ => false,
+                .text_doc(*id, |d| (!d.read_only(), d.disk()))
+                .unwrap_or_default(),
+            _ => (false, None),
         };
-        let journals = self.journal_root(&path);
+        let journals = self.unsaved.journals.clone();
+        let notices = self.notices.clone();
         let Some(file) = self.panes.files.get_mut(&path) else {
             return;
         };
@@ -1331,11 +1375,13 @@ impl App {
             first: matches!(file.shows, Shows::Nothing),
             editable,
             journals,
+            notices,
         };
         let Some(read) = file.reads.iter_mut().find(|r| r.look == look) else {
             return;
         };
         read.started = now.checked_add(wait);
+        read.began = began;
         let stop = read.stop.clone();
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         // made here and moved in: a thread that does not start says that it ended too
@@ -1540,6 +1586,13 @@ impl App {
         true
     }
 
+    /// Whether this editor wrote the file of the text ID after a read began, when the file had BEGAN. The read found HASH,
+    /// which may be what the file had before: the next read says what is there.
+    fn wrote_since(&self, id: DocId, began: Option<[u8; 32]>, hash: Option<[u8; 32]>) -> bool {
+        let old = |d: &skjal::Document| d.disk() != began && d.disk() != hash;
+        hash.is_some() && self.docs.docs().text_doc(id, old).unwrap_or(false)
+    }
+
     /// EV happened to the file of the text ID.
     fn tell_text(&mut self, id: DocId, ev: DocEvent) {
         if let Err(e) = self.docs.docs().store().transition(id, ev) {
@@ -1548,7 +1601,7 @@ impl App {
     }
 
     /// Another program changed the file PATH, whose text is not saved.
-    fn say_changed(&mut self, path: &Path) {
+    pub(crate) fn say_changed(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or(path.as_os_str());
         self.notices.post(Notice {
             source: "view".into(),
@@ -1608,6 +1661,11 @@ impl App {
             let before = std::mem::replace(&mut file.watches, watches);
             (self.panes.closer)(Box::new(before));
         }
+        let began = file
+            .reads
+            .iter()
+            .find(|r| r.look == ticket)
+            .and_then(|r| r.began);
         if !head {
             let now = stund::Instant::now();
             let took = file
@@ -1637,8 +1695,10 @@ impl App {
             Shows::Text(id) => (Some(id), file.gone),
             _ => (None, false),
         };
+        let stale = !head && old.is_some_and(|id| self.wrote_since(id, began, hash));
+        again |= stale;
         match doc {
-            Ok(doc) if old.is_some_and(|id| self.text_stays(&path, id, hash, again)) => {
+            Ok(doc) if stale || old.is_some_and(|id| self.text_stays(&path, id, hash, again)) => {
                 (self.panes.closer)(Box::new(doc));
             }
             Ok(doc) => {

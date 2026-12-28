@@ -24,6 +24,7 @@ use vefr::Buffer;
 
 use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
+use super::many::cursors_word;
 use super::nav;
 use super::{Deco, Drawn, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
@@ -45,7 +46,7 @@ pub(crate) struct ViewIn {
 }
 
 /// The tab width of a view.
-const TAB: u32 = 4;
+pub(super) const TAB: u32 = 4;
 
 /// The agent colours, by a writer's place among the view's other writers.
 const WRITERS: [Token; 6] = [
@@ -74,13 +75,18 @@ fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
 }
 
 /// The piece of a row that is its line number, and the pieces that are the surface of the caret's line, the underline of a
-/// composed text, and the right end of a selection that goes on in the next row (each with SUB 0: a row's text has none).
+/// composed text, the right end of a selection that goes on in the next row (each with SUB 0: a row's text has none), and
+/// the mark of a closed fold with what stands beside it.
 const NUMBER: u64 = 0xff;
 const CURRENT: u64 = 0xfe;
 const COMPOSED: u64 = 0xfd;
 const GOES_ON: u64 = 0xfc;
+const FOLD: u64 = 0xfb;
+const FOLD_COUNT: u64 = 0xfa;
+const FOLD_CHEVRON: u64 = 0xf9;
 
-/// The row that the scroll bar's thumb is filed under: no text has this many rows.
+/// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
+/// piece 1.
 const BAR_ROW: u64 = 0x1f_ffff;
 
 /// The scroll bar, logical px (the look's `.sbar`): its width, the room beside the thumb, its corner and the thumb's
@@ -91,6 +97,11 @@ const THUMB_RADIUS: f32 = 3.0;
 const THUMB_LEAST: f32 = 24.0;
 const THUMB_ALPHA: u8 = 51;
 const THUMB_ALPHA_HC: u8 = 115;
+/// A cursor's mark in the bar (the look's `.mk.cur`): its height, its corner, and its share of the text colour's
+/// opacity (60 %, and all of it in high contrast).
+const MARK_HIGH: f32 = 2.0;
+const MARK_RADIUS: f32 = 1.0;
+const MARK_ALPHA: u8 = 153;
 /// The caret, logical px (the look's `.caret`): how far under the top of its line, and how high.
 const CARET_TOP: f32 = 1.0;
 const CARET_HIGH: f32 = 17.0;
@@ -100,6 +111,21 @@ const CARET_HIGH: f32 = 17.0;
 const GUTTER_BAR: f32 = 5.0;
 const NUMBER_WIDTH: f32 = 48.0;
 const NUMBER_GAP: f32 = 18.0;
+/// The gutter of a view with closed folds (the look's `.fold-ed`): the column of the chevrons, and the number's.
+const CHEVRON_WIDTH: f32 = 18.0;
+const CHEVRON: f32 = 14.0;
+const FOLDS_NUMBER_WIDTH: f32 = 40.0;
+const FOLDS_NUMBER_GAP: f32 = 14.0;
+
+/// The mark of a closed fold, logical px (the look's `.fsum`): its height, the room at its ends, before it and after it,
+/// the room between the lines and the cursors, the bar that stands for the cursors, and the room after that bar.
+const FOLD_HIGH: f32 = 19.0;
+const FOLD_PAD: f32 = 7.0;
+const FOLD_BEFORE: f32 = 8.0;
+const FOLD_AFTER: f32 = 2.0;
+const FOLD_GAP: f32 = 6.0;
+const FOLD_CURSOR: (f32, f32) = (2.0, 12.0);
+const FOLD_CURSOR_GAP: f32 = 5.0;
 
 /// One background range of a view: what it is drawn as, its chars, its colour, and its object (a presented item's).
 struct Back {
@@ -115,6 +141,21 @@ struct Back {
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
+}
+
+/// The mark of a closed fold as it is drawn: its left and right edge and where the text that closes the fold starts and
+/// ends, all from the left edge of the view's text.
+struct FoldMark {
+    left: i32,
+    right: i32,
+    lines: Arc<TextRun>,
+    /// How many cursors are in the fold, when there are any.
+    cursors: Option<Arc<TextRun>>,
+    tail: Shaped,
+    tail_x: i32,
+    end: i32,
+    /// A selection goes over the whole fold.
+    picked: bool,
 }
 
 /// The colour of text of the colour COLOUR on a selection: the text's own in the high contrast theme (STRONG), where no
@@ -259,10 +300,23 @@ impl Emit<'_> {
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
+        self.place_role(b, id, (run, Role::Code), row_r, clip, colour)
+    }
+
+    /// [`Emit::place_run`] for a RUN of the role ROLE: it stands in the middle of ROW_R by the height of its own letters.
+    fn place_role(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        (run, role): (&TextRun, Role),
+        row_r: Rect,
+        clip: Rect,
+        colour: Token,
+    ) -> villa::Result<()> {
         for g in &run.glyphs {
             stafr::rasterise(self.fonts, g.key, self.atlases)?;
         }
-        let m = self.fonts.metrics(b, Role::Code, self.scale);
+        let m = self.fonts.metrics(b, role, self.scale);
         let mut run = run.clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
@@ -274,16 +328,16 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of
-    /// SELECTED is drawn in the colour that is clear enough on a selection ([`on_selection`]); the runs stay where they are,
-    /// so a selection moves no glyph.
+    /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of one
+    /// of SELECTED (in their order, none over another) is drawn in the colour that is clear enough on a selection
+    /// ([`on_selection`]); the runs stay where they are, so a selection moves no glyph.
     fn draw_row(
         &mut self,
         b: &saman::Blocking,
         name: BlockName,
         (row, shaped): (u64, &Shaped),
         (origin, row_r, clip): (i32, Rect, Rect),
-        selected: Option<(i32, i32)>,
+        selected: &[(i32, i32)],
     ) -> villa::Result<()> {
         let right = row_r.x + row_r.w;
         let strong = self.theme.current_rings();
@@ -293,18 +347,24 @@ impl Emit<'_> {
                 break;
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
+            let end = x.saturating_add(run.width());
             let ink = on_selection(*token, strong);
-            let Some((from, to)) = selected.filter(|_| strong || ink != *token) else {
+            let over = &selected[selected.partition_point(|s| s.1 <= x)..];
+            let over = &over[..over.partition_point(|s| s.0 < end)];
+            if over.is_empty() || !(strong || ink != *token) {
                 self.place_run(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
                 continue;
-            };
-            let parts = [
-                (i32::MIN / 2, from, 1, *token),
-                (from, to, 3, ink),
-                (to, i32::MAX / 2, 2, *token),
-            ];
+            }
+            let mut from = i32::MIN / 2;
+            let mut parts = Vec::with_capacity(2 * over.len() + 1);
+            for s in over {
+                parts.push((from, s.0, 1, *token));
+                parts.push((s.0, s.1, 3, ink));
+                from = s.1;
+            }
+            parts.push((from, i32::MAX / 2, 2, *token));
             for (a, z, sub, colour) in parts {
-                if x >= z || x.saturating_add(run.width()) <= a {
+                if a >= z || x >= z || end <= a {
                     continue;
                 }
                 let part = Rect::new(Px(a), Px(row_r.y), Px(z - a), Px(row_r.h));
@@ -313,6 +373,82 @@ impl Emit<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The mark of the closed fold in row ROW, whose text starts at the left edge of ROW_R, inside CLIP, and the text that
+    /// closes the fold after it.
+    fn draw_fold(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        (row, mark): (u64, &FoldMark),
+        (row_r, clip): (Rect, Rect),
+        selected: &[(i32, i32)],
+    ) -> villa::Result<()> {
+        let s = self.scale;
+        let px = |lp: f32| Lp(lp).to_px(s).0;
+        let high = px(FOLD_HIGH).min(row_r.h);
+        let rect = Rect::new(
+            Px(row_r.x + mark.left),
+            Px(row_r.y + (row_r.h - high) / 2),
+            Px(mark.right - mark.left),
+            Px(high),
+        );
+        if rect.x < clip.x + clip.w && rect.x + rect.w > clip.x {
+            let radius = self.theme.metric(Token::RChip).to_px_f32(s);
+            let ring = if mark.picked {
+                Some(Token::BorderStrong)
+            } else {
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, row, FOLD, 0),
+                    rect: rect.intersect(&clip),
+                    radius,
+                    fill: self.theme.colour(Token::Control).to_argb(),
+                });
+                self.theme.current_rings().then_some(Token::Border)
+            };
+            if let Some(ring) = ring {
+                self.push_content(Prim::Ring {
+                    id: piece_id(name, row, FOLD, 1),
+                    rect: rect.intersect(&clip),
+                    radius,
+                    width: u32::try_from(HAIRLINE.to_px(s).0.max(1)).unwrap_or(1),
+                    argb: self.theme.colour(ring).to_argb(),
+                });
+            }
+            let from = rect.x + px(FOLD_PAD);
+            let ink = if mark.picked { Token::Fg } else { Token::Muted };
+            // the look sets the code letters of the mark a px lower than its middle
+            let lines = Rect::new(
+                Px(from),
+                Px(rect.y + px(1.0)),
+                Px(mark.lines.width()),
+                Px(rect.h),
+            );
+            let id = piece_id(name, row, FOLD, 2);
+            self.place_role(b, id, (&mark.lines, Role::SmallCode), lines, clip, ink)?;
+            if let Some(run) = &mark.cursors {
+                let x = lines.x + lines.w + px(FOLD_GAP);
+                let (w, h) = (px(FOLD_CURSOR.0).max(1), px(FOLD_CURSOR.1));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, row, FOLD_COUNT, 0),
+                    rect: Rect::new(Px(x), Px(rect.y + (rect.h - h) / 2), Px(w), Px(h))
+                        .intersect(&clip),
+                    radius: 0.0,
+                    fill: self.theme.colour(Token::Fg).to_argb(),
+                });
+                let at = Rect::new(
+                    Px(x + w + px(FOLD_CURSOR_GAP)),
+                    Px(rect.y),
+                    Px(run.width()),
+                    Px(rect.h),
+                );
+                let id = piece_id(name, row, FOLD_COUNT, 1);
+                self.place_role(b, id, (run, Role::Small), at, clip, Token::Fg)?;
+            }
+        }
+        let at = (row_r.x + mark.tail_x, row_r, clip);
+        self.draw_row(b, name, (row, &mark.tail), at, selected)
     }
 
     /// Item P into the layer the walk is in (the view's rows are in its parent's layer).
@@ -366,11 +502,18 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
-        // the gutter is as wide as the look's, or as the last line's number needs
+        // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
+        let folds = numbers && !view.folds.ranges(buf)?.is_empty();
+        let (number_gap, number_least, chevrons) = if folds {
+            (FOLDS_NUMBER_GAP, FOLDS_NUMBER_WIDTH, CHEVRON_WIDTH)
+        } else {
+            (NUMBER_GAP, NUMBER_WIDTH, 0.0)
+        };
         let gutter = if numbers {
             let digits = buf.lines().to_string().len() as f32;
-            let number = (digits * cell_px).ceil() as i32 + Lp(NUMBER_GAP).to_px(s).0;
-            (Lp(GUTTER_BAR).to_px(s).0 + number.max(Lp(NUMBER_WIDTH).to_px(s).0)).min(r.w)
+            let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
+            let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
+            (before + number.max(Lp(number_least).to_px(s).0)).min(r.w)
         } else {
             0
         };
@@ -409,11 +552,9 @@ impl Emit<'_> {
             }
             _ => &NoHighlights,
         };
-        let caret = view
-            .cursors
-            .get(me, buf)
-            .ok()
-            .and_then(|v| v.first().map(|s| s.head));
+        // the user's own, the main one first
+        let own = view.cursors.get(me, buf).unwrap_or_default();
+        let caret = own.first().map(|s| s.head);
         sync_map(p, buf, view, cfg, caret)?;
         let top_line = view.scroll.top_line;
         if let Some(lines) = nav::lines_from(buf, top_line) {
@@ -472,6 +613,16 @@ impl Emit<'_> {
             let y = y_of(row);
             y + lh > r.y && y < r.y + r.h
         };
+        // the rows that show, and the chars in them: a cursor or a selection beyond those is not drawn, however many are
+        let last_row = top + u64::try_from((r.h.max(1) - 1) / lh).unwrap_or(0);
+        let in_view = {
+            let mut lines = vis.lines.iter().map(|l| &l.0).filter(|l| shown(l.row));
+            let first = lines.next();
+            let last = lines.next_back().or(first);
+            let from = first.map_or(0, |l| l.chars.start);
+            from..last.map_or(0, |l| l.fold.as_ref().map_or(l.chars.end, |f| f.to))
+        };
+        let touches = |a: usize, z: usize| a <= in_view.end && z >= in_view.start;
         // the backgrounds: the decorations, then every writer's selections
         let mut backs: Vec<Back> = Vec::new();
         for (deco, ranges) in &vin.decos {
@@ -491,9 +642,18 @@ impl Emit<'_> {
         let writers = view.cursors.writers();
         let mut carets: Vec<(WriterId, usize)> = Vec::new();
         for w in &writers {
-            for sel in view.cursors.get(*w, buf).unwrap_or_default() {
+            let theirs = if *w == me {
+                Vec::new()
+            } else {
+                view.cursors.get(*w, buf).unwrap_or_default()
+            };
+            for sel in if *w == me { &own } else { &theirs } {
+                let at = sel.range();
+                if !touches(at.start, at.end) {
+                    continue;
+                }
                 carets.push((*w, sel.head));
-                if sel.anchor != sel.head {
+                if !sel.is_empty() {
                     let colour = if *w == me && vin.focused {
                         Token::Sel
                     } else {
@@ -501,19 +661,18 @@ impl Emit<'_> {
                     };
                     backs.push(Back {
                         deco: Deco::Selection,
-                        from: sel.anchor.min(sel.head),
-                        to: sel.anchor.max(sel.head),
+                        from: at.start,
+                        to: at.end,
                         colour,
                         obj: None,
                     });
                 }
             }
         }
-        // the line of the user's caret has a surface, across the gutter too
-        let current = carets
-            .iter()
-            .find(|(w, _)| numbers && *w == me)
-            .map(|(_, head)| map.to_display(buf, *head).row)
+        // the line of the user's main caret has a surface, across the gutter too
+        let current = caret
+            .filter(|_| numbers)
+            .map(|head| map.to_display(buf, head).row)
             .filter(|row| shown(*row));
         let at_left = view.scroll.left_col;
         // a very long line's text is a part of it: it starts at that part's column
@@ -564,8 +723,59 @@ impl Emit<'_> {
             let edges = columns.row(row);
             edges.x_of(col).saturating_sub(edges.x_of(left))
         };
+        // the marks of the closed folds: what each hides, and how many of the user's cursors are in it
+        let mut heads: Vec<usize> = own.iter().map(|s| s.head).collect();
+        heads.sort_unstable();
+        let mut folded: HashMap<u64, FoldMark> = HashMap::new();
+        for (line, _) in vis.lines.iter().filter(|l| shown(l.0.row)) {
+            let (Some(f), Some(shaped)) = (&line.fold, shapes.get(&line.row)) else {
+                continue;
+            };
+            let px = |lp: f32| Lp(lp).to_px(s).0;
+            let mut shape =
+                |role: Role, text: &str| self.cache.get(b, self.fonts, role, text, None, s);
+            let lines = shape(Role::SmallCode, &f.words());
+            let inside = heads.partition_point(|c| *c <= f.to)
+                - heads.partition_point(|c| *c <= line.chars.end);
+            let cursors = (inside > 0).then(|| shape(Role::Small, &cursors_word(inside)));
+            let text_end = shaped
+                .columns
+                .end()
+                .1
+                .saturating_sub(shaped.columns.x_of(left));
+            let at = text_end.saturating_add(px(FOLD_BEFORE));
+            let count = cursors.as_ref().map_or(0, |c| {
+                px(FOLD_GAP) + px(FOLD_CURSOR.0).max(1) + px(FOLD_CURSOR_GAP) + c.width()
+            });
+            let right = at.saturating_add(2 * px(FOLD_PAD) + lines.width() + count);
+            let tail_x = right.saturating_add(px(FOLD_AFTER));
+            let closing = skuggsja::DisplayLine {
+                row: line.row,
+                buffer_line: line.buffer_line,
+                chars: f.tail_from..f.tail_from + f.tail.chars().count(),
+                text: f.tail.clone(),
+                fold: None,
+                spans: Vec::new(),
+            };
+            let closing = skuggsja::coloured(map, buf, closing, hl);
+            let fonts = (self.fonts, &mut *self.cache, s);
+            let tail = shape_row(b, fonts, (&closing, 0, cell_px), (0, r.w));
+            let over =
+                |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
+            let mark = FoldMark {
+                left: at,
+                right,
+                lines,
+                cursors,
+                end: tail_x.saturating_add(tail.columns.end().1),
+                tail,
+                tail_x,
+                picked: backs.iter().any(over),
+            };
+            folded.insert(line.row, mark);
+        }
         // what is selected in each row: some colours of the code are too weak on it
-        let mut picked: HashMap<u64, (i32, i32)> = HashMap::new();
+        let mut picked: HashMap<u64, Vec<(i32, i32)>> = HashMap::new();
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
         let mut drawn = Drawn::default();
@@ -591,7 +801,12 @@ impl Emit<'_> {
         }
         for bk in &backs {
             let (a, z) = (map.to_display(buf, bk.from), map.to_display(buf, bk.to));
-            for row in a.row..=z.row {
+            // a selection up to the end of a closed fold goes to the end of the text that closes it
+            let closed = folded
+                .get(&z.row)
+                .filter(|f| f.picked && bk.deco == Deco::Selection)
+                .filter(|_| map.row_of_char(buf, bk.to).is_none());
+            for row in a.row.max(top)..=z.row.min(last_row) {
                 if !shown(row) {
                     continue;
                 }
@@ -601,7 +816,7 @@ impl Emit<'_> {
                     0
                 };
                 let x1 = if row == z.row {
-                    x_of(row, z.col).max(0)
+                    closed.map_or_else(|| x_of(row, z.col), |f| f.end).max(0)
                 } else {
                     r.w
                 };
@@ -619,8 +834,7 @@ impl Emit<'_> {
                     (x0.min(r.w), x1.min(r.w))
                 };
                 if bk.deco == Deco::Selection {
-                    let hull = picked.entry(row).or_insert((r.x + x0, r.x + x1));
-                    *hull = (hull.0.min(r.x + x0), hull.1.max(r.x + x1));
+                    picked.entry(row).or_default().push((r.x + x0, r.x + x1));
                 }
                 let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
                 drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
@@ -672,13 +886,22 @@ impl Emit<'_> {
                 }
             }
         }
+        for spans in picked.values_mut() {
+            apart(spans);
+        }
         // the caret and the others' bars, with their tags (layer-local anchors over the view's rectangle)
         let mut overlay: Vec<Prim> = Vec::new();
         let mut anchors: Vec<decor::Anchor> = Vec::new();
         let mut tag_of: HashMap<u64, (String, Token)> = HashMap::new();
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
         let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
+        // they blink together; in a file without the focus they stay, so that its place is seen
+        let lit = if vin.focused { vin.blink } else { numbers };
         for (w, head) in &carets {
+            if *w == me && map.row_of_char(buf, *head).is_none() {
+                // the mark of the fold says that it is there
+                continue;
+            }
             let at = map.to_display(buf, *head);
             let across = x_of(at.row, at.col);
             if !shown(at.row) || across < 0 || across > r.w {
@@ -686,9 +909,9 @@ impl Emit<'_> {
             }
             let bar = Rect::new(Px(r.x + across), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
-                if vin.focused && vin.blink {
+                if lit {
                     // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour
-                    let own = Rect::new(
+                    let one = Rect::new(
                         Px(bar.x),
                         Px(bar.y + Lp(CARET_TOP).to_px(s).0),
                         Px(bar.w),
@@ -696,11 +919,14 @@ impl Emit<'_> {
                     );
                     overlay.push(Prim::Quad {
                         id: row_id(name, at.row, 2),
-                        rect: own.intersect(&clip),
+                        rect: one.intersect(&clip),
                         radius: 0.0,
                         fill: self.theme.colour(Token::Fg).to_argb(),
                     });
-                    drawn.caret = Some(self_lp(own, eff));
+                    drawn.carets.push(self_lp(one, eff));
+                    if vin.focused && caret == Some(*head) {
+                        drawn.caret = Some(self_lp(one, eff));
+                    }
                 }
                 continue;
             }
@@ -758,6 +984,21 @@ impl Emit<'_> {
                 .then(|| (line.buffer_line + 1).to_string());
             texts.push((line, row_r, number));
         }
+        // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
+        let mut marks: Vec<i32> = Vec::new();
+        if bar > 0 && total > fit && own.len() > 1 {
+            let rows = map.display_lines().max(1) as f64;
+            let high = Lp(MARK_HIGH).to_px(s).0.max(1);
+            for head in &heads {
+                let row = map
+                    .row_of_char(buf, *head)
+                    .unwrap_or_else(|| map.row_of_line(buf.line_of_char(*head)));
+                let middle = ((row as f64 + 0.5) / rows * f64::from(r.h)) as i32;
+                marks.push((middle - high / 2).clamp(0, (r.h - high).max(0)));
+            }
+            marks.sort_unstable();
+            marks.dedup();
+        }
         p.rows = columns;
         for q in quads {
             self.push_content(q);
@@ -768,7 +1009,7 @@ impl Emit<'_> {
                     .cache
                     .get(b, self.fonts, Role::Code, number, None, s)
                     .width();
-                let right = whole.x + gutter - Lp(NUMBER_GAP).to_px(s).0;
+                let right = whole.x + gutter - Lp(number_gap).to_px(s).0;
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
                 let id = piece_id(name, line.row, NUMBER, 1);
                 // the number of the caret's line is the strong one
@@ -779,15 +1020,30 @@ impl Emit<'_> {
                 };
                 self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
             }
+            let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
+            let inside = r.intersect(&clip);
             if let Some(shaped) = shapes.get(&line.row) {
                 let origin = r.x.saturating_sub(shaped.columns.x_of(left));
-                let selected = picked.get(&line.row).copied();
-                let at = (origin, *row_r, r.intersect(&clip));
+                let at = (origin, *row_r, inside);
                 self.draw_row(b, name, (line.row, shaped), at, selected)?;
+            }
+            if let Some(mark) = folded.get(&line.row) {
+                self.draw_fold(b, name, (line.row, mark), (*row_r, inside), selected)?;
+                let at = Rect::new(
+                    Px(whole.x + Lp(GUTTER_BAR).to_px(s).0),
+                    Px(row_r.y),
+                    Px(Lp(CHEVRON_WIDTH).to_px(s).0),
+                    Px(lh),
+                );
+                // a picture has no clip of its own: it shows with its whole row
+                if folds && at.intersect(&whole.intersect(&clip)) == at {
+                    let id = piece_id(name, line.row, FOLD_CHEVRON, 0);
+                    self.icon(id, "chevron-right", CHEVRON, at, Token::Muted);
+                }
             }
             drawn
                 .rows
-                .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
+                .push((line.row, line.words(), self_lp(*row_r, eff)));
             drawn.tail = line.buffer_line > 0
                 && line.chars.is_empty()
                 && line.chars.start == buf.len_chars();
@@ -814,6 +1070,21 @@ impl Emit<'_> {
                 radius: Lp(THUMB_RADIUS).to_px_f32(s),
                 fill: ink.to_argb(),
             });
+            let mut ink = self.theme.colour(Token::Fg);
+            if !self.theme.current_rings() {
+                ink.a = MARK_ALPHA;
+            }
+            let high = Lp(MARK_HIGH).to_px(s).0.max(1);
+            for y in marks {
+                let rect = Rect::new(Px(track.x), Px(track.y + y), Px(track.w), Px(high));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, BAR_ROW, 1, 0),
+                    rect: rect.intersect(&clip),
+                    radius: Lp(MARK_RADIUS).to_px_f32(s),
+                    fill: ink.to_argb(),
+                });
+                drawn.marks.push(self_lp(rect, eff));
+            }
         }
         for p in overlay {
             self.push_float(float, p);
@@ -1070,6 +1341,18 @@ fn colour_of(d: Deco) -> Token {
     }
 }
 
+/// SPANS in their order, those that lie over one another as one: two that only touch stay two.
+fn apart(spans: &mut Vec<(i32, i32)>) {
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let over = next.0 < last.1;
+        if over {
+            last.1 = last.1.max(next.1);
+        }
+        over
+    });
+}
+
 /// How far under the track's top the thumb is, in px, with ROOM px to move in and the view's first row TOP of LAST. The
 /// draw and the pointer use this one rule.
 pub(super) fn thumb_offset(room: i32, top: u64, last: u64) -> i32 {
@@ -1093,7 +1376,14 @@ fn row_y(y: i32, row: u64, top: u64, lh: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::row_y;
+    use super::{apart, row_y};
+
+    #[test]
+    fn selections_over_one_another_are_one_and_those_that_touch_are_two() {
+        let mut spans = vec![(40, 50), (0, 10), (10, 20), (15, 30)];
+        apart(&mut spans);
+        assert_eq!(spans, [(0, 10), (10, 30), (40, 50)]);
+    }
 
     #[test]
     fn a_row_very_far_from_the_top_stays_far_on_its_side() {

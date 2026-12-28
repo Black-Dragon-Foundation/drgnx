@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use skra::{
     Caret, DocId, Event, EventId, Op, Record, Seal, Snapshot, Step, StepEdit, StepKind, TaskId,
-    Version, WriterId, decode, encode, frame, redact_payload, unframe,
+    Version, Whole, WriterId, content_hash, decode, encode, frame, redact_payload, unframe,
 };
 
 fn writer() -> impl Strategy<Value = WriterId> {
@@ -164,6 +164,22 @@ fn record() -> impl Strategy<Value = Record> {
         2 => step().prop_map(Record::Step),
         1 => (any::<u64>(), proptest::option::of(path()), proptest::collection::vec(any::<u8>(), 0..60))
             .prop_map(|(d, path, text)| Record::Text { doc: DocId(d), path, text }),
+        1 => (
+            any::<u64>(),
+            proptest::option::of(path()),
+            proptest::option::of(any::<[u8; 32]>()),
+            proptest::option::of(event_id()),
+            proptest::collection::vec(any::<u8>(), 0..60),
+        )
+            .prop_map(|(d, path, file, upto, text)| Record::Whole(Whole {
+                doc: DocId(d),
+                path,
+                file,
+                seqs: upto.iter().map(|id| (id.writer, id.seq)).collect(),
+                upto,
+                hash: content_hash(&text),
+                text,
+            })),
     ]
 }
 

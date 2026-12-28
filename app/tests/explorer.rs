@@ -48,7 +48,7 @@ pub(crate) fn tree(dirs: &[&str], files: &[&str]) -> Value {
 }
 
 /// The middle of the row that says NAME; a click on it.
-fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
+pub(crate) fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
     let at = common::middle(app, 1, name);
     common::click(app, b, 1, at);
 }

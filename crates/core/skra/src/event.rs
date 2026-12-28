@@ -147,6 +147,24 @@ pub struct Seal {
     pub sig: [u8; 64],
 }
 
+/// The whole text of a document at one moment, with every unsaved event before it in it: what the journal starts again
+/// with when it did not take some events (a full disk), so that nothing before it is needed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Whole {
+    pub doc: DocId,
+    /// The document's file; none for an untitled one.
+    pub path: Option<PathBuf>,
+    /// The hash of what the file had when the document last read or wrote it: with this content it did not change.
+    pub file: Option<[u8; 32]>,
+    /// The last event that the text has. A save of that text ends the need for it; a save of an earlier one does not.
+    pub upto: Option<EventId>,
+    /// Each writer's next event number: the events that the journal did not take used numbers too.
+    pub seqs: Vec<(WriterId, u64)>,
+    /// The hash of `text`.
+    pub hash: [u8; 32],
+    pub text: Vec<u8>,
+}
+
 /// What a record holds.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Record {
@@ -193,6 +211,9 @@ pub enum Record {
         path: Option<std::path::PathBuf>,
         text: Vec<u8>,
     },
+    /// The editor's journal only: the text of the document now, unsaved, whole ([`Whole`]). The events after it stand on
+    /// it, and no event before it is needed.
+    Whole(Whole),
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
     End,
 }
@@ -207,6 +228,7 @@ pub const KIND_END: u8 = 7;
 pub const KIND_BASE: u8 = 8;
 pub const KIND_STEP: u8 = 9;
 pub const KIND_TEXT: u8 = 10;
+pub const KIND_WHOLE: u8 = 11;
 pub const FLAG_REDACTED: u8 = 1;
 /// What a redacted char decodes to.
 pub const REDACTED: char = '\u{fffd}';
@@ -358,6 +380,17 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             put_var(out, doc.0);
             put_binding(out, path.as_deref());
             put_bytes(out, text);
+        }
+        Record::Whole(w) => {
+            put_head(out, KIND_WHOLE);
+            put_var(out, w.doc.0);
+            put_binding(out, w.path.as_deref());
+            out.push(u8::from(w.file.is_some()));
+            out.extend_from_slice(w.file.as_ref().map_or(&[], |h| h.as_slice()));
+            put_upto(out, &w.upto);
+            put_seqs(out, &w.seqs);
+            out.extend_from_slice(&w.hash);
+            put_bytes(out, &w.text);
         }
         Record::End => put_head(out, KIND_END),
     }
@@ -714,6 +747,19 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
             path: r.binding()?,
             text: r.bytes()?,
         }),
+        KIND_WHOLE => Some(Record::Whole(Whole {
+            doc: DocId(r.var()?),
+            path: r.binding()?,
+            file: match r.u8()? {
+                0 => None,
+                1 => Some(r.take(32)?.try_into().ok()?),
+                _ => return None,
+            },
+            upto: r.upto()?,
+            seqs: r.seqs()?,
+            hash: r.take(32)?.try_into().ok()?,
+            text: r.bytes()?,
+        })),
         KIND_END => Some(Record::End),
         _ => None,
     }

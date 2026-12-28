@@ -109,6 +109,40 @@ pub fn read_with_timeout(
     }
 }
 
+/// A pipe that carries nothing: its read end says that its write end was dropped.
+pub fn end_pipe() -> ShellResult<(OwnedFd, OwnedFd)> {
+    pipe_with(PipeFlags::CLOEXEC).map_err(|_| ShellError::NoMem)
+}
+
+/// Read `fd` to end of file, `most` bytes at most (`NoMem` past them), for as long as neither of `ends` says that its
+/// other end was dropped (`State`).  What the pipe already holds then is still read.
+pub fn read_until(fd: OwnedFd, most: usize, ends: [&OwnedFd; 2]) -> ShellResult<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut fds = [
+            PollFd::new(&fd, PollFlags::IN),
+            PollFd::new(ends[0], PollFlags::IN),
+            PollFd::new(ends[1], PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(_) => return Err(ShellError::State),
+        }
+        if fds[0].revents().is_empty() {
+            return Err(ShellError::State);
+        }
+        match rustix::io::read(&fd, &mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) if out.len() + n > most => return Err(ShellError::NoMem),
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(_) => return Err(ShellError::State),
+        }
+    }
+}
+
 /// A `Timespec` for poll, rounded up to the next millisecond so a wait never ends just short of a deadline.
 pub fn timespec(d: Duration) -> Timespec {
     let d = d + Duration::from_nanos(999_999);

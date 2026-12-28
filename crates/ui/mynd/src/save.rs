@@ -3,15 +3,18 @@
 //! (docs/develop/documents.md, "The document store"): the UI thread takes the job under the store's lock
 //! (`DocStore::save_job`), the work pool writes the file off it (`SaveJob::run`, on a file thread) and lands the
 //! receipt under it (`DocStore::saved`, the journal's save point). A refusal (a read-only document, one with no file) or
-//! a failed write is a notice, never an error.
+//! a failed write is a notice, never an error. A save that is asked while one runs is made when that one ends.
 
-use std::future::Future;
-use std::pin::pin;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use serde_json::Value;
+use skjal::DocState;
+use skra::DocId;
 use tafl::{Engine, Obj};
+use tidindi::Notices;
 
 use crate::host::Documents;
 use crate::view::ViewModel;
@@ -22,7 +25,7 @@ const SAVE: &str = "save";
 bod::command! {
     id: "file.save",
     title: "Save the file",
-    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A read-only document, a document with no file and a failed write each show a notice.",
+    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document, a document with no file and a failed write each show a notice.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
@@ -31,9 +34,12 @@ bod::command! {
 /// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
 /// the result is kept) and then calls the wake.
 pub(crate) struct Pending {
+    doc: DocId,
     pool: Arc<saman::Executor>,
     task: saman::Task<()>,
     done: Arc<Mutex<Option<villa::Result<()>>>>,
+    /// The user asked for a save of the document while this one ran.
+    again: bool,
 }
 
 /// The notice of a save that did not happen: ERR's message.
@@ -57,94 +63,160 @@ pub fn run(
     docs: &mut Documents,
     e: &mut Engine,
     v: Obj<ViewModel>,
-    notices: &tidindi::Notices,
+    notices: &Notices,
 ) -> villa::Result<()> {
     let action = registry.run("file.save", Value::Null, &mut bod::Cx::user())?;
     if action.as_str() != Some(SAVE) {
         return Ok(());
     }
     let doc = docs.view_doc(v)?;
-    let store = docs.text.store.clone();
-    let job = match store.save_job(doc) {
-        Ok(job) => job,
-        Err(err) => {
-            notices.post(notice(&err));
-            return Ok(());
-        }
-    };
-    let pool = e.pool();
-    let done: Arc<Mutex<Option<villa::Result<()>>>> = Arc::default();
-    let (slot, wake) = (done.clone(), docs.text.save_wake.clone());
-    let task = pool.spawn("mynd-file-save", async move {
-        let res: villa::Result<()> = async {
-            let written = saman::blocking::FS
-                .run("mynd-file-save", move |b| job.run(b))
-                .await
-                .and_then(|r| r);
-            match written {
-                Ok(receipt) => store.saved(doc, receipt),
-                Err(err) => {
-                    // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
-                    store.save_failed(doc, err.kind())?;
-                    Err(err)
-                }
-            }
-        }
-        .await;
-        // the result is in place before the wake, so a loop that wakes finds it
-        *saman::lock(&slot) = Some(res);
-        if let Some(wake) = wake {
-            wake();
-        }
-    });
-    docs.text.saves.push(Pending { pool, task, done });
+    let saving = matches!(docs.text.store.doc_state(doc), Ok(DocState::Saving { .. }));
+    match docs.text.saves.iter_mut().find(|p| saving && p.doc == doc) {
+        Some(p) => p.again = true,
+        None => docs.start_save(e.pool(), doc, notices),
+    }
     Ok(())
 }
 
-/// The result of finished save, its failure posted on NOTICES.
-fn post(res: villa::Result<()>, notices: &tidindi::Notices) {
-    if let Err(err) = res {
-        notices.post(notice(&err));
+/// The result of a finished save, its failure posted on NOTICES. Whether the file was written.
+fn post(res: villa::Result<()>, notices: &Notices) -> bool {
+    match res {
+        Ok(()) => true,
+        Err(err) => {
+            notices.post(notice(&err));
+            false
+        }
     }
 }
 
 impl Documents {
+    /// Document DOC is saved on POOL, or NOTICES says why not.
+    fn start_save(&mut self, pool: Arc<saman::Executor>, doc: DocId, notices: &Notices) {
+        let store = self.text.store.clone();
+        let job = match store.save_job(doc) {
+            Ok(job) => job,
+            Err(err) => {
+                notices.post(notice(&err));
+                return;
+            }
+        };
+        let done: Arc<Mutex<Option<villa::Result<()>>>> = Arc::default();
+        let (slot, wake) = (done.clone(), self.text.save_wake.clone());
+        let task = pool.spawn("mynd-file-save", async move {
+            let written = saman::blocking::FS
+                .run("mynd-file-save", move |b| job.run(b))
+                .await
+                .and_then(|r| r);
+            let res = match written {
+                Ok(receipt) => {
+                    if let Some(why) = receipt.unkept() {
+                        tracing::warn!("the file is saved, and its journal does not say so: {why}");
+                    }
+                    store.saved(doc, receipt)
+                }
+                // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
+                Err(err) => store.save_failed(doc, err.kind()).and(Err(err)),
+            };
+            // the result is in place before the wake, so a loop that wakes finds it
+            *saman::lock(&slot) = Some(res);
+            if let Some(wake) = wake {
+                wake();
+            }
+            // a journal that failed is tried again now, for what is typed next
+            if store.trouble(doc).is_some() {
+                saman::spawn("mynd-journal-again", async move {
+                    let kept = saman::blocking::FS
+                        .run("mynd-journal-again", move |b| store.keep(b, doc))
+                        .await;
+                    if let Err(why) = kept.and_then(|r| r) {
+                        tracing::warn!("a journal was not tried again: {why}");
+                    }
+                })
+                .detach("the document says itself whether its journal is well");
+            }
+        });
+        self.text.saves.push(Pending {
+            doc,
+            pool,
+            task,
+            done,
+            again: false,
+        });
+    }
+
+    /// The save of P ended with RES: a failure is on NOTICES, and a save that was asked meanwhile is made when there is
+    /// something to save. Whether the file was written.
+    fn save_ended(&mut self, p: Pending, res: villa::Result<()>, notices: &Notices) -> bool {
+        let written = post(res, notices);
+        let more = matches!(self.text.store.doc_state(p.doc), Ok(DocState::Dirty { .. }));
+        if written && p.again && more {
+            self.start_save(p.pool, p.doc, notices);
+        }
+        written
+    }
+
     /// How many saves are on the pool, their receipts not landed yet.
     pub fn saves_pending(&self) -> usize {
         self.text.saves.len()
     }
 
-    /// What a finished save calls from the pool, so that the app's loop wakes and lands it at its next frame.
+    /// What a finished save calls from the pool, so that the app's loop wakes and lands it.
     pub fn on_save_done(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.text.save_wake = Some(Arc::new(wake));
     }
 
-    /// Take the saves that finished, posting each failure on NOTICES. Never waits (the app's loop calls it).
-    pub fn land_saves(&mut self, notices: &tidindi::Notices) {
-        let mut running = Vec::new();
-        for p in std::mem::take(&mut self.text.saves) {
-            if let Some(res) = saman::lock(&p.done).take() {
-                post(res, notices);
-            } else if p.task.is_finished() {
+    /// Take the saves that finished, posting each failure on NOTICES. Never waits (the app's loop calls it). Whether each
+    /// of them wrote its file.
+    pub fn land_saves(&mut self, notices: &Notices) -> bool {
+        let mut written = true;
+        for mut p in std::mem::take(&mut self.text.saves) {
+            let mut res = saman::lock(&p.done).take();
+            if res.is_none()
+                && p.task.is_finished()
+                && let Poll::Ready(Err(err)) = Future::poll(
+                    Pin::new(&mut p.task),
+                    &mut Context::from_waker(Waker::noop()),
+                )
+            {
                 // the task ended without a result (it panicked or was cancelled): the join says why
-                let mut task = pin!(p.task);
-                if let Poll::Ready(Err(err)) =
-                    task.as_mut().poll(&mut Context::from_waker(Waker::noop()))
-                {
-                    post(Err(err), notices);
-                }
-            } else {
-                running.push(p);
+                res = Some(Err(err));
+            }
+            match res {
+                Some(res) => written &= self.save_ended(p, res, notices),
+                None => self.text.saves.push(p),
             }
         }
-        self.text.saves = running;
+        written
     }
 
     /// Wait for every save on the pool, posting each failure on NOTICES (tests and tools; never on the UI thread).
-    pub fn settle_saves(&mut self, notices: &tidindi::Notices) {
-        for p in std::mem::take(&mut self.text.saves) {
-            let joined = p.pool.block_on(p.task);
-            post(saman::lock(&p.done).take().unwrap_or(joined), notices);
+    pub fn settle_saves(&mut self, notices: &Notices) {
+        while !self.text.saves.is_empty() {
+            let mut p = self.text.saves.remove(0);
+            let joined = p.pool.block_on(&mut p.task);
+            let res = saman::lock(&p.done).take().unwrap_or(joined);
+            self.save_ended(p, res, notices);
         }
+    }
+
+    /// [`Documents::settle_saves`] for the end of an editor that has no window any more: it waits at most LIMIT. A save
+    /// that has not ended by then stays pending; its text is in the journal.
+    pub fn settle_saves_within(&mut self, notices: &Notices, limit: Duration) {
+        let from = stund::Instant::now();
+        let mut left = Vec::new();
+        while !self.text.saves.is_empty() {
+            let mut p = self.text.saves.remove(0);
+            let rest = limit.saturating_sub(stund::Instant::now().saturating_duration_since(from));
+            let joined = p
+                .pool
+                .block_on(async { stund::timeout(rest, &mut p.task).await });
+            let Ok(joined) = joined else {
+                left.push(p);
+                continue;
+            };
+            let res = saman::lock(&p.done).take().unwrap_or(joined);
+            self.save_ended(p, res, notices);
+        }
+        self.text.saves = left;
     }
 }

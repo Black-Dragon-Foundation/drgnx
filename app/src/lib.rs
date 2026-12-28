@@ -26,6 +26,7 @@ pub mod nav;
 pub(crate) mod open;
 pub mod palette;
 pub mod pane;
+pub mod paste;
 pub mod project;
 pub mod quick;
 pub mod raster;

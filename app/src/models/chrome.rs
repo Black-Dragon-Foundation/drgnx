@@ -15,6 +15,8 @@ tafl::model! {
     #[derive(Default, Debug)]
     pub struct TitleRow {
         pub project: String,
+        /// The number of the window, when there is more than one (else empty).
+        pub window: String,
         pub branch: String,
         pub ahead: u64,
         pub needs_you: u64,
@@ -39,6 +41,9 @@ tafl::model! {
         pub hub_tone: String,
         pub index: String,
         pub needs_you: u64,
+        /// `2 cursors`, when there are two or more; and `, 1 outside the view`, when some are.
+        pub cursors: String,
+        pub outside: String,
         pub cursor: String,
         pub indent: String,
         pub encoding: String,
@@ -52,6 +57,8 @@ tafl::model! {
         pub opening: String,
         /// `Not saved`, when the file that shows is not.
         pub unsaved: String,
+        /// Text that is not saved is only in memory: a crash would lose it (empty: it is kept).
+        pub not_kept: String,
     }
 }
 

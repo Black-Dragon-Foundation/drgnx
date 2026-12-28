@@ -26,19 +26,20 @@ macro_rules! run {
         }
     };
 }
+pub(crate) use run;
 
-fn on_disk(b: &saman::Blocking, file: &Path) -> String {
+pub(crate) fn on_disk(b: &saman::Blocking, file: &Path) -> String {
     eitri::fs::read_to_string(b, file).unwrap()
 }
 
 /// The save that ctrl+s starts is on the disk and taken.
-fn save(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+pub(crate) fn save(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
     keys(app, b, &["ctrl+s"]);
     until_app(b, rt, app, |app| app.unsaved_tabs().is_empty());
 }
 
 /// The notices whose title is TITLE.
-fn titled(app: &App, title: &str) -> Vec<(String, String)> {
+pub(crate) fn titled(app: &App, title: &str) -> Vec<(String, String)> {
     notices(app).into_iter().filter(|n| n.0 == title).collect()
 }
 

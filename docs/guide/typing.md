@@ -23,8 +23,57 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - Text that you type or paste takes the place of the selection. With a selection, a delete key deletes the selection.
 - A key such as `C-x C-s` is two keys, one after the other. Press the second one within 2 seconds.
 - A new line has the line ends of the file. The editor does not change the other line ends.
-- `tab` moves to the next part of the window. It types no tab character yet.
-- A new line starts at the first column: the editor does not indent it yet.
+- A paste can take a moment, because a different program gives the text. You can type on: the text goes in where the cursor
+  was when you pressed the key. When the program closes first, a notice says that the paste did not run.
+
+## Words, lines and indents
+
+| To | Command | VS Code | Emacs |
+|---|---|---|---|
+| delete the word before the cursor | `edit.delete-word-backward` | `ctrl+backspace` | `M-backspace`, `C-backspace` |
+| delete the word after the cursor | `edit.delete-word-forward` | `ctrl+delete` | `M-d`, `C-delete` |
+| delete to the end of the line | `edit.delete-to-line-end` | `ctrl+k ctrl+k` | `C-k` |
+| indent | `edit.tab`, `edit.indent` | `tab`, `ctrl+]` | `TAB`, `C-x TAB` |
+| take one level of the indent away | `edit.outdent` | `shift+tab`, `ctrl+[` | `S-TAB` |
+| delete the line | `edit.delete-line` | `ctrl+shift+k` | `C-S-backspace` |
+| move the line up or down | `edit.move-line-up`, `edit.move-line-down` | `alt+up`, `alt+down` | `M-up`, `M-down` |
+| copy the line up or down | `edit.copy-line-up`, `edit.copy-line-down` | `ctrl+shift+alt+up`, `ctrl+shift+alt+down` | `M-S-up`, `M-S-down` |
+| join the line with the next one | `edit.join-lines` | `ctrl+k j` | `C-c j` |
+| join the line with the one before | `edit.join-line-above` | | `M-^` |
+| start a new line below or above | `edit.insert-line-below`, `edit.insert-line-above` | `ctrl+enter`, `ctrl+shift+enter` | `C-RET`, `C-S-RET` |
+
+- The indent is the one that the file has: tabs, or a number of spaces. The status bar shows it. A file with no indent gets
+  4 spaces.
+- With a selection over more than one line, `tab` indents these lines.
+- A new line starts with the indent of the line before. Between two brackets, such as `{` and `}`, it gets one level more.
+- `tab` stays in the text. To move to the next part of the window press `f6`, and to go back `shift+f6`. These are the
+  commands `focus.next` and `focus.previous`.
+
+## Several cursors
+
+| To | Command | VS Code | Emacs |
+|---|---|---|---|
+| add a cursor above | `cursor.add-above` | `ctrl+alt+up`, `alt+shift+up` | `C-M-up` |
+| add a cursor below | `cursor.add-below` | `ctrl+alt+down`, `alt+shift+down` | `C-M-down` |
+| select the word, then its next place too | `cursor.next-match` | `ctrl+d` | `C->` |
+| leave this place out and go to the next | `cursor.skip-match` | `ctrl+k ctrl+d` | `C-c C->` |
+| select all the places | `cursor.all-matches` | `alt+f3` | `C-c C-<` |
+| put a cursor at the end of each selected line | `cursor.each-line` | `ctrl+shift+l` | `C-c l` |
+| take the last change of the cursors back | `cursor.undo` | `ctrl+u` | `C-c u` |
+| go back to one cursor | `cursor.single` | `escape` | `C-g`, `escape` |
+
+With the mouse: hold `alt` and click to add a cursor. Hold `alt` and `shift` and drag to select a column.
+
+- What you type, delete or paste happens at each cursor, and one undo takes it back at all of them.
+- The newest cursor is the main one. The view goes with it, and the first `escape` keeps it. A second `escape` ends its
+  selection.
+- Cursors that come to the same place become one.
+- A copy with several selections has one part for each. When you paste it with the same number of cursors, each cursor gets
+  its part.
+- The status bar says how many cursors there are, and how many of them are outside the view. The scroll bar shows a mark for
+  each.
+- The limit is 10,000 cursors. A command that asks for more adds none, and a notice says so.
+- Each pane has its own cursors, also when two panes show one file.
 
 ## Undo
 
@@ -33,6 +82,7 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
 - After an undo, a redo brings the change back, until you type again.
 - Undo works after a restart too, for the text that is not saved.
+- When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
 
 ## Input methods
 
@@ -53,6 +103,9 @@ You can close a tab, a window or the editor at any time: it asks nothing, and yo
   opens them there.
 - When you start the editor again, the files are open, with your text and your cursor. One notice says so.
 - After a crash it is the same. At most the last keys before the crash are lost.
+- When the disk is full, you can go on typing and saving, but text that is not saved is not protected against a crash. The
+  status bar says so for as long as it lasts.
+- When the kept text of a file is damaged, a notice names it. The damaged copy is not deleted.
 
 ## When you cannot type
 

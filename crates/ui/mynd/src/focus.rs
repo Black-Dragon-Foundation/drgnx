@@ -364,7 +364,7 @@ impl Documents {
     }
 
     /// Move window WINDOW's focus to the next focusable block in document order (BACK: the one before), wrapping.
-    pub(crate) fn tab(&mut self, window: u64, back: bool) -> bool {
+    pub fn walk_focus(&mut self, window: u64, back: bool) -> bool {
         let order: Vec<BlockId> = self
             .instances
             .iter()

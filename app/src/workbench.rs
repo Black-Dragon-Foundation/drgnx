@@ -390,6 +390,7 @@ impl App {
         if let Some(x) = self.explorer.as_mut() {
             x.set_unsaved(&mut self.engine, &unsaved);
         }
+        self.say_trouble();
         self.say_held();
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
@@ -519,6 +520,12 @@ impl App {
         ChromeParts {
             title: TitleRow {
                 project,
+                // which of the project's windows it is, when there are more: what a notice calls it
+                window: if self.windows.len() > 1 {
+                    os.to_string()
+                } else {
+                    String::new()
+                },
                 needs_you: attention,
                 maximised: self.windows.get(&os).is_some_and(|w| w.maximised),
                 quick_open_key: self.chord_of("palette.quick-open"),
@@ -534,6 +541,8 @@ impl App {
                     index
                 },
                 needs_you: attention,
+                cursors: file.cursors,
+                outside: file.outside,
                 cursor: file.cursor,
                 errors: self.counts.0,
                 warnings: self.counts.1,
@@ -547,6 +556,7 @@ impl App {
                     .and_then(|t| parts.tabs.get(&t))
                     .filter(|t| t.dirty)
                     .map_or_else(String::new, |_| "Not saved".to_owned()),
+                not_kept: self.unsaved.not_kept(),
                 hold,
                 empty,
                 ..StatusBar::default()
@@ -674,6 +684,7 @@ impl App {
                         Ok(changed) => changed,
                         Err(e) => self.command_failed(&action, &e),
                     },
+                    "window.close" => self.shell_act(os, WindowAct::Close),
                     _ => self.all_dirty(),
                 }
             }

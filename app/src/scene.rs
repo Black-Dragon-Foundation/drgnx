@@ -7,6 +7,7 @@
 
 mod kit;
 mod made;
+mod many;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -30,8 +31,11 @@ use std::process::ExitCode;
 /// `file-select` has a selection over several lines, `file-code-select` one over coloured code, and `file-side` a view
 /// that is moved to the side for its cursor; `file-unsaved` has files that are not saved, `file-window-closed` and
 /// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
-/// method still composes. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 100] = [
+/// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
+/// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
+/// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone`, `file-changed` and `file-refused` each show a
+/// notice of typing and saving. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 139] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -128,6 +132,45 @@ pub const SCENES: [(&str, &str); 100] = [
     ("file-composing-dark", "dark"),
     ("file-composing-light", "light"),
     ("file-composing-hc", "high-contrast"),
+    ("file-cursors-dark", "dark"),
+    ("file-cursors-light", "light"),
+    ("file-cursors-hc", "high-contrast"),
+    ("file-folds-dark", "dark"),
+    ("file-folds-light", "light"),
+    ("file-folds-hc", "high-contrast"),
+    ("file-columns-dark", "dark"),
+    ("file-columns-light", "light"),
+    ("file-columns-hc", "high-contrast"),
+    ("file-replaced-dark", "dark"),
+    ("file-replaced-light", "light"),
+    ("file-replaced-hc", "high-contrast"),
+    ("file-limit-dark", "dark"),
+    ("file-limit-light", "light"),
+    ("file-limit-hc", "high-contrast"),
+    ("file-composed-dark", "dark"),
+    ("file-composed-light", "light"),
+    ("file-composed-hc", "high-contrast"),
+    ("file-one-dark", "dark"),
+    ("file-one-light", "light"),
+    ("file-one-hc", "high-contrast"),
+    ("file-unkept-dark", "dark"),
+    ("file-unkept-light", "light"),
+    ("file-unkept-hc", "high-contrast"),
+    ("file-closing-dark", "dark"),
+    ("file-closing-light", "light"),
+    ("file-closing-hc", "high-contrast"),
+    ("file-damaged-dark", "dark"),
+    ("file-damaged-light", "light"),
+    ("file-damaged-hc", "high-contrast"),
+    ("file-undone-dark", "dark"),
+    ("file-undone-light", "light"),
+    ("file-undone-hc", "high-contrast"),
+    ("file-changed-dark", "dark"),
+    ("file-changed-light", "light"),
+    ("file-changed-hc", "high-contrast"),
+    ("file-refused-dark", "dark"),
+    ("file-refused-light", "light"),
+    ("file-refused-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
@@ -351,15 +394,7 @@ pub fn render(
     for id in made::moves(name) {
         app.cursor_command(WINDOW, id)?;
     }
-    if name.starts_with("file-composing")
-        && let Some(view) = app.docs.docs().focused_view(WINDOW)
-    {
-        let (line, col) = made::COMPOSED_AT;
-        app.docs
-            .documents()
-            .goto_line(&mut app.engine, view, line, col);
-        app.sync_chrome();
-    }
+    many::done(b, &mut app, name)?;
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;
         app.view_command(WINDOW, "view.goto-line", &Value::Null)?;

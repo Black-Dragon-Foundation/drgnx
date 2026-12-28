@@ -25,6 +25,8 @@ pub enum Role {
     LabelStrong,
     /// A button's text (12.5 px, weight 500).
     Button,
+    /// The text of a small button, in a notice or a strip (12 px, weight 500).
+    ButtonSmall,
     /// A path, a detail and the status bar (12 px).
     Small,
     /// A section's title (11.5 px, weight 600).
@@ -34,7 +36,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 15] = [
+    pub const ALL: [Role; 16] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -47,6 +49,7 @@ impl Role {
         Role::Label,
         Role::LabelStrong,
         Role::Button,
+        Role::ButtonSmall,
         Role::Small,
         Role::Section,
         Role::Mark,
@@ -68,6 +71,7 @@ impl Role {
             Role::Label => "label",
             Role::LabelStrong => "label-strong",
             Role::Button => "button",
+            Role::ButtonSmall => "button-small",
             Role::Small => "small",
             Role::Section => "section",
             Role::Mark => "mark",
@@ -108,7 +112,7 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 15],
+    roles: [RoleFont; 16],
     /// [`Role::Code`] in italic, kept by [`FontSettings::set`].
     code_italic: RoleFont,
     quality: TextQuality,
@@ -141,6 +145,7 @@ impl Default for FontSettings {
                 ui(12.5, 400, 18.0),
                 ui(12.5, 600, 18.0),
                 ui(12.5, 500, 18.0),
+                ui(12.0, 500, 16.0),
                 ui(12.0, 400, 16.0),
                 ui(11.5, 600, 16.0),
                 RoleFont::new("JetBrains Mono", 11.0, 600, 15.0),

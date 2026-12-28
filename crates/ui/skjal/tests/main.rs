@@ -4,6 +4,7 @@
 
 mod document;
 mod excerpt;
+mod kept;
 mod restart;
 mod scope;
 mod seqs;
