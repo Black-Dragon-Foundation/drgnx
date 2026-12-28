@@ -418,3 +418,24 @@ fn a_wake_while_the_hubs_stop_pauses_the_turn_runs_at_its_end() {
     assert_eq!(s.core.turn(), turn + 1, "{}", s.said.join("\n"));
     assert_eq!(s.core.status(), SessionStatus::Busy);
 }
+
+/// A job's result that arrives while the hub ends the process at a Stop's deadline: the core refuses it as exited and
+/// queues nothing, so its row stays with the sender (docs/develop/hub.md, "A session's turn"): it is not gone.
+#[test]
+fn a_wake_refused_at_a_stops_deadline_stays_with_its_sender() {
+    let mut s = Session::new();
+    s.take(Next::Event(Event::Launched { epoch: 1 }));
+    s.take(Next::Event(Event::Prompt {
+        item: Queued::new(Out::user("start the job".into()), Origin::User),
+        if_free: false,
+    }));
+    let turn = s.core.turn();
+    s.take(Next::Event(proc(1, TurnEvent::Sending { turn })));
+    s.take(Next::Event(proc(1, TurnEvent::Written { turn })));
+    s.take(Next::Event(Event::Turn(TurnEvent::Stop)));
+    s.take(Next::Event(Event::Turn(TurnEvent::Kill {
+        why: KillWhy::StopDue { turn },
+    })));
+    s.take(Next::Event(wake_of("x1")));
+    assert!(s.core.queue().texts().is_empty(), "{}", s.said.join("\n"));
+}

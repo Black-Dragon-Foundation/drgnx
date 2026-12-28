@@ -1085,3 +1085,48 @@ proptest! {
         stop_after(policy, &ops).map_err(TestCaseError::fail)?;
     }
 }
+
+/// A policy that keeps the session and relaunches nothing.
+fn waits_after_an_exit() -> Policy {
+    Policy {
+        after_exit: AfterExit::Wait,
+        relaunch_limit: 0,
+        close_idle: None,
+    }
+}
+
+/// A job's result waits behind the hub's own Stop, then another job's result arrives: it lifts that hold.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_over_the_first_that_waits() {
+    let ops = [
+        Op::LaunchOk,
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::HubStop,
+        Op::JobStart,
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
+}
+
+/// The same, with the first result queued before the launch landed and an error's hold beside the hub's.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_beside_an_errors() {
+    let ops = [
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::JobStart,
+        Op::LaunchOk,
+        Op::HubStop,
+        Op::Answer {
+            cancelled: true,
+            jobs: false,
+        },
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
+}
