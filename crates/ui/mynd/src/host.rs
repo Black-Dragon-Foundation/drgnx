@@ -658,13 +658,15 @@ impl Documents {
         parts.join(" ")
     }
 
-    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there.
+    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there. The empty line
+    /// after a view's last newline is left out.
     pub fn rows_under(&self, b: BlockId) -> Vec<String> {
         self.tree
             .subtree(b)
             .into_iter()
-            .flat_map(|x| self.view_rows(x))
-            .map(|row| row.1)
+            .filter_map(|x| self.text.drawn.get(&x))
+            .flat_map(|d| &d.rows[..d.rows.len() - usize::from(d.tail)])
+            .map(|row| row.1.clone())
             .collect()
     }
 

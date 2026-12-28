@@ -59,19 +59,38 @@ pub struct Grip {
     to: usize,
 }
 
+/// The lines of a text, as a move and an edit walk over them.
+pub(super) struct Body<'a> {
+    pub buf: &'a vefr::Buffer,
+    /// The lines that are drawn ([`super::drawn_lines`]).
+    lines: usize,
+}
+
 /// A view's text as a move reads it.
 struct Text<'a> {
-    buf: &'a vefr::Buffer,
+    body: Body<'a>,
     map: &'a DisplayMap,
     sel: Sel,
     seen: Seen,
     top: usize,
     left: usize,
-    /// The lines that are drawn: the empty place after a last newline is none.
-    lines: usize,
 }
 
-impl Text<'_> {
+impl<'a> std::ops::Deref for Text<'a> {
+    type Target = Body<'a>;
+
+    fn deref(&self) -> &Body<'a> {
+        &self.body
+    }
+}
+
+impl<'a> Body<'a> {
+    pub(super) fn of(doc: &'a skjal::Document) -> Body<'a> {
+        Body {
+            buf: doc.buffer(),
+            lines: super::drawn_lines(doc),
+        }
+    }
     fn line_of(&self, c: usize) -> usize {
         self.buf
             .line_of_char(c.min(self.buf.len_chars()))
@@ -131,7 +150,7 @@ impl Text<'_> {
         start
     }
 
-    fn right(&self, head: usize) -> usize {
+    pub(super) fn right(&self, head: usize) -> usize {
         let line = self.line_of(head);
         let end = self.end_of(line);
         if head >= end {
@@ -145,7 +164,7 @@ impl Text<'_> {
         head + text.graphemes(true).next().map_or(1, |g| g.chars().count())
     }
 
-    fn left(&self, head: usize) -> usize {
+    pub(super) fn left(&self, head: usize) -> usize {
         let line = self.line_of(head);
         let start = self.range(line).start;
         if head <= start {
@@ -181,26 +200,6 @@ impl Text<'_> {
         self.skip_left(at, 0, self.class_at(at - 1))
     }
 
-    /// The place N rows from HEAD (up when UP) in the column COL.
-    fn vertical(&self, head: usize, up: bool, n: u64, col: u32) -> usize {
-        let row = self.map.to_display(self.buf, head).row;
-        let last = self.map.display_lines().max(1) - 1;
-        // one step past an end goes to that end of the text
-        if n == 1 && up && row == 0 {
-            return 0;
-        }
-        if n == 1 && !up && row >= last {
-            return self.end();
-        }
-        let row = if up {
-            row.saturating_sub(n)
-        } else {
-            (row + n).min(last)
-        };
-        let at = self.map.to_buffer(self.buf, DisplayPoint { row, col });
-        at.min(self.end_of(self.line_of(at)))
-    }
-
     /// What a press of UNIT at AT selects.
     fn unit_at(&self, at: usize, unit: Unit) -> (usize, usize) {
         let line = self.line_of(at);
@@ -229,6 +228,28 @@ impl Text<'_> {
             }
         }
     }
+}
+
+impl Text<'_> {
+    /// The place N rows from HEAD (up when UP) in the column COL.
+    fn vertical(&self, head: usize, up: bool, n: u64, col: u32) -> usize {
+        let row = self.map.to_display(self.buf, head).row;
+        let last = self.map.display_lines().max(1) - 1;
+        // one step past an end goes to that end of the text
+        if n == 1 && up && row == 0 {
+            return 0;
+        }
+        if n == 1 && !up && row >= last {
+            return self.end();
+        }
+        let row = if up {
+            row.saturating_sub(n)
+        } else {
+            (row + n).min(last)
+        };
+        let at = self.map.to_buffer(self.buf, DisplayPoint { row, col });
+        at.min(self.end_of(self.line_of(at)))
+    }
 
     fn selected(&self) -> Option<Range<usize>> {
         let (a, h) = (self.sel.anchor, self.sel.head);
@@ -255,7 +276,9 @@ impl Documents {
         let st = store.state();
         let p = self.text.panes.get_mut(&v.key())?;
         let view = st.view(p.n).ok()?;
-        let buf = st.docs.get(view.doc).ok()?.buffer();
+        let doc = st.docs.get(view.doc).ok()?;
+        let body = Body::of(doc);
+        let buf = body.buf;
         let (seen, cfg) = (p.seen?, p.cfg?);
         let sel = view
             .cursors
@@ -265,15 +288,13 @@ impl Documents {
             .copied()
             .unwrap_or(Sel { anchor: 0, head: 0 });
         sync_map(p, buf, view, cfg, Some(sel.head)).ok()?;
-        let lines = buf.lines() - usize::from(skuggsja::ends_with_newline(buf));
         Some(f(&Text {
-            buf,
+            body,
             map: p.map.as_ref()?,
             sel,
             seen,
             top: view.scroll.top_line,
             left: view.scroll.left_col,
-            lines: lines.max(1),
         }))
     }
 
@@ -409,7 +430,7 @@ impl Documents {
     }
 
     /// View V has no mark and no wanted column.
-    fn let_go(&mut self, v: Obj<ViewModel>) {
+    pub(super) fn let_go(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = false;
             p.goal = None;

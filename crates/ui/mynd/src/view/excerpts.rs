@@ -40,6 +40,6 @@ impl Documents {
             at: range.start + ed.at,
             ..ed
         };
-        self.write_text(b, e, doc, by, vec![ed], None).map(|_| ())
+        self.write_text(b, e, doc, by, vec![ed]).map(|_| ())
     }
 }

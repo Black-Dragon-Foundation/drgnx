@@ -29,9 +29,27 @@ pub struct JournalPos {
     pub offset: u64,
 }
 
+/// A save writes the text to the journal again when it has at most this many bytes, or when at least as many bytes were
+/// typed since the last time: a large file is not copied at each save.
+const TEXT_ALWAYS: usize = 64 << 10;
+
 struct Cur {
     num: u32,
     seg: Segment,
+    /// The bytes typed since the last `Text` record; not known in a journal that was opened again.
+    typed: Option<usize>,
+    /// The document's file, by the last `Base` of this writer.
+    path: Option<PathBuf>,
+}
+
+impl Cur {
+    /// The `Text` record of `doc`: what the next events stand on.
+    fn text(&mut self, doc: DocId, text: Vec<u8>) -> villa::Result<()> {
+        let path = self.path.clone();
+        self.seg.append(&Record::Text { doc, path, text })?;
+        self.typed = Some(0);
+        Ok(())
+    }
 }
 
 pub struct Journal {
@@ -192,6 +210,13 @@ fn read_inner(
                     out.events.push(ev);
                     out.at.push((num, off));
                 }
+                // one record: a reader gets its events, each with a place of its own inside the record
+                Record::Step(step) => {
+                    for (i, ev) in step.events().into_iter().enumerate() {
+                        out.events.push(ev);
+                        out.at.push((num, off + i as u64));
+                    }
+                }
                 Record::Base { hash, path, .. } => out.marks.push(Mark {
                     at: out.events.len(),
                     segment: num,
@@ -265,7 +290,12 @@ impl Journal {
         let seg = Segment::open(b2, &dir, &seg_name(num))?;
         Ok(Journal {
             dir,
-            cur: Mutex::new(Cur { num, seg }),
+            cur: Mutex::new(Cur {
+                num,
+                seg,
+                typed: None,
+                path: None,
+            }),
             step: saman::Serial::new(),
             _lock: lock,
         })
@@ -285,24 +315,37 @@ impl Journal {
         Ok(())
     }
 
-    fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
-        let _turn = self.step.enter(b);
+    /// The next segment, when the one being written is full. In the caller's turn of `step`.
+    fn room(&self, b: &saman::Blocking) -> villa::Result<()> {
         let full = saman::lock(&self.cur).seg.next_offset() >= SEGMENT_BYTES;
         if full {
             self.rotate(b)?;
         }
-        saman::lock(&self.cur).seg.append(r)?;
         Ok(())
     }
-
-    /// Queues `ev`. Never waits on the disk.
+    fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
+        self.room(b)?;
+        let mut cur = saman::lock(&self.cur);
+        cur.seg.append(r)?;
+        let typed = match r {
+            Record::Event(Event {
+                op: Op::Insert { text, .. } | Op::Delete { text, .. },
+                ..
+            }) => text.len(),
+            Record::Step(s) => s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum(),
+            _ => 0,
+        };
+        cur.typed = cur.typed.map(|n| n.saturating_add(typed));
+        Ok(())
+    }
     pub fn append(&self, b: &saman::Blocking, ev: &Event) -> villa::Result<()> {
         self.put(b, &Record::Event(ev.clone()))
     }
 
     /// Queues `step`, one record. Never waits on the disk.
-    pub fn append_step(&self, _b: &saman::Blocking, _step: &Step) -> villa::Result<()> {
-        Ok(())
+    pub fn append_step(&self, b: &saman::Blocking, step: &Step) -> villa::Result<()> {
+        self.put(b, &Record::Step(step.clone()))
     }
 
     /// Queues `ev`, an event from the bus that the document applied: kept for a replay, skipped by the hub's reader.
@@ -339,8 +382,25 @@ impl Journal {
         hash: [u8; 32],
         path: Option<&Path>,
     ) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
+        self.put_base(b, doc, hash, path)
+    }
+
+    /// The `Base` record, in the caller's turn of `step`.
+    fn put_base(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        hash: [u8; 32],
+        path: Option<&Path>,
+    ) -> villa::Result<()> {
         let path = path.map(Path::to_path_buf);
-        self.put(b, &Record::Base { doc, hash, path })
+        self.room(b)?;
+        let mut cur = saman::lock(&self.cur);
+        cur.path.clone_from(&path);
+        cur.typed = None;
+        cur.seg.append(&Record::Base { doc, hash, path })?;
+        Ok(())
     }
 
     /// [`Journal::base`] with the text itself, `text` (the bytes with the hash `hash`): a restart needs no file to show
@@ -351,22 +411,26 @@ impl Journal {
         doc: DocId,
         hash: [u8; 32],
         path: Option<&Path>,
-        _text: Vec<u8>,
+        text: Vec<u8>,
     ) -> villa::Result<()> {
-        self.base(b, doc, hash, path)
+        let _turn = self.step.enter(b);
+        self.put_base(b, doc, hash, path)?;
+        saman::lock(&self.cur).text(doc, text)
     }
 
     /// The save point of a text that is the file's again with no save (every change was taken back): the text up to
     /// `upto` has the hash `hash`, which is the file's. No save may run. Never waits on the disk.
     pub fn settled(
         &self,
-        _b: &saman::Blocking,
-        _doc: DocId,
-        _upto: Option<EventId>,
-        _hash: [u8; 32],
-        _seqs: Vec<(WriterId, u64)>,
+        b: &saman::Blocking,
+        doc: DocId,
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<()> {
-        Ok(())
+        let _turn = self.step.enter(b);
+        self.saving(doc, upto, hash, seqs.clone())?;
+        self.save_point(b, doc, upto, seqs)
     }
 
     /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
@@ -381,6 +445,17 @@ impl Journal {
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<()> {
         let _turn = self.step.enter(b);
+        self.save_point(b, doc, upto, seqs)
+    }
+
+    /// The save point and the next segment, in the caller's turn of `step`.
+    fn save_point(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        upto: Option<EventId>,
+        seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<()> {
         saman::lock(&self.cur)
             .seg
             .append(&Record::Saved { doc, upto, seqs })?;
@@ -395,9 +470,15 @@ impl Journal {
         doc: DocId,
         upto: Option<EventId>,
         seqs: Vec<(WriterId, u64)>,
-        _text: Vec<u8>,
+        text: Vec<u8>,
     ) -> villa::Result<()> {
-        self.mark_saved(b, doc, upto, seqs)
+        let _turn = self.step.enter(b);
+        self.save_point(b, doc, upto, seqs)?;
+        let mut cur = saman::lock(&self.cur);
+        if text.len() <= TEXT_ALWAYS || cur.typed.is_none_or(|n| n >= text.len()) {
+            cur.text(doc, text)?;
+        }
+        Ok(())
     }
 
     /// The events of `doc` that the file does not hold, in order. At a save point, the events up to its `upto` are
@@ -425,34 +506,47 @@ impl Journal {
     }
 
     /// The documents that have a journal under `root`, in id order.
-    pub fn documents(_b: &saman::Blocking, _root: &Path) -> villa::Result<Vec<DocId>> {
-        Ok(Vec::new())
+    pub fn documents(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<DocId>> {
+        let rd = match eitri::fs::read_dir(b, root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for entry in rd {
+            let name = entry?.file_name();
+            let id = name
+                .to_str()
+                .filter(|s| s.len() == 16)
+                .and_then(|s| u64::from_str_radix(s, 16).ok());
+            out.extend(id.map(DocId));
+        }
+        out.sort_unstable();
+        Ok(out)
     }
 
     /// Whether another process writes the journal of `doc` now.
-    pub fn held_elsewhere(_b: &saman::Blocking, _root: &Path, _doc: DocId) -> villa::Result<bool> {
-        Ok(false)
+    pub fn held_elsewhere(b: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<bool> {
+        let dir = doc_dir(root, doc);
+        let lock = dir.join("lock");
+        // the look takes the lock for a moment: no open of this process may meet it
+        let _turn = TAKING.enter(b);
+        if saman::lock(&HELD).contains_key(&dir) || !eitri::fs::is_file(b, &lock) {
+            return Ok(false);
+        }
+        match eitri::open_lock(b, &lock, 0o600)?.try_lock() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
     }
 
     /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
     /// numbers and one more than any event's number. A new document set starts its counters at or above it (spec 4.7.1).
     pub fn next_seqs(b: &saman::Blocking, root: &Path) -> villa::Result<BTreeMap<WriterId, u64>> {
-        let rd = match eitri::fs::read_dir(b, root) {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(e.into()),
-        };
         let mut next = BTreeMap::new();
-        for entry in rd {
-            let name = entry?.file_name();
-            let Some(doc) = name
-                .to_str()
-                .filter(|s| s.len() == 16)
-                .and_then(|s| u64::from_str_radix(s, 16).ok())
-            else {
-                continue;
-            };
-            let dir = doc_dir(root, DocId(doc));
+        for doc in Journal::documents(b, root)? {
+            let dir = doc_dir(root, doc);
             for num in segments_in(b, &dir)? {
                 for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
                     match item?.1 {
@@ -462,10 +556,12 @@ impl Journal {
                         Record::Saving { seqs, .. } | Record::Saved { seqs, .. } => {
                             merge_seqs(&mut next, &seqs);
                         }
+                        Record::Step(s) => {
+                            merge_seqs(&mut next, &[(s.first.writer, s.last().seq + 1)]);
+                        }
                         Record::Base { .. }
                         | Record::Snapshot(_)
                         | Record::Seal(_)
-                        | Record::Step(_)
                         | Record::Text { .. }
                         | Record::End => {}
                     }
@@ -568,14 +664,26 @@ impl Journal {
         };
         // keep the segment of the event the file has: its later events are unsaved, and an earlier one holds nothing needed
         let mut floor = saved_seg;
-        // and all from the first event that was set aside: its text is nowhere else on this machine
-        let aside = Fold::read(b, &self.dir)?.aside_from.unwrap_or(u32::MAX);
+        // and all from the first event that was set aside (its text is nowhere else on this machine), from the text that the
+        // unsaved events stand on, and from the name of the file
+        let fold = Fold::read(b, &self.dir)?;
+        let needed = [fold.aside_from, fold.text_from, fold.path_from]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(u32::MAX);
         if let Some(id) = upto {
             'found: for &num in nums.iter().rev().filter(|n| **n <= saved_seg) {
                 for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
-                    if let Record::Event(ev) | Record::Applied(ev) = item?.1
-                        && ev.id == id
-                    {
+                    let here = match item?.1 {
+                        Record::Event(ev) | Record::Applied(ev) => ev.id == id,
+                        Record::Step(s) => {
+                            s.first.writer == id.writer
+                                && (s.first.seq..=s.last().seq).contains(&id.seq)
+                        }
+                        _ => false,
+                    };
+                    if here {
                         floor = num;
                         break 'found;
                     }
@@ -585,7 +693,7 @@ impl Journal {
         let dir = eitri::open_path(b, &self.dir, eitri::Kind::Dir)?;
         let mut removed = 0;
         for num in nums {
-            if num < taken.segment && num < floor.min(aside) && num < current {
+            if num < taken.segment && num < floor.min(needed) && num < current {
                 eitri::remove_beneath(
                     b,
                     std::os::fd::AsFd::as_fd(&dir.fd),
@@ -701,6 +809,9 @@ struct Fold {
     aside_from: Option<u32>,
     /// The last `Saving` with no `Saved` after it.
     pending: Option<(Option<EventId>, [u8; 32])>,
+    /// The segments of the last `Text` that the events stand on, and of the last record that names the document's file.
+    text_from: Option<u32>,
+    path_from: Option<u32>,
 }
 
 impl Fold {
@@ -722,14 +833,20 @@ impl Fold {
                 *n = (*n).max(ev.id.seq + 1);
                 self.events.push((num, ev));
             }
-            Record::Base { hash, .. } => {
+            Record::Base { hash, path, .. } => {
                 if let Some((first, _)) = self.events.first() {
                     self.aside_from.get_or_insert(*first);
                 }
                 self.out
                     .aside
                     .extend(self.events.drain(..).map(|(_, ev)| ev));
+                self.out.steps.clear();
                 self.out.base = Some(hash);
+                // the text before it is that of another base
+                self.out.text = None;
+                self.out.since.clear();
+                self.text_from = None;
+                self.names(num, path);
                 self.pending = None;
             }
             Record::Saving {
@@ -742,15 +859,40 @@ impl Fold {
                 merge_seqs(&mut self.out.seqs, &seqs);
                 self.saved(upto);
             }
-            Record::Step(_) | Record::Text { .. } => {}
+            Record::Step(step) => {
+                merge_seqs(
+                    &mut self.out.seqs,
+                    &[(step.first.writer, step.last().seq + 1)],
+                );
+                self.events
+                    .extend(step.events().into_iter().map(|ev| (num, ev)));
+                self.out.steps.insert(step.first, step);
+            }
+            Record::Text { text, path, .. } => {
+                self.out.text = Some(text);
+                self.out.since.clear();
+                self.text_from = Some(num);
+                self.names(num, path);
+            }
             Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+        }
+    }
+
+    /// A record of segment `num` that may name the document's file.
+    fn names(&mut self, num: u32, path: Option<PathBuf>) {
+        if path.is_some() {
+            self.out.path = path;
+            self.path_from = Some(num);
         }
     }
 
     /// The pending save reached the file: what it wrote is dropped, and the events after it stand on its text.
     fn saved(&mut self, upto: Option<EventId>) {
         if let Some(i) = upto.and_then(|id| self.events.iter().position(|(_, e)| e.id == id)) {
-            self.events.drain(..=i);
+            for (_, ev) in self.events.drain(..=i) {
+                self.out.steps.remove(&ev.id);
+                self.out.since.push(ev);
+            }
         }
         if let Some((_, hash)) = self.pending.take() {
             self.out.base = Some(hash);

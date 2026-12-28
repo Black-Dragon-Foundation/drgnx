@@ -250,21 +250,70 @@ impl DocState {
                 edited: edited.or(Some(*id)),
                 changed: *changed,
             },
-            (S::Saving { upto, edited, .. }, E::Saved { .. }) => match edited {
-                Some(first) => S::Dirty { since: *first },
-                None => S::Clean { v: *upto },
+            (
+                S::Saving {
+                    since,
+                    upto,
+                    edited,
+                    changed,
+                },
+                E::Saved { hash },
+            ) => match changed {
+                // the file was seen with another content than the save wrote: what it has now is not known
+                Some(seen) if *seen != Some(*hash) => S::Conflicted {
+                    why: Conflict::OutsideChange { hash: *seen },
+                    since: edited.or(*since).or(*upto),
+                },
+                _ => match edited {
+                    Some(first) => S::Dirty { since: *first },
+                    None => S::Clean { v: *upto },
+                },
             },
-            (S::Saving { since, edited, .. }, E::SaveFailed { kind }) => S::Conflicted {
-                why: Conflict::SaveFailed { kind: *kind },
+            (
+                S::Saving {
+                    since,
+                    edited,
+                    changed,
+                    ..
+                },
+                E::SaveFailed { kind },
+            ) => S::Conflicted {
+                why: match changed {
+                    Some(hash) => Conflict::OutsideChange { hash: *hash },
+                    None => Conflict::SaveFailed { kind: *kind },
+                },
                 since: since.or(*edited),
             },
-            // the save's own write moves the file: it is not an outside change
-            (S::Saving { .. }, E::DiskChanged { .. }) => self.clone(),
+            // the save's own write moves the file too: its end tells the two apart. The last look counts
+            (
+                S::Saving {
+                    since,
+                    upto,
+                    edited,
+                    ..
+                },
+                E::DiskChanged { .. } | E::DiskSame,
+            ) => S::Saving {
+                since: *since,
+                upto: *upto,
+                edited: *edited,
+                changed: match ev {
+                    E::DiskChanged { hash } => Some(*hash),
+                    _ => None,
+                },
+            },
             (S::Conflicted { why, since }, E::Edited { id }) => S::Conflicted {
                 why: why.clone(),
                 since: since.or(Some(*id)),
             },
-            (S::Conflicted { since, .. }, E::SaveStarted { upto }) => S::Saving {
+            // over a change from outside no save goes without the user's choice
+            (
+                S::Conflicted {
+                    why: Conflict::SaveFailed { .. },
+                    since,
+                },
+                E::SaveStarted { upto },
+            ) => S::Saving {
                 since: *since,
                 upto: *upto,
                 edited: None,
@@ -276,7 +325,16 @@ impl DocState {
                 why: Conflict::OutsideChange { hash: *hash },
                 since: *since,
             },
-            (S::ReadOnly { .. }, E::DiskChanged { .. } | E::Reloaded { .. }) => self.clone(),
+            (S::Conflicted { why, since }, E::DiskSame) => match (why, since) {
+                (Conflict::SaveFailed { .. }, _) => self.clone(),
+                (_, Some(s)) => S::Dirty { since: *s },
+                (_, None) => S::Clean { v: None },
+            },
+            (S::Dirty { .. }, E::BackToSaved { v }) => S::Clean { v: *v },
+            (S::Clean { .. } | S::Dirty { .. }, E::DiskSame) => self.clone(),
+            (S::ReadOnly { .. }, E::DiskChanged { .. } | E::DiskSame | E::Reloaded { .. }) => {
+                self.clone()
+            }
             _ => return Err(refused()),
         })
     }

@@ -28,6 +28,7 @@ fn cfg() -> DisplayCfg {
         tab_width: 4,
         width: Lp(640.0),
         cell: Lp(8.0),
+        last_empty: false,
     }
 }
 
@@ -65,6 +66,30 @@ fn edit(b: &mut Buffer, seq: u64, at: usize, ins: &str) {
 
 fn view() -> View {
     View::new(DocId(1))
+}
+
+/// In a text that takes typing, the place after a last newline is a line of its own.
+#[test]
+fn the_place_after_a_last_newline_is_a_line_when_text_can_go_there() {
+    let open = DisplayCfg {
+        last_empty: true,
+        ..cfg()
+    };
+    let mut b = Buffer::from_bytes(b"ab\n");
+    let v = view();
+    assert_eq!(
+        DisplayMap::new(&b, &v, cfg()).expect("map").display_lines(),
+        1
+    );
+    let mut m = DisplayMap::new(&b, &v, open).expect("map");
+    assert_eq!(m.display_lines(), 2);
+    let end = DisplayPoint { row: 1, col: 0 };
+    assert_eq!(m.to_display(&b, 3), end);
+    assert_eq!(m.to_buffer(&b, end), 3);
+    edit(&mut b, 0, 3, "c\n");
+    m.sync(&b, &v).expect("sync");
+    assert_eq!(m.display_lines(), 3);
+    assert_eq!(m.to_display(&b, 5), DisplayPoint { row: 2, col: 0 });
 }
 
 #[test]

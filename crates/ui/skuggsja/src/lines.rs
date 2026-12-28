@@ -26,6 +26,8 @@ pub struct DisplayCfg {
     pub tab_width: u32,
     pub width: Lp,
     pub cell: Lp,
+    /// The empty place after a last newline is a line: text can be typed there. In a text that takes no typing it is none.
+    pub last_empty: bool,
 }
 
 /// A position in the display: a row, and a column counted in cells (a wide char is two, a tab up to its stop).
@@ -64,8 +66,9 @@ pub struct DisplayMap {
     cfg: DisplayCfg,
     version: u64,
     wrap: bool,
-    /// The lines of the text: the empty one after a last newline is not a line.
+    /// The lines of the text, as [`DisplayCfg::last_empty`] says.
     nlines: usize,
+    /// The text ends with a newline, and the place after it is no line.
     ends_nl: bool,
     hides: Vec<Hid>,
     inlay: Option<(usize, String)>,
@@ -129,15 +132,20 @@ fn cut(text: &str, a: usize, b: usize) -> &str {
     &text[byte(a)..byte(b)]
 }
 
-/// Whether the text of BUF ends with a newline: the empty place after it is not a line.
-pub fn ends_with_newline(buf: &Buffer) -> bool {
+/// Whether the text of BUF ends with a newline.
+fn ends_with_newline(buf: &Buffer) -> bool {
     let len = buf.len_chars();
     len > 0 && buf.slice(len - 1..len) == "\n"
 }
 
-/// The lines of BUF, and whether its text ends with a newline.
-fn text_lines(buf: &Buffer) -> (usize, bool) {
-    let ends_nl = ends_with_newline(buf);
+/// How many lines BUF shows. With LAST_EMPTY the empty place after a last newline is one of them.
+pub fn shown_lines(buf: &Buffer, last_empty: bool) -> usize {
+    text_lines(buf, last_empty).0
+}
+
+/// The lines of BUF, and whether its text ends with a newline after which there is no line.
+fn text_lines(buf: &Buffer, last_empty: bool) -> (usize, bool) {
+    let ends_nl = !last_empty && ends_with_newline(buf);
     (buf.lines() - usize::from(ends_nl), ends_nl)
 }
 
@@ -172,7 +180,7 @@ impl DisplayMap {
         let Some(edits) = edits else {
             return self.full(buf, view);
         };
-        let (n, ends_nl) = text_lines(buf);
+        let (n, ends_nl) = text_lines(buf, self.cfg.last_empty);
         let last = n - 1;
         if !wrap {
             for m in &edits {
@@ -210,7 +218,7 @@ impl DisplayMap {
     /// Everything again, from the text and the view.
     fn full(&mut self, buf: &Buffer, view: &View) -> villa::Result<()> {
         self.wrap = view.wrap == Wrap::Soft;
-        (self.nlines, self.ends_nl) = text_lines(buf);
+        (self.nlines, self.ends_nl) = text_lines(buf, self.cfg.last_empty);
         self.hides = folds::merge(buf, &view.folds.ranges(buf)?, self.nlines);
         self.rows = if self.wrap {
             let rows: Vec<u32> = (0..self.nlines).map(|l| self.measure(buf, l)).collect();

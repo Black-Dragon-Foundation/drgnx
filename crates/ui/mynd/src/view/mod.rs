@@ -3,8 +3,9 @@
 //! runs, and excerpts as a view over several documents.
 //!
 //! The documents, the views' cursors and the excerpt sets are the [`crate::DocStore`]'s, which `Documents` holds a
-//! handle to ([`Texts`]); the UI reads through it and writes only through its one writer (`DocStore::write`, which
-//! [`Documents::edit`], the excerpts' and the IME's edits call). Each edit is one version on the store's bus;
+//! handle to ([`Texts`]); the UI reads through it and writes only through its one writer: `DocStore::step` for what the
+//! user types (`edit.rs`), `DocStore::write` for [`Documents::edit`] and the excerpts. Each edit is one version on the
+//! store's bus;
 //! [`Documents::follow`] (at each frame's start, and after the UI's own edit) takes the changes and gives the version to
 //! every [`ViewModel`] and [`ExcerptsModel`] over a changed document. The UI keeps only what is its own: each pane's
 //! display map (keyed by its buffer's `local_version`: a map older than its buffer is synced before it is read) and the
@@ -13,6 +14,7 @@
 mod a11y;
 mod columns;
 mod deco;
+mod edit;
 mod excerpts;
 mod ime;
 mod motion;
@@ -117,6 +119,18 @@ pub(crate) struct Drawn {
     pub decos: Vec<(Deco, LpRect, Option<AnyObj>)>,
     pub tags: Vec<(String, LpRect)>,
     pub caret: Option<LpRect>,
+    /// The last of `rows` is the empty line after the text's last newline.
+    pub tail: bool,
+}
+
+/// Whether the empty place after a last newline of DOC is a line: it is where text can be typed.
+pub(super) fn last_empty(doc: &Document) -> bool {
+    !doc.read_only()
+}
+
+/// The lines of DOC that a view draws.
+pub(super) fn drawn_lines(doc: &Document) -> usize {
+    skuggsja::shown_lines(doc.buffer(), last_empty(doc)).max(1)
 }
 
 /// The documents' text as the UI holds it: the store (the one owner of the documents, the views and the excerpt sets),
@@ -228,10 +242,17 @@ impl ViewBlock<'_> {
 
     /// The view takes no edit from the user (its document may still change).
     pub fn read_only(mut self) -> Self {
-        // a caret that takes no text does not blink: it reads no clock, so it arms no timer
-        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
         if let Some(v) = self.kind() {
             v.read_only = true;
+        }
+        // a caret that takes no text does not blink
+        self.steady()
+    }
+
+    /// The caret does not blink: it reads no clock, so it arms no timer.
+    pub fn steady(mut self) -> Self {
+        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
+        if let Some(v) = self.kind() {
             v.blink = steady;
         }
         self
@@ -384,7 +405,7 @@ impl Documents {
         ed: Edit,
     ) -> villa::Result<u64> {
         let doc = self.view_doc(v)?;
-        self.write_text(b, e, doc, by, vec![ed], None)
+        self.write_text(b, e, doc, by, vec![ed])
     }
 
     /// The document store: a handle to the one owner of the documents, for another thread (an extension's).
@@ -472,9 +493,8 @@ impl Documents {
             .ok_or_else(|| villa::Error::not_found("That view is not open."))
     }
 
-    /// The UI's edits through the one writer (`DocStore::write`): the edits EDS by BY in document DOC; CARETS puts BY's
-    /// cursors of a view after them (the IME's commit), and bumps that view's cursor version. Then the UI follows the
-    /// bus, so every view over DOC has the new version before this returns. The edit's version.
+    /// The edits EDS by BY in document DOC through the one writer (`DocStore::write`). Then the UI follows the bus, so
+    /// every view over DOC has the new version before this returns. The edit's version.
     pub(crate) fn write_text(
         &mut self,
         b: &saman::Blocking,
@@ -482,22 +502,13 @@ impl Documents {
         doc: DocId,
         by: WriterId,
         eds: Vec<Edit>,
-        carets: Option<(Obj<ViewModel>, Vec<Sel>)>,
     ) -> villa::Result<u64> {
-        let moved = carets.as_ref().map(|(v, _)| *v);
-        let carets = match carets {
-            Some((v, sels)) => Some((self.pane(v)?.n, sels)),
-            None => None,
-        };
-        let written = self.text.store.write(b, doc, by, eds, carets);
+        let written = self.text.store.write(b, doc, by, eds);
         self.follow(e);
-        if let (Some(v), Ok(_)) = (moved, &written) {
-            e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
-        }
         written
     }
 
-    /// Put BY's selections in view V.
+    /// Put BY's selections in view V. A step of the user's that is still growing ends: the cursors moved.
     pub fn set_cursors(
         &mut self,
         e: &mut Engine,
@@ -508,10 +519,15 @@ impl Documents {
         let n = self.pane(v)?.n;
         self.text.store.update(|s| {
             let doc = s.view(n)?.doc;
-            let crate::store::State { docs, views, .. } = s;
-            let buf = docs.get(doc)?.buffer();
+            let crate::store::State {
+                docs, views, me, ..
+            } = s;
+            let d = docs.get_mut(doc)?;
+            if by == *me {
+                d.seal(by, true);
+            }
             if let Some(view) = views.get_mut(&n) {
-                view.cursors.set(by, buf, sels);
+                view.cursors.set(by, d.buffer(), sels);
             }
             Ok::<(), villa::Error>(())
         })?;

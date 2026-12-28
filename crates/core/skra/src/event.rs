@@ -189,6 +189,8 @@ pub enum Record {
     /// another text by then, or is gone.
     Text {
         doc: DocId,
+        /// The document's file, as in `Base`.
+        path: Option<std::path::PathBuf>,
         text: Vec<u8>,
     },
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
@@ -234,6 +236,14 @@ pub(crate) fn put_text(out: &mut Vec<u8>, s: &str) {
 fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt;
     put_bytes(out, p.as_os_str().as_bytes());
+}
+
+/// A document's file: 0 for none, or 1 and the path.
+fn put_binding(out: &mut Vec<u8>, p: Option<&std::path::Path>) {
+    out.push(u8::from(p.is_some()));
+    if let Some(p) = p {
+        put_path(out, p);
+    }
 }
 
 pub(crate) fn put_id(out: &mut Vec<u8>, id: &EventId) {
@@ -337,21 +347,16 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             put_head(out, KIND_BASE);
             put_var(out, doc.0);
             out.extend_from_slice(hash);
-            match path {
-                None => out.push(0),
-                Some(p) => {
-                    out.push(1);
-                    put_path(out, p);
-                }
-            }
+            put_binding(out, path.as_deref());
         }
         Record::Step(s) => {
             put_head(out, KIND_STEP);
             encode_step(s, out);
         }
-        Record::Text { doc, text } => {
+        Record::Text { doc, path, text } => {
             put_head(out, KIND_TEXT);
             put_var(out, doc.0);
+            put_binding(out, path.as_deref());
             put_bytes(out, text);
         }
         Record::End => put_head(out, KIND_END),
@@ -548,6 +553,15 @@ impl Reader<'_> {
         Some(PathBuf::from(std::ffi::OsString::from_vec(self.bytes()?)))
     }
 
+    /// A document's file ([`put_binding`]).
+    fn binding(&mut self) -> Option<Option<PathBuf>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.path()?)),
+            _ => None,
+        }
+    }
+
     /// The version, kind and flags; `Err` for a version this reader does not know.
     fn head(&mut self) -> Option<Result<(u8, u8), u64>> {
         let v = self.var()?;
@@ -692,15 +706,12 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
         KIND_BASE => Some(Record::Base {
             doc: DocId(r.var()?),
             hash: r.take(32)?.try_into().ok()?,
-            path: match r.u8()? {
-                0 => None,
-                1 => Some(r.path()?),
-                _ => return None,
-            },
+            path: r.binding()?,
         }),
         KIND_STEP => Some(Record::Step(decode_step(r)?)),
         KIND_TEXT => Some(Record::Text {
             doc: DocId(r.var()?),
+            path: r.binding()?,
             text: r.bytes()?,
         }),
         KIND_END => Some(Record::End),

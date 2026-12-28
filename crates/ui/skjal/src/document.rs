@@ -327,11 +327,6 @@ pub enum Undone {
     Done(Vec<Caret>),
 }
 
-/// Whose undo steps a step of `by` is among.
-fn whose(by: WriterId, user: bool) -> Whose {
-    if user { Whose::User } else { Whose::Other(by) }
-}
-
 /// A step checked and built ([`Document::stage`]), not yet in the journal or the buffer.
 #[derive(Debug)]
 pub struct Staged {
@@ -734,6 +729,15 @@ impl Document {
         self.journal.is_some()
     }
 
+    /// Whether the document has something that the file has not: unsaved text, or undo steps that the journal still needs
+    /// it for. An owner that lets go of the document's view keeps such a document.
+    pub fn keeps(&self) -> bool {
+        match self.state {
+            DocState::Dirty { .. } | DocState::Saving { .. } | DocState::Conflicted { .. } => true,
+            _ => self.journal.is_some() && self.last_journaled != self.point,
+        }
+    }
+
     /// Waits until the journal is on disk (a save, a close). The editing path never calls it.
     pub fn sync_journal(&self, b: &saman::Blocking) -> villa::Result<()> {
         match &self.journal {
@@ -826,9 +830,8 @@ impl Document {
         let (kind, grow) = match new.how {
             How::Make => (StepKind::Typed { continues: false }, None),
             How::Grow(grow) => {
-                let continues = self
-                    .history
-                    .continues(whose(new.by, new.user), grow, &new.before);
+                let whose = Whose::of(new.by, new.user);
+                let continues = self.history.continues(whose, grow, &new.before);
                 (StepKind::Typed { continues }, Some(grow))
             }
             How::Undo(of) => (StepKind::Undo { of }, None),
@@ -1040,7 +1043,7 @@ impl Document {
         before: Vec<Caret>,
     ) -> villa::Result<(Undone, Option<NewStep>)> {
         self.state.editable()?;
-        let whose = whose(by, user);
+        let whose = Whose::of(by, user);
         Ok(match self.history.way(whose, redo) {
             Way::Nothing => (Undone::Nothing, None),
             Way::Gone => {
@@ -1085,7 +1088,7 @@ impl Document {
 
     /// The next step of `by` is an undo step of its own: the cursors moved, or a command ran.
     pub fn seal(&mut self, by: WriterId, user: bool) {
-        self.history.seal(whose(by, user));
+        self.history.seal(Whose::of(by, user));
     }
 }
 

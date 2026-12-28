@@ -73,9 +73,12 @@ fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
         | (sub & 3)
 }
 
-/// The piece of a row that is its line number, and the piece that is the surface of the caret's line.
+/// The piece of a row that is its line number, and the pieces that are the surface of the caret's line, the underline of a
+/// composed text, and the right end of a selection that goes on in the next row (each with SUB 0: a row's text has none).
 const NUMBER: u64 = 0xff;
 const CURRENT: u64 = 0xfe;
+const COMPOSED: u64 = 0xfd;
+const GOES_ON: u64 = 0xfc;
 
 /// The row that the scroll bar's thumb is filed under: no text has this many rows.
 const BAR_ROW: u64 = 0x1f_ffff;
@@ -112,6 +115,16 @@ struct Back {
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
+}
+
+/// The colour of text of the colour COLOUR on a selection: the text's own in the high contrast theme (STRONG), where no
+/// colour of the code is clear enough there, and a stronger one for a comment in the others.
+fn on_selection(colour: Token, strong: bool) -> Token {
+    match colour {
+        _ if strong => Token::Fg,
+        Token::Comment => Token::Faded,
+        other => other,
+    }
 }
 
 /// The role of text in the colour COLOUR: the look writes a comment in italic.
@@ -262,8 +275,8 @@ impl Emit<'_> {
     }
 
     /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of
-    /// SELECTED is drawn in the text's colour (high contrast: a colour of the code is not clear enough on a selection);
-    /// the runs stay where they are, so a selection moves no glyph.
+    /// SELECTED is drawn in the colour that is clear enough on a selection ([`on_selection`]); the runs stay where they are,
+    /// so a selection moves no glyph.
     fn draw_row(
         &mut self,
         b: &saman::Blocking,
@@ -273,19 +286,21 @@ impl Emit<'_> {
         selected: Option<(i32, i32)>,
     ) -> villa::Result<()> {
         let right = row_r.x + row_r.w;
+        let strong = self.theme.current_rings();
         for (i, (run, x, token)) in shaped.pieces.iter().enumerate() {
             let x = origin.saturating_add(*x);
             if x >= clip.x + clip.w {
                 break;
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
-            let Some((from, to)) = selected else {
+            let ink = on_selection(*token, strong);
+            let Some((from, to)) = selected.filter(|_| strong || ink != *token) else {
                 self.place_run(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
                 continue;
             };
             let parts = [
                 (i32::MIN / 2, from, 1, *token),
-                (from, to, 3, Token::Fg),
+                (from, to, 3, ink),
                 (to, i32::MAX / 2, 2, *token),
             ];
             for (a, z, sub, colour) in parts {
@@ -362,7 +377,7 @@ impl Emit<'_> {
         let whole = r;
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
         // the text of a file ends before it, bar or not (the current line's surface goes on to the edge)
-        let total = (buf.lines() - usize::from(skuggsja::ends_with_newline(buf))).max(1) as u64;
+        let total = super::drawn_lines(doc) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         let bar = if numbers {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
@@ -374,8 +389,9 @@ impl Emit<'_> {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
             cell: Lp(cell_px / eff),
+            last_empty: super::last_empty(doc),
         };
-        // this version's colours: a parse of another version colours nothing (`Highlighter::sync` decides here)
+        // the colours of the text, or of the last text that was parsed, moved through the edits since
         let hl: &dyn Highlights = match colour {
             Some(c) if doc.language.0 != "text" => {
                 let h = highlights.entry(view.doc).or_insert_with(|| {
@@ -548,7 +564,7 @@ impl Emit<'_> {
             let edges = columns.row(row);
             edges.x_of(col).saturating_sub(edges.x_of(left))
         };
-        // high contrast: what is selected in each row
+        // what is selected in each row: some colours of the code are too weak on it
         let mut picked: HashMap<u64, (i32, i32)> = HashMap::new();
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
@@ -602,7 +618,7 @@ impl Emit<'_> {
                 } else {
                     (x0.min(r.w), x1.min(r.w))
                 };
-                if bk.deco == Deco::Selection && self.theme.current_rings() {
+                if bk.deco == Deco::Selection {
                     let hull = picked.entry(row).or_insert((r.x + x0, r.x + x1));
                     *hull = (hull.0.min(r.x + x0), hull.1.max(r.x + x1));
                 }
@@ -637,7 +653,23 @@ impl Emit<'_> {
                         fill,
                     }
                 };
+                // a selection that goes on in the next row has square corners at the right
+                let on = (bk.deco == Deco::Selection && row < z.row).then(|| match &q {
+                    Prim::Quad { rect, .. } => {
+                        let w = (radius.ceil() as i32).min(rect.w);
+                        Rect::new(Px(rect.x + rect.w - w), Px(rect.y), Px(w), Px(rect.h))
+                    }
+                    _ => row_r,
+                });
                 quads.push(q);
+                if let Some(rect) = on {
+                    quads.push(Prim::Quad {
+                        id: piece_id(name, row, GOES_ON, 0),
+                        rect,
+                        radius: 0.0,
+                        fill,
+                    });
+                }
             }
         }
         // the caret and the others' bars, with their tags (layer-local anchors over the view's rectangle)
@@ -693,6 +725,28 @@ impl Emit<'_> {
                 }
             }
         }
+        // the text of an input method, at the caret: a thin underline, 3 px under the base line (the look's `.pre`)
+        if let (Some(text), Some(head)) = (&p.preedit, caret) {
+            let end = map.to_display(buf, head);
+            let from = end.col.saturating_sub(skuggsja::tabs::cols(text, TAB));
+            if shown(end.row) {
+                let (x0, x1) = (x_of(end.row, from).max(0), x_of(end.row, end.col).min(r.w));
+                let m = self.fonts.metrics(b, Role::Code, s);
+                let base = y_of(end.row) + (lh + m.ascent.0 - m.descent.0) / 2;
+                overlay.push(Prim::Quad {
+                    id: piece_id(name, end.row, COMPOSED, 0),
+                    rect: Rect::new(
+                        Px(r.x + x0),
+                        Px(base + Lp(3.0).to_px(s).0),
+                        Px((x1 - x0).max(0)),
+                        Px(Lp(1.0).to_px(s).0.max(1)),
+                    )
+                    .intersect(&clip),
+                    radius: 0.0,
+                    fill: self.theme.colour(Token::Fg).to_argb(),
+                });
+            }
+        }
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
         let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>)> = Vec::new();
         for (line, _) in &vis.lines {
@@ -734,6 +788,9 @@ impl Emit<'_> {
             drawn
                 .rows
                 .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
+            drawn.tail = line.buffer_line > 0
+                && line.chars.is_empty()
+                && line.chars.start == buf.len_chars();
         }
         if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));

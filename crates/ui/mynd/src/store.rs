@@ -2,8 +2,8 @@
 //! (docs/develop/documents.md, "The document store"). It is `Send` and `Sync`: the UI thread and an extension's thread
 //! both edit through it, and neither waits on the other's thread.
 //!
-//! - **One writer.** [`DocStore::edit`] (and the IME's and the excerpts' edits, through the same body) edits the
-//!   document, moves every view's cursors and every excerpt set over it through the edit, and publishes one change on
+//! - **One writer.** [`DocStore::edit`] (and the excerpts' edits, through the same body), `DocStore::step` for what the
+//!   user types and [`DocStore::undo`] edit the
 //!   the bus. One edit runs at a time (the writer's turn, a `saman::Serial`); the state's lock is held for each short
 //!   step (the document takes a piece with the views over it, the publish), never for the journal's disk waits. Nothing
 //!   else edits a document.
@@ -91,6 +91,33 @@ impl State {
         }
         Ok(())
     }
+
+    /// The place of the line at the top of each view of document DOC that is not at the start of its text.
+    fn tops(&self, doc: DocId) -> villa::Result<Vec<(u64, vefr::Anchor)>> {
+        let buf = self.docs.get(doc)?.buffer();
+        let last = buf.lines().saturating_sub(1);
+        Ok(self
+            .views
+            .iter()
+            .filter(|(_, v)| v.doc == doc && v.scroll.top_line > 0)
+            .filter_map(|(n, v)| {
+                let start = buf.line_chars(v.scroll.top_line.min(last))?.start;
+                Some((*n, buf.anchor(start, vefr::Bias::Left)))
+            })
+            .collect())
+    }
+
+    /// The views have the lines of TOPS at their top, wherever they are now in document DOC.
+    fn keep_tops(&mut self, doc: DocId, tops: &[(u64, vefr::Anchor)]) -> villa::Result<()> {
+        let buf = self.docs.get(doc)?.buffer();
+        for (n, top) in tops {
+            let line = buf.line_of_char(buf.resolve(top)?);
+            if let Some(v) = self.views.get_mut(n) {
+                v.scroll.top_line = line;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The store's door to one document for [`skjal::edit_in`]: the state is locked for each short step, never across the
@@ -107,11 +134,13 @@ impl skjal::Slot for Door<'_> {
     }
 
     /// The document takes the piece, and the views and sets over it move through it, in one hold: a reader never sees
-    /// the text changed and the cursors not.
+    /// the text changed and the cursors not. A view keeps the line at its top when lines above it change.
     fn commit(&self, staged: skjal::Staged) -> villa::Result<()> {
         let mut s = saman::lock(&self.store.shared.state);
+        let tops = s.tops(self.doc)?;
         s.docs.get_mut(self.doc)?.commit(staged)?;
-        s.rebase(self.doc)
+        s.rebase(self.doc)?;
+        s.keep_tops(self.doc, &tops)
     }
 }
 
@@ -134,6 +163,15 @@ fn sels_of(carets: &[skra::Caret]) -> Vec<Sel> {
             head: c.head,
         })
         .collect()
+}
+
+/// What a key press does ([`DocStore::step`]).
+pub(crate) struct Typed {
+    /// The changes, each at its place in the text before the key press; no two overlap.
+    pub edits: Vec<Edit>,
+    /// The user's cursors after it.
+    pub after: Vec<Sel>,
+    pub how: skjal::How,
 }
 
 struct Shared {
@@ -247,20 +285,18 @@ impl DocStore {
         by: WriterId,
         ed: Edit,
     ) -> villa::Result<u64> {
-        self.write(b, doc, by, vec![ed], None)
+        self.write(b, doc, by, vec![ed])
     }
 
     /// The one writer's body: the edits EDS by BY in document DOC, in order (each at the text the one before left);
-    /// every view's cursors and every excerpt set over it are moved through them; CARETS puts BY's cursors of a view (by
-    /// its number) after the edits (the IME's commit). One version, published on the bus under the lock. An edit that
-    /// fails stops the rest; the ones before it stand, and are published.
+    /// every view's cursors and every excerpt set over it are moved through them. One version, published on the bus under
+    /// the lock. An edit that fails stops the rest; the ones before it stand, and are published.
     pub(crate) fn write(
         &self,
         b: &saman::Blocking,
         doc: DocId,
         by: WriterId,
         eds: Vec<Edit>,
-        carets: Option<(u64, Vec<Sel>)>,
     ) -> villa::Result<u64> {
         // each piece of an edit goes to the journal with no lock held, and is taken by the document with the views and
         // excerpt sets over it moved through it, in one short hold ([`Door::commit`])
@@ -281,16 +317,53 @@ impl DocStore {
                 None => Ok(self.shared.owner.cursor().version),
             };
         }
-        let carets = carets.as_ref().filter(|_| failed.is_none());
-        let version = self.landed(doc, by, carets.map(|(n, sels)| (*n, sels.as_slice())))?;
+        let version = self.landed(doc, by, None)?;
         match failed {
             Some(err) => Err(err),
             None => Ok(version),
         }
     }
 
-    /// The end of a change of document DOC by BY, in the writer's turn: CARETS are BY's cursors of a view (by its number)
-    /// now, and the change is one version, published in the same hold of the lock.
+    /// What the user types in view N, as one step and one version: MAKE gives it from the document and the user's
+    /// selections there, in the writer's turn, so nothing changes the text between the two. MAKE may give nothing to do.
+    /// The view's cursors go where the step says. Whether the text changed.
+    pub(crate) fn step(
+        &self,
+        b: &saman::Blocking,
+        n: u64,
+        make: impl FnOnce(&Document, &[Sel]) -> Option<Typed>,
+    ) -> villa::Result<bool> {
+        let _turn = self.shared.writer.enter(b);
+        let (doc, new, after) = {
+            let s = self.state();
+            let v = s.view(n)?;
+            let d = s.docs.get(v.doc)?;
+            d.state().editable()?;
+            let mut sels = v.cursors.get(s.me, d.buffer())?;
+            if sels.is_empty() {
+                sels.push(Sel { anchor: 0, head: 0 });
+            }
+            let Some(typed) = make(d, &sels) else {
+                return Ok(false);
+            };
+            let step = skjal::NewStep {
+                by: s.me,
+                user: true,
+                edits: typed.edits,
+                before: carets_of(&sels),
+                after: carets_of(&typed.after),
+                how: typed.how,
+            };
+            (v.doc, step, typed.after)
+        };
+        let by = new.by;
+        skjal::step_in(b, &Door { store: self, doc }, new)?;
+        self.landed(doc, by, Some((n, &after)))?;
+        Ok(true)
+    }
+
+    /// The end of one write in document DOC by BY: the cursors of BY in a view go to CARETS (its number, and where they
+    /// are), and the one version is published. In the writer's turn.
     fn landed(
         &self,
         doc: DocId,

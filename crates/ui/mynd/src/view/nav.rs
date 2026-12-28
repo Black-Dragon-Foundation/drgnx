@@ -130,9 +130,11 @@ impl Documents {
                         let range = buf.line_chars(line.min(buf.lines().saturating_sub(1)))?;
                         Some(range.start + col.min(range.len()))
                     });
-                    // the lines that are drawn, as a frame counts them
-                    let total = buf.lines() - usize::from(skuggsja::ends_with_newline(buf));
-                    Some((find_again(buf, &block, top)?, at, total.max(1) as u64))
+                    Some((
+                        find_again(buf, &block, top)?,
+                        at,
+                        super::drawn_lines(d) as u64,
+                    ))
                 })
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {

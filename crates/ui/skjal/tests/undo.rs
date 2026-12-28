@@ -459,6 +459,8 @@ proptest! {
             let sb = raun::Sandbox::new();
             let (mut d, path) = open(b, &sb, "a.txt", "start\n");
             let mut seq = 0;
+            // the text that the steps since the last save stand on
+            let mut base = text(&d);
             for (n, s) in steps.into_iter().enumerate() {
                 let len = d.buffer().len_chars();
                 let before = text(&d);
@@ -495,10 +497,13 @@ proptest! {
                         redo(&mut d, b);
                     }
                     Do::Save => match d.save(b) {
-                        Ok(()) => prop_assert_eq!(
-                            eitri::fs::read(b, &path).expect("the file"),
-                            before.into_bytes()
-                        ),
+                        Ok(()) => {
+                            base.clone_from(&before);
+                            prop_assert_eq!(
+                                eitri::fs::read(b, &path).expect("the file"),
+                                before.into_bytes()
+                            );
+                        }
                         Err(e) => {
                             prop_assert_eq!(e.kind(), villa::Kind::Refused);
                             prop_assert_eq!(text(&d), before);
@@ -509,26 +514,33 @@ proptest! {
                         if let Ok(job) = d.save_job() {
                             if written {
                                 job.run(b).expect("the file is written");
+                                base.clone_from(&before);
                             }
                             d = restart(b, &sb, &path);
                             prop_assert_eq!(text(&d), before);
                         }
                     }
-                    Do::Outside => {
+                    Do::Outside | Do::Crash => {
                         // a clean document takes the file's text, one with unsaved text keeps its own
                         let clean = matches!(d.state(), DocState::Clean { .. });
-                        let now = format!("outside {n}\n");
-                        eitri::replace_file(b, &path, now.as_bytes()).expect("another program");
+                        let outside = matches!(s, Do::Outside);
+                        if outside {
+                            let now = format!("outside {n}\n");
+                            eitri::replace_file(b, &path, now.as_bytes()).expect("another program");
+                        }
+                        let file = eitri::fs::read_to_string(b, &path).expect("the file");
                         d.sync_journal(b).expect("sync");
                         d = restart(b, &sb, &path);
-                        prop_assert_eq!(text(&d), if clean { now } else { before });
-                    }
-                    Do::Crash => {
-                        d.sync_journal(b).expect("sync");
-                        let clean = matches!(d.state(), DocState::Clean { .. });
-                        d = restart(b, &sb, &path);
-                        prop_assert_eq!(text(&d), before);
-                        prop_assert_eq!(matches!(d.state(), DocState::Clean { .. }), clean);
+                        // in a conflict, and every step taken back: nothing is the user's, and the file's text shows
+                        let nothing = !clean && before == base && text(&d) == file;
+                        if !nothing {
+                            let want = if clean { &file } else { &before };
+                            prop_assert_eq!(&text(&d), want);
+                            prop_assert_eq!(matches!(d.state(), DocState::Clean { .. }), clean);
+                        }
+                        if clean || nothing {
+                            base = file;
+                        }
                     }
                     Do::Back(_) => {}
                 }

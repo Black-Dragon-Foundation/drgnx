@@ -162,8 +162,8 @@ fn record() -> impl Strategy<Value = Record> {
         1 => (any::<u64>(), any::<[u8; 32]>(), proptest::option::of("[a-z/]{0,12}"))
             .prop_map(|(d, hash, p)| Record::Base { doc: DocId(d), hash, path: p.map(Into::into) }),
         2 => step().prop_map(Record::Step),
-        1 => (any::<u64>(), proptest::collection::vec(any::<u8>(), 0..60))
-            .prop_map(|(d, text)| Record::Text { doc: DocId(d), text }),
+        1 => (any::<u64>(), proptest::option::of(path()), proptest::collection::vec(any::<u8>(), 0..60))
+            .prop_map(|(d, path, text)| Record::Text { doc: DocId(d), path, text }),
     ]
 }
 
