@@ -284,7 +284,8 @@ impl Rig<'_> {
             (next.x - 1, true),
             (end - self.px(12.0), false),
         ] {
-            let was = self.app.cards(1)[0].w.0;
+            let before = self.app.cards(1);
+            let was = before[0].w.0;
             let by = self.px(40.0);
             self.drag((x, mid), (x + by, mid));
             let now = self.app.cards(1)[0].w.0;
@@ -293,11 +294,13 @@ impl Rig<'_> {
             assert_eq!(
                 (now - want).abs() <= 3.0,
                 resizes,
-                "{:?}: a drag from x {x}, the card ends at {end}: {was} then {now}",
-                self.case
+                "{:?}: a drag from x {x}, the card ends at {end}: {was} then {now}; {before:?} then {:?}",
+                self.case,
+                self.app.cards(1)
             );
             if resizes {
-                self.drag((x + by, mid), (x, mid));
+                // the edge comes back to where it was, so that no case leaves another width for the next
+                self.drag((x + by, mid), (end, mid));
             }
         }
     }
@@ -323,7 +326,12 @@ impl Rig<'_> {
 
     /// A tab takes the hover and the click on its first px, and the px before it takes neither.
     fn tabs(&mut self) {
-        let tabs = self.painted_tabs(["long.txt", "other.txt"]);
+        let titles = ["long.txt", "other.txt"];
+        // the tab that shows has its file's icon and is wider, so the tabs are read with the first one shown
+        let was = self.painted_tabs(titles);
+        assert_eq!(was.len(), 2, "{:?}: two tabs: {was:?}", self.case);
+        self.click((was[0].x, was[0].y + was[0].h / 2));
+        let tabs = self.painted_tabs(titles);
         assert!(
             tabs.len() == 2 && tabs[0].y == tabs[1].y && tabs[0].x + tabs[0].w < tabs[1].x,
             "{:?}: two tabs side by side: {tabs:?}",
@@ -332,7 +340,6 @@ impl Rig<'_> {
         let y = tabs[0].y + tabs[0].h / 2;
         let (first, second) = ((tabs[0].x, y), (tabs[1].x, y));
         let gap = (tabs[1].x - 1, y);
-        self.click(first);
         let shows_first = self.tops();
         for (p, over) in [(second, true), (gap, false)] {
             self.move_to((1, 1));
@@ -363,8 +370,10 @@ impl Rig<'_> {
     }
 }
 
-/// The checks of one case, by name.
-const CHECKS: [(&str, fn(&mut Rig<'_>)); 5] = [
+/// One check of a case and its name.
+type Check = (&'static str, fn(&mut Rig<'_>));
+
+const CHECKS: [Check; 5] = [
     ("rows", |r| r.rows()),
     ("wheel", |r| r.wheel_edges()),
     ("thumb", |r| r.thumb()),
