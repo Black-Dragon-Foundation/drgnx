@@ -559,7 +559,9 @@ impl Documents {
             colours,
             touched: false,
         };
-        drop(preview);
+        if let Some(p) = self.text.panes.get_mut(&v.key()) {
+            p.preview = Some(preview);
+        }
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
     }
