@@ -1395,7 +1395,7 @@ fn high_contrast_draws_selected_code_in_the_text_colour() {
                     let Prim::Text { run, .. } = p else {
                         continue;
                     };
-                    for g in run.visible() {
+                    for g in run.visible().iter() {
                         let x = run.x + g.x;
                         if x >= run.clip.x && x + g.adv <= run.clip.x + run.clip.w {
                             if x + g.adv <= end {
