@@ -7,11 +7,13 @@
 //! in the atlases; icon masks are Glitnir's own raster ([`crate::icon`]). Colours are premultiplied ARGB, Cairo's order.
 //!
 //! [`compose`] draws a list in order, source-over, into a premultiplied ARGB buffer (the CPU presenter); each primitive
-//! is clipped to the strip or band it belongs to, so nothing draws outside it. Naglfar draws the same list.
+//! is clipped to the strip or band it belongs to, so nothing draws outside it. The shapes have their own file (`shape`).
+//! Naglfar draws the same list.
 
 use crate::atlas::{AtlasKind, Atlases, GlyphId};
 use crate::geom::Rect;
 use crate::path::Path;
+use crate::shape;
 use crate::text::TextRun;
 use kvardi::Px;
 use std::sync::Arc;
@@ -256,30 +258,9 @@ pub fn over_lcd(dst: u32, src: u32, cov: u32) -> u32 {
     (alpha << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
-/// Multiply premultiplied ARGB by an alpha (0..=255): a coverage-tinted colour.
-#[inline]
-fn tint(argb: u32, a: u32) -> u32 {
-    let c = |s: u32| (((argb >> s) & 0xff) * a / 255) << s;
-    c(24) | c(16) | c(8) | c(0)
-}
-
-/// The signed distance (negative inside) from (PX, PY) to the rounded rectangle R with radius RAD, grown by GROW.
-fn rrect_dist(r: Rect, rad: f32, grow: f32, px: f32, py: f32) -> f32 {
-    let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
-    let (hw, hh) = (r.w as f32 / 2.0 + grow, r.h as f32 / 2.0 + grow);
-    let rad = (rad + grow).clamp(0.0, hw.min(hh).max(0.0));
-    let qx = (px - cx).abs() - (hw - rad);
-    let qy = (py - cy).abs() - (hh - rad);
-    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad
-}
-
-/// Coverage (0..=1) of the pixel centred at (PX, PY) by that shape, with one pixel of antialiasing.
-fn rrect_cov(r: Rect, rad: f32, grow: f32, px: f32, py: f32) -> f32 {
-    (0.5 - rrect_dist(r, rad, grow, px, py)).clamp(0.0, 1.0)
-}
-
 /// Compose PRIMS into T in order, every primitive clipped to CLIP (the strip's or band's rect) and to the clips open
-/// around it (a [`Prim::Clip`] narrows the clip until its [`Prim::Unclip`]). The answer is what it cost.
+/// around it (a [`Prim::Clip`] narrows the clip until its [`Prim::Unclip`]). A primitive that reaches no pixel of its clip
+/// costs nothing. The answer is what the rest cost.
 pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) -> Work {
     let mut work = Work::default();
     let view = Rect::new(Px(t.origin.0), Px(t.origin.1), Px(t.w), Px(t.h));
@@ -289,7 +270,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
     }
     let mut stack: Vec<Rect> = Vec::new();
     let mut clip = base;
-    for p in prims {
+    for (i, p) in prims.iter().enumerate() {
         match p {
             Prim::Clip { rect, .. } => {
                 stack.push(clip);
@@ -300,53 +281,31 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 clip = stack.pop().unwrap_or(base);
                 continue;
             }
-            _ if clip.is_empty() => continue,
             _ => {}
+        }
+        let area = p.bounds().intersect(&clip);
+        if area.is_empty() {
+            continue;
         }
         work.items += 1;
         match p {
             Prim::Quad {
                 rect, radius, fill, ..
-            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
-                let c = rrect_cov(*rect, *radius, 0.0, x, y);
-                tint(*fill, (c * 255.0).round() as u32)
-            }),
+            } => shape::quad(t, area, *rect, *radius, *fill, &mut work),
             Prim::GradQuad {
                 rect,
                 radius,
                 axis,
                 stops,
                 ..
-            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
-                let c = rrect_cov(*rect, *radius, 0.0, x, y);
-                let f = match axis {
-                    Axis::H => (x - rect.x as f32) / rect.w.max(1) as f32,
-                    Axis::V => (y - rect.y as f32) / rect.h.max(1) as f32,
-                };
-                let (p0, c0) = stops[0];
-                let (p1, c1) = stops[1];
-                let k = ((f - p0) / (p1 - p0).max(1e-6)).clamp(0.0, 1.0);
-                let lerp = |s: u32| {
-                    let a = ((c0 >> s) & 0xff) as f32;
-                    let b = ((c1 >> s) & 0xff) as f32;
-                    ((a + (b - a) * k).round() as u32) << s
-                };
-                tint(
-                    lerp(24) | lerp(16) | lerp(8) | lerp(0),
-                    (c * 255.0).round() as u32,
-                )
-            }),
+            } => shape::gradient(t, area, *rect, *radius, *axis, *stops, &mut work),
             Prim::Ring {
                 rect,
                 radius,
                 width,
                 argb,
                 ..
-            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
-                let outer = rrect_cov(*rect, *radius, 0.0, x, y);
-                let inner = rrect_cov(*rect, *radius, -(*width as f32), x, y);
-                tint(*argb, ((outer - inner).max(0.0) * 255.0).round() as u32)
-            }),
+            } => shape::ring(t, area, *rect, *radius, *width, *argb, &mut work),
             Prim::Shadow {
                 rect,
                 radius,
@@ -356,21 +315,21 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 argb,
                 ..
             } => {
-                let sigma = (blur / 2.0).max(0.5);
-                let reach = (3.0 * sigma).ceil() as i32 + spread.ceil() as i32;
-                let r = rect.translate(Px(offset.0.round() as i32), Px(offset.1.round() as i32));
-                let grown = Rect::new(
-                    Px(r.x - reach),
-                    Px(r.y - reach),
-                    Px(r.w + 2 * reach),
-                    Px(r.h + 2 * reach),
-                );
-                fill_shape(t, clip, grown, &mut work, |x, y| {
-                    // a Gaussian's edge (σ) over the distance to the spread shape (logistic approximation of erfc)
-                    let d = rrect_dist(r, *radius, *spread, x, y);
-                    let v = 1.0 / (1.0 + (1.702 * d / sigma).exp());
-                    tint(*argb, (v * 255.0).round() as u32)
-                })
+                let shadow = shape::Shadow {
+                    rect: rect.translate(Px(offset.0.round() as i32), Px(offset.1.round() as i32)),
+                    radius: *radius,
+                    spread: *spread,
+                    sigma: (blur / 2.0).max(0.5),
+                    argb: *argb,
+                };
+                // a card is its shadow and then its surface: the next primitive, drawn inside the same clip
+                let cover = match prims.get(i + 1) {
+                    Some(Prim::Quad {
+                        rect, radius, fill, ..
+                    }) if fill >> 24 == 0xff => Some((*rect, *radius)),
+                    _ => None,
+                };
+                shape::shadow(t, area, &shadow, cover, &mut work);
             }
             Prim::Sprite {
                 at, key, tint: c, ..
@@ -387,15 +346,11 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                     });
                 }
             }
-            Prim::Text { run, .. } => draw_run(run, atlases, clip, t, &mut work),
+            Prim::Text { run, .. } => draw_run(run, atlases, area, t, &mut work),
             Prim::Path { path, fill, .. } => {
-                let r = crate::path::bounds(path).intersect(&clip);
-                if r.is_empty() {
-                    continue;
-                }
-                let cov = crate::path::fill_coverage(path, r);
-                each_px(t, clip, r, |t, i, x, y| {
-                    let c = cov[((y - r.y) * r.w + (x - r.x)) as usize];
+                let cov = crate::path::fill_coverage(path, area);
+                each_px(t, clip, area, |t, i, x, y| {
+                    let c = cov[((y - area.y) * area.w + (x - area.x)) as usize];
                     t.px[i] = over(t.px[i], *fill, u32::from(c));
                 });
             }
@@ -416,24 +371,9 @@ fn each_px(t: &mut Target, clip: Rect, r: Rect, mut f: impl FnMut(&mut Target, u
     }
 }
 
-/// Paint R (clipped) with the premultiplied colour SHADE gives each pixel centre.
-fn fill_shape(
-    t: &mut Target,
-    clip: Rect,
-    r: Rect,
-    work: &mut Work,
-    shade: impl Fn(f32, f32) -> u32,
-) {
-    work.shape_px += r.intersect(&clip).area();
-    each_px(t, clip, r, |t, i, x, y| {
-        let c = shade(x as f32 + 0.5, y as f32 + 0.5);
-        t.px[i] = over(t.px[i], c, 255);
-    });
-}
-
+/// RUN's glyphs inside CLIP (a part of the run's own).
 fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target, work: &mut Work) {
-    let clip = clip.intersect(&run.clip);
-    for g in run.visible() {
+    for g in run.visible().iter() {
         work.glyphs += 1;
         let slot = match g.kind {
             AtlasKind::A8 => atlases.a8.get(&g.key),
