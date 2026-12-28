@@ -345,6 +345,9 @@ fn ensure_makes_the_links_of_the_record_and_starts_the_current_program() {
         let layout = Layout::new(&data);
         eitri::fs::create_dir_all(b, layout.version(&own).join("bin")).unwrap();
         eitri::fs::copy(b, BIN, layout.version(&own).join("bin").join(NEW)).unwrap();
+        let dir = layout.version(&own).display().to_string();
+        let (ok, said) = run(b, &root, Path::new(BIN), &["version", "--manifest", &dir]);
+        assert!(ok, "{said}");
         eitri::fs::create_dir_all(b, layout.version("older").join("bin")).unwrap();
         eitri::fs::write(b, layout.version("older").join("bin").join(NEW), "").unwrap();
         swap(b, &layout, "older").unwrap();

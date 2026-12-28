@@ -66,6 +66,8 @@ fn streams_file(b: &saman::Blocking, env: &Env, segment: bool) -> PathBuf {
     let path = plan::files_of(b, env, streams_schema()).remove(0);
     let stream = path.parent().unwrap().join("00000000000000ab");
     eitri::fs::create_dir_all(b, &stream).unwrap();
+    // the key of the seals is beside a streams store: the hub makes it first
+    eitri::replace_file(b, &path.with_file_name("seal.key"), &[7; 32]).unwrap();
     if segment {
         eitri::fs::write(b, stream.join("events.0000.seg"), "the events").unwrap();
     }

@@ -59,8 +59,8 @@ fn a_migration_backs_up_first_and_the_backup_checks() {
             let dir = tempfile::tempdir().unwrap();
             let path = path_in(dir.path());
             file_at(&path, 1);
-            let (_c, opened) =
-                open(b2, &t(class), &path, &install(dir.path(), By::HubStart)).unwrap();
+            let update = install(dir.path(), By::Update { accept_loss: false });
+            let (_c, opened) = open(b2, &t(class), &path, &update).unwrap();
             let Opened::Migrated {
                 from: 1,
                 to: 3,
@@ -86,7 +86,7 @@ fn a_step_that_fails_rolls_back_to_found_for_a_live_store_then_rebuilds() {
             b2,
             &bad(Class::Live),
             &path,
-            &install(dir.path(), By::HubStart),
+            &install(dir.path(), By::Update { accept_loss: false }),
         )
         .unwrap();
         assert!(conn.is_some());
@@ -108,7 +108,51 @@ fn a_step_that_fails_rolls_back_to_found_for_a_live_store_then_rebuilds() {
 }
 
 #[test]
-fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
+fn at_hub_start_no_store_of_the_user_or_of_the_hub_is_changed() {
+    saman::entry(|b| {
+        for class in [Class::Source, Class::Live] {
+            // older: only the update moves it, in a copy
+            for (at, newer) in [(1, false), (9, true)] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = path_in(dir.path());
+                file_at(&path, at);
+                let before = eitri::fs::read(b, &path).unwrap();
+                let inst = install(dir.path(), By::HubStart);
+                let (conn, opened) = open(b, &t(class), &path, &inst).unwrap();
+                assert!(conn.is_none(), "{class:?} at {at}");
+                let Opened::Refused { found, why } = &opened else {
+                    panic!("{class:?} at {at}: {opened:?}");
+                };
+                assert_eq!(*found, at);
+                assert_eq!(
+                    matches!(why, RefuseWhy::NeedsUpdate),
+                    !newer,
+                    "{class:?} at {at}: {why:?}"
+                );
+                assert_eq!(eitri::fs::read(b, &path).unwrap(), before);
+                assert!(!eitri::fs::present(b, dir.path().join("backup")));
+            }
+            // unreadable: left where it is, never made again as an empty store
+            let dir = tempfile::tempdir().unwrap();
+            let path = path_in(dir.path());
+            eitri::replace_file(
+                b,
+                &path,
+                b"a long enough text that is not a database at all",
+            )
+            .unwrap();
+            let before = eitri::fs::read(b, &path).unwrap();
+            let inst = install(dir.path(), By::HubStart);
+            let (conn, _) = open(b, &t(class), &path, &inst).unwrap();
+            assert!(conn.is_none(), "{class:?}");
+            assert_eq!(eitri::fs::read(b, &path).unwrap(), before, "{class:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn without_the_users_answer_a_source_store_that_would_lose_data_is_refused() {
     saman::entry(|b| {
         // a failed step
         let dir = tempfile::tempdir().unwrap();
@@ -119,7 +163,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             b,
             &bad(Class::Source),
             &path,
-            &install(dir.path(), By::HubStart),
+            &install(dir.path(), By::Update { accept_loss: false }),
         )
         .unwrap();
         assert!(conn.is_none());
@@ -149,7 +193,8 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
         file_at(&path, 1);
         let before = eitri::fs::read(b, &path).unwrap();
         let s = with(Class::Source, GOOD_FROM_TWO, 2, create);
-        let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+        let inst = install(dir.path(), By::Update { accept_loss: false });
+        let (conn, opened) = open(b, &s, &path, &inst).unwrap();
         assert!(conn.is_none());
         assert!(
             matches!(
@@ -177,7 +222,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             b,
             &t(Class::Source),
             &path,
-            &install(dir.path(), By::HubStart),
+            &install(dir.path(), By::Update { accept_loss: false }),
         )
         .unwrap();
         assert!(conn.is_none());
@@ -287,7 +332,7 @@ fn a_newer_live_store_is_backed_up_and_rebuilt() {
             b2,
             &t(Class::Live),
             &path,
-            &install(dir.path(), By::HubStart),
+            &install(dir.path(), By::Update { accept_loss: false }),
         )
         .unwrap();
         let Opened::Rebuilt {
@@ -352,7 +397,7 @@ fn a_backup_that_cannot_finish_refuses_and_leaves_the_file() {
             b,
             &t(Class::Source),
             &path,
-            &install(dir.path(), By::HubStart),
+            &install(dir.path(), By::Update { accept_loss: false }),
         )
         .unwrap();
         assert!(conn.is_none());

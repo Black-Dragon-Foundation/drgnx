@@ -430,6 +430,7 @@ fn number_and_rows(path: &std::path::Path) -> (String, [i64; 3]) {
 // as `ratatoskr update --back` does, is a file at 15 with the same rows
 #[test]
 fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
+    urdr::schema::testing::as_the_update();
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();

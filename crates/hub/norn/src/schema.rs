@@ -331,8 +331,8 @@ fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
     }
     if matches!(why, urdr::schema::RefuseWhy::NeedsUpdate) {
         return format!(
-            "work.db has schema {found} and this program reads {SCHEMA}; only `drgnx update` changes it, so it is left \
-             as it is"
+            "work.db has schema {found} and this program reads {SCHEMA}; only `drgnx update` changes it (`drgnx store \
+             apply` when this version is installed already), so it is left as it is"
         );
     }
     format!(
@@ -592,6 +592,7 @@ mod tests {
     /// worktree: its checkout), or of its session; what no fact places stays without and is counted.
     #[test]
     fn a_file_of_schema_24_places_its_records_by_their_own_facts() {
+        urdr::schema::testing::as_the_update();
         use crate::project::tests::repo;
         use crate::scope::testkit::{user, write};
         use urdr::graph::entity::{self, EntityNew, Origin};
@@ -710,6 +711,7 @@ mod tests {
     /// open and are lost otherwise; a research's title is the entity's title only; a memory loses the unused `mirror`.
     #[test]
     fn a_file_of_schema_24_keeps_each_fact_once() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -781,6 +783,7 @@ mod tests {
     /// again, is in the file when it commits, so a stop before the embedder runs loses nothing.
     #[test]
     fn a_stop_in_the_pass_after_the_step_is_done_again_at_the_next_start() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -847,6 +850,7 @@ mod tests {
     /// A file of schema 20 (before `spend_day`) is moved forward by the schema manager, with its rows kept.
     #[test]
     fn a_file_of_schema_20_is_moved_forward_and_keeps_its_spend() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -882,6 +886,7 @@ mod tests {
     /// the column and the reading away, keeps every tx, and the view still answers.
     #[test]
     fn a_file_of_schema_21_loses_the_imported_flag_and_keeps_its_txs() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -949,7 +954,13 @@ mod tests {
                 let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
                     panic!("schema {found}: the store must not be ready");
                 };
-                assert!(text.contains("drgnx store reset work.db"), "{text}");
+                // an older one is moved by the update's step; a newer one has no step
+                let fix = if found < SCHEMA {
+                    "drgnx store apply"
+                } else {
+                    "drgnx store reset work.db"
+                };
+                assert!(text.contains(fix), "{text}");
                 drop(conn);
                 assert_eq!(
                     eitri::fs::read(b, &file).unwrap(),

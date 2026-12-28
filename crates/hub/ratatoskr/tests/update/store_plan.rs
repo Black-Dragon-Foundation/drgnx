@@ -109,18 +109,18 @@ fn plan_stops_when_the_backups_do_not_fit() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let env = env_in(d.path());
-        made_at(b, &env, &MIGRATES_OLD);
+        old_file(b, &env);
         let nothing_free = |_: &Path| 0;
-        let plan = plan::plan_with(b, &env, &[&MIGRATES], &nothing_free, 0).unwrap();
+        let plan = plan::plan_with(b, &env, &[&AT_2], &nothing_free, 0).unwrap();
         assert!(plan.backup_bytes > 0);
         assert!(!plan.enough_space);
         assert_eq!(plan::exit_code(&plan), 5);
         assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
         // the new version's own size counts too
-        let roomy = |_: &Path| plan.backup_bytes + 10;
-        let ok = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 0).unwrap();
+        let roomy = |_: &Path| plan.backup_bytes * 3 + 10;
+        let ok = plan::plan_with(b, &env, &[&AT_2], &roomy, 0).unwrap();
         assert_eq!(plan::exit_code(&ok), 0);
-        let big = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 100).unwrap();
+        let big = plan::plan_with(b, &env, &[&AT_2], &roomy, 100).unwrap();
         assert_eq!(plan::exit_code(&big), 5);
     })
     .unwrap();

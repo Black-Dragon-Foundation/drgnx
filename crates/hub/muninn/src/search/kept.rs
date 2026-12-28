@@ -436,6 +436,7 @@ mod tests {
 
     /// The hub's start of the stores, as `server.rs` does it: runtime.db, then the kept facts' file.
     async fn start(hub: &Path) -> ((urdr::Store, urdr::Handle), (urdr::Store, urdr::Handle)) {
+        urdr::schema::testing::as_the_update();
         let runtime = runtime_at(hub).await;
         let kept = open(hub, &runtime.1, &urdr::disk::Disks::default())
             .await

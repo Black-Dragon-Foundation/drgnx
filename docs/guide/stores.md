@@ -30,7 +30,7 @@ refused.
 Your records (`work.db`) and your edit histories are never made again by the hub's own start. If the hub refuses one,
 `drgnx doctor` says so and what to do:
 
-- `drgnx update` moves an older file to this program.
+- `drgnx update` moves an older file to this program. When this version is installed already, `drgnx store apply` does it.
 - `drgnx update --back` goes back to the version before, with its own copy of the stores.
 - `drgnx store reset work.db` backs the file up, then makes it again. The records are read again from the documents
   in your project folders; what only the file held is in the backup.
@@ -39,8 +39,6 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 
 Each time, both commands keep the file they replace in a new file under `<data>/backup/replaced/`: `work.db.1`, then
 `work.db.2`, and for a file of the state folder its path too (`drgnx/hub/jobs.db.1`). The file is kept as it was, with its
-`-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
-removes these files: delete them yourself when you do not need them.
 `-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
 removes these files: delete them yourself when you do not need them.
 

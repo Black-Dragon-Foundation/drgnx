@@ -728,6 +728,12 @@ fn forward(
         if let Some(known) = known {
             return if known.checked {
                 host.say(&format!("update: already at {commit}"));
+                if host.hub(b).is_none() {
+                    warnings += 1;
+                    host.say(
+                        "WARNING: no hub runs, and this command starts none: `drgnx ensure` starts it",
+                    );
+                }
                 finish(b, host, env, layout, args, ph, warnings)
             } else {
                 let cx = Cx {
@@ -914,16 +920,22 @@ fn forward(
         }
         format!("{why}; nothing changed")
     };
-    for kind in &moving {
-        let copied = ph.time(name::STORE_KEEP, || {
-            folders::copy(b, &stores, &next_stores, *kind)
-        });
-        if let Err(e) = copied {
+    // whether a test stopped it here
+    let copied = ph.time(name::STORE_KEEP, || {
+        for kind in &moving {
+            folders::copy(b, &stores, &next_stores, *kind)?;
+            if host.cut(Cut::Copied(*kind)) {
+                return Ok(true);
+            }
+        }
+        Ok::<bool, villa::Error>(false)
+    });
+    match copied {
+        Ok(false) => {}
+        Ok(true) => return cut_at(Step::Backup),
+        Err(e) => {
             let why = drop_copies(&e.to_string());
             return after.start_again(b, Step::Backup, 5, &why);
-        }
-        if host.cut(Cut::Copied(*kind)) {
-            return cut_at(Step::Backup);
         }
     }
     let copies: Vec<(Kind, u32)> = moving

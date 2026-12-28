@@ -592,6 +592,7 @@ mod tests {
     /// hub of the older names wrote opens at 8, and every old name reads as its new meaning.
     #[test]
     fn a_jobs_db_at_7_with_the_old_names_opens_with_the_new_ones() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -661,6 +662,7 @@ mod tests {
     /// the newest number without this machine's switch and feature tables; the other rows stay.
     #[test]
     fn a_jobs_db_at_8_opens_at_9_without_this_machines_tables() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -710,6 +712,7 @@ mod tests {
     /// its fitness record, which this build reads: the health kept, no strike, no bench.
     #[test]
     fn a_jobs_db_at_10_opens_with_the_health_inside_the_fitness() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -759,6 +762,7 @@ mod tests {
     /// file listings of its ended jobs; a live job's listing stays.
     #[test]
     fn a_jobs_db_at_11_opens_without_the_listings_of_ended_jobs() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -796,6 +800,7 @@ mod tests {
     /// times of the other jobs stay.
     #[test]
     fn a_jobs_db_at_17_opens_with_no_due_time_for_a_detached_job() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -837,6 +842,7 @@ mod tests {
     /// the file empty.
     #[test]
     fn a_jobs_db_at_17_or_18_opens_with_its_rows_and_an_empty_disk_recording() {
+        urdr::schema::testing::as_the_update();
         const ROWS: [&str; 3] = [
             "select json_array(key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
              reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, peak_par, tokens_max, disturbed) \
@@ -897,6 +903,7 @@ mod tests {
     /// some. A record with tests, one of a job that counted none (a lint), and the project's record are not marked.
     #[test]
     fn a_jobs_db_at_14_opens_with_its_empty_units_marked() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -937,6 +944,7 @@ mod tests {
     /// warm mode is the row's `reuse`, and no column of that name is left.
     #[test]
     fn a_jobs_db_at_13_opens_with_the_in_place_column() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");

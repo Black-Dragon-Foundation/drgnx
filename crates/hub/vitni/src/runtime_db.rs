@@ -179,6 +179,7 @@ mod tests {
     /// row's columns.
     #[test]
     fn a_runtime_db_below_its_base_or_newer_is_rebuilt_with_a_backup() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             for found in ["6", "11", "99"] {
                 check_reset(b, found);
@@ -366,6 +367,7 @@ mod tests {
     // 15: the job's row goes (its process is jobs.db's alone), the child's stays
     #[test]
     fn runtime_db_step_deletes_job_rows() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let (store, _h) = open(b, dir.path()).unwrap();

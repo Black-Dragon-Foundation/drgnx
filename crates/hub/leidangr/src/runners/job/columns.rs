@@ -50,6 +50,7 @@ mod tests {
     /// kept by digest.
     #[test]
     fn a_jobs_db_at_16_opens_with_the_columns_the_values_and_the_rows_by_digest() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");

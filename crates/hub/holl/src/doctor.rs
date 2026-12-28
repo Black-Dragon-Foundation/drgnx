@@ -722,8 +722,8 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
                  --back` serves its older copy"
             )),
             "refused" if why == "NeedsUpdate" => out.push_str(&format!(
-                "\n{file}: it has schema {from} and this program reads {to}; only `drgnx update` changes it, so it is left \
-                 as it is"
+                 "\n{file}: it has schema {from} and this program reads {to}; only `drgnx update` changes it (`drgnx store \
+                  apply` when this version is installed already), so it is left as it is"
             )),
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \

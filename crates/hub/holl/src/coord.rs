@@ -1030,10 +1030,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-                assert!(
-                    refused.message.contains("drgnx store reset work.db"),
-                    "{refused:?}"
-                );
+                assert!(refused.message.contains("drgnx store apply"), "{refused:?}");
                 assert_eq!(w.signals.writes(), 0);
             })
         })
