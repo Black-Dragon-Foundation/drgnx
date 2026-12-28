@@ -213,6 +213,7 @@ mod tests {
     use std::sync::Arc;
 
     const BG: u32 = 0xff20_2020;
+    const WHITE: u32 = 0xffff_ffff;
 
     /// A picture at scale S whose one list is clipped to BAND, holding stripes of quads shifted down by `dy` device
     /// pixels (rounded corners included, so the edges are blended).
@@ -294,6 +295,63 @@ mod tests {
             "a translucent quad was laid twice"
         );
         assert_eq!(area, 2 * 20 * 20 - 10 * 10);
+    }
+
+    /// The mask of a glyph was not in the atlas when the raster came to its text, and it is there for the next picture.
+    #[test]
+    fn a_missing_glyph_is_painted_with_the_next_picture() {
+        use crate::atlas::{AtlasKind, GlyphId, Mask, MaskData, with_shared};
+        use crate::text::{PlacedGlyph, TextRun};
+        let key = |glyph| GlyphId {
+            font: 9,
+            glyph,
+            size_px: 10,
+            scale120: 120,
+        };
+        let placed = |glyph, x| PlacedGlyph {
+            key: key(glyph),
+            x,
+            adv: 8,
+            kind: AtlasKind::A8,
+            cluster: 0,
+        };
+        let all = Rect::new(Px(0), Px(0), Px(64), Px(48));
+        // glyph 1 has a mask, glyph 2 is a blank
+        let text = |baseline| {
+            let run = TextRun {
+                x: 4,
+                baseline,
+                glyphs: vec![placed(1, 0), placed(2, 8)],
+                color: WHITE,
+                clip: all,
+                ellipsis: None,
+            };
+            Committed::one(all, vec![Prim::Text { id: 1, run }])
+        };
+        let block = Mask {
+            w: 6,
+            h: 6,
+            bearing_x: 0,
+            bearing_y: 6,
+            data: MaskData::A8(vec![255; 36]),
+        };
+        with_shared(|a| assert!(a.a8.get_or_insert(key(2), || None).is_none()));
+        // the raster is here before the mask of glyph 1
+        let mut b = Backing::new(64, 48);
+        b.compose(Some(&text(30)), BG);
+        with_shared(|a| assert!(a.a8.get_or_insert(key(1), || Some(block)).is_some()));
+        b.scroll(Px(-5), all);
+        let next = text(25);
+        b.compose(Some(&next), BG);
+        let mut full = Backing::new(64, 48);
+        full.compose(Some(&next), BG);
+        assert!(
+            b.snapshot() == full.snapshot(),
+            "the gap of the glyph went with the text and stayed"
+        );
+        // a glyph that has no mask at all is no gap: its text is not painted for ever
+        assert!(b.pending().is_empty());
+        assert_eq!(b.compose(Some(&next), BG), 0);
     }
 
     /// Damage that was not painted before the scroll and that is only partly in the band: the part in the band goes with
