@@ -731,7 +731,7 @@ const CREDENTIAL_CODE_EXTS: [&str; 12] = [
 /// list (`.env` in every form, `*.env`, `*.pem`, `*.key`, a private key's name, `.ssh/`, `.aws/credentials`) and the
 /// key-store types. The word "secret" or "credential" in a name hides nothing: `secrets.rs` is code ([`secret_content`]
 /// hides a file by what it holds).
-pub(crate) fn sensitive_name(path: &str) -> bool {
+pub fn sensitive_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     const SUFFIXES: [&str; 10] = [
         ".pem",

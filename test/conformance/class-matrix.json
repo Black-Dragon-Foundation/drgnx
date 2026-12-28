@@ -125,6 +125,7 @@
   "extensions/modules": ["user"],
   "extensions/recommended": ["user"],
   "extensions/search": ["user", "agent"],
+  "files/private": ["user"],
   "folds/load": ["user"],
   "folds/save": ["user"],
   "flakes/list": ["user"],

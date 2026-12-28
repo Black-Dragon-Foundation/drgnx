@@ -1,0 +1,115 @@
+//! `files/private` (docs/develop/hub.md, "Private files"): whether files are private, asked of the two that know: the
+//! user's deny list (and the names of secrets, which the search never reads) and git. Nothing is kept between calls, for
+//! both change. When one of them gives no answer, the answer says so; it never calls such a file normal.
+
+use crate::front::Front;
+use runstav::methods::files::{Privacy, PrivateAnswer, PrivateParams};
+use runstav::wire::{Error, ErrorCode};
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+/// What git says of a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Git {
+    /// Also of a file that is in no repository.
+    #[default]
+    NotIgnored,
+    NotKnown,
+    Ignored,
+}
+
+/// `files/private`: the word for each path.
+pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer, Error> {
+    let paths: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|p| PathBuf::from(runstav::path_text::decode(p.as_str())))
+        .collect();
+    if paths.is_empty() {
+        return Ok(PrivateAnswer { files: Vec::new() });
+    }
+    // none: nobody knows now what the user keeps out
+    let denied = f.search.refusals(paths.clone()).await.ok();
+    let asked = paths.clone();
+    let git = crate::clock::blocking(move |b| git_says(b, &asked))
+        .await
+        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+    let files = paths
+        .iter()
+        .zip(git)
+        .enumerate()
+        .map(|(i, (path, git))| {
+            let listed = denied
+                .as_ref()
+                .map(|d| d.get(i).is_some_and(Option::is_some));
+            if listed == Some(true) || hrafn::files::sensitive_name(&path.to_string_lossy()) {
+                Privacy::Denied
+            } else if git == Git::Ignored {
+                Privacy::Ignored
+            } else if listed.is_none() || git == Git::NotKnown {
+                Privacy::NotKnown
+            } else {
+                Privacy::Normal
+            }
+        })
+        .collect();
+    Ok(PrivateAnswer { files })
+}
+
+/// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
+/// does not say.
+fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let truly = |p: &Path| match eitri::fs::canonicalize(b, p) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let mut out = vec![truly(dir)?.unwrap_or_else(|| dir.to_path_buf()).join(name)];
+    out.extend(truly(path)?.filter(|p| *p != out[0]));
+    Ok(out)
+}
+
+/// What git says of each of PATHS, one question for each repository: the one of the nearest folder above the file that
+/// holds a `.git`.
+fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
+    let mut says = vec![Git::default(); paths.len()];
+    let mut asks: BTreeMap<PathBuf, Vec<(usize, PathBuf)>> = BTreeMap::new();
+    for (i, path) in paths.iter().enumerate() {
+        let Ok(names) = names(b, path) else {
+            says[i] = Git::NotKnown;
+            continue;
+        };
+        for name in names {
+            let top = name
+                .ancestors()
+                .skip(1)
+                .find(|d| eitri::fs::present(b, d.join(".git")));
+            if let Some(top) = top
+                && let Ok(rel) = name.strip_prefix(top)
+            {
+                let ask = (i, rel.to_path_buf());
+                asks.entry(top.to_path_buf()).or_default().push(ask);
+            }
+        }
+    }
+    for (top, files) in asks {
+        let rels: Vec<&Path> = files.iter().map(|(_, rel)| rel.as_path()).collect();
+        let ignored = stofn::git::ignored(b, &top, &rels);
+        if let Err(e) = &ignored {
+            tracing::warn!("git does not say what it ignores in {}: {e}", top.display());
+        }
+        for (i, rel) in &files {
+            let word = match &ignored {
+                Ok(set) if set.contains(rel) => Git::Ignored,
+                Ok(_) => Git::NotIgnored,
+                Err(_) => Git::NotKnown,
+            };
+            says[*i] = says[*i].max(word);
+        }
+    }
+    says
+}

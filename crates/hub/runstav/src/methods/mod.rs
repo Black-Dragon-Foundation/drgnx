@@ -20,6 +20,7 @@ pub mod editor;
 pub mod exec;
 pub mod explorer;
 pub mod extensions;
+pub mod files;
 pub mod folds;
 pub mod forecast;
 pub mod gateway;
@@ -602,6 +603,8 @@ params! {
     UiAnswered(ui::Answered),
     // the Explorer's listing of one folder
     ExplorerList(explorer::ListParams),
+    // whether files are private: the deny list's word and git's
+    FilesPrivate(files::PrivateParams),
 }
 
 /// Every method, in no order.
@@ -657,6 +660,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(workbench::methods());
     v.extend(ui::methods());
     v.extend(explorer::methods());
+    v.extend(files::methods());
     v
 }
 

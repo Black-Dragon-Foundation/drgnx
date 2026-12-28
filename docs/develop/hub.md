@@ -3981,6 +3981,24 @@ row: the editor owns the open folders, the order it shows and its compact folder
   run (the repository's status and watch go with its last watched folder), and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
   wants the entries and no watch leaves `watch` out.
 
+### Private files (`files/private`)
+
+The editor's journal keeps nothing of the text of a private file once it is saved ([the streams](streams.md)), so the
+editor asks which files are private. `files/private {paths}` (at most 1000 absolute paths, as path text) answers
+`{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
+
+- `denied`: the user's deny list keeps the file out, or its name is one of a secret (`.env`, `*.pem`, a private key; the
+  names that the search never reads).
+- `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
+  asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
+  pattern names it.
+- `normal`: neither. A file in no repository is judged by the deny list and its name alone.
+- `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
+  10 s), and nothing else says that the file is private. It never reads as `normal`.
+
+No file is read, and a file does not have to exist. Nothing is kept between two calls: both lists change. No event says
+that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
+again only for a folder that an Explorer watches.
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
