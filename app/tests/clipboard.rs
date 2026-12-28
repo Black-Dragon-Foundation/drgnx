@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use drgnx::clipboard::owner::{Act, NotKept, Pieces, Private, limits};
+use drgnx::clipboard::rows::{self, Here, Question};
 use drgnx::inbox::{Inbox, inbox};
 use drgnx::link::Msg;
 use skra::pieces::{How, Keep, Limits, NoDisk, Origin, PieceId};
@@ -71,7 +72,7 @@ fn folder(sb: &raun::Sandbox) -> PathBuf {
     sb.home().join("state/text-history/pieces")
 }
 
-fn bytes_have(b: &saman::Blocking, dir: &Path, text: &str) -> bool {
+pub(crate) fn bytes_have(b: &saman::Blocking, dir: &Path, text: &str) -> bool {
     let Ok(files) = eitri::fs::read_dir(b, dir) else {
         return false;
     };
@@ -496,4 +497,149 @@ fn the_limits_are_settings_and_a_change_counts_at_once() {
         assert_eq!(bench.texts(), ["three", "two"]);
     })
     .unwrap();
+}
+
+fn copied(origin: Origin, text: &str, private: Private) -> Act {
+    Act::New {
+        how: How::Copied,
+        origin,
+        parts: Vec::new(),
+        text: Arc::from(text),
+        private: Some(private),
+    }
+}
+
+/// The rows that QUESTION has, each as its words.
+fn found(bench: &Bench, question: &Question) -> Vec<String> {
+    let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+    let found = question.pick(&all, &saman::Cancel::new()).expect("no stop");
+    let here = Here::default();
+    found.iter().map(|r| here.words(r)).collect()
+}
+
+#[test]
+fn a_search_finds_each_word_in_the_text_the_file_or_the_project() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut bench = Bench::start(b, &folder(&sb), Limits::default());
+        let notes = Origin::File {
+            project: "/work/notes-app".into(),
+            path: "/work/notes-app/package.json".into(),
+            line: 0,
+            step: None,
+        };
+        let field = Origin::Field;
+        bench
+            .pieces
+            .take(copied(notes, "\"vite\": 5", Private::Normal));
+        bench
+            .pieces
+            .take(copied(gateway(), "let Retry = 3;", Private::Normal));
+        bench
+            .pieces
+            .take(copied(field, "retry later", Private::Normal));
+        let ask = |words: &str| Question {
+            words: words.to_owned(),
+            ..Question::default()
+        };
+        let retry = ["retry later", "let Retry = 3;"];
+        assert_eq!(found(&bench, &ask("RETRY")), retry);
+        assert_eq!(found(&bench, &ask("retry gateway")), ["let Retry = 3;"]);
+        assert_eq!(found(&bench, &ask("in:gateway.rs")), ["let Retry = 3;"]);
+        assert_eq!(found(&bench, &ask("notes-app")), ["\"vite\": 5"]);
+        assert_eq!(found(&bench, &ask("in:gateway.rs vite")), [""; 0]);
+        assert_eq!(found(&bench, &ask("  ")).len(), 3);
+        let here = Question {
+            project: Some("/work/demo".into()),
+            ..Question::default()
+        };
+        assert_eq!(found(&bench, &here), ["let Retry = 3;"]);
+        // a search that is given up has no rows
+        let stop = saman::Cancel::new();
+        stop.cancel();
+        let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+        assert!(ask("retry").pick(&all, &stop).is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_places_of_the_words_are_bytes_of_the_text_and_never_overlap() {
+    let hits = |text: &str, words: &[&str], most| {
+        let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        rows::hits(text, &words, most)
+    };
+    assert_eq!(hits("one Two two", &["two"], 9), [(4, 7), (8, 11)]);
+    assert_eq!(hits("retry", &["retr", "etry"], 9), [(0, 5)]);
+    assert_eq!(hits("aaaa", &["a"], 2), [(0, 1), (1, 2)]);
+    // the small letter of this one is longer than the letter
+    assert_eq!(hits("\u{130}x", &["x"], 9), [(2, 3)]);
+    assert!(hits("one", &[], 9).is_empty());
+}
+
+#[test]
+fn each_row_has_spoken_words() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut bench = Bench::start(b, &folder(&sb), Limits::default());
+        let start = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let clock = stund::Manual::with_wall(start);
+        let _now = clock.on_this_thread();
+        let here = Here {
+            project: Some("/work/demo".into()),
+            day: stund::local(1_800_000_000).day,
+        };
+        let says = |bench: &Bench, here: &Here| {
+            let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+            here.says(&all[0])
+        };
+        let long = format!("\n  {}\nlast", "x".repeat(100));
+        bench
+            .pieces
+            .take(copied(gateway(), &long, Private::Ignored));
+        let said = says(&bench, &here);
+        let first = "x".repeat(80);
+        let want = format!("Copied text, 3 lines: {first}. From gateway.rs, line 120, ");
+        assert!(said.starts_with(&want), "{said}");
+        let why = " Not kept on the disk: git ignores this file.";
+        assert!(said.ends_with(why), "{said}");
+        let other = says(&bench, &Here::default());
+        assert!(other.contains("line 120 in demo, "), "{other}");
+
+        let secret = copied(gateway(), "hunter2", Private::Denied);
+        bench.pieces.take(secret);
+        assert_eq!(says(&bench, &here), "Not kept, secret.");
+        let large = "x".repeat((16 << 20) + 1);
+        bench
+            .pieces
+            .take(copied(gateway(), &large, Private::Normal));
+        assert_eq!(says(&bench, &here), "17 MB, too large to keep.");
+        bench.pieces.take(Act::ClipboardLost);
+
+        bench.settle();
+        let id = bench.pieces.rows()[0].id;
+        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.settle();
+        assert_eq!(says(&bench, &here), "Deleted. Enter brings it back.");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_kill_that_goes_on_joins_the_text_of_each_cursor() {
+    let of = |parts: &[&str], line| {
+        let parts = parts.iter().map(|p| (*p).to_owned()).collect();
+        mynd::Taken::of(parts, line)
+    };
+    let two = of(&["a", "b"], 4);
+    let next = of(&["c", "d"], 3);
+    let after = two.joined(&next, false).expect("two cursors each");
+    assert_eq!((after.text.as_str(), after.line), ("ac\nbd", 4));
+    assert_eq!(after.sizes(), [2, 2]);
+    let before = two.joined(&next, true).expect("two cursors each");
+    assert_eq!((before.text.as_str(), before.line), ("ca\ndb", 3));
+    assert!(two.joined(&of(&["c"], 0), false).is_none());
+    let one = of(&["a"], 0).joined(&of(&["b"], 0), false);
+    let one = one.expect("one cursor each");
+    assert_eq!((one.text.as_str(), one.parts().is_none()), ("ab", true));
 }
