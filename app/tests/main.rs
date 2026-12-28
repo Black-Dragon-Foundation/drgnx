@@ -26,6 +26,8 @@ mod no_c_abi;
 mod palette;
 mod pane;
 mod perf;
+mod pointer_edges;
+mod pointer_scale;
 mod pool_io;
 mod project;
 mod quick;

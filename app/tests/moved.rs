@@ -260,8 +260,7 @@ fn run(app: &mut App, b: &saman::Blocking, id: u64, command: &str) {
     common::turn_only(app, b);
 }
 
-/// A point in the upper left part of the pane R. At scale 2 it is in the pane whether the app reads the pointer's place as
-/// device px, which the shell gives, or as logical px.
+/// A point in the upper left part of the pane R.
 fn inside(r: LpRect) -> (f32, f32) {
     (r.x.0 + 40.0, r.y.0 + 60.0)
 }
@@ -406,10 +405,10 @@ fn a_window_that_is_pulled_shows_each_picture() {
 }
 
 /// A fixed row of numbers that look random.
-struct Dice(u32);
+pub(crate) struct Dice(pub(crate) u32);
 
 impl Dice {
-    fn roll(&mut self, sides: u32) -> u32 {
+    pub(crate) fn roll(&mut self, sides: u32) -> u32 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (self.0 >> 16) % sides
     }

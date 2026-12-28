@@ -426,6 +426,7 @@ impl Emit<'_> {
             width: r.w as f32 / eff,
             height: r.h as f32 / eff,
             thumb: thumb as f32 / eff,
+            px: 1.0 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
         let (n, reveal) = (p.n, p.reveal.take());
@@ -740,7 +741,7 @@ impl Emit<'_> {
             let room = track.h - high;
             let last = total - fit;
             let top = top.min(last);
-            let y = track.y + (room as u64 * top / last.max(1)) as i32;
+            let y = track.y + thumb_offset(room, top, last);
             let inset = Lp(BAR_INSET).to_px(s).0;
             let mut ink = self.theme.colour(Token::Fg);
             // high contrast: 45 % of the text's colour is 3:1 or more against the background
@@ -1010,6 +1011,12 @@ fn colour_of(d: Deco) -> Token {
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
     }
+}
+
+/// How far under the track's top the thumb is, in px, with ROOM px to move in and the view's first row TOP of LAST. The
+/// draw and the pointer use this one rule.
+pub(super) fn thumb_offset(room: i32, top: u64, last: u64) -> i32 {
+    (room as u64 * top.min(last) / last.max(1)) as i32
 }
 
 /// How high the scroll bar's thumb is on a TRACK of px, for a view of ROWS of TOTAL rows: not under LEAST. The draw and

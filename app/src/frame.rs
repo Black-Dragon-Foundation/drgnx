@@ -103,7 +103,8 @@ pub struct Win {
 }
 
 impl Win {
-    /// Its size in device pixels at its display's scale OUTPUT (the window's zoom changes the layout, not the buffer).
+    /// Its size in device pixels at its output scale OUTPUT, the one that the compositor prefers for it (the window's
+    /// zoom changes the layout, not the buffer).
     pub fn size_px(&self, output: f32) -> (i32, i32) {
         let s = Scale {
             output,
@@ -207,7 +208,7 @@ pub struct App {
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
     /// Where the pointer is, per window: a wheel step says no place of its own.
-    pub(crate) pointer: BTreeMap<u64, (f32, f32)>,
+    pub(crate) pointer: BTreeMap<u64, kvardi::WindowPos>,
     /// The block the primary button went down on, and its window: a release elsewhere is no click.
     pub(crate) pressed: Option<(u64, Option<mynd::BlockId>)>,
     /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
@@ -834,7 +835,7 @@ impl App {
         self.settings.skipan()
     }
 
-    /// Window ID's size in device pixels, at the scale of its display.
+    /// Window ID's size in device pixels, at the output scale that the compositor prefers for it.
     pub fn size_px(&self, id: u64) -> Option<(i32, i32)> {
         let w = self.windows.get(&id)?;
         Some(w.size_px(self.displays.scale(id).map_or(1.0, |s| s.output)))
@@ -1018,19 +1019,16 @@ impl App {
                 }
                 true
             }
-            // the wheel says no place of its own: it is where the pointer came in until it moves
-            ShellEvent::PointerEnter(p) => {
-                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
-                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
-                return Ok(if got == Changed::Nothing { scaled } else { got });
-            }
-            ShellEvent::PointerMotion(p) => {
-                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
-                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
+            // the shell's device px become the window's place here, and nowhere else. The place is kept, because the
+            // wheel says none of its own.
+            ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) => {
+                let at = self.window_pos(ev.window, p.at());
+                self.pointer.insert(ev.window, at);
+                let got = self.pointer_move(ev.window, at);
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
-                let at = (p.x as f32, p.y as f32);
+                let at = self.window_pos(ev.window, p.at());
                 self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
@@ -1165,8 +1163,23 @@ impl App {
             .is_some_and(|w| w.flight == Flight::Free && !w.dirty)
     }
 
-    /// The block that a click at AT (window px) in window OS acts on.
-    fn block_at(&self, os: u64, at: (f32, f32)) -> Option<mynd::BlockId> {
+    /// The scale of window OS: the output scale that the compositor prefers for it, and its zooms.
+    pub(crate) fn scale_of(&self, os: u64) -> kvardi::Scale {
+        self.displays.scale(os).unwrap_or_default()
+    }
+
+    /// The shell's pointer place AT of window OS, as the window keeps it.
+    fn window_pos(&self, os: u64, at: kvardi::DevicePos) -> kvardi::WindowPos {
+        self.scale_of(os).window_pos(at)
+    }
+
+    /// The documents' logical place of the pointer AT in window OS.
+    pub(crate) fn lp_at(&self, os: u64, at: kvardi::WindowPos) -> (kvardi::Lp, kvardi::Lp) {
+        self.scale_of(os).lp_at(at)
+    }
+
+    /// The block that a click at AT in window OS acts on.
+    fn block_at(&self, os: u64, at: kvardi::WindowPos) -> Option<mynd::BlockId> {
         self.docs.docs().acts_at(os, self.lp_at(os, at))
     }
 
@@ -1178,7 +1191,7 @@ impl App {
         let by = if s.v120y != 0 {
             mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
         } else {
-            mynd::Wheel::Px(s.dy as f32)
+            mynd::Wheel::Px(self.scale_of(os).lp_len(s.dy).0)
         };
         if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
             return Changed::Nothing;

@@ -505,6 +505,19 @@ frame.
 A button record carries the pointer's place, as an enter and a motion do (`skel::event::PointerEv`). Wayland's button
 event has no place, so the shell's reader adds the latest one.
 
+The pointer has three units, and `kvardi` converts between them:
+
+- `kvardi::DevicePos`: device px, what the shell gives (`PointerEv::at`);
+- `kvardi::WindowPos`: the window's logical px before the zoom, what the app keeps. `App::step` converts to it, and
+  nothing else reads the shell's numbers. It stays true when the window moves to a display of another scale;
+- the documents' logical px (`Lp`): `Scale::lp_at` gives the place of the device pixel that the pointer is in. A
+  rectangle that is painted over that pixel holds the place, so what is under the pointer is what is painted there,
+  at any scale (the compositor gives it in 120ths) and any zoom.
+
+Drags of tabs and dividers work in device px, on the card rectangles as they are painted. A scroll bar's thumb is held
+by its painted place. A touchpad's distance is in window px; two presses are one gesture when they are at most 4 window
+px apart.
+
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

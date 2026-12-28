@@ -319,7 +319,7 @@ pub fn middle(app: &mut App, id: u64, text: &str) -> (f32, f32) {
     (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
 }
 
-/// The left button goes down at FROM and up at TO (window px) in window ID, and the turn runs.
+/// The left button goes down at FROM and up at TO (device px, as the shell says them) in window ID, and the turn runs.
 pub fn drag(app: &mut App, b: &saman::Blocking, id: u64, from: (f32, f32), to: (f32, f32)) {
     let at = |p: (f32, f32), state: u32| PointerEv {
         x: f64::from(p.0),
@@ -338,7 +338,7 @@ pub fn drag(app: &mut App, b: &saman::Blocking, id: u64, from: (f32, f32), to: (
     turn(app, b, id);
 }
 
-/// The pointer is at AT in window ID and the wheel turns: DY precise pixels, or V120 wheel steps; then the turn.
+/// The pointer is at AT (device px) in window ID and the wheel turns: DY precise pixels, or V120 wheel steps; then the turn.
 pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f64, v120y: i32) {
     let ev = PointerEv {
         x: f64::from(at.0),
@@ -358,7 +358,7 @@ pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f6
     turn(app, b, id);
 }
 
-/// The user clicks the left button at AT (window px) in window ID, and the turn runs. The answer is the release's.
+/// The user clicks the left button at AT (device px) in window ID, and the turn runs. The answer is the release's.
 pub fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32)) -> Changed {
     let mut got = Changed::Nothing;
     let mut ev = PointerEv {
