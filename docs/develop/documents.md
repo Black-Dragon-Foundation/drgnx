@@ -61,8 +61,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
      numbers and a handle to the journal (`Refused` on a read-only document, `Invalid` on one with no file). It hashes
      nothing, writes nothing and waits for nothing: the owner is the UI's thread. The job is `Send`.
   2. `SaveJob::run()` does all the work, on any thread (the work pool): it hashes the bytes, queues a `Saving { upto,
-     hash, seqs }` record (the intent) and waits until it is on disk, writes the file (atomically, bytes as they are, the
-     file's mode kept), then queues the `Saved` record and starts the next segment. It gives a `SaveReceipt`, which has no
+     hash, seqs }` record (the intent) and waits until it is on disk, writes the file by the safe write
+     (`docs/develop/standards/files.md`, bytes as they are, the file's mode kept), then queues the `Saved` record and
+     starts the next segment. It gives a `SaveReceipt`, which has no
      public constructor. `SaveJob::run_on(port)` then asks the hub how far it has taken the journal (`StreamPort::taken`)
      and retires the segments the hub has taken and the file no longer needs (`Journal::retire`, which syncs the journal
      first), on the job's worker. A hub that does not answer retires nothing and never fails the save.
@@ -73,6 +74,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   the save counts (and the missing `Saved` is written), else the file is the old one and the whole journal is replayed.
   `Document::save()` is the three steps in a row, for a caller that may wait on the disk (`save_on(port)` with the hub
   ask). Nothing else writes a document's file.
+- **A save never replaces a text that the document did not read.** The document holds the hash of the text on the
+  disk as it last read or wrote it (`None` for an untitled document, which must then meet no file). The safe write
+  refuses when the file holds another text or is gone: the save fails with the reason, the document becomes
+  `Conflicted` with `SaveFailed`, the notice says why, and the text stays in the editor and in its journal. A file
+  that already holds the bytes of the save counts as saved.
 - **The hub's reader moves past a segment only at its `End`.** At a rotation the writer queues `End` and then makes the next
   segment; the syncer is one FIFO, so an idle editor still gives the hub every event. A writer that opens a journal ends
   the segment a crash left open.

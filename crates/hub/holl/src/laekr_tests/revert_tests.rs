@@ -871,3 +871,59 @@ fn a_pending_revert_is_finished_at_start_once() {
         fx.f.end_now().await;
     })
 }
+
+/// Step 0 of the edit system: no old undo method is served, as each could write a wrong text over a file.
+#[test]
+fn the_hub_refuses_each_old_undo_method_with_a_reason() {
+    use runstav::methods::Params;
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let worktree = fx.wt.to_string_lossy().into_owned();
+        for params in [
+            Params::HistoryRevertPreview(w::RevertPreviewParams {
+                session: Some("s1".into()),
+                seq: Some(2),
+                ..Default::default()
+            }),
+            Params::HistoryRevertApply(w::RevertApplyParams {
+                preview_id: 1,
+                mode: None,
+                choices: Vec::new(),
+                message: None,
+            }),
+            Params::HistoryRevertHunk(w::RevertHunkParams {
+                worktree: worktree.clone(),
+                op: 1,
+                path: "a.txt".into(),
+                hunk: 0,
+            }),
+            Params::HistoryTake(w::TakeParams {
+                from: "s1".into(),
+                worktree: worktree.clone(),
+                hunks: Vec::new(),
+            }),
+            Params::HistoryRedo(w::RedoParams {
+                session: "s1".into(),
+                op: 1,
+            }),
+        ] {
+            let name = params.variant();
+            let answer = crate::agent_core::serve(&fx.f, &user(), params)
+                .await
+                .ok()
+                .expect("a method of the agent core");
+            let refusal = format!("{:?}", answer.expect_err(name));
+            assert!(
+                refusal.contains("undo is switched off"),
+                "{name}: {refusal}"
+            );
+        }
+        assert_eq!(
+            eitri::fs::read_to_string_async(fx.wt.join("a.txt"))
+                .await
+                .unwrap(),
+            AGENT,
+            "no file is written"
+        );
+    })
+}

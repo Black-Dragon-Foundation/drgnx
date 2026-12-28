@@ -115,6 +115,8 @@ pub struct Document {
     /// The hash of the text the journal's next events stand on, when the journal does not say it yet: written as a
     /// `Base` record when the journal opens.
     base: Option<[u8; 32]>,
+    /// The hash of the file's text as this document last read or wrote it: what a save expects the file to hold.
+    disk: Option<[u8; 32]>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
     /// The events the document has, by number: what the hub sends back is not applied again.
@@ -158,6 +160,8 @@ pub struct SaveJob {
     doc: DocId,
     path: PathBuf,
     bytes: Vec<u8>,
+    /// What the file must hold ([`eitri::safe::Request::expected`]).
+    expected: Option<[u8; 32]>,
     upto: Option<EventId>,
     /// Each writer's next event number when the job took its text.
     seqs: Vec<(WriterId, u64)>,
@@ -166,21 +170,36 @@ pub struct SaveJob {
 
 impl SaveJob {
     /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
-    /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
-    /// queues the `Saved` record, the save point at the event the text reached. Without a journal only the file is written.
+    /// writes the file with the safe write (`eitri::safe`: atomic, the mode is kept, and refused when the file holds another
+    /// text than the document read), then queues the `Saved` record, the save point at the event the text reached. Without
+    /// a journal only the file is written.
     pub fn run(self, b: &saman::Blocking) -> villa::Result<SaveReceipt> {
+        let hash = skra::content_hash(&self.bytes);
         if let Some(j) = &self.journal {
-            let hash = skra::content_hash(&self.bytes);
             j.saving(self.doc, self.upto, hash, self.seqs.clone())?
                 .sync(b)?;
         }
-        eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
-            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
-        })?;
+        let request = eitri::safe::Request {
+            path: &self.path,
+            expected: self.expected,
+            new: Some(&self.bytes),
+            mode: None,
+            op: "editor-save",
+            root: None,
+        };
+        if let Err(refused) = eitri::safe::write(b, &request) {
+            // the file holds this text already (an earlier save wrote it and did not come to its end): nothing is lost
+            if refused.found != Some(hash) {
+                return Err(refused.into());
+            }
+        }
         if let Some(j) = &self.journal {
             j.mark_saved(b, self.doc, self.upto, self.seqs)?;
         }
-        Ok(SaveReceipt { doc: self.doc })
+        Ok(SaveReceipt {
+            doc: self.doc,
+            hash,
+        })
     }
 
     /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal and retires the
@@ -204,6 +223,8 @@ impl SaveJob {
 #[derive(Debug)]
 pub struct SaveReceipt {
     doc: DocId,
+    /// The hash of the text that is in the file now.
+    hash: [u8; 32],
 }
 
 /// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
@@ -360,6 +381,7 @@ impl Document {
     ) -> Document {
         Document {
             base,
+            disk: base,
             id: skra::doc_id_of(path),
             stream: None,
             stream_name: None,
@@ -390,6 +412,7 @@ impl Document {
             state: DocState::loaded(None),
             buffer: Buffer::from_bytes(b""),
             base: Some(skra::content_hash(b"")),
+            disk: None,
             journal: None,
             journal_root: None,
             last_journaled: None,
@@ -425,6 +448,7 @@ impl Document {
             doc,
             path,
             bytes,
+            expected: self.disk,
             upto,
             seqs,
             journal,
@@ -450,7 +474,9 @@ impl Document {
         if receipt.doc != self.id {
             return Err(villa::Error::invalid("This save is of another document."));
         }
-        self.transition(DocEvent::Saved).map(|_| ())
+        self.transition(DocEvent::Saved)?;
+        self.disk = Some(receipt.hash);
+        Ok(())
     }
 
     /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.

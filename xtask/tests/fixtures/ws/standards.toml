@@ -199,3 +199,7 @@ id = "seccomp-listener"
 owner = "owner"
 scan = ["no-listener-outside-owner"]
 conformance = "crates/owner/tests/conformance.rs"
+
+[project_writes]
+files = ["crates/bad/src/project_write.rs"]
+apis = ["eitri::replace_file", "eitri::fs::write"]

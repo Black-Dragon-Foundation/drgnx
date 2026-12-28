@@ -1230,6 +1230,37 @@ file = "crates/hub/norn/src/scope.rs"
 caller = "home"
 why = "a search for a project: what it does not find makes a record that no agent sees"
 
+# The modules that write files of a project (rule `project-write-past-safe-write`, docs/develop/standards/files.md "The
+# safe write"): they write through `eitri::safe` only, so a file that holds a text nobody saw is never replaced. A module
+# that begins to write files of a project is added here in the same change.
+[project_writes]
+files = [
+    "crates/ui/skjal/src/document.rs",
+    "crates/hub/laekr/src/overlay/commit.rs",
+    "crates/hub/laekr/src/undo/revert.rs",
+    "crates/hub/einherjar/src/pair/disk.rs",
+    "crates/hub/einherjar/src/session/files.rs",
+    "crates/hub/holl/src/view/search/apply.rs",
+]
+apis = [
+    "eitri::replace_file",
+    "eitri::replace_file_async",
+    "eitri::replace_file_mode",
+    "eitri::replace_file_mode_async",
+    "eitri::write_regular",
+    "eitri::symlink_beneath",
+    "eitri::remove_beneath",
+    "eitri::exchange",
+    "eitri::rename_new",
+    "eitri::fs::write",
+    "eitri::fs::write_async",
+    "eitri::fs::copy",
+    "eitri::fs::rename",
+    "eitri::fs::rename_async",
+    "eitri::fs::remove_file",
+    "eitri::fs::remove_file_async",
+]
+
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files
 # themselves (no `toml_edit`).

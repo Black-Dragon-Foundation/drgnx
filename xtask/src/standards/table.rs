@@ -67,6 +67,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-blocking-on-plane",
     // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
     "one-caller",
+    // the safe write's rule (`project_writes.rs`): the `[project_writes]` modules, enforced in every crate
+    "project-write-past-safe-write",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -92,6 +94,9 @@ pub struct Table {
     /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
     #[serde(default)]
     pub one_caller: Vec<super::one_caller::OneCaller>,
+    /// The modules that write files of a project (`project_writes.rs`, rule `project-write-past-safe-write`).
+    #[serde(default)]
+    pub project_writes: ProjectWrites,
     /// The hub's connections to its crates (`ports.rs`, rule `host-port`).
     #[serde(default)]
     pub ports: super::ports::Ports,
@@ -107,6 +112,17 @@ pub struct Table {
     /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
     #[serde(default)]
     pub control_loops: super::loops::LoopsTable,
+}
+
+/// `[project_writes]`: the modules that write files of a project, and the writes that do not compare.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectWrites {
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Paths as a call is written (`eitri::replace_file`).
+    #[serde(default)]
+    pub apis: Vec<String>,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.

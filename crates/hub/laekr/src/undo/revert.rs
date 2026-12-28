@@ -749,50 +749,156 @@ fn targets(s: &Saved) -> Vec<PathBuf> {
 type Wrote = (Vec<PathBuf>, Vec<(PathBuf, String)>);
 
 /// The files written by S's mode and choices, by content (a second run writes the same): the written paths and the
-/// skipped ones.
+/// skipped ones. Each file goes through the safe write, over the text it had at the preview: a file that got another
+/// text since (also while the hub was stopped) is left as it is and listed.
 fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
     use std::os::fd::AsFd;
+    const KEPT: &str = "changed after the preview; kept";
     let p = &s.plan;
     let mut skipped = p.skipped.clone();
     let mut written = Vec::new();
-    let mut take = p.restore.clone();
-    if s.mode == RevertMode::RollBackMine {
-        take.extend(p.merges.iter().map(|m| m.path.clone()));
-        take.extend(p.overlaps.iter().map(|(path, _)| path.clone()));
-    } else {
-        let dir = eitri::fs::open(b, &p.cwd)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", p.cwd.display())))?;
-        let mut puts: Vec<(&Path, &[u8], u32)> = p
-            .merges
-            .iter()
-            .map(|m| (m.path.as_path(), m.text.as_bytes(), m.mode))
-            .collect();
-        for (i, (path, mode)) in p.overlaps.iter().enumerate() {
-            match s.choices.get(i) {
-                Some(RevertChoice::TakeReverted) => take.push(path.clone()),
-                Some(RevertChoice::Edited { text }) => {
-                    puts.push((
-                        path,
-                        text.as_bytes(),
-                        if *mode == 0 { 0o644 } else { *mode },
-                    ));
-                }
-                Some(RevertChoice::KeepUsers) | None => {
-                    skipped.push((path.clone(), "edited-later".into()));
-                }
-            }
-        }
-        for (path, bytes, mode) in puts {
-            match eitri::write_regular(b, dir.as_fd(), path, bytes, mode) {
-                Ok(()) => written.push(path.to_path_buf()),
-                Err(e) => skipped.push((path.to_path_buf(), e.to_string())),
+    if s.mode != RevertMode::RollBackMine {
+        for (i, (path, _)) in p.overlaps.iter().enumerate() {
+            if matches!(s.choices.get(i), Some(RevertChoice::KeepUsers) | None) {
+                skipped.push((path.clone(), "edited-later".into()));
             }
         }
     }
-    let r = snapshot::restore_into(b, &p.root, &p.cwd, &p.cwd, &p.checkpoint, Some(&take), &[])?;
-    written.extend(r.written);
-    skipped.extend(r.skipped);
+    // what each file holds is read before the tree of now: a file that changes after that tree is refused by its write
+    let targets = targets(s);
+    let held: Vec<villa::Result<Option<Vec<u8>>>> = targets
+        .iter()
+        .map(|rel| held_at(b, &p.cwd.join(rel)))
+        .collect();
+    let current = snapshot::tree_now(b, &p.root, &p.cwd, &p.cwd, &[])?;
+    let moved: HashSet<PathBuf> = snapshot::changed(b, &p.root, &p.cwd, &p.now, &current)?
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let entries: HashMap<PathBuf, snapshot::TreeChange> =
+        snapshot::changed(b, &p.root, &p.cwd, &current, &p.checkpoint)?
+            .into_iter()
+            .map(|c| (c.path.clone(), c))
+            .collect();
+    let dir = eitri::fs::open(b, &p.cwd)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", p.cwd.display())))?;
+    let mut links = Vec::new();
+    for (rel, held) in targets.into_iter().zip(held) {
+        let (new, mode) = match goes(s, &rel) {
+            Goes::Stays => continue,
+            Goes::Text(text) => (Some(text.into_bytes()), Some(text_mode(p, &rel))),
+            Goes::Checkpoint => {
+                let Some(c) = entries.get(&rel) else {
+                    continue;
+                };
+                if !crate::undo::tree::restorable(&rel, &[]) {
+                    skipped.push((rel, "protected".into()));
+                    continue;
+                }
+                // a link is no text: the restore of the snapshots writes it, when it did not change since the preview
+                if c.from_mode == 0o120000 || c.to_mode == 0o120000 {
+                    if moved.contains(&rel) {
+                        skipped.push((rel, KEPT.into()));
+                    } else {
+                        links.push(rel);
+                    }
+                    continue;
+                }
+                match c.to_mode {
+                    0 => (None, None),
+                    0o100644 | 0o100755 => {
+                        let name = rel.to_string_lossy();
+                        let blob = snapshot::blob(b, &p.root, &p.cwd, &p.checkpoint, &name)?;
+                        (Some(blob), Some(c.to_mode & 0o777))
+                    }
+                    0o160000 => {
+                        skipped.push((rel, "gitlink".into()));
+                        continue;
+                    }
+                    m => {
+                        skipped.push((rel, format!("mode {m:o}")));
+                        continue;
+                    }
+                }
+            }
+        };
+        let held = match held {
+            Ok(held) => held,
+            Err(e) => {
+                skipped.push((rel, e.to_string()));
+                continue;
+            }
+        };
+        if moved.contains(&rel) {
+            // a run that a crash cut short wrote it already, or another program did
+            if held == new {
+                written.push(rel);
+            } else {
+                tracing::warn!(file = %p.cwd.join(&rel).display(), "a revert leaves a file: {KEPT}");
+                skipped.push((rel, KEPT.into()));
+            }
+            continue;
+        }
+        if held.is_none() && new.is_none() {
+            continue;
+        }
+        // no link in the path leads the write out of the tree
+        if let Err(e) = snapshot::make_parents(b, dir.as_fd(), &rel) {
+            skipped.push((rel, e.to_string()));
+            continue;
+        }
+        let abs = p.cwd.join(&rel);
+        let op = format!("revert-{}", s.id);
+        let request = eitri::safe::Request {
+            path: &abs,
+            expected: held.as_deref().map(eitri::safe::id),
+            new: new.as_deref(),
+            mode,
+            op: &op,
+            root: Some(&p.cwd),
+        };
+        match eitri::safe::write(b, &request) {
+            Ok(_) => written.push(rel),
+            Err(e) if e.found == new.as_deref().map(eitri::safe::id) => written.push(rel),
+            Err(e) => {
+                tracing::warn!("a revert leaves a file: {e}");
+                let why = match e.why {
+                    eitri::safe::Why::Io(_) => e.to_string(),
+                    _ => KEPT.to_owned(),
+                };
+                skipped.push((rel, why));
+            }
+        }
+    }
+    if !links.is_empty() {
+        let r =
+            snapshot::restore_into(b, &p.root, &p.cwd, &p.cwd, &p.checkpoint, Some(&links), &[])?;
+        written.extend(r.written);
+        skipped.extend(r.skipped);
+    }
     Ok((written, skipped))
+}
+
+/// The bytes of the regular file at PATH; none for a file that is not there and for a link.
+fn held_at(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    if eitri::fs::symlink_metadata(b, path).is_ok_and(|m| m.is_symlink()) {
+        return Ok(None);
+    }
+    match eitri::read_file(b, path, 1 << 30) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The permission bits of the text that the revert puts at PATH: a merge's, or the edited answer's.
+fn text_mode(p: &Plan, path: &Path) -> u32 {
+    let merged = p.merges.iter().find(|m| m.path == path).map(|m| m.mode);
+    let edited = p.overlaps.iter().find(|(at, _)| at == path).map(|o| o.1);
+    match merged.or(edited) {
+        Some(mode) if mode != 0 => mode & 0o777,
+        _ => 0o644,
+    }
 }
 
 /// What S leaves at each path it writes: the merged or edited text, or the checkpoint's entry by its mode (a file's
@@ -858,9 +964,14 @@ pub(crate) fn finals_of(left: Vec<(String, Left)>) -> Vec<(PathBuf, Option<Strin
 
 /// The revert's takes in the streams, made with the files: the session's takes after the step taken back as the user's
 /// events, and each file the revert wrote put right where the stream differs (so the streams hold the files as the revert
-/// leaves them), after the files as they were are kept under `refs/drgnx/undone/<row id>`.  Run again after a restart it
-/// writes nothing twice.  The revert's record: the list index of its first take.
-async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
+/// leaves them; a SKIPPED file is not one of them), after the files as they were are kept under
+/// `refs/drgnx/undone/<row id>`.  Run again after a restart it writes nothing twice.  The revert's record: the list
+/// index of its first take.
+async fn record_takes(
+    f: &dyn Host,
+    s: &Saved,
+    skipped: Vec<(PathBuf, String)>,
+) -> villa::Result<i64> {
     let svc = streams_of(f)?;
     let p = s.plan.clone();
     let (s2, key) = (s.clone(), format!("refs/drgnx/undone/{}", s.id));
@@ -869,7 +980,9 @@ async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
             snapshot::keep(b, &p.root, &p.cwd, &key, &p.now)?;
             let top = bru::Top::of(b, &p.cwd);
             let prefix = top.prefix_of(&p.cwd);
-            let finals = finals_of(written_by(b, &s2)).into_iter();
+            let finals = finals_of(written_by(b, &s2))
+                .into_iter()
+                .filter(|(rel, _)| !skipped.iter().any(|(left, _)| left == rel));
             Ok(finals.map(|(rel, text)| (prefix.join(rel), text)).collect())
         })
         .await
@@ -1094,7 +1207,7 @@ async fn steps(
                 match wrote {
                     Ok((_, skipped)) => {
                         out.skipped = skipped_of(&skipped);
-                        match record_takes(f, &s).await {
+                        match record_takes(f, &s, skipped).await {
                             Ok(o) => {
                                 out.op = o;
                                 V::Done(S::Files)
@@ -1202,7 +1315,7 @@ async fn steps(
             E::Broadcast => {
                 f.broadcast(
                     "history/applied",
-                    json!({"op": out.op, "paths": paths, "worktree": p.cwd}),
+                    json!({"op": out.op, "paths": paths, "worktree": p.cwd, "skipped": out.skipped}),
                 );
                 continue;
             }
@@ -1296,7 +1409,17 @@ pub async fn finish_pending(f: &dyn Host) {
         saved.id = id;
         let _held = f.reverts().hold(&saved.plan.cwd);
         match run(f, saved, true).await {
-            Ok(a) => tracing::info!(op = a.op, sid = a.session, "a running revert finished"),
+            Ok(a) => {
+                for left in &a.skipped {
+                    tracing::warn!(
+                        session = a.session,
+                        "a revert finished at start left {}: {}",
+                        left.path,
+                        left.reason
+                    );
+                }
+                tracing::info!(op = a.op, sid = a.session, "a running revert finished");
+            }
             Err(e) => tracing::warn!(id, "a running revert did not finish: {}", e.message),
         }
     }

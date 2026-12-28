@@ -2040,6 +2040,23 @@ fn a_flush_outside_the_files_owner_is_refused() {
     .unwrap();
 }
 
+/// In a module that writes files of a project, only the safe write writes: each other write is a finding, a test's is not.
+#[test]
+fn a_write_past_the_safe_write_is_refused_in_a_module_that_writes_project_files() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/project_write.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["9", "10", "11"], "{out}");
+    })
+    .unwrap();
+}
+
 /// The seccomp listener is njosn's alone: each name of one is a finding outside the owner.
 #[test]
 fn no_listener_outside_owner_refuses_each_pattern() {

@@ -819,6 +819,29 @@ mod write_tests {
         })
     }
 
+    /// A text that another program wrote after the file was read is not written over, preview or not.
+    // test-pattern: D
+    #[test]
+    fn a_write_is_refused_when_another_program_wrote_after_the_read() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("b.txt");
+            eitri::fs::write_async(&f, "one\n").await.unwrap();
+            let seen = Seen::default();
+            let record = landing_record(&seen, |b, real| {
+                eitri::fs::write(b, real, "theirs\n").unwrap();
+            });
+            let refused = write_whole(f.clone(), "two\n".to_owned(), Some(record))
+                .await
+                .expect_err("another text is there");
+            assert!(refused.to_string().contains("b.txt"), "{refused}");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&f).await.unwrap(),
+                "theirs\n"
+            );
+        })
+    }
+
     /// A rename that fails is told to the record and to the writer, and no temporary file is left: a folder takes the
     /// name just before the landing.
     // test-pattern: D

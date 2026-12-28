@@ -706,7 +706,7 @@ pub struct Restored {
 }
 
 /// REL's missing folders made beneath DIR, one component at a time through `eitri` (a link in any is refused).
-fn make_parents(
+pub fn make_parents(
     b: &saman::Blocking,
     dir: std::os::fd::BorrowedFd<'_>,
     rel: &Path,

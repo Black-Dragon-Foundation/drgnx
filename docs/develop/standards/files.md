@@ -115,3 +115,41 @@ from `RLIMIT_FSIZE`).
 
 **Why.** An in-place write that fails halfway leaves a truncated file, and a write through a planted link lets a
 process overwrite a file it was never given. Both have happened to tools like this one.
+
+## The safe write
+
+**The rule.** A file of a project is replaced only when it holds the text that the caller saw. The call is
+`eitri::safe::write(b, &Request { path, expected, new, mode, op, root })`: `expected` is the SHA-256
+(`eitri::safe::id`) of the text that the caller read, or none when there must be no file; `new` is the new bytes, or
+none to remove the file; `op` names the write in its record. The editor's save, `tx commit`, the hub's writes into a
+file (paired agents, Replace in Search) and the finish of a revert all use it.
+
+**The order of one write.** The lock of the path (`flock`, held to the end); the new text in a side file; an intent
+record (operation, path, branch, the two ids); the compare; the atomic exchange of the two names; the check of the
+displaced file, once no program has it open for writing; then the side file and the record go. A displaced file that
+holds another text is exchanged back. A write that a crash cut short is brought to its end by the next write of the
+same path (or `eitri::safe::recover`), from the record: it ends done or refused.
+
+**Where the files are.** In the checkout's git folder, under `drgnx/` (`<hash>.side`, `.intent`, `.lock`, and
+`kept/`), so `git status` and `git clean` do not see them. Outside a repository, or when the git folder is on another
+file system than the file, they are beside the file as `.NAME.drgnx-save`, `-intent` and `-kept-…`
+(`eitri::safe::is_side` names them).
+
+**Open writers.** A program that still has the displaced file open may write into it later. On Linux the write asks
+for a read lease (`F_SETLEASE`): it is granted only when nothing has the file open for writing, and until then the
+write waits for the close event (inotify), with no timer. When the system cannot tell (a file of another owner, a file
+system without leases), and always on macOS (not tested), the displaced file is kept in `kept/`.
+
+**Refused.** `Refused` holds the path, the reason (`ChangedBefore`, `ChangedAtTheWrite`, `Gone`, `Io`), the id that
+the caller expected, the id that the file holds now, and the files where another text is kept. The caller keeps its
+own text. To try again, it reads the file again and writes against that text.
+
+**Limits.** A link is followed only when its target is inside `root` (else the checkout). The written file is a new
+file: a hard link to the old one keeps the old text, and extended attributes that cannot be copied are named in
+`Done::lost`.
+
+**Enforced by:** the scanner rule `project-write-past-safe-write`: in the modules of `[project_writes] files`
+(`standards.toml`) a call of a write that does not compare (`apis`) is a finding, in every crate; a test's call is
+not. A module that begins to write files of a project is added to `files` in the same change. Tests:
+`crates/hub/eitri/src/safe/tests.rs` (crashes at each step, random writers, and two older forms that must lose a
+text).

@@ -117,6 +117,40 @@ fn unsaved_and_untitled_text_survive_a_restart() {
 
 /// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
 /// the document is told.
+/// A save writes only over the text the document holds: a file that another program changed is not written over, the
+/// typed text stays, and after a save the next one expects the saved text.
+#[test]
+fn a_save_over_a_changed_file_is_refused_and_the_text_stays() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root);
+        d.edit(b, ME, ins(5, " world")).expect("typing");
+        d.save(b).expect("saves");
+        d.edit(b, ME, ins(11, "!")).expect("typing after the save");
+        d.save(b).expect("saves over its own text");
+        eitri::fs::write(b, &path, "theirs").expect("another program");
+        d.edit(b, ME, ins(0, ">")).expect("typing");
+        let refused = d.save(b).expect_err("another text is in the file");
+        assert_eq!(refused.kind(), villa::Kind::Refused, "{refused}");
+        assert!(refused.to_string().contains("a.txt"), "{refused}");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &path).expect("reads"),
+            "theirs"
+        );
+        assert_eq!(text(&d), ">hello world!");
+        assert!(
+            matches!(d.state(), DocState::Conflicted { .. }),
+            "{:?}",
+            d.state()
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn save_writes_the_file_and_the_save_point_together() {
     saman::entry(|b| {
