@@ -3791,6 +3791,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "tulkr",
  "urdr",
  "vaka",
  "vegvisir",
@@ -7549,6 +7550,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tree-sitter",
+ "tulkr",
  "urdr",
  "villa",
  "vitni",
@@ -8616,6 +8618,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tulkr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eykt",
+ "saman",
+ "serde_json",
+ "stund",
+ "tokio",
+ "tracing",
+ "villa",
+ "vor",
 ]
 
 [[package]]

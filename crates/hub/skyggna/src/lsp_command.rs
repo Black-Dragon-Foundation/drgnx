@@ -1,6 +1,6 @@
 //! The `lsp-command` start kind (language packs Task 10j; design `docs/specs/drgnx/2026-11-14-lsp-command-adapters.md`):
 //! an adapter that lives inside a language server. The hub starts the server (java-debug in jdtls), talks LSP to it
-//! ([`super::lsp_client`]), runs the pack's `:debug-command`, whose answer is the TCP port of a DAP server the server
+//! ([`tulkr::client`]), runs the pack's `:debug-command`, whose answer is the TCP port of a DAP server the server
 //! opened, and connects DAP there. Before the DAP `launch` goes out, the pack's `:fill` steps ask the server for what the
 //! launch needs (`mainClass`, `classPaths`, …) and write the answers into the launch arguments.
 //!
@@ -10,7 +10,6 @@
 //! The server and everything it starts are one process group (its pid), ended together; the check that the listener
 //! belongs to that group is [`super::blocked::wait_owned`]'s, as for every TCP adapter.
 
-use super::lsp_client::{Client, Failure};
 use super::session::{Proc, Sig};
 use super::{BoxFut, Connected, Launcher};
 use serde_json::{Map, Value, json};
@@ -21,6 +20,18 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tulkr::client::{Client, Failure};
+use tulkr::ready::Rule;
+
+/// How the server of an `lsp-command` adapter (java-debug in jdtls) says that it is ready.
+pub(super) fn ready_rule() -> Rule {
+    Rule::Notification {
+        method: "language/status".into(),
+        field: "type".into(),
+        ready: vec!["ServiceReady".into(), "Started".into()],
+        failed: None,
+    }
+}
 
 /// How long the server has to answer `initialize`, to become ready (the first start imports the project), to answer
 /// the debug command and each fill command, and how long the DAP server has to listen once its port is known.
@@ -563,7 +574,7 @@ impl LspLauncher {
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
             return Err(villa::Error::invalid(format!("{program}: no stdio")));
         };
-        Ok((child, Client::new(stdout, stdin)))
+        Ok((child, Client::new(stdout, stdin, ready_rule())))
     }
 
     async fn start(&self) -> villa::Result<Connected> {
@@ -666,12 +677,12 @@ impl LspLauncher {
             .await
             .map_err(step("initialize")).map_err(|e| villa::Error::invalid(e.to_string()))?;
         client
-            .notify("initialized", json!({}))
+            .notify("initialized", json!({}), self.within.init)
             .await
             .map_err(step("initialized"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         client
-            .wait_ready(self.within.ready)
+            .wait_first_ready(self.within.ready)
             .await
             .map_err(step("start"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -689,6 +700,7 @@ impl LspLauncher {
                 .notify(
                     "textDocument/didOpen",
                     json!({"textDocument": {"uri": file_uri(file), "languageId": open.language_id, "version": 1, "text": text}}),
+                    self.within.command,
                 )
                 .await
                 .map_err(step("didOpen")).map_err(|e| villa::Error::invalid(e.to_string()))?;

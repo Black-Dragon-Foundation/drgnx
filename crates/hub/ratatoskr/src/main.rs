@@ -247,7 +247,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         // Test builds only: the mock language server for the lsp-command debug rows.
         #[cfg(feature = "test-hooks")]
         Command::DebugLspMock { mode, arg } => {
-            code(holl::debug::lsp_mock::main(&mode, arg.as_deref()))
+            code(holl::servers::mock::main(&mode, arg.as_deref()))
         }
         // Test builds only: the mock debug adapter on stdio.
         #[cfg(feature = "test-hooks")]

@@ -10,7 +10,7 @@ publish = false
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`). `ratatoskr`'s `test-hooks` turns it on.
-test-hooks = ["kvedja/test-hooks", "hlid/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["kvedja/test-hooks", "hlid/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "tulkr/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
 fuzzing = ["einherjar/fuzzing"]
 
@@ -97,6 +97,7 @@ las = { path = "../las", version = "0.1.0" }  # the agent CLIs' lock (`agents::l
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser core (`browser` re-exports it)
 dromi = { path = "../dromi", version = "0.1.0" }  # Gleipnir as the hub uses it (`sandbox` and `sandbox_settings` re-export it)
 skyggna = { path = "../skyggna", version = "0.1.0" }  # the debugger (`debug` re-exports it)
+tulkr = { path = "../tulkr", version = "0.1.0" }  # the client of language servers (`servers` re-exports it)
 leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs and runners (`exec`, `runners` re-export it; the handlers stay here)
 muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embedder, the vector server (`search`, `embed`, `embed_serve` re-export it; the handlers stay here)
 stjorn = { path = "../stjorn", version = "0.1.0" }  # the control layer: plan runs, records, budgets, the matrix, plugins (`runner`, `records`, … re-export it; `Front` is its `Host`)
