@@ -339,8 +339,9 @@ fn the_raster_writes_only_into_the_target() {
                 last = p.settle(&mut app, b, &format!("{command}, {step}"));
             }
         }
+        // the youngest free buffer is taken, so the third one waits and gets old
         let ages = &p.buffers.ages;
-        assert!(ages.contains(&2) && ages.contains(&3), "{ages:?}");
+        assert!(ages.contains(&2) && ages.iter().any(|a| *a > 2), "{ages:?}");
         let work = last
             .last()
             .expect("a step of the cursor draws a picture")

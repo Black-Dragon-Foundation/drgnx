@@ -4,7 +4,6 @@
 //! `{"above":`.
 
 use glitnir::geom::Rect;
-use kvardi::Px;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;
