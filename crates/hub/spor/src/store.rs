@@ -146,6 +146,9 @@ pub struct Store {
     pub(crate) prefixes: HashMap<StreamId, Arc<Prefix>>,
     pub(crate) engines: HashMap<(StreamId, DocId), DocEngine>,
     pub(crate) pathidx: HashMap<StreamId, PathIndex>,
+    /// The hash of the bytes that the hub put in a worktree at a file that a walk leaves out. In memory only: a hash on
+    /// the disk would be a lasting mark of a private file.
+    pub(crate) kept: HashMap<(StreamId, std::path::PathBuf), [u8; 32]>,
     pub(crate) settings: Option<Arc<skipan::SettingsSnapshot>>,
     pub(crate) budget: MergeBudget,
     /// The `(actor, req)` of the command that [`Store::request`] found new: the next change is done under it.
@@ -403,6 +406,7 @@ impl Store {
             prefixes: HashMap::new(),
             engines: HashMap::new(),
             pathidx: HashMap::new(),
+            kept: HashMap::new(),
             settings: None,
             budget: MergeBudget::default(),
             armed: None,

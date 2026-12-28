@@ -164,7 +164,10 @@ fn place(
     for path in now.left_out.iter().filter(|p| plain(p)) {
         match eitri::fs::symlink_metadata(b, dir.join(path)) {
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                st.note_kept(s, path, None);
+                continue;
+            }
             Err(e) => return Err(e.into()),
         }
         let folder = eitri::fs::open(b, dir)?;
@@ -175,6 +178,7 @@ fn place(
             ))
         })?;
         staged.put(b, path, Some(&bytes))?;
+        st.note_kept(s, path, Some(&bytes));
         staged.sync(b)?;
     }
     staged.publish(b)?;
@@ -323,16 +327,23 @@ pub(super) fn check_inner(
         if !plain(rel) || einherjar::pair::disk::is_temporary(rel) {
             continue;
         }
-        // a file that a walk leaves out is never read and never put back: the store has no text to put
+        // a file that a walk leaves out is never taken and never put back: the store has no text to put
         if st.left_out(b2, s, rel)? {
-            st.notice(
-                s,
-                &format!("not-taken:{}", rel.display()),
-                &format!(
-                    "A change of {} in a worktree was not taken: the hub keeps no text of this file.",
-                    rel.display()
-                ),
-            )?;
+            // the hub's own write of the file that it kept is no change
+            let ours = eitri::fs::open(b2, dir)
+                .ok()
+                .and_then(|f| eitri::read_regular(b2, f.as_fd(), rel, 64 << 20).ok())
+                .is_some_and(|bytes| st.is_kept(s, rel, &bytes));
+            if !ours {
+                st.notice(
+                    s,
+                    &format!("not-taken:{}", rel.display()),
+                    &format!(
+                        "A change of {} in a worktree was not taken: the hub keeps no text of this file.",
+                        rel.display()
+                    ),
+                )?;
+            }
             continue;
         }
         let abs = dir.join(rel);

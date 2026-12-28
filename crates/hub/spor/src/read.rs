@@ -545,6 +545,19 @@ impl Store {
         }
     }
 
+    /// The hub puts `bytes` (none: no file) in the worktree of stream `s` at `path`, a file that a walk leaves out.
+    pub fn note_kept(&mut self, s: StreamId, path: &Path, bytes: Option<&[u8]>) {
+        let at = (s, path.to_path_buf());
+        match bytes {
+            Some(bytes) => self.kept.insert(at, skra::content_hash(bytes)),
+            None => self.kept.remove(&at),
+        };
+    }
+
+    /// Whether `bytes` are those that the hub itself put at `path`: then nobody changed the file.
+    pub fn is_kept(&self, s: StreamId, path: &Path, bytes: &[u8]) -> bool {
+        self.kept.get(&(s, path.to_path_buf())) == Some(&skra::content_hash(bytes))
+    }
     /// Where the position `pos` of the text of `doc` at version `from` is in the text now.
     pub fn transform_pos(
         &mut self,

@@ -1034,6 +1034,11 @@ fn a_worktree_leaves_a_private_file_as_it_is() {
             .unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         assert_eq!(wt, dir);
+        // the check of the hub's own write of the kept file says nothing
+        let kept = [PathBuf::from("src/key.rs")];
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        assert!(told.iter().all(|e| e.kind != "notice"), "{told:?}");
         eitri::fs::create_dir_all_async(wt.join("docs"))
             .await
             .unwrap();
@@ -1048,6 +1053,11 @@ fn a_worktree_leaves_a_private_file_as_it_is() {
             assert_eq!(got.unwrap(), text, "{path}");
         }
         assert_eq!(events_of(&svc, s).await.len(), events, "no text is taken");
+        // an agent's change of the kept file is told
+        eitri::fs::write_async(wt.join("src/key.rs"), "agent\n")
+            .await
+            .unwrap();
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
         // a private file that is not in the folder is not a deleted one
         for file in ["src/key.rs", "docs/key.md"] {
             eitri::fs::remove_file_async(wt.join(file)).await.unwrap();
