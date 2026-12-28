@@ -684,7 +684,13 @@ impl Queue {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
-        let fit = forseti::control::fits(&est, min, &rd.state, free);
+        // a job that the runner admitted after its last state is on the machine, and that state does not count it
+        let state = if st.on_runner(name) > 0 {
+            rd.state.beside_a_job()
+        } else {
+            rd.state.clone()
+        };
+        let fit = forseti::control::fits(&est, min, &state, free);
         match (fit, r.pull) {
             (Err(why), _) => Some(why),
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
@@ -736,7 +742,13 @@ impl Queue {
             .and_then(|r| r.probe_facts.as_ref())
             .map_or(u32::MAX, |p| p.cores);
         let eff = effs.get(&job.id).copied().unwrap_or(job.own);
-        crate::runners::local::in_place((&job.id, eff), spec, &est, &rd.state, pulling, cores)
+        // the jobs that act in place are in no state of this machine's serve
+        let state = if st.on_runner(LOCAL) > 0 || !st.local_running(effs).is_empty() {
+            rd.state.beside_a_job()
+        } else {
+            rd.state.clone()
+        };
+        crate::runners::local::in_place((&job.id, eff), spec, &est, &state, pulling, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
