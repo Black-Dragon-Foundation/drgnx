@@ -309,7 +309,8 @@ impl Documents {
                     ..
                 } => items
                     .iter()
-                    .find(|(_, row)| h.blocks.contains(row))
+                    .find(|(_, item)| h.blocks.contains(item))
+                    .filter(|(_, item)| h.blocks.contains(&self.row_of_item(*item)))
                     .map(|(key, _)| (*l, *key)),
                 _ => None,
             });

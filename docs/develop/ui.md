@@ -46,6 +46,10 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   list's window. A field or a list outside the `when` that reads the state stays the same block at each size.
 - `view(v).line_numbers()` is the gutter of a file. `line_numbers_from(n)` is the gutter of a text that was taken out of
   a file: its first line has the number N, and its cursor shows only while the view has the focus.
+- `item_row(says, f)` is for a list whose item has more than its row (a heading over the first of a group): the selection is
+  drawn on this row and not on the whole item, a click on the heading selects nothing, and SAYS computes what an assistive
+  technology calls the item. The row can have a `press` for a click; Tab stops at the list and not at the row.
+- `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
 ## The kit
@@ -429,6 +433,9 @@ An agent sees the UI as the user does: typed objects and their commands, never p
   collection in the pane (inserted, removed, moved, or a restart with the length), the focus coming and going, the
   objects shown and gone, and the commands that ran. Never the rows: only data crosses, and an agent asks for the rows it
   wants with `read`.
+- **What only the user may read.** `user_only()` on a block takes it and all that it holds out of `read` and out of the
+  subscriptions: an agent gets one line that says so. `Commands::user_only()` does the same for a type: no key names an
+  object of it, so no command runs on one. The Clipboard view has both.
 
 The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll` and
 `ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the hub's tool `work op=ui_call`

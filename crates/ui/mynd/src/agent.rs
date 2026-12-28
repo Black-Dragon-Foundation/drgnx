@@ -236,6 +236,11 @@ impl Documents {
 
     fn project(&self, e: &mut Engine, b: BlockId, pane: u32, p: &mut Projection) {
         let Some(n) = self.tree.get(b) else { return };
+        if n.mods.user_only {
+            p.lines
+                .push("[Only the user can read this part.]".to_owned());
+            return;
+        }
         if let Kind::Show { obj, .. } = &n.kind {
             let label = format!("{} {}", obj.ty(), self.text(e, b));
             p.marks.push(Mark {
@@ -260,14 +265,18 @@ impl Documents {
         }
     }
 
-    /// The object REF names, when it is alive and of its type.
+    /// The object REF names, when it is alive and of its type. A type that is only for the user has none.
     pub fn resolve(&self, e: &Engine, r: &ObjRef) -> villa::Result<AnyObj> {
-        e.object(Key(r.id), &r.ty).ok_or_else(|| {
-            villa::Error::not_found(format!(
-                "There is no {} with the key {} (it was closed, or the key is old).",
-                r.ty, r.id
-            ))
-        })
+        let entry = self.pres.by_type.get(r.ty.as_str());
+        let object = e.object(Key(r.id), &r.ty);
+        object
+            .filter(|_| entry.is_none_or(|t| !t.user_only))
+            .ok_or_else(|| {
+                villa::Error::not_found(format!(
+                    "There is no {} with the key {} (it was closed, or the key is old).",
+                    r.ty, r.id
+                ))
+            })
     }
 
     /// The commands on the menu of REF's type that GRANTS allow, the default first.
@@ -337,7 +346,9 @@ impl Documents {
 
     /// The lists and presentations of the pane under B, into SUB (the lists' versions now).
     fn watch(&self, e: &Engine, b: BlockId, sub: &mut Sub) {
-        let Some(n) = self.tree.get(b) else { return };
+        let Some(n) = self.tree.get(b).filter(|n| !n.mods.user_only) else {
+            return;
+        };
         match &n.kind {
             Kind::Each { list, .. } => {
                 sub.lists.insert(n.key.part, (*list, list.version_now(e)));

@@ -113,6 +113,44 @@ fn a_choice_draws_the_part_that_is_on_raised_and_the_keys_on_it() {
     }
 }
 
+// Proves: a found part of a text has the tint and the accent's ring under exactly its letters; a text that is cut before
+// it draws no mark; high contrast draws a line under the letters and no tint.
+#[test]
+fn the_found_parts_of_a_text_are_marked_under_their_letters() {
+    for theme in ["dark", "high-contrast"] {
+        for (wide, seen) in [(400.0, true), (40.0, false)] {
+            let (prims, _, t) = drawn(theme, 1.0, move |ui| {
+                let mut b = ui.label("fn retry_after(headers)");
+                b.style(mynd::Style::Code).cut().width(Lp(wide));
+                b.marks(&[(9, 14)]);
+            });
+            let run = prims.iter().find_map(|p| match p {
+                Prim::Text { run, .. } => Some(run.clone()),
+                _ => None,
+            });
+            let run = run.expect("no text");
+            let hc = theme == "high-contrast";
+            let colour = if hc { Token::Fg } else { Token::AccentTint };
+            let colour = t.colour(colour).to_argb();
+            let marks: Vec<_> = prims
+                .iter()
+                .filter_map(|p| match p {
+                    Prim::Quad { rect, fill, .. } if *fill == colour => Some((rect.x, rect.w)),
+                    _ => None,
+                })
+                .collect();
+            if !seen {
+                assert_eq!(marks, [], "{theme}: a mark of letters that are not there");
+                continue;
+            }
+            let at = |i: usize| run.x + run.glyphs[i].x;
+            assert_eq!(marks, [(at(9), at(14) - at(9))], "{theme}");
+            let accent = t.colour(Token::Accent).to_argb();
+            assert_eq!(has_ring(&prims, accent, 1), !hc, "{theme}");
+        }
+    }
+}
+
 // Proves: a choice is one stop of Tab; Left and Right give the command of the part beside the one that is on and stop
 // at the ends; a click on a part runs that part's command and puts the keys on the choice.
 #[test]

@@ -230,9 +230,13 @@ impl Documents {
         match &n.kind {
             Kind::Input { .. } => greidi::text::name(n.mods.hint.as_deref().unwrap_or("")),
             Kind::Button { label, .. } | Kind::Canvas { label, .. } => greidi::text::name(label),
-            Kind::Text { .. } | Kind::Item { .. } | Kind::Show { .. } => {
-                greidi::text::name(&self.text(e, b))
+            Kind::Item { .. } => {
+                let row = self.tree.get(self.row_of_item(b));
+                let says = row.and_then(|n| n.mods.item_row.as_ref());
+                let says = says.map(|says| says.pull(e));
+                greidi::text::name(&says.unwrap_or_else(|| self.text(e, b)))
             }
+            Kind::Text { .. } | Kind::Show { .. } => greidi::text::name(&self.text(e, b)),
             _ => String::new(),
         }
     }

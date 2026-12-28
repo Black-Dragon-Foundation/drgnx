@@ -275,6 +275,8 @@ pub(crate) struct Mods {
     pub gradient: Option<mot::Token>,
     /// A line through a text: what it names is gone.
     pub struck: bool,
+    /// The parts of a text that a search found ([`crate::BlockRef::marks`]).
+    pub marks: Vec<(usize, usize)>,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
@@ -324,6 +326,10 @@ pub(crate) struct Mods {
     pub letters_to_field: bool,
     /// The column says how much room it has ([`crate::Ui::room`]).
     pub room: Option<Rc<RoomSteps>>,
+    /// The block is the row of its list's item ([`crate::Ui::item_row`]): what the item is called.
+    pub item_row: Option<Val<String>>,
+    /// No agent can read the block or what it holds.
+    pub user_only: bool,
 }
 
 /// The steps of a [`crate::Ui::room`], and how many of each the column has reached.

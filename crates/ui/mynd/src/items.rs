@@ -544,8 +544,10 @@ impl Emit<'_> {
                         ellipsize
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
+                    self.marks(b2, b, role, &words, r);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
+                    self.marks(b2, b, role, text, r);
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }
                 if n.mods.struck {
@@ -897,6 +899,62 @@ impl Emit<'_> {
             self.push(p);
         }
         Ok(())
+    }
+
+    /// The marked parts of B's text ([`crate::BlockRef::marks`]) under it, where WORDS, what is drawn of the text, has
+    /// them. High contrast has no tint: there a mark is a line under the letters.
+    fn marks(&mut self, b2: &saman::Blocking, b: BlockId, role: TextRole, words: &str, r: Rect) {
+        let tree = self.tree;
+        let Some(n) = tree.get(b).filter(|n| !n.mods.marks.is_empty()) else {
+            return;
+        };
+        let (t, s) = (self.theme, self.scale);
+        let line = hairline(s) as i32;
+        let run = self.cache.get(b2, self.fonts, role, words, None, s);
+        let m = self.fonts.metrics(b2, role, s);
+        let high = m.ascent.0 + m.descent.0 + 2 * line;
+        let y = r.y + (r.h - high) / 2;
+        // the sub ids 16.. are the lines' of a wrapped text, which has no marks
+        for (i, &(from, to)) in (0u8..100).zip(&n.mods.marks) {
+            let on = |g: &&glitnir::text::PlacedGlyph| (from..to).contains(&(g.cluster as usize));
+            let ends = run.glyphs.iter().filter(on).map(|g| (g.x, g.x + g.adv));
+            let Some((x0, x1)) = ends.reduce(|a, g| (a.0.min(g.0), a.1.max(g.1))) else {
+                continue;
+            };
+            if t.current_rings() {
+                self.push(Prim::Quad {
+                    id: n.key.item(16 + 2 * i),
+                    rect: Rect::new(
+                        Px(r.x + x0),
+                        Px(y + high - 2 * line),
+                        Px(x1 - x0),
+                        Px(2 * line),
+                    ),
+                    radius: 0.0,
+                    fill: t.colour(Token::Fg).to_argb(),
+                });
+                continue;
+            }
+            let radius = Lp(2.0).to_px_f32(s);
+            self.push(Prim::Quad {
+                id: n.key.item(16 + 2 * i),
+                rect: Rect::new(Px(r.x + x0), Px(y), Px(x1 - x0), Px(high)),
+                radius,
+                fill: t.colour(Token::AccentTint).to_argb(),
+            });
+            self.push(Prim::Ring {
+                id: n.key.item(17 + 2 * i),
+                rect: Rect::new(
+                    Px(r.x + x0 - line),
+                    Px(y - line),
+                    Px(x1 - x0 + 2 * line),
+                    Px(high + 2 * line),
+                ),
+                radius: radius + line as f32,
+                width: hairline(s),
+                argb: t.colour(Token::Accent).to_argb(),
+            });
+        }
     }
 
     /// The item [`Emit::text`] pushes, none for no text.

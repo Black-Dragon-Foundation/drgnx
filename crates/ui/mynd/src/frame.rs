@@ -189,8 +189,8 @@ impl Documents {
                 else {
                     continue;
                 };
-                if let Some((_, row)) = items.iter().find(|(key, _)| *key == k) {
-                    selected.insert(*row, has);
+                if let Some((_, item)) = items.iter().find(|(key, _)| *key == k) {
+                    selected.insert(self.row_of_item(*item), has);
                 }
             }
         }
@@ -392,6 +392,19 @@ impl Documents {
             Kind::Each { items, .. } => items.iter().find(|(x, _)| *x == k).map(|(_, id)| *id),
             _ => None,
         }
+    }
+
+    /// The row of a list's item ITEM: the block that says so ([`crate::Ui::item_row`]), else the whole item.
+    pub(crate) fn row_of_item(&self, item: BlockId) -> BlockId {
+        let marked = |b: &BlockId| {
+            let n = self.tree.get(*b);
+            n.is_some_and(|n| n.mods.item_row.is_some())
+        };
+        self.tree
+            .subtree(item)
+            .into_iter()
+            .find(marked)
+            .unwrap_or(item)
     }
 
     /// How many times block B was laid out.

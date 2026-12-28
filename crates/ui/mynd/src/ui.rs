@@ -276,6 +276,16 @@ impl BlockRef<'_> {
     pub fn struck(&mut self) -> &mut Self {
         self.mods(|m| m.struck = true)
     }
+    /// Only the user can read the block and what it holds: the agent API leaves it out.
+    pub fn user_only(&mut self) -> &mut Self {
+        self.mods(|m| m.user_only = true)
+    }
+    /// The parts of a text that a search found, as bytes from and to. The text must be on one line; one whose words
+    /// change is in a [`Ui::switch`] on them.
+    pub fn marks(&mut self, marks: &[(usize, usize)]) -> &mut Self {
+        let marks = marks.to_vec();
+        self.mods(|m| m.marks = marks)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))
@@ -646,6 +656,20 @@ impl<'a> Ui<'a> {
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
         self.each_of(l, true, f)
+    }
+
+    /// The row of a list's item that has more than its row (a heading over the first of a group): a kit's `list_row` that
+    /// the list's selection is drawn on. A click beside it selects nothing, and Tab stops at the list, never at the row. An
+    /// assistive technology calls the item what SAYS computes.
+    pub fn item_row(
+        &mut self,
+        says: impl Fn(&Rd) -> String + 'static,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let says = self.formula(says);
+        let mut b = self.list_row(f);
+        b.mods(|m| m.item_row = Some(says));
+        b
     }
 
     /// IT in its type's presentation.
