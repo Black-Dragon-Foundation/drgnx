@@ -477,10 +477,50 @@ fn a_small_picture_has_one_band() {
     job.damage = vec![rect(20, 25, 2, 10)];
     let (_, cursor, _) = job.paint(&Painters::up_to(4)).unwrap();
     assert_eq!((cursor.threads, cursor.bands), (1, 1));
-    let (size, scene) = lines(400);
+    let (size, scene) = lines(800);
     let (_, large, _) = Job::whole(size, scene).paint(&Painters::up_to(4)).unwrap();
     assert_eq!(large.threads, 4);
     assert!((16..=32).contains(&large.bands), "{large:?}");
+}
+
+/// A picture waits for its last band, whichever thread has it: the system gives the helpers the same turns as the thread
+/// that they help.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_helpers_have_the_priority_of_the_raster_thread() {
+    /// The nice value and the policy of this thread, from the system.
+    fn mine() -> (i32, u32) {
+        let path = "/proc/thread-self/stat";
+        let stat = saman::entry(|b| eitri::fs::read_sys_to_string(b, "/proc", path).unwrap());
+        let stat = stat.unwrap();
+        // the name (field 2) may hold blanks: the fields are counted from its end; these are the fields 19 and 41
+        let (_, rest) = stat.rsplit_once(')').unwrap();
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        (fields[16].parse().unwrap(), fields[38].parse().unwrap())
+    }
+    with_shared(fill);
+    let (size, scene) = lines(60);
+    let seen = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+    let each = Arc::clone(&seen);
+    let p = Painters::exactly(4).at_band(move |_| {
+        let (all, more) = &*each;
+        let me = (std::thread::current().id(), mine());
+        let mut all = saman::lock(all);
+        all.push(me);
+        more.notify_all();
+        // each of the four threads has a band
+        let (all, waited) = more
+            .wait_timeout_while(all, BOUND, |all| all.len() < 4)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(all);
+        assert!(!waited.timed_out(), "a thread did not come");
+    });
+    Job::whole(size, scene).paint(&p).unwrap();
+    let all = saman::lock(&seen.0);
+    let threads: HashSet<ThreadId> = all.iter().map(|(id, _)| *id).collect();
+    assert_eq!(threads.len(), 4);
+    let caller = mine();
+    assert!(all.iter().all(|(_, p)| *p == caller), "{caller:?}: {all:?}");
 }
 
 /// A band panics while others are painted: the picture ends with what the panic said, on whichever thread it was, no thread

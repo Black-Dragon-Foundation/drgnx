@@ -79,6 +79,8 @@ own (the raster and the bands of a picture): `Crew::shared().each(threads, parts
   than threads.
 - The threads are made when a call first asks for that many, and they stay. Between the calls they sleep on a condition:
   no spin, no timer. Several callers share them; the oldest call gets a helper first.
+- The helpers have the priority of the thread that made them, never a lower one: the caller waits for the last part, so it
+  would wait for the least important thread of the machine. To take less of the machine, ask for fewer threads.
 - A part that panics ends the call: the parts that nobody has are dropped, and the answer is `crew::Panicked`.
 - A call blocks its thread: never on the UI thread or on a runtime's worker. Work that can be `'static` and that a task waits
   for goes to `blocking::CPU`.

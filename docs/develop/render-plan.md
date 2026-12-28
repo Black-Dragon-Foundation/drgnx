@@ -170,11 +170,14 @@ wherever the cuts are (`crates/ui/glitnir/tests/bands.rs`).
 3. **The threads take the bands**, one after the other, the raster thread too. They are the process's crew
    (`saman::crew::Crew`), which all windows share. A thread that is slow, or that comes late, holds up one band only.
 
-**How many threads** (`glitnir::paint::Painters`): one for each 512K pixels of work, where a glyph counts as 800 pixels and a
-pixel of a shadow, a path or an icon as 4. There are at most 4 threads, and at most half of the cores: a machine with two
-cores paints with one, and a laptop keeps cores for its compositor. A cursor, a letter or a line of text stays on the raster
-thread, with one band and no other thread. With more than one thread there are about 6 bands for each. The choice does not
-depend on the battery: the same work on fewer cores takes longer, and nothing runs between the pictures.
+**How many threads** (`glitnir::paint::Painters`): one for each 3M pixels of work (about 0.4 to 0.7 ms of a core), where a
+glyph counts as 800 pixels and a pixel of a shadow, a path or an icon as 4. Drawing does not take cores from other programs for
+less. A page of text at 1080p is about 4.5M and has one thread, one at 1440p is about 7.5M and has two, and one at 4K is about
+17M and has four. A scroll of one line copies the rest of the page: it has one thread, and two at 4K. A cursor, a letter or a
+line of text always stays on the raster thread, with one band. There are at most 4 threads, and at most half of the cores: a
+machine with two cores paints with one, and a laptop keeps cores for its compositor. With more than one thread there are
+about 6 bands for each. The choice does not depend on the battery: the same work on fewer cores takes longer, and nothing
+runs between the pictures. The helpers have the priority of the raster thread, which waits for the last band.
 
 **The glyph masks.** The layout looks up each glyph in the atlases anyway, and it leaves the place of the mask in the run
 (`TextRun::masks`, `stafr::place_masks`). The place is good while the atlas has cleared no page since then (`Atlas::epoch`);

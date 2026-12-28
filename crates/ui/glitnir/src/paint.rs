@@ -38,9 +38,10 @@ const WORTH_A_CUT: u64 = 64 * 64;
 /// small part of the rest.
 const MOST: usize = 4;
 
-/// The work that is worth a thread, in pixels that are filled or copied: about 0.15 ms of a processor core. Less than two of
-/// these stay on the raster thread: a cursor, a letter, a line of a small window.
-const SHARE: u64 = 512 * 1024;
+/// The work that is worth a thread, in pixels that are filled or copied: about 0.4 to 0.7 ms of a processor core. Drawing takes
+/// no core from another program for less: what is under two of these stays on the raster thread, as a whole page at 1080p
+/// does. A page at 1440p has two threads, and one at 4K has four.
+const SHARE: u64 = 3 * 1024 * 1024;
 
 /// Told of each band that a thread takes, on that thread, before it paints: its rows.
 type AtBand = Arc<dyn Fn(Range<i32>) + Send + Sync>;

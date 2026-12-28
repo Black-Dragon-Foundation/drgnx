@@ -422,13 +422,13 @@ fn pull_the_thumb(b: &saman::Blocking, app: &mut App, id: u64, y: f32) {
     step(b, app, id, ShellEvent::PointerMotion(pull));
 }
 
-/// What N pictures of a long source file in a 4K window took, each after one STEP and painted by at most THREADS threads;
-/// the numbers are said on stdout, with the work of the last picture.
-fn frames(b: &saman::Blocking, what: Step, n: usize, threads: usize) -> Vec<Took> {
+/// What N pictures of a long source file in a 4K window took, each after one STEP and painted by PAINTERS; the numbers are
+/// said on stdout, with the work of the last picture.
+fn frames(b: &saman::Blocking, what: Step, n: usize, painters: Painters) -> Vec<Took> {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
-    screen.scenes.set_painters(Painters::up_to(threads));
+    screen.scenes.set_painters(painters);
     let id = screen.id;
     if let Step::Bar = what {
         take_the_thumb(b, &mut app, id);
@@ -453,7 +453,7 @@ fn frames(b: &saman::Blocking, what: Step, n: usize, threads: usize) -> Vec<Took
             took
         })
         .collect();
-    let name = format!("{what:?} at 4K, {threads} threads");
+    let name = format!("{what:?} at 4K, {} threads", work.threads);
     let missed = times.iter().filter(|t| t.whole() > VBLANK).count();
     for (part, (middle, p99)) in [
         ("picture", middle_and_p99(&times, Took::whole)),
@@ -489,7 +489,8 @@ fn middle_faults(times: &[Took]) -> u64 {
 /// One thread paints: the pages are counted by thread.
 #[test]
 fn a_picture_takes_no_new_memory() {
-    let twice = |b: &saman::Blocking| [(); 2].map(|()| frames(b, Step::Line, 9, 1));
+    let twice =
+        |b: &saman::Blocking| [(); 2].map(|()| frames(b, Step::Line, 9, Painters::up_to(1)));
     saman::entry(|b| {
         let mut runs = Vec::from(twice(b));
         let other = saman::spawn_thread("test:raster", move |b| twice(b)).unwrap();
@@ -503,12 +504,19 @@ fn a_picture_takes_no_new_memory() {
     .unwrap();
 }
 
-/// The work of a scroll of one line, a jump of the scroll bar and a step of the cursor at 4K, each after others of its kind,
-/// so that every buffer of the window is in use. At most THREADS threads paint.
-fn costs(b: &saman::Blocking, threads: usize) -> [Work; 3] {
+/// The sizes of a window, and what a screen with so many pixels is called.
+const SIZES: [(&str, (i32, i32)); 3] = [
+    ("1080p", (1920, 1080)),
+    ("1440p", (2560, 1440)),
+    ("4K", (3840, 2160)),
+];
+
+/// The work of a scroll of one line, a jump of the scroll bar and a step of the cursor in a window of SIZE, each after others
+/// of its kind, so that every buffer of the window is in use. At most THREADS threads paint.
+fn costs(b: &saman::Blocking, size: (i32, i32), threads: usize) -> [Work; 3] {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
+    let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), size);
     screen.scenes.set_painters(Painters::up_to(threads));
     let id = screen.id;
     let [mut line, mut jump, mut cursor] = [Work::default(); 3];
@@ -532,6 +540,19 @@ fn costs(b: &saman::Blocking, threads: usize) -> [Work; 3] {
     [line, jump, cursor]
 }
 
+/// WORKS as [`costs`] gives them, in words, for a window CALLED so.
+fn in_words(called: &str, works: &[Work; 3]) -> String {
+    let steps = [
+        "a scroll of one line",
+        "a jump of the scroll bar",
+        "a step of the cursor",
+    ];
+    let lines = steps.iter().zip(works);
+    lines
+        .map(|(what, work)| format!("{called}: {what}: {work:?}\n"))
+        .collect()
+}
+
 /// What a picture costs at 4K, in counts, with one thread and with several. No picture is copied on its way to the screen:
 /// the bytes that are copied are only what the buffer of the picture had missed. The masks of the text are found when it is
 /// laid out, and not again. More threads have the same work, but for the items that a cut goes through; a step of the cursor
@@ -539,17 +560,11 @@ fn costs(b: &saman::Blocking, threads: usize) -> [Work; 3] {
 #[test]
 fn what_a_picture_costs_at_4k() {
     saman::entry(|b| {
-        let all = [1, 4, 8].map(|threads| (threads, costs(b, threads)));
-        let mut said = String::new();
-        for (threads, [line, jump, cursor]) in &all {
-            for (what, work) in [
-                ("a scroll of one line", line),
-                ("a jump of the scroll bar", jump),
-                ("a step of the cursor", cursor),
-            ] {
-                said.push_str(&format!("{what}, {threads} threads: {work:?}\n"));
-            }
-        }
+        let all = [1, 4, 8].map(|threads| (threads, costs(b, (3840, 2160), threads)));
+        let said: String = all
+            .iter()
+            .map(|(threads, works)| in_words(&format!("4K, {threads} threads"), works))
+            .collect();
         annall::cli_out(&said).unwrap();
         let picture = 3840 * 2160 * 4;
         for (threads, works) in &all {
@@ -575,8 +590,27 @@ fn what_a_picture_costs_at_4k() {
             assert_eq!(cursor.bands, 1, "{said}");
             // the whole pane is copied, and the text of the whole pane is painted
             assert_eq!(line.threads > 1, *threads > 1, "{said}");
-            assert_eq!(jump.threads, (*threads).min(8) as u64, "{said}");
+            assert!(jump.threads >= (*threads).min(4) as u64, "{said}");
         }
+    })
+    .unwrap();
+}
+
+/// A page in a small window has one painter: no other thread wakes. A larger one has as many as its work is worth, and only a
+/// page at 4K has all four.
+#[test]
+fn a_small_page_has_one_painter() {
+    saman::entry(|b| {
+        let all = SIZES.map(|(called, size)| (called, costs(b, size, 4)));
+        let said: String = all
+            .iter()
+            .map(|(called, works)| in_words(called, works))
+            .collect();
+        annall::cli_out(&said).unwrap();
+        let painters = all.map(|(_, [_, jump, _])| jump.threads);
+        assert_eq!(painters, [1, 2, 4], "{said}");
+        let [(_, small), ..] = all;
+        assert_eq!(small.map(|w| w.bands), [1, 1, 1], "{said}");
     })
     .unwrap();
 }
@@ -585,7 +619,8 @@ fn what_a_picture_costs_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn scroll_p99_under_8_3ms_at_4k() {
     saman::entry(|b| {
-        let (_, p99) = middle_and_p99(&frames(b, Step::Line, 500, 4), Took::whole);
+        let times = frames(b, Step::Line, 500, Painters::up_to(4));
+        let (_, p99) = middle_and_p99(&times, Took::whole);
         assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
     })
     .unwrap();
@@ -595,20 +630,24 @@ fn scroll_p99_under_8_3ms_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn ui_thread_work_per_scroll_frame_under_2ms() {
     saman::entry(|b| {
-        let (middle, _) = middle_and_p99(&frames(b, Step::Line, 500, 4), Took::ui);
+        let times = frames(b, Step::Line, 500, Painters::up_to(4));
+        let (middle, _) = middle_and_p99(&times, Took::ui);
         assert!(middle < Duration::from_millis(2), "{middle:?}");
     })
     .unwrap();
 }
 
 /// The raster's time by the count of threads, for a scroll of one line and for a jump of the scroll bar: the numbers are
-/// said. More threads are never slower than one.
+/// said. Each picture has that many threads, also when its work is worth fewer. More threads are never slower than one.
 #[test]
 #[ignore = "timing: a quiet desktop"]
 fn more_threads_paint_a_picture_sooner_at_4k() {
     saman::entry(|b| {
         for what in [Step::Line, Step::Bar] {
-            let middle = |threads| middle_and_p99(&frames(b, what, 300, threads), |t| t.raster).0;
+            let middle = |threads| {
+                let times = frames(b, what, 300, Painters::exactly(threads));
+                middle_and_p99(&times, |t| t.raster).0
+            };
             let [one, two, four, eight] = [1, 2, 4, 8].map(middle);
             let said = format!("{what:?}: 1: {one:?}, 2: {two:?}, 4: {four:?}, 8: {eight:?}");
             assert!(two < one && four < one && eight < one, "{said}");
