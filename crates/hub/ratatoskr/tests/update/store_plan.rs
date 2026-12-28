@@ -200,8 +200,10 @@ fn store_apply_refuses_a_kept_store_that_is_not_there() {
             eitri::fs::write(b, &second, "").unwrap();
         }
         assert_eq!(eitri::fs::metadata(b, &second).unwrap().len(), 0);
-        // with no state file, a store that is not there is not made here and is no error
+        // with no state file, a store that is not there is not made here and is no error; no store has a numbered folder
         env.vars.remove(TEST_NUMBERS);
+        let numbered = stores.folder(Kind::Decisions);
+        eitri::fs::remove_dir_all(b, numbered.parent().unwrap()).unwrap();
         let applied = plan::apply_with(b, &env, &kept, "c1", false, None).unwrap();
         assert!(applied.is_empty(), "{applied:?}");
     })

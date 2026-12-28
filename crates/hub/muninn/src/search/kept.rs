@@ -418,13 +418,25 @@ mod tests {
     }
 
     /// A schema change of runtime.db: the file is left at a number below the chain's base (as an older binary leaves
-    /// it), and the update, which alone may do it, makes it again, empty, in the next open (what every update that
-    /// changes runtime.db's schema does). From here this test is the update: a start of the hub would refuse it.
-    fn rebuild_runtime_db(hub: &Path) {
-        let c = urdr::open_fixture(&hub.join("runtime.db")).unwrap();
-        c.execute("update meta set value = '6' where key = 'schema'", [])
-            .unwrap();
-        urdr::schema::testing::as_the_update();
+    /// it), and the update, which alone may do it, makes it again, empty (what every update that changes runtime.db's
+    /// schema does). The hub's start after it changes nothing.
+    async fn rebuild_runtime_db(hub: &Path) {
+        let at = hub.join("runtime.db");
+        crate::clock::blocking(move |b| {
+            let c = urdr::open_fixture(&at).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+            drop(c);
+            let update = urdr::schema::Install {
+                commit: "dev",
+                backup_root: at.with_file_name("backup"),
+                by: urdr::schema::By::Update { accept_loss: true },
+                log: urdr::schema::Log::default(),
+            };
+            drop(urdr::schema::open(b, &crate::runtime_db::SCHEMA, &at, &update).unwrap());
+        })
+        .await
+        .unwrap();
     }
 
     fn consent_of(model: &str, bytes: u64) -> Consent {
@@ -491,7 +503,7 @@ mod tests {
                     .unwrap();
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(hub);
+            rebuild_runtime_db(hub).await;
             let (_runtime, (_store, kept)) = start(hub).await;
             assert_eq!(stored_engine_consent(&kept).await, Some(consent));
             let ready = Installs::new(kept)
@@ -516,7 +528,7 @@ mod tests {
                 store_consent(&kept, &consent).await;
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(dir.path());
+            rebuild_runtime_db(dir.path()).await;
             let (_runtime, (_store, kept)) = start(dir.path()).await;
             assert_eq!(stored_consent(&kept).await, Some(consent));
         })
@@ -533,7 +545,7 @@ mod tests {
                 put_pin(&kept, "team", "cd34").await;
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(dir.path());
+            rebuild_runtime_db(dir.path()).await;
             let (_runtime, (_store, kept)) = start(dir.path()).await;
             assert_eq!(pin(&kept, "desk").await.as_deref(), Some("ab12"));
             assert!(del_pin(&kept, "desk").await);

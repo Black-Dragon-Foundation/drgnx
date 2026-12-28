@@ -462,11 +462,12 @@ impl Host for Fake {
         self.note(format!("start-holding={}", self.holding.get()));
         drop(leases);
         self.holding.set(false);
-        // a hub opens its stores at once: a lease that the update still holds refuses it
+        // a hub opens its stores at once: a lease that the update still holds refuses it. A store that the test holds as
+        // another program is left out
         let stores = Stores::of(b, &self.env)?;
         for kind in Kind::ALL {
             let file = stores.file(kind);
-            if eitri::fs::present(b, &file) {
+            if eitri::fs::present(b, &file) && !in_use::held_by_a_left_over(b, &file) {
                 drop(
                     urdr::take_lease(b, &file)
                         .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?,
@@ -555,7 +556,7 @@ impl Host for Fake {
 
     fn say(&self, line: &str) {
         self.said.borrow_mut().push(line.to_string());
-        if self.die_on.get().is_some_and(|at| line.starts_with(at)) {
+        if self.die_on.get().is_some_and(|at| line.contains(at)) {
             std::process::abort();
         }
     }

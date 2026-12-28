@@ -663,4 +663,35 @@ mod tests {
         })
         .unwrap();
     }
+
+    // the excise searches these: what a way back serves again, without the journals, the worktrees and the key
+    #[test]
+    fn the_older_folders_of_the_hub_stores_are_found_and_those_in_use_are_not() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (data, hub) = (d.path().join("data"), d.path().join("hub"));
+            let put = |name: &str| {
+                let file = hub.join(name);
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                eitri::replace_file(b, &file, b"a store").unwrap();
+                file
+            };
+            // no state file: each store is at its first place, so each numbered folder is an older one
+            put("jobs.db");
+            put("streams/seg");
+            let jobs = put("stores/jobs.1/jobs.db");
+            let wal = put("stores/jobs.1/jobs.db-wal");
+            put("stores/jobs.1/notes.txt");
+            let segment = put("stores/streams.1/seg");
+            put("stores/streams.1/seal.key");
+            put("stores/streams.1/journals/j");
+            put("stores/streams.1/worktrees/w/f");
+            put("stores/other.1/other.db");
+            let found = other_hub_files(b, &data, &hub).unwrap();
+            let mut want = vec![jobs, wal, segment];
+            want.sort();
+            assert_eq!(found, want);
+        })
+        .unwrap();
+    }
 }

@@ -28,6 +28,11 @@ fn held(b: &saman::Blocking, file: &Path) -> eitri::LockFile {
     f
 }
 
+/// Whether the test holds FILE as a program that was left over ([`held`]), and not the update itself.
+pub(super) fn held_by_a_left_over(b: &saman::Blocking, file: &Path) -> bool {
+    eitri::fs::read(b, writer_file(file)).is_ok_and(|said| said == HOLDER.to_string().as_bytes())
+}
+
 fn names_it(why: &str, file: &Path) {
     assert!(why.contains(&file.display().to_string()), "{why}");
     assert!(why.contains(&format!("process {HOLDER}")), "{why}");
