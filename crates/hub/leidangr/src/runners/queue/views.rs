@@ -1341,8 +1341,7 @@ impl Queue {
         st: &mut Core,
         runner: &str,
         range: hofr::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<super::super::telemetry::Answered>> {
         let Some(r) = st.runners.get(runner) else {
             return Err(villa::Error::not_found(format!("no runner {runner}")));
         };

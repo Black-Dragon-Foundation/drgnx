@@ -218,6 +218,7 @@ mod tests {
                 items: 1,
                 bytes: 5 << 30,
                 evictable_bytes: 5 << 30,
+                measuring: 1,
             }],
             items: vec![DiskItem {
                 id: "build:s1".into(),
@@ -254,6 +255,7 @@ mod tests {
                 what: "podman images".into(),
                 bytes: 3 << 30,
             }],
+            stuck: vec!["b2/target: its parts did not become one folder".into()],
             quota_short: Some(forseti::disk::QuotaShort {
                 budget: forseti::disk::plan::Budget::Total,
                 over: 9 << 30,
@@ -862,6 +864,7 @@ mod tests {
                     from: 1,
                     to: 2,
                     step_ms: 1000,
+                    room_bytes: 1 << 19,
                 },
             },
             Frame::TelemetryRanged {
@@ -880,6 +883,8 @@ mod tests {
                         }],
                     }],
                     markers: vec![],
+                    next: Some(2),
+                    missing: vec!["2026-12-27.bin".into()],
                 },
             },
             Frame::Rules {

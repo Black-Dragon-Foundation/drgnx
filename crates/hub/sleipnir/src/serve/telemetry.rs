@@ -1538,6 +1538,7 @@ mod tests {
                     from: 0,
                     to: 2000,
                     step_ms: 0,
+                    room_bytes: 0,
                 },
             );
             let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
@@ -1657,6 +1658,7 @@ mod tests {
                     from: 0,
                     to: 1000,
                     step_ms: 0,
+                    room_bytes: 0,
                 },
             );
             assert_eq!(r.markers.len(), 1);
@@ -1825,6 +1827,7 @@ mod tests {
                     from: now - 60_000,
                     to: now + 60_000,
                     step_ms: 0,
+                    room_bytes: 0,
                 },
             })
             .unwrap();

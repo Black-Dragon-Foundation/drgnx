@@ -29,7 +29,7 @@ struct Watch {
 pub struct Relay {
     next: u64,
     watches: BTreeMap<u64, Watch>,
-    waiting: BTreeMap<u64, (String, oneshot::Sender<TelemetryHistory>)>,
+    waiting: BTreeMap<u64, (String, oneshot::Sender<Answered>)>,
 }
 
 impl Relay {
@@ -66,7 +66,7 @@ impl Relay {
     }
 
     /// A range asked of RUNNER: the id to send and the receiver of its answer.
-    pub fn range(&mut self, runner: &str) -> (u64, oneshot::Receiver<TelemetryHistory>) {
+    pub fn range(&mut self, runner: &str) -> (u64, oneshot::Receiver<Answered>) {
         self.next += 1;
         let (tx, rx) = oneshot::channel();
         self.waiting.insert(self.next, (runner.to_string(), tx));
@@ -168,9 +168,30 @@ fn marker_of(m: Marker) -> TelemetryMarker {
     }
 }
 
+/// What a runner answered to a range: its history, and where it stopped, when one line of the wire did not hold the rest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answered {
+    pub history: TelemetryHistory,
+    pub next: Option<u64>,
+}
+
+impl Answered {
+    /// The history as one page of at most LIMIT points in a series and BUDGET bytes, and where the next page starts: what this
+    /// one left out, else END, the end of the window that was asked for (none: it is the last one).
+    pub fn page(
+        self,
+        limit: usize,
+        budget: usize,
+        end: Option<u64>,
+    ) -> (TelemetryHistory, Option<u64>) {
+        let (page, cut) = self.history.cut_window(limit, budget);
+        (page, cut.or(end))
+    }
+}
+
 /// The wire's history for what a runner stored.
-pub fn history_of(r: Ranged) -> TelemetryHistory {
-    TelemetryHistory {
+pub fn history_of(r: Ranged) -> Answered {
+    let history = TelemetryHistory {
         series: r
             .series
             .into_iter()
@@ -193,6 +214,11 @@ pub fn history_of(r: Ranged) -> TelemetryHistory {
             .collect(),
         markers: r.markers.into_iter().map(marker_of).collect(),
         next: None,
+        missing: vec![],
+    };
+    Answered {
+        history,
+        next: r.next,
     }
 }
 
@@ -331,11 +357,11 @@ mod tests {
                             last: 2.0,
                         }],
                     }],
-                    markers: vec![],
+                    ..Default::default()
                 },
             },
         );
-        let h = rx.try_recv().unwrap();
+        let h = rx.try_recv().unwrap().history;
         assert_eq!(h.series[0].level, "runner");
         assert_eq!(
             h.series[0].points,
@@ -347,6 +373,38 @@ mod tests {
                 last: 2.0
             }]
         );
+    }
+
+    /// [D] pure (review of 2026-12-28: a long history was over one line of the wire) A runner that stopped says where: the next
+    /// page starts there. A page that the hub cuts itself starts the next one at its own cut, which is before.
+    #[test]
+    fn a_page_goes_on_where_the_runner_stopped() {
+        let points = |n: u64| Ranged {
+            series: vec![Series {
+                level: Level::Runner,
+                id: "runner".into(),
+                metric: "cpu".into(),
+                points: (1..=n)
+                    .map(|t| Point {
+                        t,
+                        min: 0.5,
+                        max: 3.0,
+                        mean: 1.0,
+                        last: 2.0,
+                    })
+                    .collect(),
+            }],
+            next: Some(9),
+            missing: vec!["2026-12-27.bin".into()],
+            ..Default::default()
+        };
+        let page = |n: u64, limit: usize| history_of(points(n)).page(limit, 1 << 19, Some(50));
+        let (h, next) = page(4, 4);
+        assert_eq!((h.series[0].points.len(), next), (4, Some(9)));
+        assert_eq!(h.missing, ["2026-12-27.bin"]);
+        assert_eq!(page(4, 2).1, Some(3), "the hub's own cut");
+        let whole = history_of(Ranged::default());
+        assert_eq!(whole.page(4, 1 << 19, Some(50)).1, Some(50), "the end");
     }
 
     /// [D] pure: a lost link ends its runner's watches and drops its waiters, and no other runner's.

@@ -1,13 +1,16 @@
-//! test-pattern: pure (D): one line of many builds on one runner. Each build starts from the closest result, and after each
-//! one come the books of a runner: the sync, the flat folder and the disk plan. The files and the clock are the test's.
+//! test-pattern: pure (D) and property (P): one line of many builds on one runner. Each build starts from the closest result,
+//! and after each one come the books of a runner: the sync, the flat folder, the read of the sizes and the disk plan. The
+//! files and the clock are the test's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use proptest::prelude::*;
+
 use super::*;
-use crate::disk::plan::{Df, Pass, PlanPins, plan};
+use crate::disk::plan::{Df, Evict, Pass, PlanPins, plan_noted};
 use crate::disk::policy::{DiskPolicy, builtin};
 use crate::disk::value::Entry;
-use crate::disk::{DiskItem, ItemKind};
+use crate::disk::{DiskItem, ItemKind, Sizing};
 use crate::model::{JobTrust, MachineRole};
 
 const GB: u64 = 1_000_000_000;
@@ -23,6 +26,9 @@ struct Folder {
     used: u64,
     /// The number of a flat folder: the later one has the higher number.
     flat: Option<u64>,
+    /// What its last read said, and whether that is its size now.
+    bytes: u64,
+    read: bool,
 }
 
 /// A test that waits or runs for a long time over one build.
@@ -42,6 +48,9 @@ struct Line {
     disk: BTreeMap<Part, Folder>,
     flats: u64,
     tests: Vec<Test>,
+    /// What the runner's luck comes from: how many sizes one look reads, and which joins fail. None: it reads all of them,
+    /// and no join fails.
+    dice: Option<u64>,
 }
 
 impl Line {
@@ -57,7 +66,17 @@ impl Line {
             disk: BTreeMap::new(),
             flats: 0,
             tests: vec![],
+            dice: None,
         }
+    }
+
+    /// A number under N; none when nothing is left to luck.
+    fn die(&mut self, n: u64) -> Option<u64> {
+        let d = self.dice.as_mut()?;
+        *d = d
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        Some((*d >> 33) % n)
     }
 
     fn place() -> Place {
@@ -96,6 +115,8 @@ impl Line {
             made: self.now,
             used: self.now,
             flat: None,
+            bytes: 0,
+            read: false,
         };
         self.disk.insert(own, folder);
         for p in from.iter().flat_map(|r| r.state.parts()) {
@@ -147,6 +168,10 @@ impl Line {
             let Some((name, from)) = first else {
                 return;
             };
+            // one that fails is tried again after the next build
+            if self.die(4) == Some(0) {
+                return;
+            }
             let mut files = BTreeMap::new();
             // the top part comes first, and its file hides the ones of the same name under it
             for (file, by) in from.iter().flat_map(|p| &self.disk[p].files) {
@@ -154,11 +179,17 @@ impl Line {
             }
             self.flats += 1;
             let flat = Part(format!("{}.flat{}", from[0].0, self.flats));
+            // the parts and the older flat folders have files of the new one
+            for (p, f) in &mut self.disk {
+                f.read &= f.flat.is_none() && !from.contains(p);
+            }
             let folder = Folder {
                 files,
                 made: self.now,
                 used: self.now,
                 flat: Some(self.flats),
+                bytes: 0,
+                read: false,
             };
             self.disk.insert(flat.clone(), folder);
             self.event(&Event::Flattened { name, from, flat });
@@ -166,7 +197,7 @@ impl Line {
     }
 
     /// The bytes of each folder as the runner counts them: a file that has a name in more than one counts at the last flat one.
-    fn sizes(&self) -> BTreeMap<&Part, u64> {
+    fn sizes(&self) -> BTreeMap<Part, u64> {
         let mut by_age: Vec<(&Part, &Folder)> = self.disk.iter().collect();
         by_age.sort_by_key(|(_, f)| std::cmp::Reverse(f.flat));
         let mut seen = BTreeSet::new();
@@ -174,7 +205,7 @@ impl Line {
             .into_iter()
             .map(|(p, f)| {
                 let own = f.files.iter().filter(|file| seen.insert(*file)).count();
-                (p, own as u64 * GB)
+                (p.clone(), own as u64 * GB)
             })
             .collect()
     }
@@ -183,15 +214,48 @@ impl Line {
         self.sizes().values().sum()
     }
 
+    /// One look of the runner at the sizes that are not read, the flat folders first.
+    fn read_some(&mut self) {
+        let sizes = self.sizes();
+        let most = self.die(4).map_or(usize::MAX, |n| n as usize);
+        let mut owed: Vec<(&Part, &mut Folder)> =
+            self.disk.iter_mut().filter(|(_, f)| !f.read).collect();
+        owed.sort_by_key(|(_, f)| std::cmp::Reverse(f.flat));
+        for (p, f) in owed.into_iter().take(most) {
+            (f.bytes, f.read) = (sizes[p], true);
+        }
+    }
+
     /// The parts that a job reads.
     fn read(&self) -> BTreeSet<Part> {
         let tests = self.tests.iter();
         tests.flat_map(|t| t.parts.iter().cloned()).collect()
     }
 
-    /// What no record names goes, then what the disk plan takes. Jobs run at every moment: the runner is never idle.
+    /// What no record names goes, then what the disk plan takes, until every size is read and the plan takes nothing. Jobs
+    /// run at every moment: the runner is never idle.
     fn keeps_its_limit(&mut self) {
-        self.sweep();
+        for _ in 0..1000 {
+            self.sweep();
+            self.read_some();
+            let out = self.pass();
+            for e in &out {
+                let part = Part(e.id.clone());
+                let names: Vec<Name> = self.results.users(&part).map(|r| r.name.clone()).collect();
+                for name in names {
+                    self.event(&Event::Evict { name });
+                }
+            }
+            self.sweep();
+            if out.is_empty() && self.disk.values().all(|f| f.read) {
+                return;
+            }
+        }
+        panic!("the books of the runner never end");
+    }
+
+    /// What a pass takes now. The total that it goes by is never under what the disk holds.
+    fn pass(&self) -> Vec<Evict> {
         let spare = self.results.spare();
         let read = self.read();
         let held = |p: &&Part| !spare.contains(*p) || read.contains(*p);
@@ -204,7 +268,6 @@ impl Line {
             latest: ids(last.into_iter().flat_map(|r| r.state.parts()).collect()),
             ..PlanPins::default()
         };
-        let sizes = self.sizes();
         let items: Vec<Entry> = self
             .disk
             .iter()
@@ -214,14 +277,17 @@ impl Line {
                     kind: ItemKind::Output,
                     owner: "p".into(),
                     machine: String::new(),
-                    bytes: sizes[p],
+                    bytes: folder.bytes,
                     last_used: folder.used,
                     created: folder.made,
                     name: None,
                     budget_bytes: None,
                     shared: 0,
                     family: None,
-                    sizing: Default::default(),
+                    sizing: match folder.read {
+                        true => Sizing::default(),
+                        false => Sizing::Measuring,
+                    },
                     trust: JobTrust::Private,
                 },
                 cost_s: None,
@@ -239,25 +305,60 @@ impl Line {
             idle: false,
             now: self.now,
         };
-        for e in plan(&pass, &items, &pins, &self.policy) {
-            let part = Part(e.id);
-            let names: Vec<Name> = self.results.users(&part).map(|r| r.name.clone()).collect();
-            for name in names {
-                self.event(&Event::Evict { name });
-            }
+        // a limit of nothing is over at every total that the plan goes by
+        let none = DiskPolicy {
+            quota: Some(0),
+            ..self.policy.clone()
+        };
+        let (out, short) = plan_noted(&pass, &items, &pins, &none);
+        if !out.is_empty() || !short.is_empty() {
+            let counted: u64 = items.iter().map(|e| e.item.bytes).sum();
+            let real = self.bytes();
+            assert!(counted >= real, "it goes by {counted} of {real} bytes");
         }
-        self.sweep();
+        plan_noted(&pass, &items, &pins, &self.policy).0
     }
 
     fn sweep(&mut self) {
         let (named, read) = (self.results.parts(), self.read());
-        self.disk
-            .retain(|p, _| named.contains(&p) || read.contains(p));
+        let mut flat_went = false;
+        self.disk.retain(|p, f| {
+            let stays = named.contains(&p) || read.contains(p);
+            flat_went |= !stays && f.flat.is_some();
+            stays
+        });
+        // the files that a flat folder counted for others count there
+        if flat_went {
+            for f in self.disk.values_mut() {
+                f.read = false;
+            }
+        }
     }
 
     fn deepest(&self) -> usize {
         let all = self.results.records().iter();
         all.map(|r| r.state.parts().count()).max().unwrap_or(0)
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    // [P] (review of the flat folder, 2026-12-28: the total was far too low between two reads) The sizes come late, some at a
+    // time, and joins fail. At no look does the plan go by a total under what the disk holds, no build is cold, and the
+    // runner is under its limit each time that all sizes are read.
+    #[test]
+    fn sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low(seed in any::<u64>()) {
+        let limit = 80 * GB;
+        let mut line = Line::new(Depth::of(64, 8), limit);
+        line.dice = Some(seed);
+        for n in 0..60 {
+            let far = line.build(n);
+            prop_assert!(n == 0 || far.is_some(), "build {n} is cold");
+            prop_assert!(line.deepest() <= 8, "build {n}: {} parts", line.deepest());
+            let bytes = line.bytes();
+            prop_assert!(bytes <= limit, "build {n}: {bytes} of {limit} bytes");
+        }
     }
 }
 

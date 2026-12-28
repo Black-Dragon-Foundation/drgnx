@@ -68,6 +68,27 @@ fn a_tree_goes_in_slices_of_the_budget_and_one_entry_and_a_link_is_not_followed(
     .unwrap();
 }
 
+/// (review of the flat folder, 2026-12-28) The removal of one name of a file frees nothing while another name is left: a file
+/// that has a name outside the tree is not freed, and one with two names in it is freed one time, at the last of them.
+#[test]
+fn a_name_of_a_file_that_has_another_name_frees_nothing() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        for name in ["kept", "twice"] {
+            std::fs::write(tree.join(name), vec![1u8; 64 * 1024]).unwrap();
+        }
+        std::fs::hard_link(tree.join("kept"), dir.path().join("outside")).unwrap();
+        std::fs::hard_link(tree.join("twice"), tree.join("again")).unwrap();
+        let want = blocks(&tree) + blocks(&tree.join("twice"));
+        let s = remove_tree_slice(b, dir.path(), Path::new("tree"), u64::MAX).unwrap();
+        assert!(s.done, "{s:?}");
+        assert_eq!(s.bytes, want);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_tree_smaller_than_a_slice_goes_in_one_and_a_missing_one_is_not_found() {
     saman::entry(|b| {

@@ -1279,6 +1279,24 @@ fn read_size(
     kind: ItemKind,
     seen: Option<eitri::FilesSeen>,
 ) -> Size {
+    let once = seen.clone();
+    read_size_by(b, at, kind, seen, &|out_of_time| match &once {
+        Some(seen) => eitri::tree_extents_once(at, ITEM_EXTENTS, out_of_time, &mut seen.clone()),
+        None => eitri::tree_extents(at, ITEM_EXTENTS, out_of_time),
+    })
+}
+
+/// The walk of a folder's extent map, until its argument says that its time is over.
+type ExtentWalk<'a> = &'a dyn Fn(&dyn Fn() -> bool) -> io::Result<eitri::Extents>;
+
+/// [`read_size`] with its walk of the extent map.
+fn read_size_by(
+    b: &saman::Blocking,
+    at: &Path,
+    kind: ItemKind,
+    seen: Option<eitri::FilesSeen>,
+    extents: ExtentWalk<'_>,
+) -> Size {
     let start = stund::now();
     let out_of_time = || stund::now().saturating_sub(start) >= ITEM_BUDGET;
     let blocks = |sizing: Sizing, links: Option<eitri::Links>| {
@@ -1312,17 +1330,13 @@ fn read_size(
     let by_blocks = Sizing::Known {
         measure: Measure::Blocks,
     };
-    let extents = || match &seen {
-        Some(seen) => eitri::tree_extents_once(at, ITEM_EXTENTS, &out_of_time, &mut seen.clone()),
-        None => eitri::tree_extents(at, ITEM_EXTENTS, &out_of_time),
-    };
     // each byte is counted once, at the holder that its removal frees (disk budget, option B): a file that a copy and its
     // blob alone hold (link count 2, or 1) is the copy's; a file of two copies or more (link count 3 and up) and a blob
     // that no copy holds (link count 1) are the store's. A copy's size is what its removal frees.
     match kind {
         ItemKind::Artifact => blocks(by_blocks, Some(eitri::Links::UpTo(2))),
         ItemKind::Blobs => blocks(by_blocks, Some(eitri::Links::Except(2))),
-        _ => match extents() {
+        _ => match extents(&out_of_time) {
             Ok(e) if e.complete && e.mapped => Size {
                 bytes: e.exclusive,
                 shared: e.shared,
@@ -2732,6 +2746,32 @@ pub(crate) mod tests {
             );
             let small = r.get("outputs/small").unwrap().0;
             assert!(matches!(small.sizing, Sizing::Known { .. }), "{small:?}");
+        })
+        .unwrap();
+    }
+
+    // [D] (review of the flat folder, 2026-12-28) A walk of the extent map that used all its time says nothing of the time for
+    // the walk of the blocks: that one counts every file.
+    #[test]
+    fn the_walk_of_the_blocks_has_its_own_time_after_the_one_of_the_extents() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            for f in 0..10 {
+                eitri::replace_file(b, &t.path().join(f.to_string()), &[1u8; 64 << 10]).unwrap();
+            }
+            // every reading moves 1 s
+            let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
+            let too_long = |out_of_time: &dyn Fn() -> bool| {
+                while !out_of_time() {}
+                Ok(eitri::Extents {
+                    mapped: true,
+                    ..Default::default()
+                })
+            };
+            let seen = Some(eitri::FilesSeen::default());
+            let size = read_size_by(b, t.path(), ItemKind::Output, seen, &too_long);
+            assert!(size.bytes >= 10 * (64 << 10), "{size:?}");
+            assert!(matches!(size.sizing, Sizing::Unreadable { .. }), "{size:?}");
         })
         .unwrap();
     }

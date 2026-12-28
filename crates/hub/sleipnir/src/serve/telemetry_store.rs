@@ -300,7 +300,20 @@ impl Store {
 
     /// The history RANGE asks for from the stored files; see [`ranged`].
     pub fn range(&self, b: &saman::Blocking, r: &Range) -> Ranged {
-        ranged(self.read(b, r.from, r.to), r)
+        self.range_with(b, r, vec![])
+    }
+
+    /// [`Store::range`] with MORE, the records that are in no file yet.
+    pub fn range_with(&self, b: &saman::Blocking, r: &Range, more: Vec<Record>) -> Ranged {
+        let mut recs = self.read(b, r.from, r.to);
+        recs.extend(more.into_iter().filter(|rec| {
+            let t = match rec {
+                Record::Bucket { b, .. } => b.t,
+                Record::Marker(m) => m.at_ms,
+            };
+            t >= r.from && t < r.to
+        }));
+        ranged(recs, r)
     }
 }
 
@@ -369,12 +382,17 @@ pub fn ranged(recs: Vec<Record>, r: &Range) -> Ranged {
                 .collect(),
         })
         .collect();
-    Ranged { series, markers }
+    Ranged {
+        series,
+        markers,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn bucket(t: u64, v: f64, max: f64) -> Record {
         Record::Bucket {
@@ -523,6 +541,200 @@ mod tests {
         .unwrap();
     }
 
+    /// The answers to R from S and MORE, each from where the one before it stopped, until one says that it is whole.
+    fn answers(b: &saman::Blocking, s: &Store, r: &Range, more: &[Record]) -> Vec<Ranged> {
+        let mut out = vec![];
+        let mut from = r.from;
+        loop {
+            let got = s.range_with(b, &Range { from, ..r.clone() }, more.to_vec());
+            let next = got.next;
+            out.push(got);
+            let Some(at) = next else {
+                return out;
+            };
+            assert!(at > from && at < r.to, "from {from} to {at}");
+            from = at;
+        }
+    }
+
+    /// ALL as one history.
+    fn joined(all: Vec<Ranged>) -> Ranged {
+        let mut series: BTreeMap<(String, String), Series> = BTreeMap::new();
+        let mut out = Ranged::default();
+        for one in all {
+            for s in one.series {
+                let key = (s.id.clone(), s.metric.clone());
+                match series.get_mut(&key) {
+                    Some(of) => of.points.extend(s.points),
+                    None => drop(series.insert(key, s)),
+                }
+            }
+            out.markers.extend(one.markers);
+        }
+        out.series = series.into_values().collect();
+        out
+    }
+
+    /// RANGED as the line of its frame.
+    fn line(ranged: &Ranged) -> Vec<u8> {
+        let mut wire = Vec::new();
+        let frame = hofr::Frame::TelemetryRanged {
+            id: u64::MAX,
+            ranged: ranged.clone(),
+        };
+        hofr::FrameWriter::new(&mut wire).write(&frame).unwrap();
+        wire
+    }
+
+    /// [D] (review of 2026-12-28: a day of 300,000 points was one line of 32 MB, and the hub ended the link at 16 MiB) Each
+    /// answer is a frame that the hub reads, and all of them together are the whole day.
+    #[test]
+    fn the_history_of_a_busy_day_is_frames_that_the_hub_reads() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let day: Vec<Record> = (0..300_000u64)
+                .map(|i| bucket(i * 250, i as f64 / 7.0, i as f64 / 3.0))
+                .collect();
+            s.append(b, &day).unwrap();
+            let r = Range {
+                level: Level::Job,
+                ids: vec![],
+                from: 0,
+                to: DAY_MS,
+                step_ms: 0,
+                room_bytes: 0,
+            };
+            let all = answers(b, &s, &r, &[]);
+            for one in &all {
+                let wire = line(one);
+                let read = hofr::FrameReader::new(&wire[..]).read();
+                let e = read.as_ref().err().map(ToString::to_string);
+                assert_eq!(e, None, "{} bytes", wire.len());
+            }
+            let points = &joined(all).series[0].points;
+            assert_eq!(points.len(), day.len());
+            assert!(points.is_sorted_by(|a, b| a.t < b.t));
+        })
+        .unwrap();
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// [P] (the same review) Records of two days in any order, some of them in no file yet, points as stored and in
+        /// windows: an answer is no longer than its room, except when it is one window, and the answers together are the
+        /// same as the one answer that has room for all.
+        #[test]
+        fn the_answers_of_a_range_are_the_whole_range(
+            recs in prop::collection::vec((0u8..4, 0u64..40, 0u8..3, 0u32..100), 0..300),
+            stored in 0usize..300,
+            step_ms in prop::sample::select(vec![0u64, 7]),
+            room_bytes in 16_500u64..24_000,
+            (from, ids) in (0u64..10, prop::sample::select(vec![vec![], vec!["1".to_string()]])),
+        ) {
+            saman::entry(|b| {
+                let start = DAY_MS - 20;
+                let recs: Vec<Record> = recs
+                    .into_iter()
+                    .map(|(what, t, id, v)| match (what, bucket(start + t, f64::from(v) / 7.0, 100.0)) {
+                        (0, _) => Record::Marker(Marker {
+                            at_ms: start + t,
+                            id: id.to_string(),
+                            kind: "paused".into(),
+                            detail: v.to_string(),
+                        }),
+                        (_, Record::Bucket { metric, b, .. }) => Record::Bucket {
+                            level: if what == 1 { Level::Slot } else { Level::Job },
+                            id: id.to_string(),
+                            metric,
+                            b,
+                        },
+                        (_, m) => m,
+                    })
+                    .collect();
+                let (files, more) = recs.split_at(stored.min(recs.len()));
+                let t = tempfile::tempdir().unwrap();
+                let s = Store::at(t.path());
+                s.append(b, files).unwrap();
+                let r = Range {
+                    level: Level::Job,
+                    ids,
+                    from: start + from,
+                    to: start + 35,
+                    step_ms,
+                    room_bytes,
+                };
+                let whole = s.range_with(b, &Range { room_bytes: 0, ..r.clone() }, more.to_vec());
+                assert_eq!(whole.next, None);
+                let marks = recs.iter().filter(|rec| match rec {
+                    Record::Marker(m) => {
+                        (r.from..r.to).contains(&m.at_ms) && (r.ids.is_empty() || r.ids.contains(&m.id))
+                    }
+                    Record::Bucket { .. } => false,
+                });
+                assert_eq!(whole.markers.len(), marks.count());
+                let all = answers(b, &s, &r, more);
+                for one in &all {
+                    let window = |t: u64| if step_ms == 0 { t } else { t - t % step_ms };
+                    let points = one.series.iter().flat_map(|s| s.points.iter().map(|p| p.t));
+                    let marks = one.markers.iter().map(|m| window(m.at_ms));
+                    let windows: std::collections::BTreeSet<u64> = points.chain(marks).collect();
+                    let len = line(one).len() as u64;
+                    assert!(len <= room_bytes || windows.len() == 1, "{len} of {room_bytes}");
+                }
+                assert_eq!(joined(all), whole);
+            })
+            .unwrap();
+        }
+    }
+
+    /// [D] (task bl-60i7l: only the runner's log named a day that it could not read) The answer names the file, and it has the
+    /// other days.
+    #[test]
+    fn a_day_file_that_cannot_be_read_is_named_in_the_answer() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            eitri::fs::create_dir(b, t.path().join("1970-01-01.bin")).unwrap();
+            s.append(b, &[bucket(DAY_MS + 5, 1.0, 1.0)]).unwrap();
+            let r = Range {
+                level: Level::Job,
+                ids: vec![],
+                from: 0,
+                to: 2 * DAY_MS,
+                step_ms: 0,
+                room_bytes: 0,
+            };
+            let got = s.range_with(b, &r, vec![]);
+            assert_eq!(got.missing, ["1970-01-01.bin"]);
+            assert_eq!(got.series.len(), 1);
+            let day_2 = s.range_with(b, &Range { from: DAY_MS, ..r }, vec![]);
+            assert!(day_2.missing.is_empty(), "{:?}", day_2.missing);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the same review) A write that was cut leaves a part of a record at the end of the file. The next write starts at a
+    /// whole record, so each record after it is read.
+    #[test]
+    fn the_records_after_a_cut_write_are_read() {
+        use std::io::Write as _;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let day: Vec<Record> = (0..3).map(|i| bucket(i * 400, 1.0, 1.0)).collect();
+            s.append(b, &day[..1]).unwrap();
+            let file = t.path().join("1970-01-01.bin");
+            let mut f = eitri::open_append(b, &file, None).unwrap();
+            f.write_all(&[1; 10]).unwrap();
+            drop(f);
+            s.append(b, &day[1..]).unwrap();
+            assert_eq!(s.read(b, 0, DAY_MS), day);
+        })
+        .unwrap();
+    }
+
     /// [D] pure (a folder): the stored series never loses a peak; a range as stored hands back each bucket's own
     /// min, max, mean and last.
     #[test]
@@ -557,6 +769,7 @@ mod tests {
                     from: 0,
                     to: 10_000,
                     step_ms: 0,
+                    room_bytes: 0,
                 },
             );
             assert_eq!(r.series.len(), 1);
@@ -636,6 +849,7 @@ mod tests {
                     from: 10_000,
                     to: 30_000,
                     step_ms: 5000,
+                    room_bytes: 0,
                 },
             );
             assert_eq!(r.series.len(), 1, "one id, one metric");

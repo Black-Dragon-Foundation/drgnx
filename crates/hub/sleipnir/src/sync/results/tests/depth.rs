@@ -6,20 +6,20 @@ use std::collections::BTreeMap;
 use super::*;
 
 /// The source files of the line of builds; the build of the tree N makes the output that has the name of its file.
-const NAMES: [&str; 26] = [
+pub(super) const NAMES: [&str; 26] = [
     "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
     "t", "u", "v", "w", "x", "y", "z",
 ];
 
 /// The tree of the change N: one file away from the tree before it, and further from every other.
-fn tree(n: usize) -> Vec<(&'static str, &'static str)> {
+pub(super) fn tree(n: usize) -> Vec<(&'static str, &'static str)> {
     let files = NAMES.iter().enumerate();
     files
         .map(|(i, f)| (*f, if i < n { "new" } else { "old" }))
         .collect()
 }
 
-fn job(n: usize) -> String {
+pub(super) fn job(n: usize) -> String {
     format!("b{n:02}")
 }
 

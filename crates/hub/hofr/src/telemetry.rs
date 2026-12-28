@@ -137,13 +137,22 @@ pub struct Range {
     /// The width of a point; 0: the stored width.
     #[serde(default)]
     pub step_ms: u64,
+    /// The most bytes of the answer's line, for a reader that hands on less than one line holds; 0: the bound of the wire.
+    #[serde(default)]
+    pub room_bytes: u64,
 }
 
-/// The history a range found.
+/// The history a range found, as much of it as one line of the wire holds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ranged {
     pub series: Vec<Series>,
     pub markers: Vec<Marker>,
+    /// Where the answer stopped (epoch milliseconds): nothing from here on is in it. None: it is whole.
+    #[serde(default)]
+    pub next: Option<u64>,
+    /// The day files of the range that could not be read to their end.
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 #[cfg(test)]

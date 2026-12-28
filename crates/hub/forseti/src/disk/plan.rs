@@ -66,6 +66,8 @@ pub struct PlanPins {
     /// The bytes of the items that are not at rest (a running job writes in them): they count for `total` and the quota, and
     /// the plan does not name them.
     pub held_bytes: u64,
+    /// The size of an item that is not at rest is not read, so the total is not known ([`super::freed::all_read`]).
+    pub unread: bool,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,

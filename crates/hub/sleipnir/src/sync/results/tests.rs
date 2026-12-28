@@ -16,6 +16,7 @@ use crate::sync::register::tests::item;
 use crate::sync::share::Probed;
 
 mod depth;
+mod totals;
 
 pub(super) type Tree = [(&'static str, &'static str)];
 

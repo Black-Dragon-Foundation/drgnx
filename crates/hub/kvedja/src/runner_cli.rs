@@ -1345,64 +1345,6 @@ fn cloud_off_note() -> String {
         .into()
 }
 
-/// A stored history as text: a line per series (its level, id and metric, the extremes over the whole span and the
-/// number of points), then the markers.
-pub fn format_history(v: &Value) -> String {
-    let series = v["series"].as_array().cloned().unwrap_or_default();
-    let markers = v["markers"].as_array().cloned().unwrap_or_default();
-    if series.is_empty() && markers.is_empty() {
-        return "no samples in that span\n".into();
-    }
-    let mut out = String::new();
-    for s in &series {
-        let points = s["points"].as_array().cloned().unwrap_or_default();
-        let fold = |k: &str, init: f64, f: fn(f64, f64) -> f64| {
-            points.iter().filter_map(|p| p[k].as_f64()).fold(init, f)
-        };
-        out.push_str(
-            &format!(
-                "{} {} {}: min {:.2} max {:.2} last {:.2} ({} points)",
-                s["level"].as_str().unwrap_or("?"),
-                s["id"].as_str().unwrap_or("?"),
-                s["metric"].as_str().unwrap_or("?"),
-                fold("min", f64::INFINITY, f64::min),
-                fold("max", f64::NEG_INFINITY, f64::max),
-                points
-                    .last()
-                    .and_then(|p| p["last"].as_f64())
-                    .unwrap_or(0.0),
-                points.len(),
-            )
-            .chars()
-            .take(WIDTH)
-            .collect::<String>(),
-        );
-        out.push('\n');
-    }
-    for m in &markers {
-        out.push_str(
-            &format!(
-                "@{} {} {} {}",
-                m["at_ms"].as_u64().unwrap_or(0),
-                m["id"].as_str().unwrap_or("?"),
-                m["kind"].as_str().unwrap_or("?"),
-                m["detail"].as_str().unwrap_or(""),
-            )
-            .chars()
-            .take(WIDTH)
-            .collect::<String>(),
-        );
-        out.push('\n');
-    }
-    // a window that passed the points or the bytes a page holds ends early: the cursor is the start of the rest
-    if v["next"].is_string() {
-        out.push_str(
-            "the window was cut here: ask again with a shorter --since or a larger --step for the rest\n",
-        );
-    }
-    out
-}
-
 /// The hub as `runner top` follows it, or a test's fake.
 trait TopHub {
     /// See [`Client::follow_process`]; the runners' states are followed too.
@@ -1747,9 +1689,18 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
         return code;
     }
     let asked = params.clone();
-    match Client::user(b, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call_of_command(method, params, within))
-    {
+    let asked_of_hub = Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| {
+        let a = c.call_of_command(method, params, within)?;
+        if method != "runners/telemetry/range" {
+            return Ok(a);
+        }
+        history::pages(a, &mut |cursor| {
+            let mut p = asked.clone();
+            p["cursor"] = json!(cursor);
+            c.call(method, p, within)
+        })
+    });
+    match asked_of_hub {
         Ok(a) if method == "runners/reclaim" => reclaim_answer(b, env, &asked, &a),
         Ok(a) => {
             // the graph's chains and holders are lines of words
@@ -1787,7 +1738,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             {
                 annall::out_line(&a.to_string());
             } else if method == "runners/telemetry/range" {
-                annall::out_text(&format_history(&a));
+                annall::out_text(&history::format(&a));
             } else if method == "runners/disk" {
                 annall::out_text(&format_disk(&a));
             } else if method == "runners/net" {
@@ -1848,8 +1799,12 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
     0
 }
 
+mod history;
+
 #[cfg(test)]
 mod cold_tests;
+#[cfg(test)]
+mod unread_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

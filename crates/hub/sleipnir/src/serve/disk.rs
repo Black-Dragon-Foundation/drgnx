@@ -1830,6 +1830,7 @@ impl<W: Write + 'static> Serve<W> {
             states,
             values,
             foreign,
+            stuck: vec![],
             quota_short: self.disk.short.as_ref().map(|s| forseti::disk::QuotaShort {
                 budget: s.budget,
                 pool: s.pool.clone(),
