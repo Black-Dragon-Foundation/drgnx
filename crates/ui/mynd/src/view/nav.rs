@@ -295,7 +295,7 @@ impl Documents {
             );
         }
         // and to the side, when the column is out of it
-        self.follow(v);
+        self.show_cursor(v);
     }
 
     /// Whether view V's text is the start of a file whose whole is not there yet.

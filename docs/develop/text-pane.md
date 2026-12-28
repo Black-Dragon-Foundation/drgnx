@@ -78,6 +78,8 @@ moves are in `crates/ui/mynd/src/view/motion.rs`:
   key brings the view back to it.
 - A file that is read again after it changed on the disk keeps the cursor's line and column, and no selection.
 - Copy puts the selected text on the clipboard. With nothing selected it does nothing.
+- One copy takes at most 8 MiB. A larger selection is refused with a notice that gives its size. The frame thread makes
+  the text and the clipboard takes the bytes at once, so there is no later moment to read a large file.
 
 The pointer acts at the press, not at the release. A press puts the cursor, a second press in the same place within
 500 ms selects the word, a third the line. A drag selects from there by the same unit. A drag beyond the top or bottom

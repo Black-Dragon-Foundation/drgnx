@@ -21,6 +21,11 @@ const CHUNK: usize = 256;
 /// How many characters one grapheme is looked for in.
 const CLUSTER: usize = 128;
 
+/// The most bytes of text that one copy takes, and a larger selection is refused with its size. The frame thread makes
+/// the text, and the clipboard takes its bytes at once, once for each name it offers them under: it cannot ask for
+/// them when a paste comes.
+const COPY_MAX: usize = 8 << 20;
+
 /// Where a cursor goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Motion {
@@ -215,7 +220,7 @@ impl Text<'_> {
                     return (at, at);
                 }
                 // at the end of a line the word before the pointer is meant
-                let c = at.min(end - 1).max(start);
+                let c = at.clamp(start, end - 1);
                 let class_of = self.class_at(c);
                 (
                     self.skip_left(c, start, class_of),
@@ -272,7 +277,8 @@ impl Documents {
         }))
     }
 
-    fn select(&mut self, e: &mut Engine, v: Obj<ViewModel>, anchor: usize, head: usize) {
+    /// The user's one selection in view V goes from ANCHOR to HEAD.
+    fn set_selection(&mut self, e: &mut Engine, v: Obj<ViewModel>, anchor: usize, head: usize) {
         let me = self.user_writer();
         if let Err(err) = self.set_cursors(e, v, me, &[Sel { anchor, head }]) {
             tracing::warn!("the selection was not set: {err}");
@@ -333,16 +339,16 @@ impl Documents {
             }
             _ => {}
         }
-        self.select(e, v, anchor, head);
+        self.set_selection(e, v, anchor, head);
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.goal = goal;
         }
-        self.follow(v);
+        self.show_cursor(v);
         true
     }
 
     /// The view V moves as little as it must to show the user's cursor; whether it moved.
-    pub(super) fn follow(&mut self, v: Obj<ViewModel>) -> bool {
+    pub(super) fn show_cursor(&mut self, v: Obj<ViewModel>) -> bool {
         let Some((n, line, col, top, left, seen)) =
             self.text.panes.get(&v.key()).map(|p| p.n).and_then(|n| {
                 self.on_text(v, |t| {
@@ -382,7 +388,7 @@ impl Documents {
             return false;
         };
         self.let_go(v);
-        self.select(e, v, 0, end);
+        self.set_selection(e, v, 0, end);
         true
     }
 
@@ -391,7 +397,7 @@ impl Documents {
         let Some(head) = self.on_text(v, |t| t.sel.head) else {
             return false;
         };
-        self.select(e, v, head, head);
+        self.set_selection(e, v, head, head);
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = true;
         }
@@ -406,13 +412,33 @@ impl Documents {
         }
     }
 
-    /// The text that the user selected in view V, for the clipboard; none with nothing selected. The mark ends.
-    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> Option<String> {
-        let text = self.on_text(v, |t| t.selected().map(|r| t.buf.slice(r)))??;
+    /// The text that the user selected in view V, for the clipboard; none with nothing selected. The mark ends. A
+    /// selection of more than [`COPY_MAX`] bytes is refused, and its text is not made.
+    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<String>> {
+        let read = self.on_text(v, |t| {
+            t.selected().map(|r| {
+                let size = t.buf.char_to_byte(r.end) - t.buf.char_to_byte(r.start);
+                if size > COPY_MAX {
+                    Err(size)
+                } else {
+                    Ok(t.buf.slice(r))
+                }
+            })
+        });
+        let Some(read) = read.flatten() else {
+            return Ok(None);
+        };
+        let text = read.map_err(|size| {
+            villa::Error::refused(format!(
+                "The selection is {} MiB. A copy takes at most {} MiB.",
+                size.div_ceil(1 << 20),
+                COPY_MAX >> 20
+            ))
+        })?;
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = false;
         }
-        Some(text)
+        Ok(Some(text))
     }
 
     /// The view block that takes the focus at AT in window WINDOW, when it is a view's.
@@ -449,7 +475,7 @@ impl Documents {
         self.on_text(v, |_| ())?;
         let c = self.view_char_at(v, at)?;
         let (from, to) = self.on_text(v, |t| t.unit_at(c, unit))?;
-        self.select(e, v, from, to);
+        self.set_selection(e, v, from, to);
         Some((v, Grip { unit, from, to }))
     }
 
@@ -487,7 +513,7 @@ impl Documents {
         if old.anchor == a && old.head == head {
             return false;
         }
-        self.select(e, v, a, head);
+        self.set_selection(e, v, a, head);
         true
     }
 
@@ -521,7 +547,7 @@ impl Documents {
         }
         let selected = self.drag_text(e, v, anchor, at);
         // past the right edge the view follows the selection, as far as its line goes
-        let across = at.0.0 > seen.x + seen.width && self.follow(v);
+        let across = at.0.0 > seen.x + seen.width && self.show_cursor(v);
         moved || selected || across
     }
 }

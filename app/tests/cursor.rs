@@ -77,7 +77,7 @@ fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
     common::acts()
         .into_iter()
         .filter_map(|(_, act)| match act {
-            WindowAct::Copy(text) => Some(text),
+            WindowAct::CopyText(text) => Some(text),
             _ => None,
         })
         .collect()
@@ -348,6 +348,42 @@ run!(copy_gives_the_selection_to_the_clipboard, TEXT, |b, app| {
         ["alpha beta\nsecond line here\nthird\n\n"]
     );
 });
+
+/// The title and the text of each notice, the newest first.
+fn said(app: &App) -> Vec<(String, String)> {
+    app.notices()
+        .window(0, 50)
+        .entries
+        .into_iter()
+        .map(|e| (e.notice.title, e.notice.text))
+        .collect()
+}
+
+run!(a_copy_that_fails_has_the_name_of_copy, TEXT, |b, app| {
+    keys(&mut app, b, &["shift+right"]);
+    common::break_clipboard();
+    keys(&mut app, b, &["ctrl+c"]);
+    assert_eq!(said(&app)[0].0, "Copy did not run");
+});
+
+run!(
+    a_copy_past_the_limit_is_refused_with_its_size,
+    &"a line of a big file\n".repeat(500_000),
+    |b, app| {
+        keys(&mut app, b, &["ctrl+a"]);
+        assert!(copy(&mut app, b).is_empty());
+        assert_eq!(
+            said(&app),
+            [(
+                "Copy did not run".to_owned(),
+                "The selection is 11 MiB. A copy takes at most 8 MiB.".to_owned()
+            )]
+        );
+        // a selection under the limit goes to the clipboard
+        keys(&mut app, b, &["ctrl+home", "shift+end"]);
+        assert_eq!(copy(&mut app, b), ["a line of a big file"]);
+    }
+);
 
 run!(
     a_move_without_shift_ends_the_selection_at_its_side,

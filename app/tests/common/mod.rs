@@ -76,7 +76,9 @@ struct Recording;
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
         ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
-        if matches!(act, WindowAct::Copy(_)) && ASKED.with_borrow(|r| r.copy_fails) {
+        if matches!(act, WindowAct::Copy(_) | WindowAct::CopyText(_))
+            && ASKED.with_borrow(|r| r.copy_fails)
+        {
             return Err(villa::Error::refused("the clipboard is taken"));
         }
         Ok(())

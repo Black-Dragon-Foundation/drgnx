@@ -1474,6 +1474,11 @@ fn a_copy_that_fails_is_a_notice(b) {
     let before = app.notices().len();
     click_row(b, &mut app, "Copy path");
     assert_eq!(app.notices().len(), before + 1, "one notice says that the copy did not run");
+    let newest = app.notices().window(0, 1).entries.into_iter().next();
+    assert_eq!(
+        newest.map(|e| e.notice.title).as_deref(),
+        Some("Copy path did not run")
+    );
     (stub, app, rt)
 }
 

@@ -239,8 +239,10 @@ pub enum WindowAct {
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
-    /// Put this text on the clipboard.
+    /// Put this text, a path, on the clipboard.
     Copy(String),
+    /// Put the text that the user selected in a file's view on the clipboard. A failure has the name of `edit.copy`.
+    CopyText(String),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).

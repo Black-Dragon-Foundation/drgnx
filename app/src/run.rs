@@ -288,7 +288,7 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Close => backend.window_destroy(window),
             WindowAct::Minimise => backend.minimize(window),
             WindowAct::Maximise(on) => backend.set_maximized(window, *on),
-            WindowAct::Copy(text) => {
+            WindowAct::Copy(text) | WindowAct::CopyText(text) => {
                 let bytes = text.as_bytes();
                 backend.selection_own(
                     skel::api::NHSHELL_SEL_CLIPBOARD,

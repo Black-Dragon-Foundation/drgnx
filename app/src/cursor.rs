@@ -34,8 +34,8 @@ impl App {
         let unknown = || villa::Error::unavailable("The editor cannot do this yet.");
         match id.split_once('.') {
             Some(("edit", "copy")) => {
-                return Ok(match docs.copy_selection(view) {
-                    Some(text) => self.shell_act(os, WindowAct::Copy(text)),
+                return Ok(match docs.copy_selection(view)? {
+                    Some(text) => self.shell_act(os, WindowAct::CopyText(text)),
                     None => Changed::Nothing,
                 });
             }
