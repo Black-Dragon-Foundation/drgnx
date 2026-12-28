@@ -9,25 +9,29 @@ never deletes your only copy of anything.
 
 ## What happens at an update
 
-When a new version changes how a file is built, the hub moves the file forward at its next start:
+Only `drgnx update` changes the layout of your records, histories and runtime state. It does not change a file where it
+is: it copies the store into a new folder, `stores/NAME.N/` under your data folder or under `<state>/hub/`, and the new
+version moves the copy forward. The old folder stays as it was until the new version passed its check. A record, the
+state file `<data>/install.json`, says which folder each version uses. When a new version changes how a file is built:
 
-| The file is | The hub |
-|---|---|
-| not there | makes it |
-| the same version | opens it and writes nothing |
-| older, and the version is known | backs it up, then moves it forward in one step; a failed step changes nothing |
-| older than the oldest version it can move forward from | backs it up and makes it again (records and runtime state), or makes it again with no backup (indexes: they are read again from your files) |
-| newer than this program (after `drgnx update --back`) | leaves a file of your records or histories alone and does not serve it; backs up and makes again the runtime state; makes an index again |
+| The file is | At `drgnx update` | At a start of the hub |
+|---|---|---|
+| not there | makes it | makes it, unless the record says that it must be there |
+| the same version | keeps it and writes nothing | opens it and writes nothing |
+| older, and the version is known | copies it, then moves the copy forward in one step; a failed step changes nothing | refuses it: only `drgnx update` changes it |
+| older than the oldest version it can move forward from, or unreadable | with your yes (or `--accept-loss`), backs it up and makes it again | refuses it (records and runtime state); makes an index again |
+| newer than this program | refuses your records and histories; backs up and makes again the runtime state; makes an index again | refuses your records, histories and runtime state; makes an index again |
 
-Backups are in `<data>/backup/pre-<commit>/`, one folder for each version of the program, with the path of the file below
-it. `drgnx doctor` lists each file that was moved forward, made again or refused, with the backup's place.
+Indexes are read again from your files, so they are not copied. `drgnx doctor` lists each file that was made again or
+refused.
 
 ## A file the hub refuses
 
 Your records (`work.db`) and your edit histories are never made again by the hub's own start. If the hub refuses one,
 `drgnx doctor` says so and what to do:
 
-- `drgnx update --back` puts the older program back, which opens a newer file.
+- `drgnx update` moves an older file to this program.
+- `drgnx update --back` goes back to the version before, with its own copy of the stores.
 - `drgnx store reset work.db` backs the file up, then makes it again. The records are read again from the documents
   in your project folders; what only the file held is in the backup.
 - `drgnx store restore work.db FILE` backs the file up, then puts the copy FILE in its place (a backup from the folder
@@ -35,6 +39,8 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 
 Each time, both commands keep the file they replace in a new file under `<data>/backup/replaced/`: `work.db.1`, then
 `work.db.2`, and for a file of the state folder its path too (`drgnx/hub/jobs.db.1`). The file is kept as it was, with its
+`-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
+removes these files: delete them yourself when you do not need them.
 `-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
 removes these files: delete them yourself when you do not need them.
 

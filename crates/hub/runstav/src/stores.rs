@@ -507,4 +507,31 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn the_work_files_of_the_other_versions_are_found_and_those_in_use_are_not() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let data = d.path();
+            let put = |name: &str| {
+                let file = data.join(name);
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                eitri::replace_file(b, &file, b"a store").unwrap();
+                file
+            };
+            let first = put("work.db");
+            let wal = put("work.db-wal");
+            let one = put("stores/work.1/work.db");
+            let shm = put("stores/work.1/work.db-shm");
+            let two = put("stores/work.2/work.db");
+            put("stores/search.1/work.db");
+            put("stores/work.1/notes.txt");
+            assert_eq!(
+                other_work_files(b, data, &two),
+                [first.clone(), wal.clone(), one.clone(), shm.clone()]
+            );
+            assert_eq!(other_work_files(b, data, &first), [one, shm, two]);
+        })
+        .unwrap();
+    }
 }

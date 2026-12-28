@@ -565,6 +565,32 @@ fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
 }
 
 #[test]
+fn the_stores_of_other_versions_are_copies_and_the_one_in_use_is_not() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let data = f.dir.path();
+            let mut theirs = Vec::new();
+            for name in ["stores/work.1/work.db", "stores/work.1/work.db-wal"] {
+                let file = data.join(name);
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                put_file(b, &file, "an older store");
+                theirs.push(file);
+            }
+            // a folder of another store, and the store in use: neither is a copy of work.db
+            let jobs = data.join("stores/jobs.1/work.db");
+            eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
+            put_file(b, &jobs, "not work");
+            assert_eq!(deletable_copies(b, f.writer.path()), theirs);
+            assert_eq!(delete_copies(b, f.writer.path(), &theirs), theirs);
+            assert!(eitri::fs::present_async(f.writer.path()).await);
+            assert!(eitri::fs::present_async(&jobs).await);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_tick_driven_change_deletes_nothing() {
     saman::entry(|b| {
         saman::block_on_current(async {

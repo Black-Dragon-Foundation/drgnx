@@ -381,9 +381,10 @@ after a pass ended, and a project closed. No timer. Measured with 20,001 vectors
      a write, a commit or a flush of the owner thread; the same holds for `decisions.db` and `work.db`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
      [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
-     store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
-     (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
-     hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
+      store file) opens it: a start never changes the schema of a source or live store, and it never makes one again. A
+      runtime.db with another schema, older or newer, or one that cannot be read, is refused (`doctor` names it). Only
+      `drgnx update`, in a copy in a new folder, moves it forward or makes it again, and `drgnx store reset` makes it
+      again.
      The runners' tables were here until an older step 12 moved them to `<state>/hub/jobs.db` (0600, WAL,
      `synchronous=NORMAL`; `leidangr::jobs_db` owns its schema, which the schema manager makes at number 1 when the
      file is not there). The chain of runtime.db starts at 12 since then: a runtime.db below 12 is a live store below its

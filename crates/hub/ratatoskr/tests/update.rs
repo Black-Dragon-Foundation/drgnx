@@ -2725,6 +2725,7 @@ fn a_foreign_manifest_is_named() {
     }
 }
 
+mod crash;
 mod editor;
 mod in_use;
 #[cfg(feature = "test-hooks")]

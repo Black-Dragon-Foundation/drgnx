@@ -1383,6 +1383,16 @@ mod tests {
                     ]
                 );
                 assert!(holding(b, &files, &[]).is_empty());
+                // a database goes whole: one of its files holds the text, so each of them is listed
+                let side = |name: &str| export.join(name);
+                let three = [side("old.db"), side("old.db-wal"), side("old.db-shm")];
+                for file in &three {
+                    eitri::replace_file_async(file, b"nothing").await.unwrap();
+                }
+                eitri::replace_file_async(&three[1], &report.needles[0])
+                    .await
+                    .unwrap();
+                assert_eq!(holding(b, &three, &report.needles), three);
                 stop(w).await;
             })
         })

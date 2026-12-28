@@ -1,5 +1,6 @@
-//! `ratatoskr update` (design §6.2): one build of the hub and its runner bundle becomes `current` after a plan, a warning,
-//! a stop, a backup, a swap, a start and a check; a failed check rolls back. `update --back` makes `previous` current again.
+//! `drgnx update` (design §6.2): one build of the hub and its runner bundle becomes `current` after a plan, a warning,
+//! a stop, a copy of each store that changes into a new folder, one write of the state file, a start and a check; a failed
+//! check rolls back. `update --back` makes the version before current again, with its own folders.
 //!
 //! The steps are [`run`]; what they need of the running system (the hub, the runners, the terminal, the build) is [`Host`],
 //! so the steps are tested with the install and the store files real and the processes played. The user starts the
