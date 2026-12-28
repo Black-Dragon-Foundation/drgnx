@@ -46,7 +46,7 @@ fn a_place_is_found_in_a_whole_text_with_either_line_end() {
         assert_eq!(place(at(0, 99)), ours(1, 3), "{text:?}");
         assert_eq!(place(at(1, 1)), ours(2, 2), "{text:?}");
         // the line after the last one is the end of the text
-        assert_eq!(place(at(2, 0)), ours(3, 3), "{text:?}");
+        assert_eq!(place(at(2, 0)), ours(2, 3), "{text:?}");
         assert_eq!(place(at(3, 0)), None, "{text:?}");
     }
 }

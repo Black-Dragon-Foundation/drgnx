@@ -287,12 +287,14 @@ fn owned(limits: Limits) -> Owned {
     owned_by(owner(json!({}), limits), 64 * 1024)
 }
 
-/// The next message the client sent, or `None` when it sends none (the paused clock passes the bound at once).
-async fn heard(r: &mut BufReader<DuplexStream>) -> Option<Value> {
+/// The next message the client sent. A client that sends none fails the test as WHAT (the paused clock passes the bound
+/// at once).
+async fn heard(r: &mut BufReader<DuplexStream>, what: &str) -> Value {
     crate::clock::timeout(Duration::from_secs(5), read_frame(r, MAX_FRAME))
         .await
-        .ok()?
-        .ok()?
+        .expect(what)
+        .expect(what)
+        .expect(what)
 }
 
 async fn say(server_out: &mut DuplexStream, v: Value) {
@@ -315,7 +317,7 @@ async fn asked(
         json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}),
     )
     .await;
-    let answer = heard(sent).await.expect("an answer");
+    let answer = heard(sent, "an answer").await;
     assert_eq!(answer["id"], 7);
     answer
 }
@@ -501,9 +503,9 @@ fn a_cancelled_call_ends_and_its_late_answer_is_dropped() {
         let (client, _notices, mut sent, mut server_out) = owned(Limits::default());
         let call = client.call("textDocument/references", json!({})).unwrap();
         let id = call.id();
-        assert_eq!(heard(&mut sent).await.expect("the request")["id"], id);
+        assert_eq!(heard(&mut sent, "the request").await["id"], id);
         client.cancel(id);
-        let cancel = heard(&mut sent).await.expect("a cancel");
+        let cancel = heard(&mut sent, "a cancel").await;
         assert_eq!(
             (&cancel["method"], &cancel["params"]["id"]),
             (&json!("$/cancelRequest"), &json!(id))
@@ -530,8 +532,8 @@ fn a_call_over_its_limit_cancels_its_request() {
             .request("textDocument/hover", json!({}), Duration::from_secs(30))
             .await;
         assert!(matches!(got, Err(Failure::Deadline { .. })), "{got:?}");
-        let id = heard(&mut sent).await.expect("the request")["id"].clone();
-        let cancel = heard(&mut sent).await.expect("a cancel");
+        let id = heard(&mut sent, "the request").await["id"].clone();
+        let cancel = heard(&mut sent, "a cancel").await;
         assert_eq!(
             (&cancel["method"], &cancel["params"]["id"]),
             (&json!("$/cancelRequest"), &id)
@@ -547,8 +549,8 @@ fn a_dropped_call_cancels_its_request_for_an_owner_only() {
         let call = client.request("textDocument/hover", json!({}), Duration::from_secs(60));
         let got = crate::clock::timeout(Duration::from_secs(1), call).await;
         assert!(got.is_err(), "{got:?}");
-        let id = heard(&mut sent).await.expect("the request")["id"].clone();
-        let cancel = heard(&mut sent).await.expect("a cancel");
+        let id = heard(&mut sent, "the request").await["id"].clone();
+        let cancel = heard(&mut sent, "a cancel").await;
         assert_eq!(
             (&cancel["method"], &cancel["params"]["id"]),
             (&json!("$/cancelRequest"), &id)
@@ -573,7 +575,7 @@ fn an_error_that_is_null_is_no_error() {
     saman::block_on_paused(async move {
         let (client, _notices, mut sent, mut server_out) = owned(Limits::default());
         let call = client.call("m", json!({})).unwrap();
-        let id = heard(&mut sent).await.expect("the request")["id"].clone();
+        let id = heard(&mut sent, "the request").await["id"].clone();
         let answer = json!({"jsonrpc": "2.0", "id": id, "result": 5, "error": null});
         say(&mut server_out, answer).await;
         assert_eq!(call.answer(Duration::from_secs(5)).await, Ok(json!(5)));
