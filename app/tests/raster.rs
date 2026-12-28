@@ -232,6 +232,7 @@ fn a_hidden_window_is_not_painted() {
         app.step(configure_window(8, 2, NHSHELL_STATE_SUSPENDED))
             .unwrap();
         app.uncommitted(8);
+        assert!(!app.due().contains(&8), "a hidden window has a frame");
         picture_of_w(b, &mut app, &raster, &mut buffers);
         let now = buffers.target(8, (64, 48)).expect("no target is open");
         assert!(!seen.memory.ptr_eq(&now.memory()), "it is on the screen");
@@ -473,6 +474,8 @@ fn a_frame_that_is_dropped_gives_its_buffers_back() {
     let late = leases((8, 40));
     let memory = late.memory();
     raster.submit(moved_frame(2, BAND, 0, 0), late);
+    probe.open();
+    // for the late frame too: a raster that paints it must end, so that its answer shows the fault
     probe.open();
     let mut answers: Vec<Composed> = Vec::new();
     while answers.len() < 2 {
