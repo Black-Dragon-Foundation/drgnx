@@ -7,7 +7,7 @@ use forseti::disk::plan as fplan;
 use forseti::disk::state::ItemState;
 use forseti::results::{Event, Name, State};
 
-use super::{LOCK, WORK, dir_of, part_of, unmount_own};
+use super::{LOCK, WORK, dir_of, item_id, part_of, unmount_own};
 use crate::sync::register::Register;
 
 /// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them,
@@ -46,15 +46,23 @@ pub struct Swept {
 pub fn sweep(b: &saman::Blocking, reg: &mut Register) -> Swept {
     let mut out = Swept::default();
     let live = alive(b, reg);
-    let dead = reg.results().records().iter().filter_map(|r| {
-        let runs = matches!(r.state, State::Making { .. });
-        (runs && !live.contains(&r.name)).then(|| Event::Cut {
-            name: r.name.clone(),
-        })
-    });
-    for e in dead.collect::<Vec<_>>() {
-        if let Err(err) = reg.results_step(b, |s| s.event(&e)) {
-            annall::eline!("the results of builds: {e:?} is not on record: {err}");
+    let dead = reg
+        .results()
+        .records()
+        .iter()
+        .filter_map(|r| match &r.state {
+            State::Making { own, .. } if !live.contains(&r.name) => {
+                Some((r.name.clone(), own.clone()))
+            }
+            _ => None,
+        });
+    for (name, own) in dead.collect::<Vec<_>>() {
+        let cut = reg.results_step(b, |s| {
+            s.wrote(&item_id(&own.0));
+            s.event(&Event::Cut { name: name.clone() })
+        });
+        if let Err(err) = cut {
+            annall::eline!("the results of builds: the end of {name} is not on record: {err}");
             out.failed = true;
         }
     }
@@ -109,10 +117,12 @@ fn alive(b: &saman::Blocking, reg: &Register) -> BTreeSet<Name> {
 }
 
 /// The runner starts on the machine whose boot id is BOOT: a build with no process is gone, and after another boot each
-/// result with a part that was not known to be on the disk. Two times give the same as one.
+/// result with a part that was not known to be on the disk. What jobs wrote in is read again: one may have ended while no runner
+/// was there to see it. Two times give the same as one.
 pub fn restart(b: &saman::Blocking, reg: &mut Register, boot: &str) -> villa::Result<()> {
     let live = alive(b, reg);
     reg.results_step(b, |s| {
+        s.interrupted(b);
         s.event(&Event::Restart {
             live,
             boot: boot.to_string(),

@@ -18,7 +18,7 @@
 //! - After a pass, at an event that read sizes, at hello and on the check, a `disk` frame reports the whole item set: the
 //!   hub replaces what it had, so it keeps no ledger of deltas.
 
-use super::attempts::Found;
+use super::attempts::{Found, Meta};
 use super::calls;
 use super::cleanup::Bundle;
 use super::work::Ctx;
@@ -892,22 +892,34 @@ impl Ctx {
     }
 
     /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
-    /// The attempt ended: the register reads the folder's size again at this event (a use marks it `Measuring`).
-    pub(super) fn measured_gib(&self, b: &saman::Blocking, dir: &Path, slot: Option<&str>) -> u64 {
+    /// The attempt ended: the register reads the sizes of all that it wrote in again at this event.
+    pub(super) fn measured_gib(&self, b: &saman::Blocking, dir: &Path, meta: &Meta) -> u64 {
         let own = blocks_bytes(b, dir);
-        let build = slot.map_or(0, |sid| {
+        let build = meta.slot.as_ref().map_or(0, |sid| {
             blocks_bytes(b, &self.cfg.root.join("slots-target").join(sid))
         });
-        if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
-            && let Ok(mut reg) = Register::open(b, &self.cfg.root)
-        {
-            let id = rel.display().to_string();
-            let now = epoch_s();
-            let marked = reg.transition(b, &id, Change::Used, now);
-            super::note("the disk register", marked.map(|_| ()));
-        }
+        let ids = written_in(&self.cfg.root, dir, meta);
+        let marked = Register::open(b, &self.cfg.root).and_then(|mut reg| {
+            reg.wrote(b, &ids)?;
+            // the folder was used until now
+            reg.transition(b, &ids[0], Change::Used, epoch_s())
+        });
+        super::note("the disk register", marked.map(|_| ()));
         gib(own + build)
     }
+}
+
+/// The register's ids of what the attempt in DIR (META's) writes in, but for its parts: its job folder first, its slot and build
+/// dir, and the caches it mounts, over their budget or not.
+fn written_in(root: &Path, dir: &Path, meta: &Meta) -> Vec<String> {
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    let mut out = vec![rel.display().to_string()];
+    if let Some(sid) = &meta.slot {
+        out.extend([format!("slot:{sid}"), format!("build:{sid}")]);
+    }
+    let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+    out.extend(crate::sync::cache::mounted_item_ids(&meta.spec, &who));
+    out
 }
 
 /// What is in use now in ROOT: HELD (what the live attempts hold, [`Serve::live_held`]) and what the hub's PINS say is
@@ -1320,18 +1332,7 @@ impl<W: Write + 'static> Serve<W> {
     pub(super) fn live_held(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for l in self.live.values() {
-            if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {
-                out.insert(rel.display().to_string());
-            }
-            if let Some(sid) = &l.meta.slot {
-                out.insert(format!("slot:{sid}"));
-                out.insert(format!("build:{sid}"));
-            }
-            // the caches it mounts stay while it runs, over their budget or not
-            out.extend(crate::sync::cache::mounted_item_ids(
-                &l.meta.spec,
-                &format!("{}.{}", l.meta.r.job, l.meta.r.attempt),
-            ));
+            out.extend(written_in(&self.cfg.root, &l.dir, &l.meta));
             // the parts it reads, also after a join: no record names them for it then
             out.extend(l.pool.iter().flat_map(|p| p.items()));
         }
@@ -1530,26 +1531,32 @@ impl<W: Write + 'static> Serve<W> {
                 Err(e) => {
                     annall::eline!("sleipnir serve: the disk event: {e}");
                     // the class refused it, or the register or the disk could not be read or written: it stays owed, and the
-                    // end of the guard's next call serves it. At once it would fail again, and for ever.
+                    // end of the guard's next call serves it. At once it would fail again, and for ever. An order that waits
+                    // is such a call, and it may be the only one that comes.
                     s.disk.event_owed = true;
-                    match s.health_owed {
-                        true => s.disk_report(),
-                        false => Next::Go,
+                    if s.health_owed && s.disk_report() == Next::Stop {
+                        return Next::Stop;
                     }
+                    s.owed_order()
                 }
             },
         )
     }
 
-    /// What waited while a pass or another event's reads ran, when no pass runs now: the first order, else the event.
-    pub(super) fn owed_event(&mut self) -> Next {
-        if self.disk.pass.running() {
+    /// The first order that waits, when no pass runs.
+    fn owed_order(&mut self) -> Next {
+        if self.disk.pass.running() || self.disk.pending.is_empty() {
             return Next::Go;
         }
-        if !self.disk.pending.is_empty() {
-            let next = self.disk.pending.remove(0);
-            let number = next.0;
-            return self.guard_pass(Some(next), fpass::Why::Order { number });
+        let next = self.disk.pending.remove(0);
+        let number = next.0;
+        self.guard_pass(Some(next), fpass::Why::Order { number })
+    }
+
+    /// What waited while a pass or another event's reads ran, when no pass runs now: the first order, else the event.
+    pub(super) fn owed_event(&mut self) -> Next {
+        if self.disk.pass.running() || !self.disk.pending.is_empty() {
+            return self.owed_order();
         }
         match self.disk.event_owed {
             true => self.disk_event(),

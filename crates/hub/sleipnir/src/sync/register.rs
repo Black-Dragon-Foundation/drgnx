@@ -12,6 +12,26 @@
 //!
 //! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
 //! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
+//!
+//! **How a size gets known.** A read takes time, and what it reads can change meanwhile. So each entry has a change number.
+//! [`Register::raise`] is the one function that raises it, for an item that is unread already too, and [`Register::keep`] is
+//! the one that writes a size. A read notes the number at its start ([`Register::read_sizes`]). Its size goes on record only if
+//! the number is still the same ([`Register::keep_sizes`]); if not, the item stays unread and its event stays owed. The events
+//! that raise the number of an item:
+//!
+//! - It is added: its folder is new, or a build or a job starts to write in one that has an item.
+//! - A job uses it, and it is of a kind that jobs write in ([`written_by_jobs`]).
+//! - A job that wrote in it ended, however it ended: its part, its folder, its slot, its caches ([`Register::wrote`]).
+//! - The runner starts: a job may have ended with no record of it ([`ResultsStep::interrupted`]).
+//! - Files in it were removed: the scratch of an ended job.
+//! - It is made (`Event::Made`): its folder is whole only then.
+//! - Its files move to the trash while it is unread: a read may walk the path that they leave.
+//! - A join: the parts, the flat folder, and each older flat folder ([`ResultsStep::joined`]).
+//! - An item that counted files for it, or shared some with it, goes ([`Register::gone`]).
+//! - A flat folder over it is found, or changes between readable and not ([`Register::peers_unread`]).
+//!
+//! While a job writes, a read gives the bytes so far. They count, so that a limit can be judged while jobs run, and the end of
+//! the job raises the number in each case.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -39,11 +59,11 @@ pub enum Change {
         rel: PathBuf,
         making: bool,
     },
-    /// A job used it: its last use and its use count.
+    /// A job used it: its last use and its use count. Of a kind that jobs write in, its size too.
     Used,
-    /// A read of its folder found this size ([`Size`]).
+    /// Its maker says its size ([`Size`]).
     Sized(Size),
-    /// Its content changed (a job wrote in it): its size is read again at the next event; until then it is not a size.
+    /// Its size may be another one now: it is read again at the next event; until then it is not a size.
     Measuring,
     /// It shares extents with the items of this family (a seed and its clones).
     Family(String),
@@ -71,16 +91,15 @@ pub struct Size {
     pub sizing: Sizing,
 }
 
-/// The size that a read of the item ID found, and which folders counted some of its files at that time
-/// ([`Register::counted_elsewhere`]).
+/// The size that a read of ITEM found, and the item's change number when the read began.
 pub(super) struct ReadSize {
-    id: String,
+    item: DiskItem,
     size: Size,
-    elsewhere: Vec<(PathBuf, Option<bool>)>,
+    as_of: u64,
 }
 
-/// The kinds whose folder a job writes in: a use of one makes its size unknown until it is read again. A part of a result
-/// (`Output`) is not one: a job over it only reads it, and the end of the build that made it, or a join, is its event.
+/// The kinds whose folder a job writes in: the start and the end of its use change the size. A part of a result (`Output`) is
+/// not one: a job over it only reads it, and the job that made it has the start and the end of its own.
 fn written_by_jobs(kind: ItemKind) -> bool {
     matches!(
         kind,
@@ -154,6 +173,10 @@ struct Entry {
     /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
     #[serde(default)]
     used_seq: u64,
+    /// The number of the last event that could change its size ([`Register::raise`]). The register gives each number once, so
+    /// an item that was forgotten and made again has another one. 0: none since the file has numbers.
+    #[serde(default)]
+    changed: u64,
 }
 
 fn one_use() -> f64 {
@@ -182,6 +205,9 @@ struct OnDisk {
     /// The last number given to a use ([`Entry::used_seq`]).
     #[serde(default)]
     use_seq: u64,
+    /// The last change number ([`Entry::changed`]).
+    #[serde(default)]
+    change_seq: u64,
     /// The machine's boot id at the last restart pass ([`crate::sync::guard::restart_on_boot`]): another one at the next
     /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
     #[serde(default)]
@@ -226,6 +252,7 @@ pub struct Register {
     policy: Option<DiskPolicy>,
     trash_next: u64,
     use_seq: u64,
+    change_seq: u64,
     boot: String,
     results: Results,
     /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
@@ -255,6 +282,7 @@ impl Register {
             policy: None,
             trash_next: 0,
             use_seq: 0,
+            change_seq: 0,
             boot: String::new(),
             results: Results::default(),
             seen: VERSION,
@@ -284,6 +312,7 @@ impl Register {
                 self.policy = d.policy;
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
+                self.change_seq = d.change_seq;
                 self.boot = d.boot;
                 self.results = d.results;
                 self.seen = VERSION;
@@ -314,6 +343,7 @@ impl Register {
         self.policy = d.policy;
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
+        self.change_seq = d.change_seq;
         self.boot = d.boot;
         self.results = d.results;
         self.entries.clear();
@@ -436,6 +466,7 @@ impl Register {
             policy: self.policy.clone(),
             trash_next: self.trash_next,
             use_seq: self.use_seq,
+            change_seq: self.change_seq,
             boot: self.boot.clone(),
             results: self.results.clone(),
         };
@@ -576,10 +607,16 @@ impl Register {
     fn apply(&mut self, id: &str, c: Change, now: u64) -> villa::Result<Option<ItemState>> {
         if let Change::Add { item, rel, making } = c {
             let mut item = item;
-            let e = match self.entries.remove(id) {
+            let there = self.entries.remove(id);
+            // a folder added with no bytes has no size yet, and a job starts to write in one that is there
+            let unread = match &there {
+                Some(_) => written_by_jobs(item.kind) || item.kind == ItemKind::Output,
+                None => item.bytes == 0,
+            };
+            let e = match there {
                 Some(mut old) => {
                     item.created = old.item.created;
-                    // the size and the family are the register's own: only `Sized`, `Measuring` and `Family` change them
+                    // the size and the family are the register's own: an `Add` does not say them
                     item.bytes = old.item.bytes;
                     item.shared = old.item.shared;
                     item.sizing = old.item.sizing.clone();
@@ -591,18 +628,11 @@ impl Register {
                 }
                 None => Entry {
                     decayed_at: item.last_used,
-                    // a folder added with no bytes has no size yet: it is read at its next event, and is not a size until then
-                    item: DiskItem {
-                        sizing: if item.bytes == 0 && !rel.as_os_str().is_empty() {
-                            Sizing::Measuring
-                        } else {
-                            item.sizing
-                        },
-                        ..item
-                    },
+                    item,
                     rel,
                     measured: 0,
                     unreadable: false,
+                    changed: 0,
                     cost_s: None,
                     uses: 1.0,
                     image: None,
@@ -623,12 +653,13 @@ impl Register {
             }
             let s = e.state.clone();
             self.entries.insert(id.to_string(), e);
+            if unread {
+                self.raise(id);
+            }
             return Ok(Some(s));
         }
         if c == Change::Forget {
-            if let Some(old) = self.entries.remove(id) {
-                self.peers_unread(&old.item, old.measured > 0);
-            }
+            self.gone(id);
             return Ok(None);
         }
         let half_life = |r: &Register, k: ItemKind| {
@@ -636,12 +667,17 @@ impl Register {
                 .as_ref()
                 .map_or_else(|| defaults_kind(k).half_life_s, |p| p.kind(k).half_life_s)
         };
-        let round = self.round;
         let Some(kind) = self.entries.get(id).map(|e| e.item.kind) else {
             return Err(villa::Error::not_found(format!(
                 "{id} is not in the disk register"
             )));
         };
+        if let Change::Sized(size) = c {
+            // no read that began while it was made is kept
+            self.raise(id);
+            self.keep(id, size);
+            return Ok(self.state(id));
+        }
         let next_use = if c == Change::Used {
             self.use_seq += 1;
             self.use_seq
@@ -652,14 +688,13 @@ impl Register {
         let Some(e) = self.entries.get_mut(id) else {
             return Ok(None);
         };
-        let mut recount = false;
+        let mut raises = c == Change::Measuring;
         match c {
+            Change::Measuring => {}
             Change::Used => {
                 e.used_seq = next_use;
                 e.item.last_used = e.item.last_used.max(now);
-                if written_by_jobs(e.item.kind) && !e.rel.as_os_str().is_empty() {
-                    e.item.sizing = Sizing::Measuring;
-                }
+                raises = written_by_jobs(e.item.kind);
                 let mut v = value::Entry {
                     item: e.item.clone(),
                     cost_s: e.cost_s,
@@ -669,18 +704,6 @@ impl Register {
                 value::used(&mut v, now, half_life_s);
                 (e.uses, e.decayed_at) = (v.uses, v.decayed_at);
             }
-            Change::Sized(size) => {
-                let unreadable = matches!(size.sizing, Sizing::Unreadable { .. });
-                // the half folder of a failed join gets its size only in the trash: it counts files from then on
-                recount =
-                    e.unreadable != unreadable || matches!(e.state, ItemState::Trashed { .. });
-                e.unreadable = unreadable;
-                e.item.bytes = size.bytes;
-                e.item.shared = size.shared;
-                e.item.sizing = size.sizing;
-                e.measured = round;
-            }
-            Change::Measuring => e.item.sizing = Sizing::Measuring,
             Change::Family(f) => e.item.family = Some(f),
             Change::Cost(s) => e.cost_s = Some(s),
             Change::Image(id) => {
@@ -691,38 +714,99 @@ impl Register {
             Change::State(ev) => {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
-                    if let Some(old) = self.entries.remove(id) {
-                        self.peers_unread(&old.item, old.measured > 0);
-                    }
+                    self.gone(id);
                     return Ok(None);
                 }
+                // the folder is whole only when it is made; a read that is on its way may walk a path that the files leave now
+                raises = ev == Event::Made
+                    || (matches!(next, ItemState::Trashed { .. })
+                        && e.item.sizing == Sizing::Measuring);
                 e.state = next;
             }
-            Change::Add { .. } | Change::Forget => {}
+            Change::Add { .. } | Change::Forget | Change::Sized(_) => {}
         }
         let state = e.state.clone();
-        // a flat folder that is found unreadable counts no files for the parts under it, and one that is read again may
-        if recount && is_flat(id) {
-            let flat = e.item.clone();
-            self.peers_unread(&flat, true);
+        if raises {
+            self.raise(id);
         }
         Ok(Some(state))
     }
 
-    /// What the removal of OLD changes for the others: the files an artifact copy and the blob store hold by hard link count at
-    /// the one holder that is left, the extents a clone family shared with it, and the files that a flat folder counted for
-    /// the parts under it. Their sizes are read again at the next event; until then they are no size. SIZED: OLD had a size at
-    /// some time (a flat folder that never had one, as one whose join failed, counted no files for others).
-    fn peers_unread(&mut self, old: &DiskItem, sized: bool) {
-        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
-        for e in self.entries.values_mut() {
-            let peer = (linked(old.kind) && linked(e.item.kind))
-                || (old.family.is_some() && e.item.family == old.family)
-                || (sized && e.item.kind == ItemKind::Output && counts_after(old, &e.item));
-            if peer && !e.rel.as_os_str().is_empty() {
-                e.item.sizing = Sizing::Measuring;
-            }
+    /// An event that may have changed the size of the item ID: it has a new change number, so no read that is on its way is kept,
+    /// and it is read again. The one place that raises the number (the events are in the text of this module). An image has no
+    /// folder to read, and an ID that the register does not have is nothing.
+    fn raise(&mut self, id: &str) {
+        let e = self.entries.get_mut(id);
+        if let Some(e) = e.filter(|e| !e.rel.as_os_str().is_empty()) {
+            self.change_seq += 1;
+            e.changed = self.change_seq;
+            e.item.sizing = Sizing::Measuring;
         }
+    }
+
+    /// SIZE is the size of the item ID. The one place that writes a size. A flat folder that is found unreadable counts no files for
+    /// the parts under it, and one that is read again may; the half folder of a failed join gets its size only in the trash, and
+    /// counts files from then on. These parts are read again.
+    fn keep(&mut self, id: &str, size: Size) {
+        let Some(e) = self.entries.get_mut(id) else {
+            return;
+        };
+        let unreadable = matches!(size.sizing, Sizing::Unreadable { .. });
+        let recount = e.unreadable != unreadable || matches!(e.state, ItemState::Trashed { .. });
+        e.unreadable = unreadable;
+        e.item.bytes = size.bytes;
+        e.item.shared = size.shared;
+        e.item.sizing = size.sizing;
+        e.measured = self.round;
+        if recount && is_flat(id) {
+            let flat = e.item.clone();
+            self.peers_unread(&flat, true);
+        }
+    }
+
+    /// Jobs that wrote in the items IDS ended: their sizes are read again. An ID that the register does not have is left out.
+    pub fn wrote(&mut self, b: &saman::Blocking, ids: &[String]) -> villa::Result<()> {
+        if !ids.iter().any(|id| self.entries.contains_key(id)) {
+            return Ok(());
+        }
+        self.change(b, |r| {
+            ids.iter().for_each(|id| r.raise(id));
+            Ok(())
+        })
+    }
+
+    /// The item ID leaves the register: what it counted for others, or they for it, is read again. A flat folder that never had a
+    /// size, as one whose join failed, counted no files for others. One that is unreadable may be the only one now that has the
+    /// files of a part that goes.
+    fn gone(&mut self, id: &str) {
+        let Some(old) = self.entries.remove(id) else {
+            return;
+        };
+        self.peers_unread(&old.item, old.measured > 0);
+        let over = |e: &&Entry| e.unreadable && counts_after(&e.item, &old.item);
+        let blind: Vec<String> = self
+            .entries
+            .values()
+            .filter(over)
+            .map(|e| e.item.id.clone())
+            .collect();
+        blind.iter().for_each(|id| self.raise(id));
+    }
+
+    /// What a change of OLD is for the others: the files an artifact copy and the blob store hold by hard link count at
+    /// the one holder that is left, the extents a clone family shared with it, and the files that a flat folder counted for
+    /// the parts under it. Their sizes are read again at the next event; until then they are no size. COUNTS: OLD is a flat
+    /// folder that counts files for others, or did.
+    fn peers_unread(&mut self, old: &DiskItem, counts: bool) {
+        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
+        let peer = |i: &DiskItem| {
+            (linked(old.kind) && linked(i.kind))
+                || (old.family.is_some() && i.family == old.family)
+                || (counts && i.kind == ItemKind::Output && counts_after(old, i))
+        };
+        let items = self.entries.values().map(|e| &e.item);
+        let ids: Vec<String> = items.filter(|i| peer(i)).map(|i| i.id.clone()).collect();
+        ids.iter().for_each(|id| self.raise(id));
     }
 
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
@@ -952,7 +1036,7 @@ impl Register {
             let elsewhere = self.counted_elsewhere(b, &e.item, &read);
             let seen = (e.item.kind == ItemKind::Output).then(|| {
                 let mut seen = eitri::FilesSeen::default();
-                for (rel, _) in elsewhere.iter().filter(|(_, known)| *known == Some(true)) {
+                for rel in elsewhere {
                     let files = held
                         .entry(rel.clone())
                         .or_insert_with(|| files_in(b, &self.root.join(rel)));
@@ -962,9 +1046,9 @@ impl Register {
             });
             let size = read_size(b, &self.root.join(self.place(b, e)), e.item.kind, seen);
             read.push(ReadSize {
-                id: e.item.id.clone(),
+                item: e.item.clone(),
                 size,
-                elsewhere,
+                as_of: e.changed,
             });
         }
         read
@@ -991,36 +1075,32 @@ impl Register {
         }
     }
 
-    /// The flat folders that count the files that they and ITEM hold both, and whether each one does so now: its size must be
-    /// known (false: it is unreadable; none: it is not read, here nor in READ, the sizes read since). A folder that a join
-    /// still fills is left out.
+    /// Where the flat folders are that count the files that they and ITEM hold both: those whose size is known, here or in READ, the
+    /// sizes read since.
     fn counted_elsewhere(
         &self,
         b: &saman::Blocking,
         item: &DiskItem,
         read: &[ReadSize],
-    ) -> Vec<(PathBuf, Option<bool>)> {
+    ) -> Vec<PathBuf> {
         if item.kind != ItemKind::Output {
             return vec![];
         }
         let known = |f: &DiskItem| {
-            let now = read.iter().find(|r| r.id == f.id);
+            let now = read.iter().find(|r| r.item.id == f.id);
             let sizing = now.map_or(&f.sizing, |r| &r.size.sizing);
-            sizing
-                .settled()
-                .then_some(matches!(sizing, Sizing::Known { .. }))
+            matches!(sizing, Sizing::Known { .. })
         };
         let flats = self.entries.values();
         flats
-            .filter(|f| counts_after(&f.item, item))
-            .map(|f| (f, known(&f.item)))
-            .filter(|(f, known)| known.is_some() || !self.being_joined(b, f))
-            .map(|(f, known)| (self.place(b, f), known))
+            .filter(|f| counts_after(&f.item, item) && known(&f.item))
+            .map(|f| self.place(b, f))
             .collect()
     }
 
-    /// READ goes on record, in its order: the flat folders come before what they count for. Returns how many sizes were read.
-    /// An error: the register could not be written, so nothing is nearer to a known total.
+    /// READ goes on record, in its order: the flat folders come before what they count for. The size of an item whose change
+    /// number is another one now is not kept, and with a flat folder's the sizes that went by it are not. Returns how many sizes
+    /// were read. An error: the register could not be written, so nothing is nearer to a known total.
     pub(super) fn keep_sizes(
         &mut self,
         b: &saman::Blocking,
@@ -1030,22 +1110,19 @@ impl Register {
         if n == 0 {
             return Ok(0);
         }
-        let now = epoch_s();
         let done = self.change(b, |r| {
             r.round += 1;
-            for ReadSize {
-                id,
-                size,
-                elsewhere,
-            } in read
-            {
-                // an item removed while it was walked is not sized; one a job wrote in meanwhile is read again, and so is one
-                // whose files another folder counts since, or no longer
-                if r.entries.get(&id).is_some_and(|e| {
+            let mut lost: Vec<DiskItem> = vec![];
+            for ReadSize { item, size, as_of } in read {
+                let same = r.entries.get(&item.id).is_some_and(|e| {
                     e.item.sizing == Sizing::Measuring
-                        && r.counted_elsewhere(b, &e.item, &[]) == elsewhere
-                }) {
-                    r.apply(&id, Change::Sized(size), now)?;
+                        && e.changed == as_of
+                        && !lost.iter().any(|f| counts_after(f, &item))
+                });
+                if same {
+                    r.keep(&item.id, size);
+                } else if is_flat(&item.id) {
+                    lost.push(item);
                 }
             }
             Ok(())
@@ -1192,11 +1269,15 @@ impl Register {
                         trust: forseti::JobTrust::Private,
                     };
                     let add = Change::Add {
-                        item,
+                        item: item.clone(),
                         rel: rel.clone(),
                         making: false,
                     };
                     r.apply(&id, add, now)?;
+                    // a flat folder that the register did not know has files of the parts under it
+                    if is_flat(&id) {
+                        r.peers_unread(&item, true);
+                    }
                     let was = format!("unknown:{}", rel.display());
                     if r.entries.contains_key(&was) {
                         r.apply(&was, Change::Forget, now)?;
@@ -1266,9 +1347,29 @@ impl ResultsStep<'_> {
         self.reg.apply(id, c, epoch_s()).map(|_| ())
     }
 
+    /// A job that wrote in the item ID ended ([`Register::wrote`]).
+    pub fn wrote(&mut self, id: &str) {
+        self.reg.raise(id);
+    }
+
+    /// The runner starts, and a job may have ended with no record of it: the sizes of all that jobs write in are read again. A
+    /// closed part is written by none.
+    pub fn interrupted(&mut self, b: &saman::Blocking) {
+        let open = |e: &Entry| {
+            super::results::part_of(&e.item.id).is_some()
+                && !super::results::is_closed(b, &self.reg.root.join(self.reg.place(b, e)))
+        };
+        let all = self.reg.entries.values();
+        let ids: Vec<String> = all
+            .filter(|e| written_by_jobs(e.item.kind) || open(e))
+            .map(|e| e.item.id.clone())
+            .collect();
+        ids.iter().for_each(|id| self.reg.raise(id));
+    }
+
     /// FLAT holds the files of the parts FROM now: the sizes of these parts, of FLAT and of each older flat folder, which may
     /// hold some of these files too, are read again.
-    pub fn joined(&mut self, flat: &record::Part, from: &[record::Part]) -> villa::Result<()> {
+    pub fn joined(&mut self, flat: &record::Part, from: &[record::Part]) {
         let flat = super::results::item_id(&flat.0);
         let mut ids: Vec<String> = from.iter().map(|p| super::results::item_id(&p.0)).collect();
         if let Some((new, _)) = self.reg.get(&flat) {
@@ -1277,9 +1378,7 @@ impl ResultsStep<'_> {
             ids.extend(older.map(|i| i.id.clone()));
         }
         ids.push(flat);
-        ids.retain(|id| self.reg.entries.contains_key(id));
-        ids.iter()
-            .try_for_each(|id| self.item(id, Change::Measuring))
+        ids.iter().for_each(|id| self.reg.raise(id));
     }
 
     /// The digest of the source record S, written before a result names it.
@@ -1901,7 +2000,8 @@ pub(crate) mod tests {
     }
 
     /// [D] the source (runner disk spec §6.1, "one writer"): no code of the register but its one `apply` (the inside of
-    /// `transition`) and `load` changes `entries`; every other change goes through them.
+    /// `transition`), its parts and `load` changes `entries`; every other change goes through them. Of these, one raises the
+    /// change number of an item, and one more writes a size (2026-12-28).
     #[test]
     fn only_transition_changes_an_entry() {
         let src = include_str!("register.rs");
@@ -1917,36 +2017,42 @@ pub(crate) mod tests {
                 .unwrap_or(lines.len());
             start..end
         };
-        // `step_variants` is `load`'s version step: only `load` calls it; `peers_unread` is `apply`'s own (a removal
-        // makes the sizes of the items that shared with the removed one unknown)
-        let allowed = [
-            body("fn apply("),
-            body("fn peers_unread("),
-            body("fn load("),
-            body("fn step_variants("),
-        ];
-        let writes = [
-            "entries.insert(",
-            "entries.remove(",
-            "entries.get_mut(",
-            "entries.entry(",
-            "entries.clear(",
-            "entries.retain(",
-            "entries = ",
-            "entries.values_mut(",
-            "entries.iter_mut(",
-        ];
-        let strays: Vec<String> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| writes.iter().any(|w| l.contains(w)))
-            .filter(|(i, _)| !allowed.iter().any(|r| r.contains(i)))
-            .map(|(i, l)| format!("{}: {}", i + 1, l.trim()))
-            .collect();
-        assert!(
-            strays.is_empty(),
-            "entries changed outside `apply`: {strays:#?}"
+        let only = |heads: &[&str], writes: &[&str]| {
+            let allowed: Vec<_> = heads.iter().map(|h| body(h)).collect();
+            let writes = |l: &str| writes.iter().any(|w| l.contains(w));
+            let strays: Vec<String> = (1..)
+                .zip(&lines)
+                .filter(|(n, l)| writes(l) && !allowed.iter().any(|r| r.contains(&(n - 1))))
+                .map(|(n, l)| format!("{n}: {}", l.trim()))
+                .collect();
+            assert!(strays.is_empty(), "outside {heads:?}: {strays:#?}");
+        };
+        // `step_variants` is `load`'s version step: only `load` calls it; `raise`, `keep` and `gone` are `apply`'s own
+        let (raise, keep) = ("fn raise(", "fn keep(");
+        only(
+            &[
+                "fn apply(",
+                raise,
+                keep,
+                "fn gone(",
+                "fn load(",
+                "fn step_variants(",
+            ],
+            &[
+                "entries.insert(",
+                "entries.remove(",
+                "entries.get_mut(",
+                "entries.entry(",
+                "entries.clear(",
+                "entries.retain(",
+                "entries = ",
+                "entries.values_mut(",
+                "entries.iter_mut(",
+            ],
         );
+        only(&[raise], &["e.changed = ", "change_seq += "]);
+        only(&[keep], &["e.item.bytes = ", "e.item.shared = "]);
+        only(&[raise, keep], &["e.item.sizing = "]);
     }
 
     /// [D] the 2026-12-17 canary: a register written by an older runner holds a policy that lacks a field the policy has
@@ -2354,11 +2460,13 @@ pub(crate) mod tests {
             ],
         ),
         // 8 (2026-12-28): the policy has the most parts of a result (`stack_max`), the results say which parts were joined
-        // (`joined`), and an entry says whether its last read found no size (`unreadable`)
+        // (`joined`), and an entry says whether its last read found no size (`unreadable`) and which change of its size was the
+        // last (`changed`, a number of `change_seq`)
         (
             8,
             &[
                 "file.boot",
+                "file.change_seq",
                 "file.items",
                 "file.policy",
                 "file.results",
@@ -2366,6 +2474,7 @@ pub(crate) mod tests {
                 "file.trash_next",
                 "file.use_seq",
                 "file.version",
+                "entry.changed",
                 "entry.cost_s",
                 "entry.decayed_at",
                 "entry.digest",

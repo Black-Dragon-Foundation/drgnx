@@ -2080,6 +2080,16 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new part), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
   `Unreadable`, it never stays `Measuring`). No clock reads sizes.
+- **A size goes on record only if nothing changed the item while it was read.** Each item has a change number (`changed`).
+  Each event that can change its size raises the number, also when the item is `Measuring` already (`Register::raise`, the one
+  place). A read notes the number at its start, and `keep_sizes` keeps the size only if the number is the same; if not, the
+  item stays unread and the event stays owed. The events are listed in the text of `sync::register`: a build or a job starts to
+  write in the item, or ends; the runner starts (a job may have ended with no record of it); a join; a removal; a flat folder
+  over it that is found, goes, or changes between readable and not. While a job writes, its size is that of the last read, so a
+  limit can be judged while jobs run, and the end of the job has it read again. When a part goes, a flat folder over it that
+  could not be read is read again too. Tests: `sync::results::tests::totals` (one for each event, and
+  `no_step_makes_the_total_that_the_plan_uses_too_low` for all of them in any order), and
+  `the_end_of_a_job_reads_the_size_of_its_caches_again`.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
   no event; a runner with no refused offer waiting, and with no job that the hub holds for its disk (`disk_mib` in
   `job-waiting`), has no disk timer (`Serve::disk_check_due`).
@@ -2202,7 +2212,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   written, or `df` gave no answer. It does not run again at once, since it would fail again and for ever (test:
   `an_event_that_failed_runs_again_after_the_next_one`).
 - **An order that the guard's class refuses waits** in front of the other orders (`pending`), and the end of the guard's next call
-  starts it (test: `an_order_that_the_full_class_refuses_runs_after_the_next_call`).
+  starts it (test: `an_order_that_the_full_class_refuses_runs_after_the_next_call`), also when that call is a disk event that
+  failed (test: `an_order_that_waits_runs_when_the_disk_event_fails`).
 - **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the

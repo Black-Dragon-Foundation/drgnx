@@ -107,7 +107,8 @@ fn one(
             from: parts.clone(),
             flat: flat.clone(),
         })?;
-        s.joined(&flat, &parts)
+        s.joined(&flat, &parts);
+        Ok(())
     })?;
     Ok(Some(Flat {
         from: parts.len(),

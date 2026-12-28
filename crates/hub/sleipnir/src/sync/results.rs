@@ -582,7 +582,14 @@ impl Store {
         ending: Ending,
         tree: &[(String, String)],
     ) -> villa::Result<bool> {
+        let own = item_id(&start.own.0);
         let Some(name) = start.result.clone() else {
+            // its part goes, so a register that cannot be written is no error of the job's end
+            let marked = Register::open(b, &self.root)
+                .and_then(|mut reg| reg.wrote(b, std::slice::from_ref(&own)));
+            if let Err(e) = marked {
+                annall::eline!("the results of builds: {own}: its size is not read again: {e}");
+            }
             return Ok(false);
         };
         let mut reg = Register::open(b, &self.root)?;
@@ -592,7 +599,10 @@ impl Store {
             Ending::Cut => false,
         };
         if !kept {
-            reg.results_step(b, |s| s.event(&Event::Cut { name: name.clone() }))?;
+            reg.results_step(b, |s| {
+                s.wrote(&own);
+                s.event(&Event::Cut { name: name.clone() })
+            })?;
             return Ok(false);
         }
         // the folder is closed before the record says that others may read it
@@ -604,12 +614,12 @@ impl Store {
         };
         reg.results_step(b, |s| {
             let source = s.source(b, &source)?;
+            s.wrote(&own);
             s.event(&Event::End {
                 name: name.clone(),
                 source,
                 passed: ending == Ending::Passed,
-            })?;
-            s.item(&item_id(&start.own.0), Change::Measuring)
+            })
         })?;
         Ok(true)
     }

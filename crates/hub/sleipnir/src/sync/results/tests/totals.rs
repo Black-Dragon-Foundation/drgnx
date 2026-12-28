@@ -455,6 +455,25 @@ fn the_sizes_that_go_by_a_flat_folder_are_kept_only_with_its_own() {
     .unwrap();
 }
 
+// [D] (the same review) The register lost the item of a flat folder, and a look at the runner folder finds it again: the parts under
+// it give up the files that it counts now.
+#[test]
+fn a_flat_folder_that_is_found_makes_the_parts_under_it_unread() {
+    saman::entry(|b| {
+        let c = joined(b);
+        let mut reg = c.reg();
+        reg.remove(b, &item_id("b01.1.target.flat1")).unwrap();
+        c.read_all();
+        assert!(c.reg().unread().is_empty(), "the setup");
+        reg.reconcile(b);
+        c.read_all();
+        c.not_too_low("the end");
+        let total = c.judged().expect("all sizes are read");
+        assert!(total < c.real() + 4 * BODY, "{total} of {}", c.real());
+    })
+    .unwrap();
+}
+
 /// A read of an item of KIND begins, then its folder grows and EVENT is told to the register, then the read ends. The item after
 /// that.
 fn met(
@@ -658,13 +677,22 @@ impl Case<'_> {
         };
         alive.into_iter().map(again).collect()
     }
+
+    /// The items whose last read could not end.
+    fn unreadable(&self) -> Vec<String> {
+        let items = self.reg().items().into_iter();
+        items
+            .filter(|i| matches!(i.sizing, forseti::disk::Sizing::Unreadable { .. }))
+            .map(|i| i.id)
+            .collect()
+    }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     // [P] (the same review, and the third one) Builds, builds that write while others go on, joins, joins that fail, removals of
-    // any part, a flat folder that cannot be read, reads of sizes, and a runner that starts again while its builds live, or after
+    // any part, reads that cannot end, reads of sizes, and a runner that starts again while its builds live, or after
     // they ended with no record of it. OVER: a read that began before the step ends after it, so each event is met by a read on
     // its way; steps 10 and 11 keep one over several steps. At no point does the plan go by a total under what the disk holds,
     // whatever `serve` opens the register (each step opens it again, as a restart does). With every size read, each file counts
@@ -737,14 +765,20 @@ proptest! {
                 if let Some(read) = on_its_way {
                     c.reg().keep_sizes(b, read).unwrap();
                 }
-                // the size of a part that a build still writes is that of its last read
-                let writes: Vec<PathBuf> = open.iter().map(|(_, s)| s.files()).collect();
-                c.not_too_low_but(&writes, &format!("step {step}"));
+                // the size of a part that a build still writes is that of its last read, and one that could not be read is
+                // what its walk could count
+                let mut not: Vec<PathBuf> = open.iter().map(|(_, s)| s.files()).collect();
+                let blind = c.unreadable().into_iter();
+                not.extend(blind.filter_map(|id| Some(c.dir(&part_of(&id)?).join(FILES))));
+                c.not_too_low_but(&not, &format!("step {step}"));
             }
             for (of, s) in open {
                 c.end(s, Ending::Passed, &tree(of));
             }
             c.sweep();
+            for id in c.unreadable() {
+                c.reg().transition(b, &id, Change::Measuring, epoch_s()).unwrap();
+            }
             c.read_all();
             c.not_too_low("the end");
             assert!(c.reg().unread().is_empty(), "{:?}", c.reg().unread());
