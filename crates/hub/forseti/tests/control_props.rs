@@ -723,6 +723,14 @@ fn near_end(r: &Running) -> bool {
     })
 }
 
+/// A shortage of memory pauses a job also near its end when it holds more than the need of its start: the figure that counts
+/// and its cache margin.
+fn over_start_at_a_shortage(r: &Running, f: &Facts, s: &SizingSettings) -> bool {
+    let e = est_mib(&r.est, f);
+    let need = e + e.div_ceil(10).max(s.cache_margin_mib);
+    held_free(f, s) < s.cache_margin_mib as i64 && r.need_mib + r.swap_mib > need
+}
+
 /// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5).
 fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
     let margin = s.cache_margin_mib as i64;
@@ -734,7 +742,8 @@ fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
     f.running
         .iter()
         .filter(runs)
-        .filter(|r| r.need_mib > 0 && !r.est.protected && !near_end(r))
+        .filter(|r| r.need_mib > 0 && !r.est.protected)
+        .filter(|r| !near_end(r) || over_start_at_a_shortage(r, f, s))
         .filter(|r| r.may_swap && !r.shares_lock && r.cool_until_ms <= f.now_ms)
         .filter(|r| f.swap_free_mib >= r.need_mib.min(lack))
         .collect()
@@ -1082,9 +1091,11 @@ fn check(
                 "invariant 7: a job that holds no memory is never shed, frozen or killed"
             );
             if !frozen && f.running.len() > 1 {
+                let pause = matches!(a, Action::Freeze { for_prio: None, reclaim_mib, .. } if *reclaim_mib > 0)
+                    && mode == Mode::Away;
                 prop_assert!(
-                    !near_end(r),
-                    "invariant 7: a near-end job is not acted on while another runs"
+                    !near_end(r) || (pause && over_start_at_a_shortage(r, f, s)),
+                    "invariant 7: a near-end job is not acted on while another runs, but for a pause at a shortage when it holds more than its start was given"
                 );
             }
         }

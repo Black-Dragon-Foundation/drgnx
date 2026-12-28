@@ -40,7 +40,8 @@ that started last:
   when the pressure is under the target, or the memory is no longer short, for two windows (4 s).
 - **Freeze** (the machine has swap): it pauses the job and moves as much of its memory to swap as the machine needs. The
   job goes on by itself when the memory has room for it. Builds and code checks are paused before test jobs of the same
-  priority. The time of a pause does not count against the job's time limit. If the job fails after a pause, it runs once
+  priority. A job near its end is left alone, unless it uses more memory than its start was planned with (`need` in
+  `jobs why J`). The time of a pause does not count against the job's time limit. If the job fails after a pause, it runs once
   more, and that run is not counted as a fail or a retry. After `freeze-max` (10 minutes) the job goes on, whatever the
   memory; only when you are present is it stopped. While a job is paused for memory, the runner starts only jobs that are
   more important.

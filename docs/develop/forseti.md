@@ -437,7 +437,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
   holds both.
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, a test job after a build
-  or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone; a protected job is never shed, frozen or killed; a job that
+  or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone;
+  but a freeze at a shortage of memory names it too when it holds more than its start was given (`rank::to_pause`): the freeze
+  wastes no work, and the median time is mostly the one of smaller runs; a shed, a slow, the freeze for the disk and the
+  priority room leave it alone; a protected job is never shed, frozen or killed; a job that
   holds no memory, because its inputs are still on their way, is never named):
   slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
   only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing); present
@@ -462,6 +465,21 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
   `serve` writes in the record. A refused thaw (`Event::ThawFailed`) names the job frozen again; a slow or unslow that
   was not done (`Event::SlowFailed`, `Event::UnslowFailed`) leaves `Ctl::slowed` as the record says.
+- **What a pause for memory needs** (`Cx::pause_one`, away and dedicated). A job is frozen for memory only when all of these
+  hold:
+  1. The event is a window, the machine has a pressure file, the window before had no kill, and no job goes on in this step.
+  2. A shed target is reached (`mem-full-work`), or the slow stage goes on to it.
+  3. The memory is short: free by what the jobs hold now is under `cache-margin-mib`.
+  4. The last pause does not help: free for jobs did not rise by 64 MiB since the last look, and each job paused for memory
+     was asked for its memory already, or has none left to give.
+  5. Two or more jobs run.
+  6. The job holds memory, and it is not frozen, not protected, not in its cooldown and not asked to end.
+  7. The job is not near its end, or it holds more (with its swap) than the need that a start of it is admitted with
+     (`start_need`: the figure that counts and its cache margin, the one that the room formula reads).
+  8. The job may use swap, the user did not pause it, it shares no lock, and the free swap holds what is missing.
+  9. It is the first such job of the rank.
+
+  When 5 to 8 leave no job, the first job of the shed list ends.
 - **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`
   of the mode (the user's need in present mode), at least 1, where `cores` is the work slice's cpuset (a timing island's
   cores are not ours). Our own CPU contention never halves it. `step` sends `Action::Tokens` on any event whose

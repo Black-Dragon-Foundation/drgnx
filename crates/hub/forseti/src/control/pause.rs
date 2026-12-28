@@ -198,7 +198,7 @@ impl Cx<'_> {
         }
         let lack = (self.band() - free).max(1).unsigned_abs();
         let skip = self.no_freeze(n, acts);
-        let list = rank::order(f, &self.k, &skip, true);
+        let list = rank::to_pause(f, &self.k, &skip, self.short());
         let Some(r) = list.iter().find(|r| {
             r.may_swap && !r.held && !r.shares_lock && f.swap_free_mib >= r.need_mib.min(lack)
         }) else {
