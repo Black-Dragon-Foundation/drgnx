@@ -210,16 +210,30 @@ impl PieceLog {
         Ok(())
     }
 
-    /// The disk may have the piece from now on: the answer came that its file is not private.
-    pub fn keep(&mut self, b: &saman::Blocking, id: PieceId) -> villa::Result<()> {
+    /// The disk may have the piece from now on: the answer came that the file of a copy is not private. `used` is that
+    /// copy; the piece keeps its place, so the time of `used` is not taken.
+    pub fn keep(&mut self, b: &saman::Blocking, id: PieceId, used: Use) -> villa::Result<()> {
         let at = self.at(id)?;
         let piece = &mut self.pieces[at];
-        if piece.keep == Keep::Memory {
-            piece.keep = Keep::Disk;
-            let recs = whole(piece);
-            self.write(b, recs);
-        }
+        piece.used = Use {
+            time_ms: piece.used.time_ms,
+            ..used
+        };
+        let recs = match piece.keep {
+            Keep::Disk => vec![top(piece)],
+            Keep::Memory => {
+                piece.keep = Keep::Disk;
+                whole(piece)
+            }
+        };
+        self.write(b, recs);
         Ok(())
+    }
+
+    /// Takes out a piece that only the memory has: the answer came that its file is private. A piece that the disk has
+    /// stays, because the same text was copied from another file.
+    pub fn leave(&mut self, id: PieceId) {
+        self.pieces.retain(|p| p.id != id || p.keep == Keep::Disk);
     }
 
     pub fn pin(&mut self, b: &saman::Blocking, id: PieceId, on: bool) -> villa::Result<()> {

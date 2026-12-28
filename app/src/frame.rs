@@ -4,6 +4,7 @@
 
 use crate::background::Background;
 use crate::chrome::{ChromeDocs, Mode};
+use crate::clipboard::owner::{Act, Pieces};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
@@ -248,6 +249,8 @@ pub struct App {
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
+    /// The clipboard's pieces (`app::clipboard`).
+    pub(crate) pieces: Pieces,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -287,6 +290,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             None,
+            None,
         )
     }
 
@@ -307,6 +311,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             Some(link),
+            None,
         )
     }
 
@@ -333,6 +338,7 @@ impl App {
             (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
+            files.pieces.clone(),
         )?;
         app.keep_texts_in(&files.streams);
         Ok(app)
@@ -345,6 +351,7 @@ impl App {
         (inbox, post): (Inbox<Msg>, Post<Msg>),
         recent: Recent,
         link: Option<Link>,
+        pieces: Option<PathBuf>,
     ) -> villa::Result<App> {
         let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
         let changes = settings.skipan().watch();
@@ -409,6 +416,12 @@ impl App {
         if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
             crate::embedder::read(l);
         }
+        let pieces = Pieces::start(
+            b,
+            pieces,
+            crate::clipboard::owner::limits(settings.skipan())?,
+            post.clone(),
+        )?;
         let mut app = App {
             engine,
             held,
@@ -474,6 +487,7 @@ impl App {
             pastes: Default::default(),
             later: Default::default(),
             matches: Default::default(),
+            pieces,
         };
         app.check_recent();
         Ok(app)
@@ -769,6 +783,7 @@ impl App {
                 Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
                 Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
+                Msg::Pieces => self.pieces.answers(),
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }
@@ -926,11 +941,16 @@ impl App {
 
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let (mut zoomed, mut font_changed) = (false, false);
+        let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
+        }
+        if limited {
+            let limits = crate::clipboard::owner::limits(self.settings.skipan())?;
+            self.pieces.take(Act::Limits(limits));
         }
         let mut out = Changed::Nothing;
         if zoomed {

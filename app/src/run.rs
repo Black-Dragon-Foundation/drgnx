@@ -214,6 +214,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Err(e) = app.keep_unsaved(b) {
         annall::log_error(&e);
     }
+    app.end_pieces(b);
     raster.end();
     shell.backend().close();
     if app.saves_pending() > 0 {

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use skra::pieces::{
     How, Keep, Limits, NewPiece, NoDisk, Origin, Piece, PieceEvent, PieceId, PieceIds, PieceLog,
-    PieceState, RewriteStep, Taken, Why, stop_rewrites_under,
+    PieceState, RewriteStep, Taken, Use, Why, stop_rewrites_under,
 };
 use skra::{Trouble, refuse_writes_under};
 
@@ -212,6 +212,25 @@ fn a_known_text_goes_to_the_top_and_is_no_second_piece() {
             file_origin(),
             "a text of the editor that comes back from outside keeps its place"
         );
+
+        let mut asked = new_piece(ids.next_id(), "two");
+        asked.origin = Origin::Field;
+        let two = log.pieces()[1].id;
+        log.add(b, asked, Keep::Memory, NOW + 4);
+        assert_eq!(
+            log.pieces()[1].used.origin,
+            file_origin(),
+            "a copy that waits for an answer writes no new place"
+        );
+        let used = Use {
+            time_ms: 0,
+            how: How::Copied,
+            origin: Origin::Field,
+            parts: Vec::new(),
+        };
+        log.keep(b, two, used).expect("the answer came");
+        assert_eq!(log.pieces()[1].used.origin, Origin::Field);
+        assert_eq!(log.pieces()[1].used.time_ms, NOW + 4);
         let before = log.pieces().to_vec();
         drop(log);
         assert_eq!(open(b, &dir).pieces().len(), 2);
@@ -637,10 +656,24 @@ fn a_piece_for_the_memory_only_is_never_in_the_bytes_until_it_is_kept() {
         log.top(b, never, NOW + 1).expect("used");
         log.name(b, never, "its-name").expect("named");
         copy(b, &mut log, &mut ids, "two", NOW + 2);
-        for word in ["waits-for-an-answer", "of-an-ignored-file", "its-name"] {
+        let secret = ids.next_id();
+        log.add(
+            b,
+            new_piece(secret, "of-a-secret-file"),
+            Keep::Memory,
+            NOW + 3,
+        );
+        log.leave(secret);
+        for word in [
+            "waits-for-an-answer",
+            "of-an-ignored-file",
+            "its-name",
+            "of-a-secret-file",
+        ] {
             assert!(!bytes_have(b, &dir, word), "`{word}` is in the bytes");
         }
-        log.keep(b, wait).expect("kept");
+        let used = log.pieces()[1].used.clone();
+        log.keep(b, wait, used).expect("kept");
         assert!(bytes_have(b, &dir, "waits-for-an-answer"));
         assert_eq!(log.pieces().len(), 4);
         drop(log);
@@ -823,7 +856,8 @@ proptest! {
                         log.top(b, id, now).expect("it is in the list");
                     },
                     Act::Keep(i) => if let Some(id) = pick(i, &log) {
-                        log.keep(b, id).expect("it is in the list");
+                        let used = i.get(log.pieces()).used.clone();
+                        log.keep(b, id, used).expect("it is in the list");
                     },
                     Act::Pin(i, on) => if let Some(id) = pick(i, &log) {
                         log.pin(b, id, *on).expect("it is in the list");

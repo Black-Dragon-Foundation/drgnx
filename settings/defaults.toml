@@ -432,6 +432,29 @@ default = "dark"
 doc = "The theme: dark, light or high-contrast. A change shows at once."
 
 [[setting]]
+name = "clipboard.pieces"
+kind = "int"
+default = 1000
+min = 1
+max = 10000
+doc = "How many pieces the Clipboard keeps. The oldest go first; a pinned one stays."
+
+[[setting]]
+name = "clipboard.days"
+kind = "int"
+default = 30
+min = 1
+max = 3650
+doc = "How many days the Clipboard keeps a piece after its last use. A pinned one has no end."
+
+[[setting]]
+name = "clipboard.limit-mib"
+kind = "int"
+default = 64
+min = 1
+max = 1024
+doc = "How much text the Clipboard keeps in all, in MiB. One piece has at most 16 MiB."
+[[setting]]
 name = "font.ui.family"
 kind = "str"
 default = "Adwaita Sans"

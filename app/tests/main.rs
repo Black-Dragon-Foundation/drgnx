@@ -9,6 +9,7 @@ mod cursor;
 mod agent;
 mod chrome;
 mod chrome_overrides;
+mod clipboard;
 mod displays;
 mod embedder;
 mod explorer;
