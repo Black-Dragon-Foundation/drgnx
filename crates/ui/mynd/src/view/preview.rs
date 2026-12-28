@@ -321,7 +321,7 @@ impl Through {
     }
 
     /// The rows of the preview that SHOW. X_OF: where a column of a row is; END_OF: where the text of a row ends.
-    pub fn bands(
+    pub(super) fn bands(
         &self,
         shows: &dyn Fn(u64) -> bool,
         x_of: &dyn Fn(u64, u32) -> i32,
