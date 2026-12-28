@@ -336,14 +336,14 @@ fn read_file(
     let real = match eitri::fs::canonicalize(b, path) {
         Ok(real) => real,
         // the file is gone: its text that was not saved is not
-        Err(e) if e.kind() == villa::Kind::NotFound && !want.editable => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !want.editable => {
             return match &want.journals {
                 Some(root) => skjal::Document::restore_text(b, root, path, None, None)
                     .map(|d| (named(d), None)),
-                None => Err(e),
+                None => Err(e.into()),
             };
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     let mut file = eitri::open_read(b, &real)?;
     let head = text_head(&mut file)?;

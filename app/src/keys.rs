@@ -386,7 +386,7 @@ impl App {
             };
         }
         // 5. the keymap
-        if let Some(did) = self.run_chord(b, os, vec![ev]) {
+        if let Some(did) = self.run_chord(b, os, ev) {
             return did;
         }
         // 6. Enter runs what has the focus
