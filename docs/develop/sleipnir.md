@@ -1383,8 +1383,9 @@ pooled outputs works on them.
   link is refused (a file with the most names that its file system allows) the result stays on its parts. After any error, a
   full disk too, the record is as it was; no record names the half folder, so the next sweep removes it.
 - **The parts under a flat folder** stay while another result names them, and while a job that started before reads them: its
-  start holds the lock of each one. The disk plan takes the older results, and then no record names their parts. Until then the
-  same files count for the flat folder and for its parts, so the total reads too high, never too low.
+  start holds the lock of each one. The disk plan takes the older results first, and then no record names their parts. Each file
+  counts once in the total, at the last flat folder that has it (`register::counts_after`, `eitri::FilesSeen`), so the size of
+  an old part is what its removal frees. A join, and the removal of a flat folder, are the events that read these sizes again.
 - **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
   file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
   disk guard asks `results::let_go` before it removes a part: a needed result refuses.
@@ -2141,6 +2142,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   last (`results::worth`). The parts of any other toolchain are `PlanPins::dead`: no job starts from them again, and every step
   of the plan takes them before any other item, whatever their value. A new image (a change of any file the image's artifact
   lists, `test/container/*`) starts a cold build by design. Test: `the_parts_of_a_superseded_toolchain_are_dead`.
+- **What a flat folder took over goes first too.** A part is `PlanPins::dead` as well when each result that has it stands only on
+  joined parts, and the flat folder is still there (`Results::taken_over`): its files are in the flat folder, so no build is
+  colder without it. Of the dead items the oldest goes first, so the parts go before a flat folder that counts their files.
+  The parts that a live attempt reads are in use (`Serve::live_held`), also after a join, so the plan counts on none of them
+  for a limit. Tests: `a_flat_folder_takes_over_the_parts_that_no_other_result_stands_on`,
+  `tests_that_wait_for_days_do_not_stop_a_line_of_weeks`, `the_parts_that_a_running_job_reads_are_held_after_a_join`.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most

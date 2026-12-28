@@ -28,7 +28,7 @@ use crate::sync::outputs;
 #[cfg(test)]
 use crate::sync::register::next_round;
 use crate::sync::register::{Change, Register, blocks_bytes, epoch_s};
-use crate::sync::results::item_id;
+use crate::sync::results::{item_id, part_of};
 use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
@@ -575,13 +575,16 @@ pub(super) struct DiskRead {
     foreign: Vec<forseti::disk::Foreign>,
 }
 
-/// Every item's state for a report, as REG has it. A part of a result that a job needs says that a job holds it: the results
-/// know that, so the register's own state of the part does not repeat it.
-fn states_now(reg: &Register) -> BTreeMap<String, ItemState> {
+/// Every item's state for a report, as REG has it. A part of a result that a job needs, and a part that a live attempt reads
+/// (HELD), says that a job holds it: the results and the attempts know that, so the register's own state does not repeat it.
+fn states_now(reg: &Register, held: &BTreeSet<String>) -> BTreeMap<String, ItemState> {
     let mut states: BTreeMap<String, ItemState> = reg.states().into_iter().collect();
     let results = reg.results();
-    for part in results.parts().difference(&results.spare()) {
-        if let Some(s @ ItemState::Kept { .. }) = states.get_mut(&item_id(&part.0)) {
+    let (parts, spare) = (results.parts(), results.spare());
+    let needed = parts.difference(&spare).map(|p| item_id(&p.0));
+    let read = held.iter().filter(|id| part_of(id).is_some()).cloned();
+    for id in needed.chain(read) {
+        if let Some(s @ ItemState::Kept { .. }) = states.get_mut(&id) {
             *s = ItemState::Held {
                 by: "a job that runs or waits".into(),
             };
@@ -658,13 +661,14 @@ impl Ctx {
             .fs_readings(b, std::slice::from_ref(&self.cfg.root))
     }
 
-    /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
-    /// never reported as empty.
+    /// What the `disk` report reads now, with what the live attempts hold ([`Serve::live_held`]); none, said on stderr, when
+    /// the register can't be read: a torn register is never reported as empty.
     fn disk_read(
         &self,
         b: &saman::Blocking,
         probe_image_store: bool,
         costs: &BTreeMap<String, u64>,
+        held: &BTreeSet<String>,
     ) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
@@ -708,7 +712,7 @@ impl Ctx {
                 epoch_s(),
                 &policy,
             ),
-            states: states_now(&reg),
+            states: states_now(&reg, held),
             items,
             counted,
             df,
@@ -1262,8 +1266,8 @@ impl Ctx {
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// What the live attempts hold now: their job folders, their slots and build dirs, and the caches they mount
-    /// (with the hub's active pins, [`live_ids`]: what is in use).
+    /// What the live attempts hold now: their job folders, their slots and build dirs, the parts of build results that they
+    /// read or write, and the caches they mount (with the hub's active pins, [`live_ids`]: what is in use).
     pub(super) fn live_held(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for l in self.live.values() {
@@ -1279,6 +1283,8 @@ impl<W: Write + 'static> Serve<W> {
                 &l.meta.spec,
                 &format!("{}.{}", l.meta.r.job, l.meta.r.attempt),
             ));
+            // the parts it reads, also after a join: no record names them for it then
+            out.extend(l.pool.iter().flat_map(|p| p.items()));
         }
         out
     }
@@ -1763,11 +1769,12 @@ impl<W: Write + 'static> Serve<W> {
         let ctx = self.ctx();
         let probe = !self.disk.pass.running();
         let costs = self.disk.pins.costs.clone();
+        let held = self.live_held();
         self.call(
             &calls::PROBE,
             "disk-report",
             None,
-            move |b| ctx.disk_read(b, probe, &costs),
+            move |b| ctx.disk_read(b, probe, &costs, &held),
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
@@ -2396,10 +2403,10 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let calls = fake.calls.clone();
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
-            let none = BTreeMap::new();
-            assert!(s.ctx().disk_read(b, false, &none).is_some());
+            let (none, held) = (BTreeMap::new(), BTreeSet::new());
+            assert!(s.ctx().disk_read(b, false, &none, &held).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 0);
-            assert!(s.ctx().disk_read(b, true, &none).is_some());
+            assert!(s.ctx().disk_read(b, true, &none, &held).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 1);
         })
         .unwrap();
@@ -2533,7 +2540,11 @@ mod tests {
             assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
             let (_, measured) = s.ctx().event_read(b, &Pins::default(), BTreeSet::new());
             assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
-            let read = s.ctx().disk_read(b, false, &BTreeMap::new()).unwrap();
+            let held = BTreeSet::new();
+            let read = s
+                .ctx()
+                .disk_read(b, false, &BTreeMap::new(), &held)
+                .unwrap();
             assert!(
                 read.foreign
                     .iter()

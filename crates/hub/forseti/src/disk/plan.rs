@@ -54,8 +54,8 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
-    /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
-    /// any other item, whatever their value. A pin still holds them.
+    /// Items that nothing needs again (a part of a build of a toolchain that was superseded, a part whose files a flat folder
+    /// has): every step takes them before any other item, whatever their value, the oldest first. A pin still holds them.
     pub dead: BTreeSet<String>,
     /// The parts of the newest result of each stage: with them its next build is not cold. No protection, an order: in each
     /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
@@ -429,12 +429,14 @@ fn rebuild_class(c: &Cand) -> u8 {
     }
 }
 
-/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value, by value (lowest
-/// first), then by id.
+/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value and the oldest of them
+/// first (a flat folder is newer than the parts that hold its files too), by value (lowest first), then by id.
 fn by_value(a: &Cand, b: &Cand) -> Ordering {
+    let made = |c: &Cand| c.dead.then_some(c.e.item.created);
     a.never()
         .cmp(&b.never())
         .then_with(|| b.dead.cmp(&a.dead))
+        .then_with(|| made(a).cmp(&made(b)))
         .then_with(|| a.per_gb.total_cmp(&b.per_gb))
         .then_with(|| a.id().cmp(b.id()))
 }

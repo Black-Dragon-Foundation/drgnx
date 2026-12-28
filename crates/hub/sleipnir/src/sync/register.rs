@@ -1252,7 +1252,7 @@ fn children(b: &saman::Blocking, root: &Path, rel: &Path, files: bool) -> Vec<Pa
 /// Whether A is a flat folder that counts the files that it and B hold both: a flat folder is made of links to the files of
 /// older parts, and of two flat folders the later one counts.
 fn counts_after(a: &DiskItem, b: &DiskItem) -> bool {
-    is_flat(&a.id) && (a.created, true, &a.id) < (b.created, is_flat(&b.id), &b.id) && false
+    is_flat(&a.id) && (a.created, true, &a.id) > (b.created, is_flat(&b.id), &b.id)
 }
 
 /// The files in the folder AT. A walk that ends early leaves some out: they count two times, which is too high, never too low.
@@ -1265,6 +1265,7 @@ fn files_in(b: &saman::Blocking, at: &Path) -> eitri::FilesSeen {
     }
     seen
 }
+
 /// The time one folder's read may take, on the installed clock (a read that needs more ends as `Unreadable`).
 pub const ITEM_BUDGET: Duration = Duration::from_secs(30);
 /// The extents one folder's read may count (a read that needs more ends as `Unreadable`).

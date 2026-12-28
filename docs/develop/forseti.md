@@ -792,6 +792,7 @@ them; `Results::transition` is its one writer, and it takes no file, clock or th
   writes its names to the disk before that event; `owed_flat` names the results that owe one, the newest first: those with as
   many parts as the depth, and of the deeper ones only the newest of its place. The older deep ones are not worth a folder: the
   next builds start from the newest, and the disk plan takes the others with their parts. A cut before the event leaves the result on its parts.
+  `taken_over` names the parts that only joined results have: the disk plan takes them before any other item.
 - **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
   only after the runner said that it holds the result. A build that is lost runs again under a new job (`again_id`); after
   the limit (`jobs.sizing.build-again-max`) the job ends as infra with every reason (`after_loss`).

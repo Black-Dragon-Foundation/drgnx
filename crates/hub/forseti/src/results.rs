@@ -504,7 +504,13 @@ impl Results {
     /// The parts that only joined results have: a flat folder that a result of today has holds the files of every part of
     /// theirs. No next build is colder without them.
     pub fn taken_over(&self) -> BTreeSet<&Part> {
-        BTreeSet::new()
+        let mut out = self.parts();
+        for r in &self.records {
+            if r.state.parts().any(|p| !self.joined.contains_key(p)) {
+                out.retain(|p| !r.state.parts().any(|x| x == *p));
+            }
+        }
+        out
     }
 
     /// The results that are owed a flat folder, the newest first: all their parts are on the disk, and they have MOST parts.

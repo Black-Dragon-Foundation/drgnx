@@ -55,6 +55,14 @@ impl Starts {
         self.starts.iter().flat_map(Start::lock_paths)
     }
 
+    /// The register's id of each part that the attempt holds.
+    pub fn items(&self) -> impl Iterator<Item = String> + '_ {
+        let parts = self.starts.iter();
+        parts
+            .flat_map(|s| std::iter::once(&s.own).chain(&s.below))
+            .map(|p| store::item_id(&p.0))
+    }
+
     /// In the attempt's folder DIR, before its job starts: the locks for its `job-exec`, and the starts for a restart.
     fn write(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
         outputs::write_locks(b, dir, self.locks())?;

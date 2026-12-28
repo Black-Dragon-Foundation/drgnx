@@ -35,8 +35,7 @@ pub struct FilesSeen(HashSet<(u64, u64)>);
 impl FilesSeen {
     /// Whether the file of ST was not counted yet; it is from now on.
     pub(crate) fn first(&mut self, st: &Stat) -> bool {
-        self.0.insert((st.st_dev as _, st.st_ino as _));
-        true
+        st.st_nlink < 2 || self.0.insert((st.st_dev as _, st.st_ino as _))
     }
 
     /// The files of OTHER are counted too.
