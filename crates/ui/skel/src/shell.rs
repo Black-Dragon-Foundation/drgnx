@@ -33,9 +33,10 @@ pub trait Window {
     /// A new layer of `kind` under `parent` (`None`: the window's root).
     fn layer(&mut self, kind: LayerKind, parent: Option<LayerId>) -> villa::Result<LayerId>;
     /// The leases for a picture of the root layer, `w` x `h` device pixels: its target, and the picture that shows now. They
-    /// may go to another thread, and come back to [`Window::show`] or [`Window::give_back`]. An error: a picture is open
-    /// already, or every buffer is the compositor's still (`FRAME_READY` follows its next release).
-    fn target(&mut self, w: i32, h: i32) -> villa::Result<Leases>;
+    /// may go to another thread, and come back to [`Window::show`] or [`Window::give_back`]. `None`: every buffer is the
+    /// compositor's still, and `FRAME_READY` follows its next release. An error: there is no buffer for another reason (a
+    /// picture is open already, no memory), and nothing follows.
+    fn target(&mut self, w: i32, h: i32) -> villa::Result<Option<Leases>>;
     /// The root layer shows the picture of `leases` at the next commit; `damage` is what differs in it (device pixels).
     /// `false`: its connection went meanwhile, so there is nothing to show.
     fn show(&mut self, leases: Leases, damage: &[Rect]) -> villa::Result<bool>;
@@ -78,7 +79,7 @@ pub fn error(e: ShellError, what: &str) -> villa::Error {
         ShellError::Timeout => villa::Error::timeout,
         ShellError::Arg | ShellError::TooSmall => villa::Error::invalid,
         ShellError::Unsupported => villa::Error::refused,
-        ShellError::State | ShellError::NoMem => villa::Error::internal,
+        ShellError::State | ShellError::NoMem | ShellError::Busy => villa::Error::internal,
     };
     base(format!("The window could not {what}.")).with_detail(format!("{e:?}"))
 }
@@ -219,11 +220,13 @@ mod native {
             Ok(ROOT)
         }
 
-        fn target(&mut self, w: i32, h: i32) -> villa::Result<Leases> {
+        fn target(&mut self, w: i32, h: i32) -> villa::Result<Option<Leases>> {
             self.win()?;
-            self.shell
-                .present_begin(self.at, w, h)
-                .map_err(|e| error(e, "take a buffer"))
+            match self.shell.present_begin(self.at, w, h) {
+                Ok(leases) => Ok(Some(leases)),
+                Err(ShellError::Busy) => Ok(None),
+                Err(e) => Err(error(e, "take a buffer")),
+            }
         }
 
         fn show(&mut self, leases: Leases, damage: &[Rect]) -> villa::Result<bool> {

@@ -5,21 +5,17 @@
 
 use drgnx::frame::App;
 use drgnx::palette::Mode;
-use drgnx::raster::{self, Compose, Composed, Raster, Scenes};
-use drgnx::run::Targets as _;
+use drgnx::raster::{Compose as _, Scenes};
 use glitnir::backing::Backing;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId, Move};
-use glitnir::pool::Leases;
 use glitnir::prim::Work;
 use kvardi::{Lp, Px, Scale};
 use mynd::LpRect;
 use serde_json::{Value, json};
 use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tidindi::Notice;
@@ -112,7 +108,7 @@ impl Painter {
         what: &str,
     ) -> Painted {
         keep(&mut self.last, frame);
-        let mut leases = self.buffers.target(frame.window, size).unwrap();
+        let mut leases = self.buffers.next(frame.window, size);
         let (before, source) = (leases.pixels(), leases.source_pixels());
         leases.canvas().target.px.fill(MARK);
         let pic = self.scenes.compose(b, frame, &mut leases);
@@ -604,135 +600,34 @@ fn a_scroll_moves_one_pane_of_one_window() {
     .unwrap();
 }
 
-/// The real compose, which says that it took a frame and then waits for the test.
-struct Held {
-    scenes: Scenes,
-    took: UnixStream,
-    gate: UnixStream,
-}
-
-impl Compose for Held {
-    fn compose(
-        &mut self,
-        b: &saman::Blocking,
-        frame: &Frame,
-        leases: &mut Leases,
-    ) -> raster::Painted {
-        // after the test's end nobody listens, and a closed gate lets the raster go
-        self.took.write_all(&[1]).unwrap_or_default();
-        self.gate.read(&mut [0u8; 1]).unwrap_or_default();
-        self.scenes.compose(b, frame, leases)
-    }
-}
-
-/// A raster that the test holds up, and the buffers of its pictures.
-struct Busy {
-    raster: Raster,
-    took: UnixStream,
-    open: UnixStream,
-    buffers: Buffers,
-}
-
-impl Busy {
-    fn start() -> Busy {
-        let (took, says) = UnixStream::pair().unwrap();
-        let (open, gate) = UnixStream::pair().unwrap();
-        let raster = Raster::start(Held {
-            scenes: Scenes::new(BELOW),
-            took: says,
-            gate,
-        })
-        .unwrap();
-        Busy {
-            raster,
-            took,
-            open,
-            buffers: Buffers::default(),
-        }
-    }
-
-    /// The raster takes a frame of a window that no test looks at, and holds it: what comes now waits.
-    fn block(&mut self) {
-        let frame = Frame {
-            window: 99,
-            scale_gen: 0,
-            layers: Vec::new(),
-        };
-        self.raster.submit(frame, common::leases((8, 8)));
-        self.took.read_exact(&mut [0u8; 1]).unwrap();
-    }
-
-    /// FRAME of SIZE goes to the raster; REPLACES: in the place of the one that waits.
-    fn send(&mut self, frame: Frame, size: (i32, i32), replaces: bool) {
-        if replaces {
-            assert!(self.raster.replace(frame).is_ok(), "no frame waited");
-        } else {
-            let leases = self.buffers.target(frame.window, size).unwrap();
-            self.raster.submit(frame, leases);
-        }
-    }
-
-    /// The raster goes on: the picture that it paints next.
-    fn next(&mut self) -> Composed {
-        self.open.write_all(&[1]).unwrap();
-        saman::ui::wait_readable(&[self.raster.wake_fd()]).unwrap();
-        self.raster.composed().remove(0)
-    }
-
-    /// The raster paints the frame that it has next, which is shown: its pixels.
-    fn shown(&mut self) -> Vec<u32> {
-        self.took.read_exact(&mut [0u8; 1]).unwrap();
-        let pic = self.next();
-        let pixels = pic.leases.pixels();
-        let painted = pic.painted.expect("it was painted");
-        self.buffers.show(pic.window, pic.leases, &painted.damage);
-        pixels
-    }
-}
-
-/// Scrolls that wait behind a busy raster become one picture, and it is the picture of the last one.
+/// The atlas had no masks when the raster painted a new line, and the next scroll moves that line: the gap goes with it, and
+/// it is painted there.
 #[test]
-fn scrolls_that_wait_for_the_raster_lose_nothing() {
+fn a_missing_glyph_is_painted_where_the_next_scroll_takes_it() {
+    use glitnir::atlas::with_shared;
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, _file) = editor(b, &rt, dir.path());
-        let mut busy = Busy::start();
-        let mut last = Layers::new();
+        let mut p = Painter::over(&mut app, b, &[1]);
+        run(&mut app, b, 1, "view.scroll-down");
+        let frame = app.commit(b).expect("the first scroll");
         let size = app.size_px(1).unwrap();
-        app.uncommitted(1);
-        let mut submit = |app: &mut App, busy: &mut Busy, replaces| {
-            let frame = app.commit(b).expect("a picture");
-            keep(&mut last, &frame);
-            busy.send(frame, size, replaces);
-            common::shown(app, 1);
-        };
-        submit(&mut app, &mut busy, false);
-        busy.shown();
-        busy.block();
-        // no page: its damage is most of the pane, and would hide a move that is lost
-        for (i, command) in [
-            "view.scroll-down",
-            "view.scroll-down",
-            "view.scroll-up",
-            "view.scroll-down",
-            "view.scroll-down",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            run(&mut app, b, 1, command);
-            submit(&mut app, &mut busy, i > 0);
-        }
-        // the frame that was in the way, and then the one of all the scrolls
-        assert_eq!(busy.next().window, 99);
-        same(
-            &busy.shown(),
-            &whole(&last, 1, size),
-            size.0,
-            "the scrolls that waited",
+        keep(&mut p.last, &frame);
+        let mut leases = p.buffers.next(1, size);
+        let masks = with_shared(std::mem::take);
+        let pic = p.scenes.compose(b, &frame, &mut leases);
+        with_shared(|a| *a = masks);
+        assert!(
+            leases.pixels() != whole(&p.last, 1, size),
+            "no glyph was missing"
         );
-        busy.raster.end();
+        p.buffers.show(1, leases, &pic.damage);
+        p.shown.remove(&1);
+        common::shown(&mut app, 1);
+        run(&mut app, b, 1, "view.scroll-down");
+        let got = p.settle(&mut app, b, "the next scroll");
+        assert!(got.iter().any(|g| !g.moves.is_empty()), "no move");
         drop((stub, app, rt));
     })
     .unwrap();

@@ -762,7 +762,7 @@ impl WaylandShell {
                 // the release that ends it brings the draw back
                 p.starved = true;
                 p.dirty = true;
-                Err(ShellError::State)
+                Err(ShellError::Busy)
             }
         }
     }

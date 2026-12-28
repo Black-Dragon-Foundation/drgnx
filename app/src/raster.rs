@@ -1,19 +1,21 @@
 //! The raster thread: it paints each window's frames off the UI thread, straight into the buffer that the compositor reads
 //! ([`glitnir::pool`], [`glitnir::paint`]). It has no picture of its own: it writes pixels through the leases that come with
-//! a frame, and gives them back with its answer, also for a frame that it did not paint. The UI thread hands a frame over
-//! and goes on ([`Raster::submit`] never waits on a compose): a frame that waits behind a busy raster is replaced by a newer
-//! one of its window, never queued behind it (latest wins). A frame laid out at an older scale than one already seen for its
-//! window is dropped. Each answer comes back through [`Raster::composed`], and the raster's wake descriptor turns readable
-//! for the UI thread's wait.
+//! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
+//! painted: a frame that was laid out at an older scale than one already seen for its window, and a frame that still waited
+//! when a newer one of its window came (latest wins). Only a closed window's waiting frame has none: its buffers went with
+//! the window. The UI thread hands a frame over and goes on ([`Raster::submit`] never waits on a compose), and the raster's
+//! wake descriptor turns readable for its wait when there is an answer.
+//!
+//! The editor has one picture of a window on its way at a time ([`crate::frame::Flight`]), so no frame of it waits behind
+//! another one of the same window.
 
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, Move};
+use glitnir::layer::{Frame, LayerId, Move};
 use glitnir::paint::{Parts, paint};
 use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
 use glitnir::pool::Leases;
 use glitnir::prim::{Prim, Target, Work};
-use kvardi::Px;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -269,9 +271,26 @@ struct Queue {
     model: Option<CostModel>,
 }
 
+/// The way back to the UI thread: the answers, and the wake that says there is one.
+struct Answers {
+    done: mpsc::Sender<Composed>,
+    kick: UnixStream,
+}
+
+impl Answers {
+    /// Answer with PIC; `false`: nobody takes answers any more.
+    fn give(&self, pic: Composed) -> bool {
+        let taken = saman::delivered(self.done.send(pic), "a composed picture");
+        // the UI thread drains the wake before it reads the pictures; a full pipe already wakes it
+        (&self.kick).write_all(&[1]).unwrap_or_default();
+        taken
+    }
+}
+
 /// The raster thread and its queue.
 pub struct Raster {
     queue: Arc<(Mutex<Queue>, Condvar)>,
+    answers: Arc<Answers>,
     done: mpsc::Receiver<Composed>,
     wake: UnixStream,
     /// The raster thread: [`Raster::end`] ends it; a drop only reports and asks.
@@ -291,7 +310,9 @@ impl Raster {
                 villa::Error::io("The raster's wake could not be made.").with_source(e)
             })?;
         }
+        let answers = Arc::new(Answers { done: tx, kick });
         let (q, asked) = (Arc::clone(&queue), Arc::clone(&queue));
+        let gives = Arc::clone(&answers);
         let thread = saman::owner::ThreadEnd::start(
             "raster",
             move || {
@@ -299,10 +320,11 @@ impl Raster {
                 saman::lock(m).stop = true;
                 cv.notify_one();
             },
-            move |b| run(b, c, &q, &tx, kick),
+            move |b| run(b, c, &q, &gives),
         )?;
         Ok(Raster {
             queue,
+            answers,
             done,
             wake,
             thread,
@@ -318,27 +340,24 @@ impl Raster {
         }
     }
 
-    /// Hand FRAME to the raster, which paints it with LEASES. Never waits on a compose.
+    /// Hand FRAME to the raster, which paints it with LEASES. Never waits on a compose. A frame of its window that still
+    /// waits is not painted, and its answer gives its buffers back.
     pub fn submit(&self, frame: Frame, leases: Leases) {
         let (m, cv) = &*self.queue;
-        saman::lock(m).waiting.insert(frame.window, (frame, leases));
+        let waited = saman::lock(m).waiting.insert(frame.window, (frame, leases));
         cv.notify_one();
+        if let Some((old, leases)) = waited {
+            // `self` has the receiver, so the answer is taken
+            self.answers.give(Composed {
+                window: old.window,
+                scale_gen: old.scale_gen,
+                leases,
+                painted: None,
+            });
+        }
     }
 
-    /// Put FRAME in the place of the frame of its window that waits: it takes over the leases of that one, and all that it
-    /// would have painted and moved. FRAME comes back when none waits.
-    pub fn replace(&self, mut frame: Frame) -> Result<(), Frame> {
-        let mut q = saman::lock(&self.queue.0);
-        let Some((waits, _)) = q.waiting.get_mut(&frame.window) else {
-            return Err(frame);
-        };
-        // FRAME is the older one now
-        std::mem::swap(waits, &mut frame);
-        carry_damage(frame, waits);
-        Ok(())
-    }
-
-    /// The answers since the last call (never waits), oldest first: every frame that the raster took has one.
+    /// The answers since the last call (never waits), oldest first.
     pub fn composed(&self) -> Vec<Composed> {
         let mut drain = [0u8; 64];
         while matches!((&self.wake).read(&mut drain), Ok(n) if n > 0) {}
@@ -375,74 +394,12 @@ impl Raster {
     }
 }
 
-/// A newer frame replaced OLD: what OLD would have composed is composed by NEW too, and what OLD would have moved NEW
-/// moves too, in one step. When the two sets of moves are not one set (another scale, bands that overlap), nothing moves
-/// and the bands are painted whole.
-fn carry_damage(mut old: Frame, new: &mut Frame) {
-    let taken = |f: &mut Frame| -> Vec<Move> {
-        let each = f.layers.iter_mut();
-        each.flat_map(|l| std::mem::take(&mut l.moves)).collect()
-    };
-    let (before, after) = (taken(&mut old), taken(new));
-    if !before.is_empty() || !after.is_empty() {
-        let one = (old.scale_gen == new.scale_gen)
-            .then(|| joined(&before, &after))
-            .flatten();
-        if one.is_some() {
-            for l in &mut old.layers {
-                l.damage.extend(before.iter().map(Move::exposed));
-                for m in &after {
-                    m.carry(&mut l.damage);
-                }
-            }
-        }
-        // the moves go with the content layer: they are the picture's, not a layer's
-        let content = |l: &LayerCommit| l.kind == LayerKind::Content;
-        let at = new.layers.iter().position(content).unwrap_or(0);
-        if let Some(l) = new.layers.get_mut(at) {
-            match one {
-                Some(moves) => l.moves = moves,
-                None => l.damage.extend(before.iter().chain(&after).map(|m| m.band)),
-            }
-        }
-    }
-    // by layer id: a frame's layers come and go (a floating card), so their places in the list differ
-    for o in old.layers {
-        match new.layers.iter_mut().find(|n| n.id == o.id) {
-            Some(n) => {
-                if n.scene.is_none() {
-                    n.scene = o.scene;
-                }
-                n.damage.extend(o.damage);
-            }
-            None => new.layers.push(o),
-        }
-    }
-}
-
-/// The moves BEFORE and then AFTER as one set, in which each band moves once; `None` when two bands overlap and are not
-/// the same.
-fn joined(before: &[Move], after: &[Move]) -> Option<Vec<Move>> {
-    let mut out = before.to_vec();
-    for n in after {
-        if let Some(o) = out.iter_mut().find(|o| o.band == n.band) {
-            o.dy = Px(o.dy.0.saturating_add(n.dy.0));
-        } else if out.iter().all(|o| o.band.intersect(&n.band).is_empty()) {
-            out.push(*n);
-        } else {
-            return None;
-        }
-    }
-    Some(out)
-}
-
 /// The raster thread: take the oldest window's waiting frame, paint it, hand its leases back.
 fn run(
     b: &saman::Blocking,
     mut c: impl Compose,
     queue: &(Mutex<Queue>, Condvar),
-    done: &mpsc::Sender<Composed>,
-    mut kick: UnixStream,
+    answers: &Answers,
 ) {
     let mut scale_gens: BTreeMap<u64, u64> = BTreeMap::new();
     let mut windows: BTreeSet<u64> = BTreeSet::new();
@@ -511,10 +468,8 @@ fn run(
             leases,
             painted,
         };
-        if !saman::delivered(done.send(pic), "a composed picture") {
+        if !answers.give(pic) {
             return;
         }
-        // the UI thread drains the wake before it reads the pictures; a full pipe already wakes it
-        kick.write_all(&[1]).unwrap_or_default();
     }
 }

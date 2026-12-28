@@ -107,8 +107,13 @@ There is no picture beside it and no copy on the way. Three names are used here 
 One picture goes this way:
 
 1. `run::submit` asks for the target of a window that has something to draw (`skel::shell::Window::target`), before the app
-   builds the frame. With no buffer free there is no frame: the window stays as it is, and the compositor's next release
-   wakes the loop. The frame that is drawn then shows the newest state.
+   builds the frame. There are three answers:
+   - **A buffer.** The app builds the frame.
+   - **No buffer is free** (`None`, `ShellError::Busy`). There is no frame and no message: the window stays as it is, and
+     the compositor's next release wakes the loop. The frame that is drawn then shows the newest state.
+   - **An error**, with its reason. A frame that the app cannot build is one too. The log has the error, the editor goes on,
+     and the window is drawn at a later chance. Before the first picture there is nothing that the user can see, so the
+     editor ends with the error.
 2. The raster thread writes the parts of the target (`glitnir::paint::Parts`), each pixel once at most:
    - **moved**: the panes that a scroll moved, from the source;
    - **owed**: what changed in the pictures since this buffer was on the screen, from the source, without the moved panes
@@ -166,9 +171,9 @@ place in the target, and then it paints the damage: the new rows and what does n
   nothing. An item that stayed (the card, its hairline, a notice over the text) costs only the parts in which it is not
   the same from row to row (`Prim::uneven`), at the old and at the new place. What an opaque surface covers at both places
   costs nothing. So a wrong move can cost time, but it cannot show a wrong picture.
-- **A frame that waits** behind a busy raster can be replaced by a newer one (`Raster::replace`): the newer one takes over its
-  leases, its damage and its move. Two moves of one band are one move of the sum. Frames of two scales, or bands that
-  overlap, move nothing, and the bands are painted whole.
+- **Each frame has one answer.** The editor has one picture of a window on its way at a time. If a newer frame of a window
+  comes while one waits, the one that waits is not painted: it is answered at once, its buffer is free again, and the
+  editor draws the window whole.
 - **The window's buffers:** the damage of the commit has each moved band whole, because the screen has the old picture there.
   An older buffer owes the same. The band itself is written whole for each picture, so a buffer never owes a part of a pane
   that moves now.
@@ -176,7 +181,8 @@ place in the target, and then it paints the damage: the new rows and what does n
   picture without the glyph stays damaged (`Work::missing`), a move takes that damage along, and the window's next picture
   paints it. A glyph with no mask, such as a space, is not missing (`Atlas::is_blank`).
 - **After a lost picture** (`App::uncommitted`) each layer sends its scene, also an empty one: the raster holds the scenes
-  from before, and `mynd::layers` does not know them any more.
+  from before, and `mynd::layers` does not know them any more. A frame that the app could not build is the same, but the
+  editor does not try it again by itself: the window's next change draws all of it.
 
 `app/tests/moved.rs` compares each picture after a move with one that is painted whole, and counts the pixels that the raster
 wrote.

@@ -1,5 +1,5 @@
-//! Random input for the moved picture: several changes in one frame, lost pictures, frames that wait behind a busy
-//! raster, at fractional scales. The rows of numbers are fixed, so a failure comes again.
+//! Random input for the moved picture: several changes in one frame and lost pictures, at fractional scales. The rows of
+//! numbers are fixed, so a failure comes again.
 //! test-pattern: as the module above it.
 
 use super::*;
@@ -224,83 +224,6 @@ fn a_cursor_that_leaves_after_a_lost_picture_is_gone() {
         let got = p.settle(&mut app, b, "the scroll");
         assert!(got.iter().all(|g| g.moves.is_empty()), "no move");
         p.is_fresh(&mut app, b, 1, "the old cursor");
-        drop((stub, app, rt));
-    })
-    .unwrap();
-}
-
-/// Random changes of window 2 until it has a frame, whose scenes go to LAST. FIXED: the window keeps its size.
-fn next_frame(
-    app: &mut App,
-    b: &saman::Blocking,
-    (dice, files): (&mut Dice, &[&Path]),
-    last: &mut Layers,
-    fixed: bool,
-    said: &mut Vec<&'static str>,
-) -> Frame {
-    loop {
-        let size = app.window(2).unwrap().size;
-        said.push(change(app, b, dice, 2, files));
-        if fixed && app.window(2).unwrap().size != size {
-            common::configure(app, 2, size);
-        }
-        while let Some(frame) = app.commit(b) {
-            common::shown(app, frame.window);
-            if frame.window == 2 {
-                keep(last, &frame);
-                return frame;
-            }
-        }
-    }
-}
-
-/// Random frames that wait behind a busy raster and become one: the picture is the last one's.
-#[test]
-fn frames_that_wait_become_the_last_ones_picture() {
-    saman::entry(|b| {
-        let rt = pool();
-        let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app, files) = two_windows(b, &rt, dir.path(), 180);
-        let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let mut busy = Busy::start();
-        let mut last = Layers::new();
-        let mut dice = Dice(21);
-        app.uncommitted(2);
-        for round in 0..8 {
-            let mut said = Vec::new();
-            let mut next = |last: &mut Layers, fixed| {
-                let from = (&mut dice, &files[..]);
-                let frame = next_frame(&mut app, b, from, last, fixed, &mut said);
-                (frame, app.size_px(2).unwrap())
-            };
-            let (frame, size) = next(&mut last, false);
-            busy.send(frame, size, false);
-            let first = busy.shown();
-            let full = whole(&last, 2, size);
-            busy.block();
-            for i in 0..1 + round % 3 {
-                let (frame, now) = next(&mut last, true);
-                assert_eq!(now, size, "the frames that wait have one size");
-                busy.send(frame, size, i > 0);
-            }
-            let what = format!("round {round}, {said:?}");
-            same(&first, &full, size.0, &what);
-            assert_eq!(busy.next().window, 99);
-            same(&busy.shown(), &whole(&last, 2, size), size.0, &what);
-            if round % 4 == 3 {
-                // what is still due, and then no layer has an out-of-date scene
-                while let Some(frame) = app.commit(b) {
-                    keep(&mut last, &frame);
-                    common::shown(&mut app, frame.window);
-                }
-                let size = app.size_px(2).unwrap();
-                let (_, full) = fresh(&mut app, b, 2);
-                same(&whole(&last, 2, size), &full, size.0, &what);
-                // the raster got none of these frames
-                app.uncommitted(2);
-            }
-        }
-        busy.raster.end();
         drop((stub, app, rt));
     })
     .unwrap();

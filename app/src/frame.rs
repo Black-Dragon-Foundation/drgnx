@@ -120,6 +120,11 @@ pub struct App {
     pub(crate) windows: BTreeMap<u64, Win>,
     /// Frames committed since the start.
     pub commits: u64,
+    /// A picture was given to the compositor ([`App::committed`] is its writer).
+    given: bool,
+    /// The next frame fails after its layers are made: no input makes a frame fail, so a test asks for it.
+    #[cfg(test)]
+    fail_next: bool,
     /// The first frame was shown.
     pub presented: bool,
     /// The displays and each window's scale: the one writer of the windows' scale cells.
@@ -419,6 +424,9 @@ impl App {
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
+            given: false,
+            #[cfg(test)]
+            fail_next: false,
             presented: false,
             displays: Displays::new()?,
             settings,
@@ -1218,9 +1226,14 @@ impl App {
             .collect()
     }
 
-    /// The next window's frame ([`App::due`], [`App::draw`]); `None`: nothing to draw.
+    /// The next window's frame ([`App::due`], [`App::draw`]); `None`: nothing to draw. A frame that failed is in the log.
     pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
-        self.due().into_iter().find_map(|id| self.draw(b, id))
+        self.due().into_iter().find_map(|id| {
+            self.draw(b, id).unwrap_or_else(|e| {
+                annall::log_error(&e);
+                None
+            })
+        })
     }
 
     /// Window ID asked for something after its frame COMMITS, and no frame since was given to the compositor.
@@ -1252,22 +1265,28 @@ impl App {
     /// ([`App::due`]). The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene` draws too): the
     /// content layer, one floating layer per notice card, each with its scene and exact damage when it changed. A change
     /// that draws the same scene is no frame, unless a configure waits for its ack.
-    pub fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
+    ///
+    /// An error: the frame could not be made. It is not asked for again by itself (it would fail each time), but it is not
+    /// forgotten: what changed is drawn with the window's next change, which draws all of the window.
+    pub fn draw(&mut self, b: &saman::Blocking, id: u64) -> villa::Result<Option<Frame>> {
         let scale = self.displays.scale(id).unwrap_or_default();
         // a frame that an ask waits for must be shown, though nothing of the picture changed
         let waited = self
             .windows
             .get(&id)
             .is_some_and(|w| self.unsaid(id, w.commits));
-        let w = self.windows.get_mut(&id)?;
+        let Some(w) = self.windows.get_mut(&id) else {
+            return Ok(None);
+        };
         w.dirty = false;
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
         let mut commits = match self.frame_layers(b, id, size, scale, None) {
             Ok(c) => c,
             Err(e) => {
-                tracing::error!("window {id} could not be drawn: {e}");
-                return None;
+                // the layers took a part of the changes already
+                self.docs.documents().repaint(id);
+                return Err(e);
             }
         };
         // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
@@ -1283,7 +1302,7 @@ impl App {
             .iter()
             .all(|c| c.damage.is_empty() && c.scene.is_none() && c.kind != LayerKind::Floating);
         if idle && !acked {
-            return None;
+            return Ok(None);
         }
         if let Some(w) = self.windows.get_mut(&id) {
             w.commits += 1;
@@ -1296,11 +1315,11 @@ impl App {
         if self.commits == 1 {
             trace(Trace::FirstCommit);
         }
-        Some(Frame {
+        Ok(Some(Frame {
             window: id,
             scale_gen: self.displays.generation(id),
             layers: commits,
-        })
+        }))
     }
 
     /// Window ID's layer commits at SIZE (device px) and SCALE: the engine's own frame first (landed jobs, the clock),
@@ -1351,6 +1370,10 @@ impl App {
             )
         })?;
         docs.land_saves(notices);
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next) {
+            return Err(villa::Error::internal("The test's frame failed."));
+        }
         Ok(commits)
     }
 
@@ -1382,6 +1405,9 @@ impl App {
             && w.flight == Flight::Composing
         {
             w.flight = if asked { Flight::Shown } else { Flight::Free };
+            if !std::mem::replace(&mut self.given, true) {
+                tracing::info!("the start: the compositor has the first picture");
+            }
             if !asked {
                 // nothing of the picture changed, so what it holds is on the screen already
                 w.recent_seen.clone_from(&w.recent_drawn);
@@ -1389,6 +1415,10 @@ impl App {
         }
     }
 
+    /// Whether a picture was given to the compositor: before it, the user can see nothing of the editor.
+    pub fn has_shown(&self) -> bool {
+        self.given
+    }
     /// Window `id`'s frame is not shown (it was dropped, or its connection went): it is drawn again at the next chance, all
     /// of it (the compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
@@ -1410,3 +1440,6 @@ impl App {
         self.windows.get_mut(&id).and_then(|w| w.drawn_ack.take())
     }
 }
+
+#[cfg(test)]
+mod tests;

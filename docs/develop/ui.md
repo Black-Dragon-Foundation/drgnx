@@ -489,7 +489,8 @@ window and sends bounds (`xdg_toplevel.configure_bounds`), the shell cuts that s
 
 A window draws its next frame only when the last one is done with, and when it has a free buffer to paint into. It is in
 flight from the submit to the raster until the run loop commits the picture (render-plan.md, "In the editor", has the states
-of a buffer). `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
+of a buffer). A buffer that the shell refuses for another reason than "none is free" is an error in the log; at the first
+frame the editor ends with it. `Window::commit` says whether the commit asked the compositor for a frame callback: a commit
 with damage does, a commit with none (a configure that changed nothing) does not. The app gets that answer with
 `App::committed`. Without a callback the window is free at once. With one, it is free when the callback comes: the shell's
 pacer then posts `FRAME_READY`, and the run loop passes it on only when `window_ready` says that the window may draw. A

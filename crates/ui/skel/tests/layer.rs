@@ -70,7 +70,7 @@ fn window(shell: &mut Native, w: i32, h: i32) -> WindowId {
 
 fn fill_root(shell: &mut Native, id: WindowId, w: i32, h: i32) {
     let win = shell.window_mut(id).unwrap();
-    let mut leases = win.target(w, h).unwrap();
+    let mut leases = win.target(w, h).unwrap().expect("a buffer is free");
     let gap = colour(mot::Token::Gap);
     leases.canvas().target.px.fill(gap);
     assert!(win.show(leases, &[rect(0, 0, w, h)]).unwrap());
@@ -561,7 +561,7 @@ fn a_commit_says_whether_a_frame_done_follows() {
         assert!(shell.window_mut(id).unwrap().commit().unwrap());
         sync(b, shell.backend());
         let win = shell.window_mut(id).unwrap();
-        let leases = win.target(200, 100).unwrap();
+        let leases = win.target(200, 100).unwrap().expect("a buffer is free");
         assert!(leases.age() > 0, "a buffer that was shown before");
         assert!(win.show(leases, &[]).unwrap());
         assert!(

@@ -8,7 +8,8 @@ use crate::common::*;
 use glitnir::geom::Rect;
 use kvardi::Px;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, WindowDesc,
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellError,
+    WindowDesc,
 };
 use skel::event::*;
 use skel::wayland::WaylandShell;
@@ -285,7 +286,8 @@ mod pacer_cases {
             draw(&mut shell, id, &[full()]);
             present(b, &rec);
             until(&mut shell, "the frame callback", |s| !waiting(s, id));
-            assert!(shell.present_begin(id, 200, 100).is_err(), "all three busy");
+            let refused = shell.present_begin(id, 200, 100).err();
+            assert_eq!(refused, Some(ShellError::Busy), "all three busy");
             assert!(starved(&shell, id));
             while shell.next_event().unwrap().is_some() {}
             shell.window_dirty(id).unwrap();
@@ -315,7 +317,8 @@ mod pacer_cases {
             assert_eq!((stats.0, stats.1), (3, 0), "three buffers, none freed");
             assert!(waiting(&shell, id));
             shell.window_dirty(id).unwrap();
-            assert!(shell.present_begin(id, 200, 100).is_err(), "all three busy");
+            let refused = shell.present_begin(id, 200, 100).err();
+            assert_eq!(refused, Some(ShellError::Busy), "all three busy");
             assert!(starved(&shell, id));
             while shell.next_event().unwrap().is_some() {}
             // the compositor shows frames and says so, and has all the buffers still

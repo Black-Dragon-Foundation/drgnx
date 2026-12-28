@@ -1,13 +1,14 @@
-//! The raster thread off the UI thread: a raster that never finishes never holds the UI thread up, and a frame
-//! waiting behind a busy raster is replaced by its window's newer one. The test waits on descriptors
-//! (`saman::ui::wait_readable`), as the UI thread does.
+//! The raster thread off the UI thread: a raster that never finishes never holds the UI thread up, each frame that it was
+//! given is answered, and a window that gets no buffer says why. The test waits on descriptors ([`readable`]), as the UI
+//! thread does.
 
+use crate::common::live::readable;
 use crate::common::{Buffers, leases};
 use drgnx::frame::App;
 use drgnx::raster::{Compose, Composed, Painted, Raster, Scenes, Units};
-use drgnx::run::Targets as _;
+use drgnx::run::Targets;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps, Move};
+use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
 use glitnir::pool::{Leases, Memory};
 use glitnir::prim::Work;
 use kvardi::Px;
@@ -40,8 +41,8 @@ fn configure_window(id: u64, serial: u32, states: u32) -> Record {
     )
 }
 
-/// Each frame the raster took: its scale generation, damage and moves.
-type Took = Arc<Mutex<VecDeque<(u64, Vec<Rect>, Vec<Move>)>>>;
+/// The scale generation of each frame that the raster took.
+type Took = Arc<Mutex<VecDeque<u64>>>;
 
 /// A raster that reports each frame it takes, then waits until the test opens its gate (or ends: a closed gate lets
 /// the raster go).
@@ -53,15 +54,13 @@ struct Gated {
 
 impl Compose for Gated {
     fn compose(&mut self, _b2: &saman::Blocking, f: &Frame, _: &mut Leases) -> Painted {
-        let damage: Vec<Rect> = f.layers.iter().flat_map(|l| l.damage.clone()).collect();
-        let moves = f.layers.iter().flat_map(|l| l.moves.clone()).collect();
-        saman::lock(&self.took).push_back((f.scale_gen, damage.clone(), moves));
+        saman::lock(&self.took).push_back(f.scale_gen);
         // after the test's end nobody listens
         self.signal.write_all(&[1]).unwrap_or_default();
         let mut b = [0u8; 1];
         self.gate.read(&mut b).unwrap_or_default();
         Painted {
-            damage,
+            damage: Vec::new(),
             work: Work::default(),
         }
     }
@@ -75,9 +74,9 @@ struct Probe {
 }
 
 impl Probe {
-    /// The next frame the raster took, waiting for it.
-    fn next(&mut self) -> (u64, Vec<Rect>, Vec<Move>) {
-        saman::ui::wait_readable(&[self.signal.as_fd()]).unwrap();
+    /// The scale generation of the next frame that the raster took, waiting for it.
+    fn next(&mut self) -> u64 {
+        readable(&[self.signal.as_fd()], "a frame that the raster takes");
         let mut b = [0u8; 1];
         assert_eq!(self.signal.read(&mut b).unwrap(), 1);
         saman::lock(&self.took).pop_front().unwrap()
@@ -147,7 +146,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
             "a UI step waited on the raster"
         );
         // the raster took the first frame and never finished it, and took no other
-        assert_eq!(probe.next().0, 0);
+        assert_eq!(probe.next(), 0);
         assert_eq!(
             saman::lock(&probe.took).len(),
             0,
@@ -165,35 +164,49 @@ struct Seen {
     painted: Painted,
 }
 
+/// The next N answers of RASTER.
+fn answers(raster: &Raster, n: usize) -> Vec<Composed> {
+    let mut out = Vec::new();
+    while out.len() < n {
+        readable(&[raster.wake_fd()], "an answer of the raster");
+        out.extend(raster.composed());
+    }
+    assert_eq!(out.len(), n, "one answer for each frame");
+    out
+}
+
 /// The next N pictures of RASTER, shown by APP at once, in BUFFERS.
 fn pictures(app: &mut App, raster: &Raster, buffers: &mut Buffers, n: usize) -> Vec<Seen> {
     let mut out = Vec::new();
-    while out.len() < n {
-        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-        for pic in raster.composed() {
-            let painted = pic.painted.expect("it was painted");
-            out.push(Seen {
-                window: pic.window,
-                memory: pic.leases.memory(),
-                pixels: pic.leases.pixels(),
-                painted: painted.clone(),
-            });
-            buffers.show(pic.window, pic.leases, &painted.damage);
-            crate::common::shown(app, pic.window);
-        }
+    for pic in answers(raster, n) {
+        let painted = pic.painted.expect("it was painted");
+        out.push(Seen {
+            window: pic.window,
+            memory: pic.leases.memory(),
+            pixels: pic.leases.pixels(),
+            painted: painted.clone(),
+        });
+        buffers.show(pic.window, pic.leases, &painted.damage);
+        crate::common::shown(app, pic.window);
     }
     out
 }
 
-/// An app with the windows W and 8, both drawn once by the raster into BUFFERS; the picture of window 8.
-fn two_windows(b: &saman::Blocking, buffers: &mut Buffers) -> (App, Raster, Seen) {
+/// An app with the windows W and 8, which have no frame yet, and its raster.
+fn unshown(b: &saman::Blocking) -> (App, Raster) {
     let mut app = App::new(b).unwrap();
     let raster = Raster::start(Scenes::new(0xff20_2020)).unwrap();
     for id in [W, 8] {
         app.add_window(id, (64, 48), 120);
         app.step(configure_window(id, 1, 0)).unwrap();
     }
-    drgnx::run::submit(b, &mut app, &raster, buffers);
+    (app, raster)
+}
+
+/// [`unshown`], both windows drawn once by the raster into BUFFERS; the picture of window 8.
+fn two_windows(b: &saman::Blocking, buffers: &mut Buffers) -> (App, Raster, Seen) {
+    let (mut app, raster) = unshown(b);
+    drgnx::run::submit(b, &mut app, &raster, buffers).unwrap();
     let mut first = pictures(&mut app, &raster, buffers, 2);
     let at = first.iter().position(|p| p.window == 8).unwrap();
     (app, raster, first.remove(at))
@@ -202,7 +215,7 @@ fn two_windows(b: &saman::Blocking, buffers: &mut Buffers) -> (App, Raster, Seen
 /// A picture of window W, after which the raster has done all that it was told before. Nothing of W changed.
 fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster, buffers: &mut Buffers) {
     app.step(configure(2)).unwrap();
-    drgnx::run::submit(b, app, raster, buffers);
+    drgnx::run::submit(b, app, raster, buffers).unwrap();
     let pic = pictures(app, raster, buffers, 1).remove(0);
     assert_eq!((pic.window, pic.painted.work.composed_px), (W, 0));
 }
@@ -234,11 +247,11 @@ fn a_hidden_window_is_not_painted() {
         app.uncommitted(8);
         assert!(!app.due().contains(&8), "a hidden window has a frame");
         picture_of_w(b, &mut app, &raster, &mut buffers);
-        let now = buffers.target(8, (64, 48)).expect("no target is open");
+        let now = buffers.next(8, (64, 48));
         assert!(!seen.memory.ptr_eq(&now.memory()), "it is on the screen");
         buffers.give_back(8, now);
         app.step(configure_window(8, 3, 0)).unwrap();
-        drgnx::run::submit(b, &mut app, &raster, &mut buffers);
+        drgnx::run::submit(b, &mut app, &raster, &mut buffers).unwrap();
         let pic = pictures(&mut app, &raster, &mut buffers, 1).remove(0);
         assert_eq!(pic.window, 8);
         assert!(
@@ -250,6 +263,160 @@ fn a_hidden_window_is_not_painted() {
     .unwrap();
 }
 
+/// Why [`Refusing`] gives no buffer.
+#[derive(Clone, Copy)]
+enum Refusal {
+    /// Every buffer is the compositor's.
+    Busy,
+    /// Another reason: the memory is out.
+    NoMemory,
+}
+
+/// The buffers of a window's shell that gives none while REFUSAL is there.
+#[derive(Default)]
+struct Refusing {
+    buffers: Buffers,
+    refusal: Option<Refusal>,
+    /// How often a buffer was asked for.
+    asked: usize,
+}
+
+impl Targets for Refusing {
+    fn target(&mut self, window: u64, size: (i32, i32)) -> villa::Result<Option<Leases>> {
+        self.asked += 1;
+        match self.refusal {
+            None => self.buffers.target(window, size),
+            Some(Refusal::Busy) => Ok(None),
+            Some(Refusal::NoMemory) => Err(villa::Error::internal("The test's memory is out.")),
+        }
+    }
+
+    fn give_back(&mut self, window: u64, leases: Leases) {
+        self.buffers.give_back(window, leases);
+    }
+}
+
+/// The log lines of a thread, as one text.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<String>>);
+
+impl tracing::Subscriber for Lines {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, e: &tracing::Event<'_>) {
+        let mut line = format!("{}:", e.metadata().level());
+        e.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                line.push_str(&format!(" {field}={value:?}"));
+            },
+        );
+        saman::lock(&self.0).push_str(&format!("{line}\n"));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// What [`drgnx::run::submit`] answers, and what it says in the log.
+fn submitted(
+    b: &saman::Blocking,
+    app: &mut App,
+    raster: &Raster,
+    targets: &mut Refusing,
+) -> (villa::Result<()>, String) {
+    let lines = Lines::default();
+    let done = tracing::subscriber::with_default(lines.clone(), || {
+        drgnx::run::submit(b, app, raster, targets)
+    });
+    let said = saman::lock(&lines.0).clone();
+    (done, said)
+}
+
+/// The first frame gets no buffer, and not because the compositor has them all: nothing would bring the draw back, so the
+/// editor ends with the reason. An empty window would say nothing.
+#[test]
+fn an_editor_whose_first_frame_gets_no_buffer_ends_with_the_reason() {
+    saman::entry(|b| {
+        let (mut app, raster) = unshown(b);
+        let mut targets = Refusing {
+            refusal: Some(Refusal::NoMemory),
+            ..Refusing::default()
+        };
+        let (done, _) = submitted(b, &mut app, &raster, &mut targets);
+        let e = done.expect_err("the editor goes on with an empty window");
+        assert!(e.to_string().contains("The test's memory is out."), "{e}");
+        raster.end();
+    })
+    .unwrap();
+}
+
+/// A window that the user can see gets no buffer for its next frame: the reason is in the log, the window is asked for
+/// once (no loop), and it has its frame at a later chance.
+#[test]
+fn a_later_frame_that_gets_no_buffer_is_in_the_log() {
+    saman::entry(|b| {
+        let mut buffers = Buffers::default();
+        let (mut app, raster, seen) = two_windows(b, &mut buffers);
+        let mut targets = Refusing {
+            buffers,
+            refusal: Some(Refusal::NoMemory),
+            asked: 0,
+        };
+        app.uncommitted(8);
+        let (done, said) = submitted(b, &mut app, &raster, &mut targets);
+        done.expect("the editor goes on");
+        assert_eq!(targets.asked, 1, "{said}");
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("ERROR:"))
+            .unwrap_or_else(|| panic!("no error in the log: {said}"));
+        assert!(
+            line.contains("The test's memory is out.") && line.contains("window=8"),
+            "{line}"
+        );
+        assert!(app.due().contains(&8), "the window's change is forgotten");
+        targets.refusal = None;
+        let (done, said) = submitted(b, &mut app, &raster, &mut targets);
+        done.unwrap();
+        assert!(!said.contains("ERROR"), "{said}");
+        let pic = pictures(&mut app, &raster, &mut targets.buffers, 1).remove(0);
+        assert_eq!(pic.window, 8);
+        assert!(pic.pixels == seen.pixels, "it shows another picture");
+        raster.end();
+    })
+    .unwrap();
+}
+
+/// Every buffer is the compositor's: that is no failure, at the first frame and at each other one. Its release brings the
+/// draw back.
+#[test]
+fn a_window_whose_buffers_are_all_on_the_screen_waits_in_silence() {
+    saman::entry(|b| {
+        let (mut app, raster) = unshown(b);
+        let mut targets = Refusing::default();
+        for first in [true, false] {
+            targets.refusal = Some(Refusal::Busy);
+            targets.asked = 0;
+            let (done, said) = submitted(b, &mut app, &raster, &mut targets);
+            done.expect("the editor goes on");
+            assert_eq!(targets.asked, 2, "once for each window, first: {first}");
+            assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
+            targets.refusal = None;
+            submitted(b, &mut app, &raster, &mut targets).0.unwrap();
+            pictures(&mut app, &raster, &mut targets.buffers, 2);
+            for id in [W, 8] {
+                app.uncommitted(id);
+            }
+        }
+        raster.end();
+    })
+    .unwrap();
+}
 /// A frame of window W that draws PRIMS over the whole of a 64 x 32 window.
 fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
     let all = Rect::new(Px(0), Px(0), Px(64), Px(32));
@@ -277,7 +444,7 @@ fn a_composed_frame_counts_its_work() {
         let mut buffers = Buffers::default();
         let mut scenes = Scenes::new(0);
         let mut picture = |frame: &Frame| {
-            let mut leases = buffers.target(W, (64, 32)).unwrap();
+            let mut leases = buffers.next(W, (64, 32));
             let painted = scenes.compose(b2, frame, &mut leases);
             buffers.show(W, leases, &painted.damage);
             painted.work
@@ -419,141 +586,56 @@ fn hold_up(raster: &Raster, probe: &mut Probe) {
     probe.next();
 }
 
-#[test]
-fn a_newer_snapshot_replaces_a_queued_one() {
-    let (raster, mut probe) = gated();
-    let frame = |scale_gen: u64, y: i32| Frame {
-        window: W,
+/// A frame of window W, laid out at the scale generation SCALE_GEN.
+fn frame_at(scale_gen: u64) -> Frame {
+    Frame {
         scale_gen,
-        layers: vec![LayerCommit {
-            id: LayerId(0),
-            kind: LayerKind::Root,
-            scene: None,
-            damage: vec![Rect::new(Px(0), Px(y), Px(8), Px(1))],
-            moves: Vec::new(),
-            props: LayerProps::default(),
-        }],
-    };
-    assert!(
-        raster.replace(frame(0, 0)).is_err(),
-        "there is nothing to replace"
-    );
-    // the raster is busy: the next two wait, and the second replaces the first and has its leases
+        ..quads_frame(Vec::new())
+    }
+}
+
+/// A frame that still waits when a newer one of its window comes is not painted. It is answered all the same, and at once:
+/// its buffer comes back while the raster is busy.
+#[test]
+fn a_frame_that_a_newer_one_replaces_gives_its_buffers_back() {
+    let (raster, mut probe) = gated();
     hold_up(&raster, &mut probe);
     let first = leases((8, 8));
     let memory = first.memory();
-    raster.submit(frame(1, 1), first);
-    assert!(raster.replace(frame(2, 2)).is_ok());
+    raster.submit(frame_at(1), first);
+    raster.submit(frame_at(2), leases((8, 8)));
+    let replaced = answers(&raster, 1).remove(0);
+    assert_eq!((replaced.window, replaced.scale_gen), (W, 1));
+    assert!(replaced.painted.is_none(), "it was painted");
+    assert!(replaced.leases.memory().ptr_eq(&memory));
     probe.open();
-    let (scale_gen, damage, _) = probe.next();
-    assert_eq!(scale_gen, 2, "the newest waiting frame is composed next");
-    // what the replaced frame owed is composed with it
-    assert_eq!(
-        damage,
-        vec![
-            Rect::new(Px(0), Px(2), Px(8), Px(1)),
-            Rect::new(Px(0), Px(1), Px(8), Px(1))
-        ]
-    );
+    assert_eq!(probe.next(), 2, "the newest waiting frame is painted next");
     probe.open();
-    let mut answers: Vec<Composed> = Vec::new();
-    while answers.len() < 2 {
-        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-        answers.extend(raster.composed());
-    }
-    assert_eq!((answers[1].window, answers[1].scale_gen), (W, 2));
-    assert!(answers[1].leases.memory().ptr_eq(&memory));
+    let painted: Vec<u64> = answers(&raster, 2)
+        .into_iter()
+        .filter(|a| a.painted.is_some())
+        .map(|a| a.window)
+        .collect();
+    assert_eq!(painted, [99, W]);
 }
 
 /// A frame of an older scale than one before it is not painted. It is answered all the same: its buffer comes back.
 #[test]
 fn a_frame_that_is_dropped_gives_its_buffers_back() {
     let (raster, mut probe) = gated();
-    raster.submit(moved_frame(3, BAND, 0, 0), leases((8, 40)));
+    raster.submit(frame_at(3), leases((8, 40)));
     probe.next();
     let late = leases((8, 40));
     let memory = late.memory();
-    raster.submit(moved_frame(2, BAND, 0, 0), late);
+    raster.submit(frame_at(2), late);
     probe.open();
     // for the late frame too: a raster that paints it must end, so that its answer shows the fault
     probe.open();
-    let mut answers: Vec<Composed> = Vec::new();
-    while answers.len() < 2 {
-        saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-        answers.extend(raster.composed());
-    }
+    let answers = answers(&raster, 2);
     assert!(answers[0].painted.is_some());
     assert!(
         answers[1].painted.is_none(),
         "a frame of an old scale was painted"
     );
     assert!(answers[1].leases.memory().ptr_eq(&memory));
-}
-
-/// A frame of window W that moves BAND by DY rows and damages the rows from DAMAGED on, two of them.
-fn moved_frame(scale_gen: u64, band: Rect, dy: i32, damaged: i32) -> Frame {
-    Frame {
-        window: W,
-        scale_gen,
-        layers: vec![LayerCommit {
-            id: LayerId(1),
-            kind: LayerKind::Content,
-            scene: None,
-            damage: vec![Rect::new(Px(0), Px(damaged), Px(8), Px(2))],
-            moves: vec![Move { band, dy: Px(dy) }],
-            props: LayerProps::default(),
-        }],
-    }
-}
-
-/// What the raster composes when A and then B wait behind a frame that it is busy with.
-fn waited(a: Frame, b: Frame) -> (Vec<Rect>, Vec<Move>) {
-    let (raster, mut probe) = gated();
-    hold_up(&raster, &mut probe);
-    raster.submit(a, leases((8, 40)));
-    assert!(raster.replace(b).is_ok());
-    probe.open();
-    let (_, damage, moves) = probe.next();
-    (damage, moves)
-}
-
-/// Whether DAMAGE holds each row of BAND from FROM to TO, whole.
-fn holds_rows(damage: &[Rect], band: Rect, from: i32, to: i32) -> bool {
-    (from..to).all(|y| {
-        let row = Rect::new(Px(band.x), Px(y), Px(band.w), Px(1));
-        damage.iter().any(|d| d.intersect(&row) == row)
-    })
-}
-
-const BAND: Rect = Rect::new(Px(0), Px(4), Px(8), Px(30));
-
-/// Two scrolls of one view that wait together are one move of the sum, and the lines that the first one owes are painted
-/// where the second one takes them.
-#[test]
-fn two_waiting_scrolls_are_one_move() {
-    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(3, BAND, -2, 32));
-    let sum = Move {
-        band: BAND,
-        dy: Px(-4),
-    };
-    assert_eq!(moves, vec![sum]);
-    assert!(holds_rows(&damage, BAND, 30, 34), "{damage:?}");
-}
-
-/// The window went to a display of another scale while a scroll waited: nothing of the old picture is moved, and all of
-/// its band is painted.
-#[test]
-fn a_new_scale_drops_the_move() {
-    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(4, BAND, -2, 32));
-    assert_eq!(moves, Vec::new());
-    assert!(holds_rows(&damage, BAND, 4, 34), "{damage:?}");
-}
-
-/// Two moves whose bands overlap and are not the same have no sum: both bands are painted.
-#[test]
-fn moves_of_two_bands_that_overlap_are_painted() {
-    let half = Rect::new(Px(0), Px(20), Px(8), Px(18));
-    let (damage, moves) = waited(moved_frame(3, BAND, -2, 32), moved_frame(3, half, 3, 20));
-    assert_eq!(moves, Vec::new());
-    assert!(holds_rows(&damage, BAND, 4, 38), "{damage:?}");
 }

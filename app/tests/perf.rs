@@ -206,11 +206,12 @@ impl Screen {
     }
 
     /// Wait for the shell, or for one of OTHERS.
+    #[track_caller]
     fn wait(&self, others: &[BorrowedFd<'_>]) {
         // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
         let mut fds = vec![unsafe { BorrowedFd::borrow_raw(self.shell.wake_fd()) }];
         fds.extend(others);
-        saman::ui::wait_readable(&fds).unwrap();
+        common::live::readable(&fds, "an event of the shell");
     }
 
     /// The shell's events into APP, as the run loop passes them on.
@@ -233,8 +234,12 @@ impl Screen {
     pub(crate) fn begin(&mut self, b: &saman::Blocking, app: &mut App) -> Option<(Frame, Leases)> {
         let id = app.due().first().copied()?;
         let size = app.size_px(id).unwrap();
-        let leases = self.shell.target(id, size).expect("a buffer is free");
-        match app.draw(b, id) {
+        let leases = self
+            .shell
+            .target(id, size)
+            .expect("a target")
+            .expect("a buffer is free");
+        match app.draw(b, id).expect("a frame") {
             Some(frame) => Some((frame, leases)),
             None => {
                 self.shell.give_back(id, leases);
@@ -276,8 +281,8 @@ impl Screen {
             return;
         }
         // the commit is there once its frame callback waits: only then does the vblank answer it
-        let waits = self.rec.ask(b, r#"{"cmd":"wait","for":"frames","n":1}"#);
-        assert!(waits.contains("\"ok\":true"), "{waits}");
+        self.rec
+            .control(b, r#"{"cmd":"wait","for":"frames","n":1}"#);
         self.rec
             .control(b, r#"{"cmd":"present","advance_ns":8333333}"#);
         while app.frame_in_flight(self.id) {

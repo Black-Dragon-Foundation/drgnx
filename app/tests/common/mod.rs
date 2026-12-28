@@ -6,7 +6,7 @@ use drgnx::frame::{App, Changed, WindowAct};
 use drgnx::run::Targets;
 use drgnx::turn::Desktop;
 use glitnir::geom::Rect;
-use glitnir::pool::{Leases, Memory, Pool};
+use glitnir::pool::{Leases, Memory, Pool, Refused};
 use lykill::KeyEvent;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,7 @@ use skel::event::{
 };
 use skel::ime::Cause;
 
+pub mod live;
 /// The buffers of a test's windows, in plain memory, and the compositor that has them: it gives back all of them early (the
 /// newest too), or keeps the one on the screen, or one more, in turns.
 #[derive(Default)]
@@ -52,15 +53,19 @@ impl Buffers {
 }
 
 impl Targets for Buffers {
-    fn target(&mut self, window: u64, (w, h): (i32, i32)) -> villa::Result<Leases> {
+    fn target(&mut self, window: u64, (w, h): (i32, i32)) -> villa::Result<Option<Leases>> {
         let pool = self.pools.entry(window).or_default();
-        let leases = pool
-            .begin((w, h), 0, |_| {
-                Ok::<Memory, villa::Error>(Memory::plain(w, h))
-            })
-            .map_err(|e| villa::Error::refused(format!("{e:?}")))?;
-        self.ages.insert(leases.age());
-        Ok(leases)
+        let begun = pool.begin((w, h), 0, |_| {
+            Ok::<Memory, villa::Error>(Memory::plain(w, h))
+        });
+        match begun {
+            Ok(leases) => {
+                self.ages.insert(leases.age());
+                Ok(Some(leases))
+            }
+            Err(Refused::Busy) => Ok(None),
+            Err(e) => Err(villa::Error::refused(format!("{e:?}"))),
+        }
     }
 
     fn give_back(&mut self, window: u64, leases: Leases) {
@@ -70,9 +75,19 @@ impl Targets for Buffers {
     }
 }
 
+impl Buffers {
+    /// The leases of the next picture of WINDOW, for a test in which a buffer is free.
+    #[track_caller]
+    pub fn next(&mut self, window: u64, size: (i32, i32)) -> Leases {
+        self.target(window, size)
+            .expect("no picture is open")
+            .expect("a buffer is free")
+    }
+}
+
 /// The leases of the first picture of a window of SIZE that shows no other.
 pub fn leases(size: (i32, i32)) -> Leases {
-    Buffers::default().target(0, size).expect("a new buffer")
+    Buffers::default().next(0, size)
 }
 
 /// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
