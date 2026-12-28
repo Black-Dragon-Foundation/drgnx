@@ -432,9 +432,15 @@ fn a_scroll_moves_one_pane_of_one_window() {
         let mut p = Painter::over(&mut app, b, &[1, 2]);
         for (id, scale, nth) in [(1, 1.0, 0), (2, 2.0, 0), (1, 1.0, 1)] {
             let pane = views_of(&mut app, id)[nth];
+            let rows = app.window_rows(id);
             wheel(&mut app, b, id, middle(pane), scale, 1);
             let got = p.settle(&mut app, b, &format!("window {id}, pane {nth}"));
-            assert_eq!(got.len(), 1, "one picture");
+            let now = app.window_rows(id);
+            assert_eq!(
+                got.len(),
+                1,
+                "window {id}, pane {nth} at {pane:?}: {rows:?} is now {now:?}"
+            );
             assert_eq!(got[0].window, id);
             let [Move { band, .. }] = got[0].moves[..] else {
                 panic!("not one move: {:?}", got[0].moves);
