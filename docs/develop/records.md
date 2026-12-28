@@ -160,8 +160,10 @@ doors of the work graph"); while the user's deny file has a problem the import i
   needs a `supersedes` link from the task that replaced it. A plan task says its status in `**Status:** <state> —
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
   decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
-  (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes, unless an `open` line has a reason: it stays as `open — <reason>`. A word that is
+  (anything but `open`, and `done` for a task with no steps). `open` and `done` with steps go back to the ticks: a
+  line with no reason goes. **A line with a reason is never removed**: only its word changes (`open — <reason>`,
+  `done — <reason>`), and a reason that wraps onto more lines stays as written. Only a new reason replaces the old
+  one, all its lines; `plans/write` then keeps the old reason as a `progress` note of the task. A word that is
   not a state is rewritten to the state it means: in an adopted mirror `in-progress — on the desktop` (a held word,
   open, since a lease is an agent's: `norn::lifecycle::task::of_file`) becomes `open — on the desktop`; no second
   copy of the word is kept. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
@@ -197,7 +199,17 @@ doors of the work graph"); while the user's deny file has a problem the import i
   `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
   Set it with `drgnx plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
-  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
+  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task; for a task of an
+  adopted plan it is refused, and the refusal names `plan status`.
+- **Writing a task's steps (`saga::plan::rewrite_task`).** A tick changes only the box of its step: all other bytes
+  stay (nested lists, wrapped lines, paragraphs and code blocks between steps). Steps are compared by their text
+  (each line trimmed, nested boxes not counted); only a step whose text changed is written again, a new one goes
+  after the step before it, and one that is not in the list is taken out. A box in a code block is text, never a
+  step. A new `body` still replaces the task's prose paragraphs, those between steps also.
+- **Task numbers.** A number is digits and letters, with more after each dot (`Task 0.1` is `0.1`). The record's key
+  and id come from the part before the first dot, as they did before, so no record is made or retired; a record with
+  old data takes its number from its heading. When two tasks of a plan have one number, `plan status` and
+  `plans/write` refuse it and name both ids.
 - **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
   id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update

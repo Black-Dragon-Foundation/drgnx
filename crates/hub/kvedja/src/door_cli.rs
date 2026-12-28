@@ -747,15 +747,27 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             reason,
         } => {
             let view = all_pages(hub, "plans/get", json!({"plan": plan}), &["tasks"])?;
-            let Some(t) = view["tasks"]
+            let found: Vec<&Value> = view["tasks"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|t| t["number"] == json!(task))
-            else {
-                return Err(villa::Error::not_found(format!(
-                    "{plan} has no task {task}"
-                )));
+                .filter(|t| t["number"] == json!(task))
+                .collect();
+            let t = match found[..] {
+                [t] => t,
+                [] => {
+                    return Err(villa::Error::not_found(format!(
+                        "{plan} has no task {task}"
+                    )));
+                }
+                _ => {
+                    let ids: Vec<&str> = found.iter().filter_map(|t| t["id"].as_str()).collect();
+                    return Err(villa::Error::invalid(format!(
+                        "{task} is the number of more than one task of {plan}: {}; give one of their headings \
+                         another number",
+                        ids.join(" and ")
+                    )));
+                }
             };
             let mut w = json!({"number": task, "status": status});
             if let Some(r) = reason {

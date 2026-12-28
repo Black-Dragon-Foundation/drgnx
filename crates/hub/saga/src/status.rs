@@ -107,10 +107,63 @@ pub(crate) fn with_line(raw: &str, to: Option<(&str, &str)>) -> String {
     }
 }
 
+/// The end of the reason of the status line L of RAW: a reason wraps onto the lines after it, up to a blank line or a
+/// line that starts something else.
+fn reason_end(raw: &str, l: &Line) -> usize {
+    if l.reason.is_empty() {
+        return l.end;
+    }
+    let more: usize = raw[l.end..]
+        .split_inclusive('\n')
+        .take_while(|x| {
+            let x = x.trim_start();
+            let starts = ["**", "- ", "* ", "+ ", "#", "```", "~~~", "|", ">"];
+            !x.is_empty() && !starts.iter().any(|s| x.starts_with(s))
+        })
+        .map(str::len)
+        .sum();
+    l.end + more
+}
+
+/// The whole reason of the status line of the task piece RAW, its wrapped lines joined; `None` when it has none.
+pub fn full_reason(raw: &str) -> Option<String> {
+    let l = status_line(raw)?;
+    let mut out = l.reason.clone();
+    for more in raw[l.end..reason_end(raw, &l)].lines() {
+        out.push(' ');
+        out.push_str(more.trim());
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// RAW with its status line saying WORD and REASON.  When REASON is the line's own, only the word changes, so a
+/// wrapped reason stays as written; else the line and the lines its reason wraps onto are written again.
+fn reworded(raw: &str, word: &str, reason: &str) -> String {
+    let Some(l) = status_line(raw) else {
+        return with_line(raw, Some((word, reason)));
+    };
+    if l.reason == reason && !l.word.is_empty() {
+        let after = l.start + LABEL.len();
+        if let Some(at) = raw[after..l.end].find(&l.word) {
+            let at = after + at;
+            return format!("{}{word}{}", &raw[..at], &raw[at + l.word.len()..]);
+        }
+    }
+    let rest = raw.split_at(reason_end(raw, &l)).1;
+    with_line(&format!("{}{rest}", &raw[..l.end]), Some((word, reason)))
+}
+
+/// RAW's lines, each with its box when it is a step: a box in a code block is text, never a step.
+fn boxes(raw: &str) -> impl Iterator<Item = (&str, Option<bool>)> {
+    raw.split_inclusive('\n')
+        .zip(crate::plan::plain_lines(raw))
+        .map(|(line, plain)| (line, is_step_line(plain)))
+}
+
 /// RAW with every step ticked (DONE) or unticked.
 fn with_ticks(raw: &str, done: bool) -> String {
-    raw.split_inclusive('\n')
-        .map(|l| match is_step_line(l) {
+    boxes(raw)
+        .map(|(l, step)| match step {
             Some(d) if d != done => {
                 if done {
                     l.replacen("[ ]", "[x]", 1)
@@ -273,7 +326,7 @@ pub fn status_of(kind: &str, role: &str, body: &str) -> Option<String> {
             {
                 return Some(s.to_owned());
             }
-            let steps: Vec<bool> = body.lines().filter_map(is_step_line).collect();
+            let steps: Vec<bool> = boxes(body).filter_map(|(_, step)| step).collect();
             Some(if !steps.is_empty() && steps.iter().all(|d| *d) {
                 "done".into()
             } else {
@@ -296,9 +349,9 @@ fn org_keyword(status: &str) -> &'static str {
 }
 
 /// The plan task piece RAW with its status set to STATUS and, when REASON is given, the line's reason; `None`: the text
-/// already says it, or STATUS is no graph status.  A status a tick cannot say goes into the line, its reason kept
-/// (REASON replaces it); `open` and `done` (with steps to tick) go back to the ticks, except an `open` whose line has a
-/// reason: the line stays, as `open — REASON`.
+/// already says it, or STATUS is no graph status.  A status a tick cannot say goes into the line; `open` and `done`
+/// (with steps to tick) go back to the ticks.  A line with a reason is never taken out: only its word changes, and
+/// only REASON replaces its reason.
 pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option<String> {
     if !STATUSES.contains(&status)
         || (reason.is_none() && status_of("task", "task", raw).as_deref() == Some(status))
@@ -307,10 +360,10 @@ pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option
     }
     let old = status_line(raw).map(|l| l.reason).unwrap_or_default();
     let reason = reason.unwrap_or(&old);
-    let steps: Vec<bool> = raw.lines().filter_map(is_step_line).collect();
+    let steps: Vec<bool> = boxes(raw).filter_map(|(_, step)| step).collect();
     let out = match status {
         // a line with a reason keeps it: a word that is no state is rewritten to the state it means
-        "open" if !reason.is_empty() => with_line(raw, Some(("open", reason))),
+        "open" if !reason.is_empty() => reworded(raw, "open", reason),
         "open" => {
             let bare = with_line(raw, None);
             if !steps.is_empty() && steps.iter().all(|d| *d) {
@@ -319,8 +372,9 @@ pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option
                 bare
             }
         }
-        "done" if !steps.is_empty() => with_ticks(&with_line(raw, None), true),
-        s => with_line(raw, Some((s, reason))),
+        "done" if !steps.is_empty() && reason.is_empty() => with_ticks(&with_line(raw, None), true),
+        "done" if !steps.is_empty() => with_ticks(&reworded(raw, "done", reason), true),
+        s => reworded(raw, s, reason),
     };
     (out != raw).then_some(out)
 }
