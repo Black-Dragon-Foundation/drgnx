@@ -611,6 +611,12 @@ impl App {
             .map(|(id, _)| TabId(*id))
     }
 
+    /// The file that view VIEW shows.
+    pub(crate) fn file_of_view(&self, view: Obj<ViewModel>) -> Option<PathBuf> {
+        let mut tabs = self.panes.tabs.values();
+        tabs.find(|t| t.view.get() == Some(view))?.path.clone()
+    }
+
     /// The tab whose view is to be in VIEW.
     pub(crate) fn tab_of_cell(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> Option<TabId> {
         self.panes

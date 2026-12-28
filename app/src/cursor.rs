@@ -3,7 +3,7 @@
 //! that window gets a new frame. A command that asks for more cursors than a view has changes nothing, and a notice says
 //! so ([`App::too_many`]).
 
-use mynd::{Motion, TooMany, thousands};
+use mynd::{Look, Motion, TooMany, thousands};
 use serde_json::json;
 use tidindi::{DedupTag, Level, Notice};
 
@@ -35,6 +35,15 @@ impl App {
         let view = focused
             .or_else(|| self.shown_view(os).map(|(_, v)| v))
             .ok_or_else(|| villa::Error::invalid("No file is open."))?;
+        let look = match id {
+            "cursor.next-match" => Some(Look::Next),
+            "cursor.skip-match" => Some(Look::Skip),
+            "cursor.all-matches" => Some(Look::All),
+            _ => None,
+        };
+        if let Some(look) = look {
+            return self.look_for(os, view, look);
+        }
         let docs = self.docs.documents();
         let e = &mut self.engine;
         let unknown = || villa::Error::unavailable("The editor cannot do this yet.");
@@ -49,9 +58,6 @@ impl App {
             Some(("select", "set-mark")) => Ok(docs.set_mark(e, view)),
             Some(("cursor", "add-above")) => docs.add_beside(e, view, true),
             Some(("cursor", "add-below")) => docs.add_beside(e, view, false),
-            Some(("cursor", "next-match")) => docs.next_match(e, view, false),
-            Some(("cursor", "skip-match")) => docs.next_match(e, view, true),
-            Some(("cursor", "all-matches")) => docs.all_matches(e, view),
             Some(("cursor", "each-line")) => docs.each_line(e, view),
             Some(("cursor", "undo")) => Ok(docs.undo_cursors(e, view)),
             Some(("cursor", "single")) => Ok(docs.one_cursor(e, view)),

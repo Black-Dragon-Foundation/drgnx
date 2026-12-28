@@ -30,6 +30,11 @@ impl Buffer {
         &self.rope
     }
 
+    /// The text as it is now, for another thread to read. It shares the text and knows no anchor of this buffer.
+    pub fn view(&self) -> Buffer {
+        Buffer::from_rope(self.rope.clone())
+    }
+
     pub(crate) fn window(&self) -> &Window {
         &self.window
     }

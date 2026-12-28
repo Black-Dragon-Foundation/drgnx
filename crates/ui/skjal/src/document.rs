@@ -994,7 +994,7 @@ impl Document {
             How::Make => (StepKind::Typed { continues: false }, None),
             How::Grow(grow) => {
                 let whose = Whose::of(new.by, new.user);
-                let continues = self.history.continues(whose, grow, &new.before);
+                let continues = self.history.continues(whose, grow, &new.before, &edits);
                 (StepKind::Typed { continues }, Some(grow))
             }
             How::Undo(of) => (StepKind::Undo { of }, None),

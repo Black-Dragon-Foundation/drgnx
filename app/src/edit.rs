@@ -2,6 +2,8 @@
 //! edits themselves are the view's (`mynd`); a command acts on the view that has the focus of its window, else on the
 //! file that shows there. A text that takes no edit says why, once for its tab.
 
+use std::path::Path;
+
 use mynd::view::ViewModel;
 use mynd::{Erase, LineOp, Obj, TextEv};
 use serde_json::json;
@@ -163,18 +165,26 @@ impl App {
         let composed = docs.composing(view).is_some();
         docs.drop_composing(view);
         if let Err(e) = docs.type_text(b, &mut self.engine, view, t, composed) {
-            self.say_not_in(&e);
+            let path = self.file_of_view(view).unwrap_or_default();
+            self.say_not_typed(&path, &e);
         }
         self.edited(os, view)
     }
 
-    /// A typed text did not go in, because of WHY: it is never lost without a word.
-    pub(crate) fn say_not_in(&mut self, why: &villa::Error) {
+    /// A text that the user typed in the file PATH did not go in, because of WHY: it is never lost without a word.
+    pub(crate) fn say_not_typed(&mut self, path: &Path, why: &villa::Error) {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy();
         self.notices.post(Notice {
             source: "editor".into(),
             level: Level::Error,
-            title: "The text did not go in".to_owned(),
-            text: why.to_string(),
+            title: "Your text was not typed".to_owned(),
+            text: match why.kind() {
+                villa::Kind::NotFound => format!(
+                    "drgnx could not open {name} for changes. Close the tab and open it again."
+                ),
+                _ => format!("drgnx could not change {name}: {why}"),
+            },
             key: Some(DedupTag("edit:type".to_owned())),
             ..Notice::default()
         });
@@ -207,7 +217,7 @@ edit_command!(
 edit_command!(
     "edit.newline",
     "New line",
-    "Start a new line at the cursor, with the line ending of the file and the indent of the line. Between an opening and a closing bracket the new line has one level more."
+    "Start a new line at the cursor, with the line ending of the file and the indent of the line. After an opening bracket the new line has one level more."
 );
 edit_command!(
     "edit.delete-word-backward",

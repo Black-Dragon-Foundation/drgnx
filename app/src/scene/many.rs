@@ -110,7 +110,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         }
         "undone" => app.say_undo(false, false),
         "changed" => app.say_changed(&main),
-        "refused" => app.say_not_in(&villa::Error::invalid("The text of this file is not open.")),
+        "refused" => app.say_not_typed(&main, &villa::Error::not_found("")),
         _ => {}
     }
     Ok(())

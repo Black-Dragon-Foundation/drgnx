@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::common::{self, Told};
 use crate::cursor::{at, copy, end_of, in_file, keys, start_of};
 use crate::explorer::{click_row, opened, pool, tree};
-use crate::pane::{notices, read_done};
+use crate::pane::{notices, read_done, until_app};
 use crate::thumb::{button, motion, press_at, views};
 use crate::typing::{run, titled};
 
@@ -99,6 +99,31 @@ run!(
             app.window_rows(1),
             ["abcdef", "ab", "abcd|ef", "abcd", "abcde|f"]
         );
+    }
+);
+
+run!(
+    alt_click_on_a_cursor_takes_it_away_but_never_the_last_one,
+    THREE,
+    |b, rt, app, file| {
+        let view = views(&mut app)[0];
+        keys(&mut app, b, &["alt+shift+down", "alt+shift+down"]);
+        mods(&mut app, NHSHELL_MOD_ALT);
+        // the main one, with a drag that selects nothing
+        press_at(&mut app, 1, start_of(view, 2));
+        motion(&mut app, 1, end_of(view, 1));
+        button(&mut app, 1, end_of(view, 1), false);
+        common::turn(&mut app, b, 1);
+        count(&mut app, 2);
+        at(&mut app, 2, 1);
+        assert!(copy(&mut app, b).is_empty());
+        common::click(&mut app, b, 1, start_of(view, 0));
+        count(&mut app, 1);
+        common::click(&mut app, b, 1, start_of(view, 1));
+        count(&mut app, 1);
+        mods(&mut app, 0);
+        common::type_keys(&mut app, b, 1, "x");
+        assert_eq!(app.window_rows(1), ["one two", "xthree four", "five six"]);
     }
 );
 
@@ -415,6 +440,7 @@ fn a_thousand_cursors_are_one_step_and_each_costs_as_much_as_one_of_a_hundred() 
             keys(&mut app, b, &["ctrl+home", "end"]);
             keys(&mut app, b, &["left"; 14]);
             keys(&mut app, b, &["ctrl+shift+left", "alt+f3"]);
+            until_app(b, &rt, &mut app, |app| !app.is_looking());
             assert_eq!(copy(&mut app, b)[0].len(), cursors * 5 - 1);
             let mut one = Vec::new();
             for key in KEYS {
@@ -430,6 +456,41 @@ fn a_thousand_cursors_are_one_step_and_each_costs_as_much_as_one_of_a_hundred() 
             );
         }
         drop(rt);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_look_through_a_large_file_is_not_on_the_ui_thread_and_an_old_one_counts_for_nothing() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = warm(b, &rt, dir.path(), (100_000, 20));
+        let to_the_word = |app: &mut App| {
+            keys(app, b, &["escape", "escape", "ctrl+home", "end"]);
+            keys(app, b, &["left"; 14]);
+        };
+        let ends = |app: &mut App| until_app(b, &rt, app, |app| !app.is_looking());
+        to_the_word(&mut app);
+        // the file is 1,900 pages
+        let read = reads(&mut app, b, &["alt+f3"]);
+        assert!(read < 300, "{read} pieces of text");
+        ends(&mut app);
+        count(&mut app, 20);
+        // each of the keys counts, also the ones that come while the first one looks
+        to_the_word(&mut app);
+        keys(&mut app, b, &["ctrl+d", "ctrl+d", "ctrl+d", "ctrl+d"]);
+        ends(&mut app);
+        count(&mut app, 4);
+        // the cursor went on before the answer came
+        to_the_word(&mut app);
+        for id in ["cursor.all-matches", "cursor.right"] {
+            app.run_id(b, 1, id, serde_json::Value::Null);
+        }
+        assert!(app.is_looking());
+        ends(&mut app);
+        count(&mut app, 1);
+        drop((stub, app, rt));
     })
     .unwrap();
 }

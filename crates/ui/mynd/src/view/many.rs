@@ -2,16 +2,24 @@
 //! cursors. One of them is the main one: the newest, and the first of the list. A command that would make more than
 //! [`CURSORS_MOST`] changes nothing and says how many it asked for ([`TooMany`]). The moves and the pointer are in
 //! `motion.rs`, the edits at all of them in `edit.rs`.
+//!
+//! A look for the places of a text reads the whole file, so in a large one it runs on another thread: [`Documents::look`]
+//! gives the [`Scan`] to run there, and [`Documents::looked`] takes what it found.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
 use skjal::{CURSORS_MOST, Sel};
+use skra::DocId;
 use tafl::{Engine, Obj};
+use vefr::Buffer;
 
 use super::ViewModel;
-use super::motion::{COPY_MAX, Text};
+use super::motion::{COPY_MAX, Text, class};
 use crate::host::Documents;
+
+/// A text of at most this many bytes is looked through at once.
+const AT_ONCE: usize = 256 << 10;
 
 /// How many changes of the cursors can be taken back.
 const PAST: usize = 50;
@@ -106,6 +114,20 @@ struct Wanted {
     fresh: bool,
 }
 
+impl Wanted {
+    /// Its places in the chars CHARS of BUF.
+    fn places(&self, buf: &Buffer, chars: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        let whole = self.whole;
+        let letter = |c: usize| buf.slice(c..c + 1).chars().next().map_or(0, class) == 1;
+        buf.find(&self.text, chars).filter(move |r| {
+            // a whole word has no letter of a word beside it
+            !whole
+                || (r.start == 0 || !letter(r.start - 1))
+                    && (r.end >= buf.len_chars() || !letter(r.end))
+        })
+    }
+}
+
 impl Text<'_> {
     /// What the next match is; WHOLE is the word that was looked for before.
     fn wanted(&self, whole: Option<&str>) -> Option<Wanted> {
@@ -129,13 +151,117 @@ impl Text<'_> {
             fresh: false,
         })
     }
+}
 
-    /// The places of W in CHARS.
-    fn places(&self, w: &Wanted, chars: Range<usize>) -> impl Iterator<Item = Range<usize>> {
-        let whole = w.whole;
-        self.buf
-            .find(&w.text, chars)
-            .filter(move |r| !whole || self.whole_word(r))
+/// Which places of a text the cursors go to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// The next one too, from the start again after the end.
+    Next,
+    /// The next one in the place of the main one.
+    Skip,
+    /// Every one.
+    All,
+}
+
+/// What a look did ([`Documents::look`]).
+pub enum Looked {
+    /// It ended. Whether anything changed.
+    Now(bool),
+    /// The text is large: SCAN runs on another thread, and [`Documents::looked`] takes what it found for the cursors at
+    /// PLACE.
+    Later { place: LookPlace, scan: Box<Scan> },
+}
+
+/// The cursors that a look started from, and the text that they are in.
+#[derive(PartialEq, Debug)]
+pub struct LookPlace {
+    view: Obj<ViewModel>,
+    doc: DocId,
+    version: u64,
+    chars: usize,
+    sels: Vec<Sel>,
+}
+
+impl LookPlace {
+    /// The view of the look.
+    pub fn view(&self) -> Obj<ViewModel> {
+        self.view
+    }
+}
+
+/// A look through a whole text. It holds the text as it was at the key.
+pub struct Scan {
+    buf: Buffer,
+    sels: Vec<Sel>,
+    look: Look,
+    wanted: Wanted,
+}
+
+/// What a [`Scan`] found.
+pub struct Scanned {
+    /// The selections then, the main one first; not all of them when they are too many.
+    sels: Vec<Sel>,
+    /// How many they are; 0: there is no other place.
+    count: usize,
+    wanted: Wanted,
+}
+
+impl Scan {
+    pub fn run(self) -> Scanned {
+        let (sels, count) = match self.look {
+            Look::All => self.all(),
+            look => self.next(look == Look::Skip),
+        };
+        Scanned {
+            sels,
+            count,
+            wanted: self.wanted,
+        }
+    }
+
+    /// The next place that no selection has, and the selections that stay.
+    fn next(&self, skip: bool) -> (Vec<Sel>, usize) {
+        let main = self.sels[0];
+        let mut taken: Vec<Range<usize>> = self.sels.iter().map(Sel::range).collect();
+        taken.sort_by_key(|r| (r.start, r.end));
+        let free = |r: &Range<usize>| {
+            let next = taken.partition_point(|x| x.end <= r.start);
+            taken.get(next).is_none_or(|x| x.start >= r.end)
+        };
+        let after = main.range().end..self.buf.len_chars();
+        let before = 0..main.range().start;
+        let places = |chars| self.wanted.places(&self.buf, chars);
+        let Some(next) = places(after).chain(places(before)).find(free) else {
+            return (Vec::new(), 0);
+        };
+        let rest = &self.sels[usize::from(skip)..];
+        let sels: Vec<Sel> = std::iter::once(as_in(&main, next))
+            .chain(rest.iter().copied())
+            .collect();
+        let count = sels.len();
+        (sels, count)
+    }
+
+    /// Every place, the one of the main selection first.
+    fn all(&self) -> (Vec<Sel>, usize) {
+        let main = self.sels[0];
+        let mut count = 0;
+        let mut all: Vec<Range<usize>> = Vec::new();
+        for r in self.wanted.places(&self.buf, 0..self.buf.len_chars()) {
+            count += 1;
+            if count <= CURSORS_MOST {
+                all.push(r);
+            }
+        }
+        // the place that the main one is at: none starts later and before its end
+        let here = main.range().end.max(main.range().start + 1);
+        let at = all.partition_point(|r| r.start < here).saturating_sub(1);
+        if at < all.len() {
+            let first = all.remove(at);
+            all.insert(0, first);
+        }
+        (all.into_iter().map(|r| as_in(&main, r)).collect(), count)
     }
 }
 
@@ -211,94 +337,95 @@ impl Documents {
         Ok(true)
     }
 
-    /// One more selection in view V: the next place of the text of the main one, from the start again after the end. With
-    /// SKIP the main one goes there instead. With nothing selected at the main cursor the word at each cursor is selected
-    /// first, and its next places are whole words. Whether anything changed.
-    pub fn next_match(
+    /// The places of the text of view V's main selection that LOOK says are selected too. With nothing selected at the main
+    /// cursor, [`Look::Next`] and [`Look::Skip`] select the word at each cursor, and [`Look::All`] looks for the word; its
+    /// places are whole words. A small text is looked through at once.
+    pub fn look(
         &mut self,
         e: &mut Engine,
         v: Obj<ViewModel>,
-        skip: bool,
-    ) -> Result<bool, TooMany> {
+        look: Look,
+    ) -> Result<Looked, TooMany> {
         let whole = self.whole_of(v);
         let found = self.on_text(v, |t| {
-            let w = t.wanted(whole.as_deref())?;
-            if w.fresh {
+            let wanted = t.wanted(whole.as_deref())?;
+            if wanted.fresh && look != Look::All {
                 let words = t.sels.iter().map(|s| {
                     let word = t.word_at(s.head).filter(|_| s.is_empty());
                     word.map_or(*s, |r| as_in(s, r))
                 });
-                return Some((words.collect::<Vec<Sel>>(), w));
+                return Some((words.collect::<Vec<Sel>>(), Err(wanted.text)));
             }
-            let main = t.main();
-            let mut taken: Vec<Range<usize>> = t.sels.iter().map(Sel::range).collect();
-            taken.sort_by_key(|r| (r.start, r.end));
-            let free = |r: &Range<usize>| {
-                let next = taken.partition_point(|x| x.end <= r.start);
-                taken.get(next).is_none_or(|x| x.start >= r.end)
+            let scan = Scan {
+                buf: t.buf.view(),
+                sels: t.sels.clone(),
+                look,
+                wanted,
             };
-            let next = t
-                .places(&w, main.range().end..t.buf.len_chars())
-                .chain(t.places(&w, 0..main.range().start))
-                .find(free)?;
-            let rest = &t.sels[usize::from(skip)..];
-            let sels = std::iter::once(as_in(&main, next)).chain(rest.iter().copied());
-            Some((sels.collect(), w))
+            Some((t.sels.clone(), Ok(scan)))
         });
-        let Some((sels, w)) = found.flatten() else {
-            return Ok(false);
+        let Some((sels, scan)) = found.flatten() else {
+            return Ok(Looked::Now(false));
         };
-        if sels.len() > CURSORS_MOST {
+        let scan = match scan {
+            Ok(scan) => scan,
+            Err(word) => {
+                self.put_many(e, v, &sels, Some(word));
+                return Ok(Looked::Now(true));
+            }
+        };
+        let Ok(doc) = self.view_doc(v) else {
+            return Ok(Looked::Now(false));
+        };
+        let place = LookPlace {
+            view: v,
+            doc,
+            version: self.text_version(v),
+            chars: scan.buf.len_chars(),
+            sels,
+        };
+        if scan.buf.len_bytes() > AT_ONCE {
+            let scan = Box::new(scan);
+            return Ok(Looked::Later { place, scan });
+        }
+        self.looked(e, &place, scan.run()).map(Looked::Now)
+    }
+
+    /// Whether the cursors and the text are as they were when a look started from PLACE.
+    pub fn look_holds(&mut self, place: &LookPlace) -> bool {
+        let v = place.view;
+        if self.view_doc(v).ok() != Some(place.doc) || self.text_version(v) != place.version {
+            return false;
+        }
+        let same = |t: &Text<'_>| t.sels == place.sels && t.buf.len_chars() == place.chars;
+        self.on_text(v, same).unwrap_or(false)
+    }
+
+    /// What a look from PLACE FOUND is selected. Whether anything changed: a look whose cursors or text are other ones now
+    /// changes nothing.
+    pub fn looked(
+        &mut self,
+        e: &mut Engine,
+        place: &LookPlace,
+        found: Scanned,
+    ) -> Result<bool, TooMany> {
+        if found.count == 0 || !self.look_holds(place) {
+            return Ok(false);
+        }
+        let Wanted { text, whole, .. } = found.wanted;
+        if found.count > CURSORS_MOST {
             return Err(TooMany {
-                places: sels.len(),
-                text: Some(w.text),
+                places: found.count,
+                text: Some(text),
             });
         }
-        self.put_many(e, v, &sels, w.whole.then_some(w.text));
+        self.put_many(e, place.view, &found.sels, whole.then_some(text));
         Ok(true)
     }
 
     /// The word that view V's next match is looked for as.
     fn whole_of(&self, v: Obj<ViewModel>) -> Option<String> {
         self.text.panes.get(&v.key())?.many.whole.clone()
-    }
-
-    /// Every place of the text of the main selection of view V is selected (of the word at the main cursor, with nothing
-    /// selected there). The main one stays the main one. Whether there is such a text.
-    pub fn all_matches(&mut self, e: &mut Engine, v: Obj<ViewModel>) -> Result<bool, TooMany> {
-        let whole = self.whole_of(v);
-        let found = self.on_text(v, |t| {
-            let w = t.wanted(whole.as_deref())?;
-            let main = t.main();
-            let mut count = 0;
-            let mut all: Vec<Range<usize>> = Vec::new();
-            for r in t.places(&w, 0..t.buf.len_chars()) {
-                count += 1;
-                if count <= CURSORS_MOST {
-                    all.push(r);
-                }
-            }
-            // the place that the main one is at: none starts later and before its end
-            let here = main.range().end.max(main.range().start + 1);
-            let at = all.partition_point(|r| r.start < here).saturating_sub(1);
-            if at < all.len() {
-                let first = all.remove(at);
-                all.insert(0, first);
-            }
-            let sels: Vec<Sel> = all.into_iter().map(|r| as_in(&main, r)).collect();
-            Some((sels, count, w))
-        });
-        let Some((sels, count, w)) = found.flatten().filter(|f| f.1 > 0) else {
-            return Ok(false);
-        };
-        if count > CURSORS_MOST {
-            return Err(TooMany {
-                places: count,
-                text: Some(w.text),
-            });
-        }
-        self.put_many(e, v, &sels, w.whole.then_some(w.text));
-        Ok(true)
     }
 
     /// One cursor at the end of each line that is selected in view V, the last one the main one. A line whose start alone is

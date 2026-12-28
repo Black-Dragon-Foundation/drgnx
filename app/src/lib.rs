@@ -21,6 +21,7 @@ pub mod keys;
 pub mod link;
 pub(crate) mod looks;
 pub mod markup;
+pub(crate) mod matches;
 pub mod models;
 pub mod nav;
 pub(crate) mod open;

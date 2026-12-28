@@ -3,11 +3,12 @@
 //! ([`History::record`]), so a restart gives the same undo steps.
 //!
 //! What others wrote after a step lies between that step and the text: an undo goes through it and leaves it
-//! ([`crate::delta::Delta::cross`]). A run of typing is one undo step ([`Grow`]); [`History::seal`] ends it.
+//! ([`crate::delta::Delta::cross`]). A run of typing or of deletes ([`Grow`]) is one undo step for each word: the first
+//! character after a blank starts the next one. [`History::seal`] ends a run.
 
 use std::collections::BTreeMap;
 
-use skra::{Caret, EventId, Step, StepKind, WriterId};
+use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
 
 use crate::delta::Delta;
 
@@ -26,12 +27,40 @@ impl Whose {
     }
 }
 
-/// A run of changes that one undo takes back.
+/// A run of changes that one undo takes back, word by word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Grow {
     Type,
     DeleteBack,
     DeleteForward,
+}
+
+impl Grow {
+    /// Whether the first and the last character that EDITS type or delete, in the order of the keys, are blanks. With
+    /// several cursors the first one in the text says it: EDITS are from the last place to the first.
+    fn blanks(self, edits: &[StepEdit]) -> (bool, bool) {
+        let Some(e) = edits.last() else {
+            return (false, false);
+        };
+        let text = if self == Grow::Type { &e.ins } else { &e.del };
+        let blank = |c: Option<char>| c.is_some_and(char::is_whitespace);
+        let (start, end) = (blank(text.chars().next()), blank(text.chars().next_back()));
+        if self == Grow::DeleteBack {
+            (end, start)
+        } else {
+            (start, end)
+        }
+    }
+}
+
+/// The run that the newest undo step may still grow by.
+#[derive(Clone, Debug)]
+struct Run {
+    grow: Grow,
+    /// Where it left the cursors.
+    after: Vec<Caret>,
+    /// Its last character is a blank: a word that comes now is a step of its own.
+    blank: bool,
 }
 
 /// What an undo (or a redo) would do now.
@@ -187,8 +216,7 @@ fn carry(carets: &mut [Caret], change: &Delta) {
 struct Stack {
     undo: Side,
     redo: Side,
-    /// The run that the newest undo step may still grow by, and where it left the cursors.
-    open: Option<(Grow, Vec<Caret>)>,
+    open: Option<Run>,
 }
 
 impl Stack {
@@ -222,11 +250,20 @@ impl Default for History {
 }
 
 impl History {
-    /// Whether a step of `whose` that grows by `grow` goes on with the step before it: the same kind of change, with the
-    /// cursors where that one left them.
-    pub(crate) fn continues(&self, whose: Whose, grow: Grow, before: &[Caret]) -> bool {
+    /// Whether a step of `whose` that does `edits` and grows by `grow` goes on with the step before it: the same kind of
+    /// change, with the cursors where that one left them, and no new word after a blank.
+    pub(crate) fn continues(
+        &self,
+        whose: Whose,
+        grow: Grow,
+        before: &[Caret],
+        edits: &[StepEdit],
+    ) -> bool {
         let open = self.stacks.get(&whose).and_then(|s| s.open.as_ref());
-        open.is_some_and(|(g, after)| *g == grow && after == before)
+        open.is_some_and(|run| {
+            let word = run.blank && !grow.blanks(edits).0;
+            run.grow == grow && run.after == before && !word
+        })
     }
 
     /// The next step of `whose` starts an undo step of its own.
@@ -282,7 +319,11 @@ impl History {
                         }));
                     }
                 }
-                stack.open = grow.map(|g| (g, step.after.clone()));
+                stack.open = grow.map(|grow| Run {
+                    grow,
+                    after: step.after.clone(),
+                    blank: grow.blanks(&step.edits).1,
+                });
             }
             StepKind::Undo { of } | StepKind::Redo { of } => {
                 let undo = matches!(step.kind, StepKind::Undo { .. });

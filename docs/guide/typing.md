@@ -45,7 +45,8 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - The indent is the one that the file has: tabs, or a number of spaces. The status bar shows it. A file with no indent gets
   4 spaces.
 - With a selection over more than one line, `tab` indents these lines.
-- A new line starts with the indent of the line before. Between two brackets, such as `{` and `}`, it gets one level more.
+- A new line starts with the indent of the line before. After an opening bracket, such as `{`, it gets one level more. A line
+  that has only blanks loses them when you go on to the next one.
 - `tab` stays in the text. To move to the next part of the window press `f6`, and to go back `shift+f6`. These are the
   commands `focus.next` and `focus.previous`.
 
@@ -62,7 +63,8 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 | take the last change of the cursors back | `cursor.undo` | `ctrl+u` | `C-c u` |
 | go back to one cursor | `cursor.single` | `escape` | `C-g`, `escape` |
 
-With the mouse: hold `alt` and click to add a cursor. Hold `alt` and `shift` and drag to select a column.
+With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same way to remove it; the last one stays. Hold
+`alt` and `shift` and drag to select a column.
 
 - What you type, delete or paste happens at each cursor, and one undo takes it back at all of them.
 - The newest cursor is the main one. The view goes with it, and the first `escape` keeps it. A second `escape` ends its
@@ -77,8 +79,8 @@ With the mouse: hold `alt` and click to add a cursor. Hold `alt` and `shift` and
 
 ## Undo
 
-- A run of typing is one step. The step ends when you move the cursor, start a new line, paste, save or run another
-  command. A run of deletes in one direction is one step too.
+- One undo takes back one word that you typed, with the blanks after it. A step ends also when you move the cursor, start a
+  new line, paste, save or run another command. Deletes in one direction go back word by word too.
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
 - After an undo, a redo brings the change back, until you type again.
 - Undo works after a restart too, for the text that is not saved.
@@ -105,7 +107,7 @@ You can close a tab, a window or the editor at any time: it asks nothing, and yo
 - After a crash it is the same. At most the last keys before the crash are lost.
 - When the disk is full, you can go on typing and saving, but text that is not saved is not protected against a crash. The
   status bar says so for as long as it lasts.
-- When the kept text of a file is damaged, a notice names it. The damaged copy is not deleted.
+- When the safety copy of a file is damaged, a notice names it. The damaged copy is not deleted.
 
 ## When you cannot type
 

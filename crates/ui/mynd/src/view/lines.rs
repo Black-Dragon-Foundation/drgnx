@@ -230,34 +230,46 @@ fn drop_chars(r: Range<usize>) -> Edit {
     }
 }
 
-/// Enter at each of SELS: the new line has the blanks that the line before starts with, and between an opening bracket and
-/// its closing one there is a line of one level more, where the cursor goes.
+/// Enter at each of SELS: the new line has the blanks that the line before starts with. After an opening bracket with its
+/// closing one next to it there is a line of one level more, where the cursor goes; with nothing after it in the line, the
+/// new line has one level more. A line that has only blanks keeps none of them.
 pub(super) fn new_line(d: &Document, sels: &[Sel]) -> Option<Typed> {
     let body = Body::of(d);
     let end = line_ending(d.buffer());
     let unit = indent_of(d.buffer()).unwrap_or(Indent::NEW);
     let mut order: Vec<usize> = (0..sels.len()).collect();
     order.sort_by_key(|i| sels[*i].range().start);
-    let mut edits = Vec::with_capacity(sels.len());
+    let mut edits: Vec<Edit> = Vec::with_capacity(sels.len());
     // how much of what came in is after the cursor
     let mut tails = vec![0; sels.len()];
     for i in order {
         let r = sels[i].range();
-        let lead = body.lead(body.line_of(r.start), r.start);
+        let line = body.line_of(r.start);
+        let (start, stop) = (body.range(line).start, body.end_of(line));
+        let lead = body.lead(line, r.start);
         let mut ins = format!("{end}{lead}");
-        let pair = matches!(
-            body.around(r.clone()),
-            (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}'))
-        );
-        if pair {
-            ins.push_str(&unit.fill(blank_cols(&lead, 0)));
-            let tail = format!("{end}{lead}");
-            tails[i] = tail.chars().count();
-            ins.push_str(&tail);
+        let (before, next) = body.around(r.clone());
+        let deeper = || unit.fill(blank_cols(&lead, 0));
+        match (before, next) {
+            (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')) => {
+                ins.push_str(&deeper());
+                let tail = format!("{end}{lead}");
+                tails[i] = tail.chars().count();
+                ins.push_str(&tail);
+            }
+            (Some('(' | '[' | '{'), None | Some('\n' | '\r')) => ins.push_str(&deeper()),
+            _ => {}
         }
+        // the blanks before the cursor go when the line has nothing else; another cursor in it may have taken a part
+        let done = edits.last().map_or(0, |e| e.at + e.del);
+        let at = if r.is_empty() && body.text_from(start, stop) == stop {
+            start.max(done)
+        } else {
+            r.start
+        };
         edits.push(Edit {
-            at: r.start,
-            del: r.len(),
+            at,
+            del: r.end - at,
             ins,
         });
     }

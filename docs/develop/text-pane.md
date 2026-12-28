@@ -108,7 +108,9 @@ bar and an input method follow the main one only. `crates/ui/mynd/src/view/many.
 - Cursors that meet, and selections that overlap, become one (`skjal::join`).
 - Each cursor keeps the column that it wants for Up and Down.
 - `cursor.next-match` with nothing selected selects the word, and then looks for whole words only. With a selection it looks
-  for that text as it is.
+  for that text as it is. In a file above 256 KiB the look runs on a thread of its own (`app/src/matches.rs`). What it found
+  counts only while the text and the cursors are the same; the same keys that come meanwhile wait for it.
+- `alt` and a click on a cursor removes it. The last one stays.
 - A drag with `alt+shift` selects a column: one selection for each row that reaches the column.
 - `cursor.undo` takes back the last change of the cursors, 50 of them. An edit ends that.
 - A copy keeps one part for each cursor. A paste gives one part to each cursor when the counts are the same (parts of our
@@ -128,8 +130,9 @@ join and open lines. A line that two cursors are in is changed once.
 - The indent of a file is what the status bar says (`indent_of`: the first 200 lines). A file with none gets 4 spaces.
 - Tab goes to the next level at a cursor. With a selection over more than one line it indents these lines, but not the empty
   ones.
-- Enter starts the new line with the blanks of the line before. Between an opening bracket and its closing one it makes a
-  line with one level more. It knows no other rule of a language.
+- Enter starts the new line with the blanks of the line before. After an opening bracket with nothing after it, it adds one
+  level; between the bracket and its closing one it makes a line of its own for that. A line that has only blanks loses them.
+  It knows no other rule of a language.
 - `tab` is an indent in a text, so `focus.next` and `focus.previous` (`f6`, `shift+f6`) move the focus out of it.
 
 ## Typing
@@ -139,8 +142,9 @@ one `skjal::NewStep`, and `DocStore` writes it to the journal and then changes t
 frame draws the rows that changed.
 
 - One press is one step, and one step is one record of the journal: after a crash it is there whole or not at all.
-- A run of typing is one undo step (`skjal::Grow`), however long it is. `Documents::end_step` ends it; `App::run_id` calls that
-  for each command that is not a delete.
+- A run of typing is one undo step for each word (`skjal::Grow`): a new step starts at the first letter after a blank. Deletes
+  to one side have the same limit. No clock ends a step. `Documents::end_step` ends it too; `App::run_id` calls that for each
+  command that is not a delete.
 - An undo writes the inverse as a new step ([documents](documents.md), "Undo").
 - The first edit of a file copies the text that was opened to the journal's folder, so that a restart has the text that the
   steps stand on.

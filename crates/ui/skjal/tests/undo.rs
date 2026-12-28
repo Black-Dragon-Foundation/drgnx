@@ -177,6 +177,48 @@ fn a_run_of_typing_is_one_undo_step_until_the_cursor_moves() {
     .unwrap();
 }
 
+/// Every text that the undos give, from the one now to the first.
+fn undone(d: &mut Document, b: &saman::Blocking) -> Vec<String> {
+    let mut texts = vec![text(d)];
+    while undo(d, b) != Undone::Nothing {
+        texts.push(text(d));
+    }
+    texts
+}
+
+#[test]
+fn each_word_of_a_run_is_an_undo_step_also_after_a_restart() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, path) = open(b, &sb, "a.txt", "");
+        for (i, c) in "let  a = b".chars().enumerate() {
+            type_at(&mut d, b, &[i], &c.to_string());
+        }
+        d.sync_journal(b).expect("sync");
+        drop(d);
+        let mut back = restart(b, &sb, &path);
+        assert_eq!(
+            undone(&mut back, b),
+            ["let  a = b", "let  a = ", "let  a ", "let  ", ""]
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn deletes_to_one_side_are_undone_word_by_word() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, _) = open(b, &sb, "a.txt", "one two");
+        for p in (1..=7).rev() {
+            back_at(&mut d, b, p);
+        }
+        // the blank goes with the word that was deleted before it
+        assert_eq!(undone(&mut d, b), ["", "one", "one two"]);
+    })
+    .unwrap();
+}
+
 #[test]
 fn undo_takes_back_the_last_own_transaction_with_no_hub() {
     saman::entry(|b| {

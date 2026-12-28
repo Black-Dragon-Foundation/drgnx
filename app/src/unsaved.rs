@@ -74,7 +74,7 @@ pub(crate) fn damaged(path: &Path, kept: &Path, home: Option<&Path>) -> Notice {
         level: Level::Error,
         title: "Unsaved text cannot be read".to_owned(),
         text: format!(
-            "The journal of {} is damaged. It is kept in {}.",
+            "The safety copy of {} is damaged. It is kept in {}.",
             name.to_string_lossy(),
             crate::start::shown_path(kept, home)
         ),

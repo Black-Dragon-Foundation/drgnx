@@ -29,6 +29,8 @@ pub enum Msg {
     },
     /// The read of the clipboard for the paste of this number ended (`app::paste`): the paste has the text, or why not.
     Pasted(u64),
+    /// The look of this number through a large file ended (`app::matches`).
+    Matched(u64),
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.

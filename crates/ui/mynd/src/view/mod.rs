@@ -40,7 +40,7 @@ pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
-pub use many::{TooMany, cursors_word, thousands};
+pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
 pub use motion::{Grip, Motion, Press};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};

@@ -242,6 +242,8 @@ pub struct App {
     pub(crate) paste: Option<u64>,
     /// The pastes whose text another program has not given yet (`app::paste`).
     pub(crate) pastes: crate::paste::Pastes,
+    /// The look through a large file that runs (`app::matches`).
+    pub(crate) matches: crate::matches::Matches,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -465,6 +467,7 @@ impl App {
             unsaved: Default::default(),
             paste: None,
             pastes: Default::default(),
+            matches: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -756,6 +759,7 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
+                Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }

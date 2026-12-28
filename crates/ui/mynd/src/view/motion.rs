@@ -58,7 +58,7 @@ pub enum Motion {
 pub enum Press {
     /// One cursor at the press, and no other.
     One,
-    /// One more cursor, which is the main one.
+    /// One more cursor, which is the main one. On a cursor that is there, that one goes instead, unless it is the only one.
     Add,
     /// The main selection goes to the press, and no other stays.
     Extend,
@@ -82,6 +82,8 @@ pub struct Grip {
     to: usize,
     /// The corner of the rectangle that a drag of columns selects.
     corner: Option<DisplayPoint>,
+    /// The press took a cursor away: its drag selects nothing.
+    took: bool,
 }
 
 /// The lines of a text, as a move and an edit walk over them.
@@ -253,12 +255,6 @@ impl<'a> Body<'a> {
         Some(self.skip_left(c, r.start, 1)..self.skip_right(c, r.end, 1))
     }
 
-    /// Whether the chars R are a word with no letter of a word beside them.
-    pub(super) fn whole_word(&self, r: &Range<usize>) -> bool {
-        (r.start == 0 || self.class_at(r.start - 1) != 1)
-            && (r.end >= self.buf.len_chars() || self.class_at(r.end) != 1)
-    }
-
     /// What a press of UNIT at AT selects.
     fn unit_at(&self, at: usize, unit: Unit) -> (usize, usize) {
         let line = self.line_of(at);
@@ -372,7 +368,7 @@ impl Text<'_> {
 }
 
 /// The class of a character for a move by words: a blank, a letter of a word, or another sign.
-fn class(c: char) -> u8 {
+pub(super) fn class(c: char) -> u8 {
     if c.is_whitespace() {
         0
     } else if c.is_alphanumeric() || c == '_' {
@@ -654,7 +650,7 @@ impl Documents {
         // the map may be older than the text: the walk catches it up before the pointer is read
         self.on_text(v, |_| ())?;
         let point = self.view_point(v, at)?;
-        let (from, to, now) = self.on_text(v, |t| {
+        let (from, to, mut now) = self.on_text(v, |t| {
             let (from, to) = t.unit_at(t.map.to_buffer(t.buf, point), unit);
             (from, to, t.sels.clone())
         })?;
@@ -667,7 +663,12 @@ impl Documents {
             from,
             to,
             corner: None,
+            took: false,
         };
+        let on = now.iter().position(|s| {
+            let r = s.range();
+            r.start <= to && to <= r.end
+        });
         let mut others = Vec::new();
         let sels = match press {
             Press::One => vec![new],
@@ -681,12 +682,18 @@ impl Documents {
                 vec![Sel { anchor, head: to }]
             }
             Press::Add => {
-                others.clone_from(&now);
-                let all: Vec<Sel> = std::iter::once(new).chain(now).collect();
-                if skjal::join(&all).len() > CURSORS_MOST {
-                    return Some((v, Err(TooMany::places(all.len()))));
+                if let Some(on) = on.filter(|_| unit == Unit::Char && now.len() > 1) {
+                    now.remove(on);
+                    grip.took = true;
+                    now
+                } else {
+                    others.clone_from(&now);
+                    let all: Vec<Sel> = std::iter::once(new).chain(now).collect();
+                    if skjal::join(&all).len() > CURSORS_MOST {
+                        return Some((v, Err(TooMany::places(all.len()))));
+                    }
+                    all
                 }
-                all
             }
         };
         self.put(e, v, &sels, true);
@@ -706,6 +713,9 @@ impl Documents {
         grip: Grip,
         at: (Lp, Lp),
     ) -> Result<bool, TooMany> {
+        if grip.took {
+            return Ok(false);
+        }
         let Some(seen) = self.on_text(v, |t| t.seen) else {
             return Ok(false);
         };
@@ -774,6 +784,9 @@ impl Documents {
         grip: Grip,
         at: (Lp, Lp),
     ) -> Result<bool, TooMany> {
+        if grip.took {
+            return Ok(false);
+        }
         let Some((n, seen, top, left)) = self
             .text
             .panes

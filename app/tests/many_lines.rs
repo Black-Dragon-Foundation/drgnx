@@ -97,6 +97,16 @@ run!(
                     (2, 5),
                 ),
                 ("(}", &["right", "enter"], "(\n}", (2, 1)),
+                // nothing after the bracket in its line
+                ("  if (\nx", &["end", "enter"], "  if (\n    \nx", (2, 5)),
+                // a line with only blanks keeps none of them
+                ("  a\n  ", &["ctrl+end", "enter"], "  a\n\n  ", (3, 3)),
+                (
+                    "a\n    \nb",
+                    &["down", "end", "enter"],
+                    "a\n\n    \nb",
+                    (3, 5),
+                ),
             ],
         );
     }
@@ -183,6 +193,12 @@ run!(
                     &[TWO, "end", "enter"],
                     "  a\n  \n  b\n  ",
                     (4, 3),
+                ),
+                (
+                    "x\n  \n  \ny",
+                    &["down", TWO, "end", "enter"],
+                    "x\n\n  \n\n  \ny",
+                    (5, 3),
                 ),
                 (
                     "a b\nc d",
