@@ -505,9 +505,9 @@ fn scrolls_that_wait_for_the_raster_lose_nothing() {
         for command in [
             "view.scroll-down",
             "view.page-down",
+            "view.scroll-up",
             "view.scroll-down",
-            "view.scroll-up",
-            "view.scroll-up",
+            "view.scroll-down",
         ] {
             run(&mut app, b, 1, command);
             submit(&mut app, &mut last);

@@ -148,7 +148,7 @@ impl Took {
 
 /// The pages that this thread took new from the system so far.
 fn faults(b: &saman::Blocking) -> u64 {
-    let stat = eitri::fs::read_sys_to_string(b, "/proc", "thread-self/stat").unwrap();
+    let stat = eitri::fs::read_sys_to_string(b, "/proc/thread-self", "stat").unwrap();
     // the name (field 2) may hold blanks: the fields are counted from its end; the count is field 10
     let (_, rest) = stat.rsplit_once(')').unwrap();
     rest.split_whitespace().nth(7).unwrap().parse().unwrap()
@@ -229,7 +229,7 @@ impl Screen {
 
     /// APP's next picture, when it has one: composed, copied and committed, then shown by the compositor. The time of
     /// the UI thread's part counts from START; the wait for the compositor is in none of the times.
-    pub(crate) fn picture(
+    fn picture(
         &mut self,
         b: &saman::Blocking,
         app: &mut App,
