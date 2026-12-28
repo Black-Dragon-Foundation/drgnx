@@ -4,6 +4,7 @@
 //! groups by their module (docs/develop/testing.md, "One test program per crate").
 
 mod common;
+mod cursor;
 
 mod agent;
 mod chrome;

@@ -201,6 +201,11 @@ pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
 }
 
+/// The turn after the events, as the run loop runs it ([`App::turn`]), with no frame: a test that looks at the frames.
+pub fn turn_only(app: &mut App, b: &saman::Blocking) -> Changed {
+    app.turn(b, &mut Recording).expect("the turn")
+}
+
 /// The turn after the events, as the run loop runs it ([`App::turn`]), and the frame.
 pub fn turn(app: &mut App, b: &saman::Blocking, id: u64) -> Changed {
     let got = app.turn(b, &mut Recording).expect("the turn");

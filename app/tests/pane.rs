@@ -1642,7 +1642,7 @@ fn one_notice(title: &str, text: &str) -> Vec<(String, String)> {
 }
 
 /// Turn the app until its window's rows are WANT.
-fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
+pub(crate) fn rows_are(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[&str]) {
     until_app(b, rt, app, |app| app.window_rows(1) == want);
 }
 
