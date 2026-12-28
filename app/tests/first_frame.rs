@@ -280,6 +280,29 @@ mod live_frame_path {
                 .expect("the ack commit is in the log")
         }
 
+        /// The first picture of the output that READY takes, from the one that is there now on. The editor commits a
+        /// frame when something that it draws changed, so each round presents one frame on the manual clock and waits on
+        /// the recorder for the next buffer commit (an event). The short bound of that wait only lets the clock present
+        /// again. A run whose picture never comes gets the last one at `HANG`, for its caller's assertion.
+        fn picture(&self, b: &saman::Blocking, ready: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+            let deadline = Instant::now() + HANG;
+            loop {
+                let commits = self.buffer_commits(b).len();
+                let px = self.snapshot(b);
+                if ready(&px) || Instant::now() >= deadline {
+                    return px;
+                }
+                self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+                self.ask(
+                    b,
+                    &format!(
+                        r#"{{"cmd":"wait","for":"commits","n":{},"timeout_ms":50}}"#,
+                        commits + 1
+                    ),
+                );
+            }
+        }
+
         /// The output's pixels now: premultiplied ARGB, rows packed.
         fn snapshot(&self, b: &saman::Blocking) -> Vec<u32> {
             let path = self.dir.path().join("snap.bgra");
@@ -300,10 +323,14 @@ mod live_frame_path {
         }
     }
 
-    /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; its last frame's
-    /// commit once it is `1440·M` x `900·M` device px, and the output's pixels then.
-    fn live(b: &saman::Blocking, m: u32, path: Option<&Path>) -> (serde_json::Value, Vec<u32>) {
-        let (w, h) = (1440 * m as i32, 900 * m as i32);
+    /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; the commit of its frame
+    /// for `1440·M` x `900·M` device px, and the output's pixels from then on as soon as READY takes them.
+    fn live(
+        b: &saman::Blocking,
+        m: u32,
+        path: Option<&Path>,
+        ready: impl Fn(&[u32]) -> bool,
+    ) -> (serde_json::Value, Vec<u32>) {
         let rec = Recorder::start(w, h, 120 * m);
         let home = tempfile::tempdir().unwrap();
         let display = rec.dir.path().join("wl");
@@ -340,7 +367,7 @@ mod live_frame_path {
             i64::from(h),
             "the frame for the configure has the output's height"
         );
-        let px = rec.snapshot(b);
+        let px = rec.picture(b, ready);
         drop(ed);
         (commit, px)
     }
@@ -361,7 +388,7 @@ mod live_frame_path {
                 let (w, h) = (1440 * m as i32, 900 * m as i32);
                 // the dock cards stand only with a project
                 let project = tempfile::tempdir().unwrap();
-                let (_, px) = live(b, m, Some(project.path()));
+                let (_, px) = live(b, m, Some(project.path()), |_| true);
                 assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
                 let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
                 // the cards of the scene of an open project (the same documents draw the live window)
@@ -419,9 +446,7 @@ mod live_frame_path {
     fn the_live_frame_path_equals_the_scene() {
         saman::entry(|b2| {
             for m in [1u32, 2] {
-                let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
-                assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
                 // all but the status bar: its hub segment tells the link's state, with a retry time that differs by the
                 // moment of the frame. The scene's editor dials a hub that is not there, as the live one does, so the
                 // start page's hub line is the same text in both
@@ -430,12 +455,20 @@ mod live_frame_path {
                     ..Scale::default()
                 };
                 let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
-                let above = px.len() - 1440 * m as usize * status_h;
-                let diff = px[..above]
-                    .iter()
-                    .zip(&scene[..above])
-                    .filter(|(a, b)| a != b)
-                    .count();
+                let above = scene.len() - 1440 * m as usize * status_h;
+                let differ = |px: &[u32]| {
+                    px[..above]
+                        .iter()
+                        .zip(&scene[..above])
+                        .filter(|(a, b)| a != b)
+                        .count()
+                };
+                // the page says why the hub is away only once the link's first dial has failed, and the scene waits for
+                // that before it draws. The live editor draws the frame for its configure without waiting, so the
+                // picture to compare is the one after the answer
+                let (_, px) = live(b2, m, None, |px| px.len() == scene.len() && differ(px) == 0);
+                assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
+                let diff = differ(&px);
                 assert_eq!(
                     diff, 0,
                     "s{m}: {diff} pixels of the live window differ from the scene"
@@ -451,7 +484,7 @@ mod live_frame_path {
             let dir = tempfile::tempdir().unwrap();
             let project = dir.path().join("orchard");
             eitri::fs::create_dir(b, &project).unwrap();
-            let (commit, px) = live(b, 1, Some(&project));
+            let (commit, px) = live(b, 1, Some(&project), |_| true);
             assert_eq!(commit["title"], "orchard", "the window's title");
             let dark = theme("dark");
             let gap = dark.colour(Token::Gap).to_argb();
