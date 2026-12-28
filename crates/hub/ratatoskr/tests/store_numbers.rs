@@ -171,7 +171,9 @@ fn status_names_the_streams_that_are_missing() {
         let row = skuld::wait_until("the streams were looked at", FAILED_AFTER.as_secs(), || {
             let status = result(b, &root, "status", json!({}));
             let rows = status["store"]["stores"].as_array()?;
-            rows.iter().find(|r| r["file"] == "streams.db").cloned()
+            rows.iter()
+                .find(|r| r["file"] == "streams/streams.db")
+                .cloned()
         });
         assert_eq!(row["outcome"], "refused", "{row}");
         let why = row["why"].as_str().unwrap();
