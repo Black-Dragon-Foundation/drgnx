@@ -2474,7 +2474,10 @@ job-exec does not:
   so such an end can need a second ask.
 - *`serve` and the link are gone too:* the hub ends the attempt after its ask, and the next `serve` reads the folder.
 
-The start and the box are read on the wall clock, so the time that a machine was suspended counts as run time here.
+The run time has one clock, the monotonic one: job-exec counts from its start, `serve` from the launch (`Live::runs_from`). The
+time that a machine was suspended is no run time, and a step of the wall clock changes nothing. (On a Mac job-exec counts
+sleep, `serve` does not.) A `serve` that starts again counts from its own start, so it can end a job-exec that hangs one
+time box later, and never a healthy one. Only the paused time is on the wall clock, in the `control` record that both read.
 
 **What comes back** (`sync::returned`, `Serve::give_back`), for a job whose spec has `writes_tree` (the hub sets it
 when the job declares `writes` or `outputs`): `changes` reads the private copy against `base/` and writes a git patch

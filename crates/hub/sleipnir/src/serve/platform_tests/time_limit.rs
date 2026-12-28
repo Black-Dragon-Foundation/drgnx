@@ -89,6 +89,96 @@ fn a_paused_job_is_never_past_its_time() {
     .unwrap();
 }
 
+/// [D] The machine was suspended, or its wall clock went forward, for longer than the whole limit. job-exec counts on the
+/// monotonic clock, so the job still has its time, and `serve` counts the same: the hub's ask at the reconnect is answered,
+/// also by a `serve` that started again. A job-exec that hangs is still ended when the limit is over on that clock.
+#[test]
+fn a_suspend_is_no_run_time() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let ((mut s, out, calls, up), limit) = running(b, d.path());
+        clock.jump_wall(i64::try_from((limit + 3600) * 1000).unwrap());
+        clock.advance(Duration::from_secs(1));
+        assert!(lives(&asked(b, (&mut s, &out))), "after a suspend");
+        assert!(saman::lock(&calls).ended.is_empty());
+        s.end(b);
+        let (mut s, out, calls, _) = serve_up(
+            b,
+            d.path(),
+            MachineRole::Dedicated,
+            Shared::default(),
+            None,
+            None,
+            up,
+        );
+        hello(b, &mut s);
+        assert!(lives(&asked(b, (&mut s, &out))), "after a restart");
+        assert!(saman::lock(&calls).ended.is_empty());
+        clock.advance(Duration::from_secs(limit + 61));
+        assert!(!lives(&asked(b, (&mut s, &out))));
+        assert_eq!(saman::lock(&calls).ended, vec!["j1_1".to_string()]);
+    })
+    .unwrap();
+}
+
+/// [D] What the hub hears of the time left at a pause is on the same clock: the 10 s that the job ran, and not the suspend.
+#[test]
+fn the_time_left_at_a_pause_leaves_a_suspend_out() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let ((mut s, out, _, _), limit) = running(b, d.path());
+        clock.jump_wall(100_000);
+        clock.advance(Duration::from_secs(10));
+        s.user_pause(&jr(), "you".into());
+        let left = out.take().into_iter().find_map(|f| match f {
+            Frame::Froze { box_left_s, .. } => Some(box_left_s),
+            _ => None,
+        });
+        assert_eq!(left, Some(limit - 10));
+    })
+    .unwrap();
+}
+
+/// [D] An attempt can wait here between its admission and its start (its inputs are on their way). That wait is no run time:
+/// the limit counts from the start.
+#[test]
+fn the_wait_before_the_start_is_no_run_time() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        s.ready(b);
+        out.take();
+        offer(b, &mut s);
+        let limit = s.find(&jr()).unwrap().meta.spec.timeout_s;
+        clock.advance(Duration::from_secs(limit));
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some(TESTS_IMAGE.into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&s.cfg.root, "j1", 1);
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        clock.advance(Duration::from_secs(61));
+        assert!(lives(&asked(b, (&mut s, &out))));
+        assert!(saman::lock(&calls).ended.is_empty());
+    })
+    .unwrap();
+}
+
 /// [D] A job-exec that was killed ends its attempt by the event of its unit's end, with no time limit: the hub hears it, and
 /// the attempt is no longer held here, so the cleanup of that end may take what it left.
 #[test]

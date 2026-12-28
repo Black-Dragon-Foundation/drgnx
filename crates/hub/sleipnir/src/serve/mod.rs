@@ -364,6 +364,10 @@ struct Live {
     /// `act.rs` changes it (`HeldControl`'s field is private there), through `set_control`, called only by `acted` once
     /// the act took (act, check, then record); a `serve` that starts again reads the file.
     control: act::HeldControl,
+    /// Its job-exec started at this time or before it, on the monotonic clock: its launch, or, for one that an earlier
+    /// `serve` started, when this `serve` took it up. In memory only: a reading of this clock says nothing to another
+    /// process. So a restart counts the time box anew, and a job-exec that hangs is ended later, never a healthy one sooner.
+    runs_from: stund::Pace,
 }
 
 impl Live {
@@ -453,6 +457,7 @@ impl Live {
             look_failed: false,
             parallel: Default::default(),
             control: act::HeldControl::default(),
+            runs_from: stund::Pace::sent_at(stund::Instant::now()),
         }
     }
 }

@@ -896,6 +896,7 @@ impl<W: Write + 'static> Serve<W> {
                 let began_as = meta.priority;
                 if let Some(l) = self.live.get_mut(&key) {
                     l.meta = *meta;
+                    l.runs_from = stund::Pace::sent_at(stund::Instant::now());
                     l.pump = Some(0);
                     // a parked attempt put what it holds in its record already
                     if slot_held.is_some() {
