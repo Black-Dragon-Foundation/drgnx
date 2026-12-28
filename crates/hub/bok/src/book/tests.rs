@@ -181,6 +181,8 @@ fn a_save_that_landed_with_an_error_leaves_the_book_on_the_new_text() {
     use std::os::unix::fs::PermissionsExt;
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
+        // in a checkout the write's own files are in the git folder, so only the sync after the exchange fails
+        eitri::fs::create_dir_all(b2, d.path().join(".git")).unwrap();
         let folder = d.path().join("sub");
         eitri::fs::create_dir_all(b2, &folder).unwrap();
         let path = folder.join("n.ipynb");
@@ -195,6 +197,12 @@ fn a_save_that_landed_with_an_error_leaves_the_book_on_the_new_text() {
         let failed = b.save(b2);
         mode(0o700);
         failed.expect_err("the folder was not synced");
+        assert!(
+            eitri::fs::read_to_string(b2, &path)
+                .unwrap()
+                .contains("first"),
+            "the write landed"
+        );
         b.sync(&[sync("c1", Kind::Code, "second")]);
         b.save(b2).unwrap();
         assert!(
