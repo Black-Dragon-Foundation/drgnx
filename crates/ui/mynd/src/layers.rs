@@ -308,14 +308,18 @@ mod tests {
         (base, floats, vec![stand])
     }
 
-    /// The picture after a scroll equals one that is painted whole, whatever else changed in the same frame.
+    /// The picture after a scroll equals one that is painted whole, whatever else changed in the same frame. It is painted
+    /// into the buffers of a window, as the raster does it.
     #[test]
     fn a_random_scroll_equals_a_full_picture() {
+        use glitnir::paint::{Parts, paint};
+        use glitnir::pool::{Memory, Pool, Shown};
         let full = r(0, 0, W, H);
         let mut dice = Dice(3);
         let mut layers = Layers::default();
         let mut scenes: BTreeMap<LayerId, Arc<Committed>> = BTreeMap::new();
-        let mut picture = Backing::new(W, H);
+        let mut pool = Pool::new();
+        let mut on_screen: Option<Shown> = None;
         let mut look = Look {
             at: 0,
             current: 2,
@@ -337,26 +341,32 @@ mod tests {
             }
             let (base, floats, stands) = items(look);
             let commits = layers.commits(1, base, floats, stands, full);
-            for m in commits.iter().flat_map(|c| &c.moves) {
-                moves += 1;
-                picture.scroll(m.dy, m.band);
-            }
+            let moved: Vec<Move> = commits.iter().flat_map(|c| c.moves.clone()).collect();
+            let damage: Vec<Rect> = commits.iter().flat_map(|c| c.damage.clone()).collect();
+            moves += moved.len();
             for c in &commits {
                 if let Some(s) = &c.scene {
                     scenes.insert(c.id, Arc::clone(s));
                 }
-                for d in &c.damage {
-                    picture.damage(*d);
-                }
             }
             let all: Vec<&Committed> = scenes.values().map(|s| &**s).collect();
-            picture.compose_layers(&all, BG, None);
+            let mut leases = pool
+                .begin((W, H), 0, |_| Ok::<_, ()>(Memory::plain(W, H)))
+                .unwrap();
+            let mut canvas = leases.canvas();
+            let parts = Parts::of(&canvas, &moved, &damage);
+            paint(&parts, &all, BG, &mut canvas, None);
             let mut whole = Backing::new(W, H);
             whole.compose_layers(&all, BG, None);
             assert!(
-                picture.pixels() == whole.pixels(),
+                leases.pixels() == whole.pixels(),
                 "step {step}: from {old:?} to {look:?} the picture is not the full one"
             );
+            // the compositor shows it, and gives the one before back
+            let shown = pool.commit(leases, &parts.changed);
+            if let Some(before) = std::mem::replace(&mut on_screen, shown) {
+                pool.released(before.id);
+            }
         }
         assert!(moves > 200, "only {moves} moves");
     }

@@ -293,8 +293,10 @@ pub struct Work {
     pub missing: u64,
     /// Bytes of the picture copied on its way to the screen.
     pub copied_bytes: u64,
-    /// Pixels that a scroll moved to their new place in the picture: they were not composed.
     pub moved_px: u64,
+    /// Pixels in the areas of the primitives that were drawn, and of the fill below them: more than `composed_px` by what
+    /// lies over something else.
+    pub laid_px: u64,
 }
 
 impl std::ops::AddAssign for Work {
@@ -306,6 +308,7 @@ impl std::ops::AddAssign for Work {
         self.missing += o.missing;
         self.copied_bytes += o.copied_bytes;
         self.moved_px += o.moved_px;
+        self.laid_px += o.laid_px;
     }
 }
 
@@ -348,100 +351,121 @@ pub fn over_lcd(dst: u32, src: u32, cov: u32) -> u32 {
 pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) -> Work {
     let mut work = Work::default();
     let view = Rect::new(Px(t.origin.0), Px(t.origin.1), Px(t.w), Px(t.h));
-    let base = clip.intersect(&view);
-    if base.is_empty() {
-        return work;
+    for item in touching(prims, clip.intersect(&view)) {
+        draw(prims, &item, atlases, t, &mut work);
+    }
+    work
+}
+
+/// A primitive that touches a part: its place in its list, and the part cut to the clips that are open around it. It can be
+/// drawn without the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub(crate) at: usize,
+    pub(crate) clip: Rect,
+}
+
+/// The primitives of PRIMS that may draw in PART, in order.
+pub(crate) fn touching(prims: &[Prim], part: Rect) -> Vec<Item> {
+    let mut out = Vec::new();
+    if part.is_empty() {
+        return out;
     }
     let mut stack: Vec<Rect> = Vec::new();
-    let mut clip = base;
-    for (i, p) in prims.iter().enumerate() {
+    let mut clip = part;
+    for (at, p) in prims.iter().enumerate() {
         match p {
             Prim::Clip { rect, .. } => {
                 stack.push(clip);
                 clip = clip.intersect(rect);
-                continue;
             }
-            Prim::Unclip { .. } => {
-                clip = stack.pop().unwrap_or(base);
-                continue;
-            }
-            _ => {}
-        }
-        let area = p.bounds().intersect(&clip);
-        if area.is_empty() {
-            continue;
-        }
-        work.items += 1;
-        match p {
-            Prim::Quad {
-                rect, radius, fill, ..
-            } => shape::quad(t, area, *rect, *radius, *fill, &mut work),
-            Prim::GradQuad {
-                rect,
-                radius,
-                axis,
-                stops,
-                ..
-            } => shape::gradient(t, area, *rect, *radius, *axis, *stops, &mut work),
-            Prim::Ring {
-                rect,
-                radius,
-                width,
-                argb,
-                ..
-            } => shape::ring(t, area, *rect, *radius, *width, *argb, &mut work),
-            Prim::Shadow {
-                rect,
-                radius,
-                blur,
-                offset,
-                spread,
-                argb,
-                ..
-            } => {
-                let shadow = shape::Shadow {
-                    rect: rect.translate(Px(offset.0.round() as i32), Px(offset.1.round() as i32)),
-                    radius: *radius,
-                    spread: *spread,
-                    sigma: (blur / 2.0).max(0.5),
-                    argb: *argb,
-                };
-                // a card is its shadow and then its surface: the next primitive, drawn inside the same clip
-                let cover = match prims.get(i + 1) {
-                    Some(Prim::Quad {
-                        rect, radius, fill, ..
-                    }) if fill >> 24 == 0xff => Some((*rect, *radius)),
-                    _ => None,
-                };
-                shape::shadow(t, area, &shadow, cover, &mut work);
-            }
-            Prim::Sprite {
-                at, key, tint: c, ..
-            } => {
-                // an icon's mask is Glitnir's own raster, made on its first use (`icon`)
-                work.glyphs += 1;
-                crate::icon::ensure(atlases, key);
-                if let Some(s) = atlases.a8.get(key) {
-                    let r = Rect::new(Px(at.0), Px(at.1), Px(s.w as i32), Px(s.h as i32));
-                    each_px(t, clip, r, |t, i, x, y| {
-                        let cov =
-                            u32::from(atlases.a8.texel(&s, (x - at.0) as u32, (y - at.1) as u32));
-                        t.px[i] = over(t.px[i], *c, cov);
-                    });
-                }
-            }
-            Prim::Text { run, .. } => draw_run(run, atlases, area, t, &mut work),
-            Prim::Path { path, fill, .. } => {
-                let cov = crate::path::fill_coverage(path, area);
-                each_px(t, clip, area, |t, i, x, y| {
-                    let c = cov[((y - area.y) * area.w + (x - area.x)) as usize];
-                    t.px[i] = over(t.px[i], *fill, u32::from(c));
-                });
-            }
-            Prim::Clip { .. } | Prim::Unclip { .. } => {}
+            Prim::Unclip { .. } => clip = stack.pop().unwrap_or(part),
+            _ if p.bounds().intersect(&clip).is_empty() => {}
+            _ => out.push(Item { at, clip }),
         }
     }
-    work
+    out
+}
+
+/// Draw ITEM of PRIMS into T, in its clip; WORK takes the cost.
+pub(crate) fn draw(
+    prims: &[Prim],
+    item: &Item,
+    atlases: &mut Atlases,
+    t: &mut Target,
+    work: &mut Work,
+) {
+    let (p, clip) = (&prims[item.at], item.clip);
+    let area = p.bounds().intersect(&clip);
+    work.items += 1;
+    work.laid_px += area.area();
+    match p {
+        Prim::Quad {
+            rect, radius, fill, ..
+        } => shape::quad(t, area, *rect, *radius, *fill, work),
+        Prim::GradQuad {
+            rect,
+            radius,
+            axis,
+            stops,
+            ..
+        } => shape::gradient(t, area, *rect, *radius, *axis, *stops, work),
+        Prim::Ring {
+            rect,
+            radius,
+            width,
+            argb,
+            ..
+        } => shape::ring(t, area, *rect, *radius, *width, *argb, work),
+        Prim::Shadow {
+            rect,
+            radius,
+            blur,
+            offset,
+            spread,
+            argb,
+            ..
+        } => {
+            let shadow = shape::Shadow {
+                rect: rect.translate(Px(offset.0.round() as i32), Px(offset.1.round() as i32)),
+                radius: *radius,
+                spread: *spread,
+                sigma: (blur / 2.0).max(0.5),
+                argb: *argb,
+            };
+            // a card is its shadow and then its surface: the next primitive, drawn inside the same clip
+            let cover = match prims.get(item.at + 1) {
+                Some(Prim::Quad {
+                    rect, radius, fill, ..
+                }) if fill >> 24 == 0xff => Some((*rect, *radius)),
+                _ => None,
+            };
+            shape::shadow(t, area, &shadow, cover, work);
+        }
+        Prim::Sprite {
+            at, key, tint: c, ..
+        } => {
+            // an icon's mask is Glitnir's own raster, made on its first use (`icon`)
+            work.glyphs += 1;
+            crate::icon::ensure(atlases, key);
+            if let Some(s) = atlases.a8.get(key) {
+                let r = Rect::new(Px(at.0), Px(at.1), Px(s.w as i32), Px(s.h as i32));
+                each_px(t, clip, r, |t, i, x, y| {
+                    let cov = u32::from(atlases.a8.texel(&s, (x - at.0) as u32, (y - at.1) as u32));
+                    t.px[i] = over(t.px[i], *c, cov);
+                });
+            }
+        }
+        Prim::Text { run, .. } => draw_run(run, atlases, area, t, work),
+        Prim::Path { path, fill, .. } => {
+            let cov = crate::path::fill_coverage(path, area);
+            each_px(t, clip, area, |t, i, x, y| {
+                let c = cov[((y - area.y) * area.w + (x - area.x)) as usize];
+                t.px[i] = over(t.px[i], *fill, u32::from(c));
+            });
+        }
+        Prim::Clip { .. } | Prim::Unclip { .. } => {}
+    }
 }
 
 /// Visit each pixel of R inside CLIP and the target: (target, index, x, y) in prim coordinates.

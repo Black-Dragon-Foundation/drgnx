@@ -1,11 +1,12 @@
 //! A scroll moves the picture and paints only what is new (docs/develop/render-plan.md, "In the editor").
-//! test-pattern: real socket (the stub hub of `erindi::stub`); the frames of the app go through the raster's own compose,
-//! and each picture is compared, pixel by pixel, with one that is painted whole from the same scenes.
+//! test-pattern: real socket (the stub hub of `erindi::stub`); the frames of the app go through the raster's own compose
+//! into the buffers of a window, and each picture is compared, pixel by pixel, with one that is painted whole from the same
+//! scenes.
 
 use drgnx::frame::App;
 use drgnx::palette::Mode;
-use drgnx::raster::{Compose, Composed, Raster, Scenes};
-use glitnir::backing::{Backing, Backings};
+use drgnx::raster::{Compose as _, Scenes};
+use glitnir::backing::Backing;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId, Move};
@@ -15,13 +16,11 @@ use mynd::LpRect;
 use serde_json::{Value, json};
 use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tidindi::Notice;
 
-use crate::common;
+use crate::common::{self, Buffers};
 use crate::explorer::{Wire, pool};
 use crate::thumb::{file_of, views};
 
@@ -29,10 +28,12 @@ mod random;
 
 /// The colour below everything. The window's own background covers it.
 const BELOW: u32 = 0xff12_3456;
+/// What stands in a target before the raster gets it. No picture has it: all of a window is opaque.
+const MARK: u32 = 0x0bad_f00d;
 /// The height of a line of code, logical px.
 const LINE: i32 = 21;
 
-type Layers = BTreeMap<(u64, LayerId), Arc<Committed>>;
+pub(crate) type Layers = BTreeMap<(u64, LayerId), Arc<Committed>>;
 
 /// What one picture was made of.
 struct Painted {
@@ -44,7 +45,9 @@ struct Painted {
 /// The raster's side of the windows, and the judge: each picture is also painted whole.
 struct Painter {
     scenes: Scenes,
-    backings: Backings,
+    buffers: Buffers,
+    /// Each window's last picture, and its width.
+    now: BTreeMap<u64, (Vec<u32>, i32)>,
     /// Each layer's last scene.
     last: Layers,
     /// For each window, a buffer that got the damage of each picture and nothing else.
@@ -56,7 +59,8 @@ impl Painter {
     fn over(app: &mut App, b: &saman::Blocking, windows: &[u64]) -> Painter {
         let mut p = Painter {
             scenes: Scenes::new(BELOW),
-            backings: Backings::default(),
+            buffers: Buffers::default(),
+            now: BTreeMap::new(),
             last: Layers::new(),
             shown: BTreeMap::new(),
         };
@@ -85,19 +89,16 @@ impl Painter {
     fn is_fresh(&mut self, app: &mut App, b: &saman::Blocking, id: u64, what: &str) {
         let (frame, full) = fresh(app, b, id);
         let size = app.size_px(id).unwrap();
-        let had = self.backings.get(id).unwrap();
-        assert_eq!(had.size(), size, "{what}: the size");
-        same(
-            had.pixels(),
-            &full,
-            size.0,
-            &format!("{what}: a new drawing"),
-        );
+        let (had, w) = &self.now[&id];
+        assert_eq!(*w, size.0, "{what}: the size");
+        same(had, &full, size.0, &format!("{what}: a new drawing"));
         self.paint(b, &frame, size, what);
         common::shown(app, id);
         self.settle(app, b, what);
     }
 
+    /// The picture of FRAME, in the next buffer of its window. The raster writes each pixel of the target that it says, once,
+    /// and none of the source.
     #[track_caller]
     fn paint(
         &mut self,
@@ -107,21 +108,41 @@ impl Painter {
         what: &str,
     ) -> Painted {
         keep(&mut self.last, frame);
-        let pic = self.scenes.compose(b, &mut self.backings, frame, size);
+        let mut leases = self.buffers.next(frame.window, size);
+        let (before, source) = (leases.pixels(), leases.source_pixels());
+        leases.canvas().target.px.fill(MARK);
+        let pic = self.scenes.compose(b, frame, &mut leases);
+        assert!(
+            leases.source_pixels() == source,
+            "{what}: the source was written"
+        );
+        let mut written = 0;
+        for (now, before) in leases.canvas().target.px.iter_mut().zip(before) {
+            if *now == MARK {
+                *now = before;
+            } else {
+                written += 1;
+            }
+        }
+        let said = pic.work.moved_px + pic.work.copied_bytes / 4 + pic.work.composed_px;
+        assert_eq!(written, said, "{what}: the pixels written, {:?}", pic.work);
+        let now = leases.pixels();
         let full = whole(&self.last, frame.window, size);
-        same(&pic.pixels, &full, size.0, what);
+        same(&now, &full, size.0, what);
         let shown = self.shown.entry(frame.window).or_default();
-        if shown.len() != pic.pixels.len() {
-            shown.clone_from(&pic.pixels);
+        if shown.len() != now.len() {
+            shown.clone_from(&now);
         }
         for r in &pic.damage {
             for y in r.y..r.y + r.h {
                 let at = (y * size.0 + r.x) as usize;
                 let row = at..at + r.w as usize;
-                shown[row.clone()].copy_from_slice(&pic.pixels[row]);
+                shown[row.clone()].copy_from_slice(&now[row]);
             }
         }
-        same(shown, &pic.pixels, size.0, &format!("{what}: the damage"));
+        same(shown, &now, size.0, &format!("{what}: the damage"));
+        self.buffers.show(frame.window, leases, &pic.damage);
+        self.now.insert(frame.window, (now, size.0));
         Painted {
             window: frame.window,
             moves: frame.layers.iter().flat_map(|l| l.moves.clone()).collect(),
@@ -131,7 +152,7 @@ impl Painter {
 }
 
 /// FRAME's scenes are the last ones of its layers.
-fn keep(last: &mut Layers, frame: &Frame) {
+pub(crate) fn keep(last: &mut Layers, frame: &Frame) {
     for l in &frame.layers {
         if let Some(s) = &l.scene {
             last.insert((frame.window, l.id), Arc::clone(s));
@@ -179,7 +200,7 @@ fn same(got: &[u32], want: &[u32], w: i32, what: &str) {
 }
 
 /// The rectangles of the files' views of window ID, left to right (logical px).
-fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
+pub(crate) fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
     let mut out: Vec<_> = app
         .window_boxes(id)
         .into_iter()
@@ -190,7 +211,7 @@ fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
     out
 }
 
-fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
+pub(crate) fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
     PointerEv {
         x: kvardi::device_f64(at.0.into(), scale),
         y: kvardi::device_f64(at.1.into(), scale),
@@ -225,7 +246,7 @@ fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), scale: f64
     common::turn_only(app, b);
 }
 
-fn keys(app: &mut App, b: &saman::Blocking, id: u64, chord: &str) {
+pub(crate) fn keys(app: &mut App, b: &saman::Blocking, id: u64, chord: &str) {
     app.queue_key(id, lykill::parse_chord(chord).expect("a chord")[0]);
     common::turn_only(app, b);
 }
@@ -288,6 +309,92 @@ fn a_scroll_of_one_line_paints_one_line() {
             "{painted} pixels were painted, not {most} at most; the view is {}",
             w * h
         );
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+/// At 4K, with buffers of each age: the raster writes what moved, what the buffer owes and what it paints, each pixel once,
+/// and nothing else, there or in the source ([`Painter::paint`] counts them).
+#[test]
+fn the_raster_writes_only_into_the_target() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, _file) = editor(b, &rt, dir.path());
+        common::configure(&mut app, 1, (3840, 2160));
+        let mut p = Painter::over(&mut app, b, &[1]);
+        let mut last = Vec::new();
+        for step in 0..3 {
+            for command in ["view.scroll-down", "view.scroll-down", "down", "up"] {
+                match command {
+                    "down" | "up" => keys(&mut app, b, 1, command),
+                    scroll => run(&mut app, b, 1, scroll),
+                }
+                last = p.settle(&mut app, b, &format!("{command}, {step}"));
+            }
+        }
+        // the youngest free buffer is taken, so the third one waits and gets old
+        let ages = &p.buffers.ages;
+        assert!(ages.contains(&2) && ages.iter().any(|a| *a > 2), "{ages:?}");
+        let work = last
+            .last()
+            .expect("a step of the cursor draws a picture")
+            .work;
+        assert!(
+            work.composed_px + work.copied_bytes / 4 < 3840 * 2160 / 20,
+            "{work:?}"
+        );
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+/// The user pulls the window's edge, and each new size comes while a picture is painted: every picture that is painted is
+/// shown, in the size that it was painted for.
+#[test]
+fn a_window_that_is_pulled_shows_each_picture() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, mut screen) = crate::perf::long_file(b, &rt, dir.path(), (1000, 700));
+        let id = screen.id;
+        let before = screen.rec.buffer_commits(b).len();
+        screen.pull(b, &mut app, (980, 690));
+        let mut painted = Vec::new();
+        for i in 1..=8 {
+            let (frame, mut leases) = screen
+                .begin(b, &mut app)
+                .expect("a picture of the new size");
+            keep(&mut screen.last, &frame);
+            let size = leases.size();
+            screen.pull(b, &mut app, (980 - 20 * i, 690 - 10 * i));
+            let pic = screen.paint(b, &frame, &mut leases);
+            assert_ne!(
+                app.size_px(id),
+                Some(size),
+                "the size came during the paint"
+            );
+            let what = format!("pull {i}");
+            same(
+                &leases.pixels(),
+                &whole(&screen.last, id, size),
+                size.0,
+                &what,
+            );
+            let shown = screen.show(&mut app, &frame, leases, pic);
+            screen.vblank(b, &mut app, shown);
+            painted.push(size);
+        }
+        let commits: Vec<(i32, i32)> = screen.rec.buffer_commits(b)[before..]
+            .iter()
+            .map(|c| {
+                let side = |name| c["buffer"][name].as_i64().unwrap() as i32;
+                (side("w"), side("h"))
+            })
+            .collect();
+        assert_eq!(commits, painted);
+        screen.close();
         drop((stub, app, rt));
     })
     .unwrap();
@@ -371,6 +478,8 @@ fn a_moved_picture_equals_a_full_picture() {
             }
         }
         assert!(moves > 20, "only {moves} moves: the test shows too little");
+        let ages = &p.buffers.ages;
+        assert!(ages.contains(&2) && ages.contains(&3), "{ages:?}");
         drop((stub, app, rt));
     })
     .unwrap();
@@ -378,15 +487,14 @@ fn a_moved_picture_equals_a_full_picture() {
 
 /// The pixels of the square of SIDE at each lower corner of the cards of window 1.
 fn corners(app: &App, p: &Painter, side: i32) -> Vec<Vec<u32>> {
-    let backing = p.backings.get(1).unwrap();
-    let (w, _) = backing.size();
+    let (picture, w) = &p.now[&1];
     let mut out = Vec::new();
     for card in app.cards(1) {
         let (x, y) = (card.x.0 as i32, (card.y.0 + card.h.0) as i32 - side);
         for x in [x, x + card.w.0 as i32 - side] {
             let square = (y..y + side)
                 .flat_map(|y| (x..x + side).map(move |x| (y * w + x) as usize))
-                .map(|i| backing.pixels()[i])
+                .map(|i| picture[i])
                 .collect();
             out.push(square);
         }
@@ -418,8 +526,8 @@ fn the_round_corners_stay() {
     .unwrap();
 }
 
-/// The window's buffers on a real display: the one that shows the last picture gets the damage, which holds the moved
-/// pane whole; one that is older gets all. The display shows the picture each time.
+/// The window's buffers on a real display: each one gets the moved pane whole, whatever it showed before. The display shows
+/// the picture each time.
 #[test]
 fn an_older_buffer_gets_the_full_pane() {
     saman::entry(|b| {
@@ -428,21 +536,19 @@ fn an_older_buffer_gets_the_full_pane() {
         let (stub, mut app, mut screen) = crate::perf::long_file(b, &rt, dir.path(), (1000, 700));
         let id = screen.id;
         let view = views_of(&mut app, id)[0];
-        let pane = (view.w.0 as u64 - 12) * view.h.0 as u64 * 4;
+        let pane = (view.w.0 as u64 - 12) * view.h.0 as u64;
         for i in 0..6 {
             app.run_id(b, id, "view.scroll-down", Value::Null);
             let work = screen.next(b, &mut app).expect("a scroll draws a picture");
-            // the copy of the picture itself is 1000 x 700
-            let into_buffer = work.copied_bytes - 1000 * 700 * 4;
+            let written = work.moved_px + work.composed_px;
             assert!(
-                into_buffer >= pane,
-                "scroll {i}: {into_buffer} bytes went into the buffer, the pane has {pane}"
+                written >= pane,
+                "scroll {i}: {written} pixels went into the buffer, the pane has {pane}"
             );
             let opaque = |px: &[u32]| px.iter().map(|p| p | 0xff00_0000).collect::<Vec<_>>();
-            let picture = opaque(screen.backings.get(id).unwrap().pixels());
             same(
                 &opaque(&screen.rec.snapshot(b)),
-                &picture,
+                &opaque(&whole(&screen.last, id, (1000, 700))),
                 1000,
                 &format!("scroll {i} on the display"),
             );
@@ -494,80 +600,34 @@ fn a_scroll_moves_one_pane_of_one_window() {
     .unwrap();
 }
 
-/// The real compose, which says that it took a frame and then waits for the test.
-struct Held {
-    scenes: Scenes,
-    took: UnixStream,
-    gate: UnixStream,
-}
-
-impl Compose for Held {
-    fn compose(
-        &mut self,
-        b: &saman::Blocking,
-        backings: &mut Backings,
-        frame: &Frame,
-        size: (i32, i32),
-    ) -> Composed {
-        // after the test's end nobody listens, and a closed gate lets the raster go
-        self.took.write_all(&[1]).unwrap_or_default();
-        self.gate.read(&mut [0u8; 1]).unwrap_or_default();
-        self.scenes.compose(b, backings, frame, size)
-    }
-}
-
-/// Scrolls that wait behind a busy raster become one picture, and it is the picture of the last one.
+/// The atlas had no masks when the raster painted a new line, and the next scroll moves that line: the gap goes with it, and
+/// it is painted there.
 #[test]
-fn scrolls_that_wait_for_the_raster_lose_nothing() {
+fn a_missing_glyph_is_painted_where_the_next_scroll_takes_it() {
+    use glitnir::atlas::with_shared;
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, _file) = editor(b, &rt, dir.path());
-        let (mut took, says) = UnixStream::pair().unwrap();
-        let (mut open, gate) = UnixStream::pair().unwrap();
-        let raster = Raster::start(Held {
-            scenes: Scenes::new(BELOW),
-            took: says,
-            gate,
-        })
-        .unwrap();
-        let mut last = Layers::new();
+        let mut p = Painter::over(&mut app, b, &[1]);
+        run(&mut app, b, 1, "view.scroll-down");
+        let frame = app.commit(b).expect("the first scroll");
         let size = app.size_px(1).unwrap();
-        app.uncommitted(1);
-        let submit = |app: &mut App, last: &mut Layers| {
-            let frame = app.commit(b).expect("a picture");
-            keep(last, &frame);
-            raster.submit(frame, size);
-            common::shown(app, 1);
-        };
-        submit(&mut app, &mut last);
-        took.read_exact(&mut [0u8; 1]).unwrap();
-        // no page: its damage is most of the pane, and would hide a move that is lost
-        for command in [
-            "view.scroll-down",
-            "view.scroll-down",
-            "view.scroll-up",
-            "view.scroll-down",
-            "view.scroll-down",
-        ] {
-            run(&mut app, b, 1, command);
-            submit(&mut app, &mut last);
-        }
-        // the first picture and then the one of all the scrolls
-        let mut next = || {
-            open.write_all(&[1]).unwrap();
-            saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-            raster.composed().remove(0).pixels
-        };
-        next();
-        let got = next();
-        same(
-            &got,
-            &whole(&last, 1, size),
-            size.0,
-            "the scrolls that waited",
+        keep(&mut p.last, &frame);
+        let mut leases = p.buffers.next(1, size);
+        let masks = with_shared(std::mem::take);
+        let pic = p.scenes.compose(b, &frame, &mut leases);
+        with_shared(|a| *a = masks);
+        assert!(
+            leases.pixels() != whole(&p.last, 1, size),
+            "no glyph was missing"
         );
-        raster.end();
+        p.buffers.show(1, leases, &pic.damage);
+        p.shown.remove(&1);
+        common::shown(&mut app, 1);
+        run(&mut app, b, 1, "view.scroll-down");
+        let got = p.settle(&mut app, b, "the next scroll");
+        assert!(got.iter().any(|g| !g.moves.is_empty()), "no move");
         drop((stub, app, rt));
     })
     .unwrap();

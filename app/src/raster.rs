@@ -1,17 +1,22 @@
-//! The raster thread: it composes each window's frames into the window's backing, off the UI thread. The UI thread
-//! hands a frame over and goes on ([`Raster::submit`] never waits on a compose): a frame that waits behind a busy
-//! raster is replaced by a newer one of its window, never queued behind it (latest wins). A frame laid out at an
-//! older scale than one already seen for its window is dropped. Each composed picture comes back through
-//! [`Raster::composed`], and the raster's wake descriptor turns readable for the UI thread's wait.
+//! The raster thread: it paints each window's frames off the UI thread, straight into the buffer that the compositor reads
+//! ([`glitnir::pool`], [`glitnir::paint`]). It has no picture of its own: it writes pixels through the leases that come with
+//! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
+//! painted: a frame that was laid out at an older scale than one already seen for its window, and a frame that still waited
+//! when a newer one of its window came (latest wins). Only a closed window's waiting frame has none: its buffers went with
+//! the window. The UI thread hands a frame over and goes on ([`Raster::submit`] never waits on a compose), and the raster's
+//! wake descriptor turns readable for its wait when there is an answer.
+//!
+//! The editor has one picture of a window on its way at a time ([`crate::frame::Flight`]), so no frame of it waits behind
+//! another one of the same window.
 
-use glitnir::backing::Backings;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, Move};
+use glitnir::layer::{Frame, LayerId, Move};
+use glitnir::paint::{Parts, paint};
 use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
+use glitnir::pool::Leases;
 use glitnir::prim::{Prim, Target, Work};
-use kvardi::Px;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
@@ -19,30 +24,30 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// A window's picture as the raster left it: its pixels (premultiplied ARGB, rows packed), its size, the damage the
-/// compose covered (all of each band that a scroll moved is in it) and what it cost.
-#[derive(Debug, Clone)]
+/// The raster's answer to a frame.
+#[derive(Debug)]
 pub struct Composed {
     pub window: u64,
     pub scale_gen: u64,
-    pub size: (i32, i32),
-    pub pixels: Arc<Vec<u32>>,
+    /// The buffers of the picture, whose target it is in now.
+    pub leases: Leases,
+    /// `None`: the frame was dropped, and nothing was painted.
+    pub painted: Option<Painted>,
+}
+
+/// A picture that is in its target now.
+#[derive(Debug, Clone)]
+pub struct Painted {
+    /// What differs from the picture before (all of each pane that a scroll moved is in it).
     pub damage: Vec<Rect>,
-    /// What the compose cost, its copy of the picture included. The copy into the window's buffer comes after it
-    /// ([`crate::run::present`] says its bytes).
     pub work: Work,
 }
 
-/// What composes a frame: the real one fills the background and draws each layer's scene into the backing; a test
-/// may put a slow one in its place.
+/// What composes a frame: the real one fills the background and paints each layer's scene; a test may put a slow one in its
+/// place.
 pub trait Compose: Send + 'static {
-    fn compose(
-        &mut self,
-        b: &saman::Blocking,
-        backings: &mut Backings,
-        frame: &Frame,
-        size: (i32, i32),
-    ) -> Composed;
+    /// Paint FRAME into the target of LEASES, all of it: what the target lacks of the picture before comes from the source.
+    fn compose(&mut self, b: &saman::Blocking, frame: &Frame, leases: &mut Leases) -> Painted;
     /// How long until the compose has work without a frame (the GPU's drop after its idle time), else `None`: no
     /// timer runs while nothing is due.
     fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {
@@ -126,6 +131,8 @@ pub struct Scenes {
     bg: u32,
     /// Each window's layers' last scenes, kept while a frame does not change them.
     scenes: BTreeMap<(u64, LayerId), Arc<Committed>>,
+    /// The places in each window's last picture where the mask of a glyph was missing: its next picture paints them again.
+    missing: BTreeMap<u64, Vec<Rect>>,
     /// The plan and the GPU; `None`: every change on the CPU.
     units: Option<Units>,
 }
@@ -136,6 +143,7 @@ impl Scenes {
         Scenes {
             bg,
             scenes: BTreeMap::new(),
+            missing: BTreeMap::new(),
             units: None,
         }
     }
@@ -154,55 +162,44 @@ impl Scenes {
 }
 
 impl Compose for Scenes {
-    fn compose(
-        &mut self,
-        b2: &saman::Blocking,
-        backings: &mut Backings,
-        frame: &Frame,
-        size: (i32, i32),
-    ) -> Composed {
-        let b = backings.ensure(frame.window, size.0, size.1);
+    fn compose(&mut self, b: &saman::Blocking, frame: &Frame, leases: &mut Leases) -> Painted {
         // the picture moves first: the damage is in the coordinates after the moves
-        let (w, h) = b.size();
-        let all = Rect::new(Px(0), Px(0), Px(w), Px(h));
-        let mut moved_px = 0;
-        let mut bands: Vec<Rect> = Vec::new();
-        for m in frame.layers.iter().flat_map(|l| &l.moves) {
-            moved_px += b.scroll(m.dy, m.band);
-            bands.push(m.band.intersect(&all));
+        let moves: Vec<Move> = frame.layers.iter().flat_map(|l| l.moves.clone()).collect();
+        let mut damage = self.missing.remove(&frame.window).unwrap_or_default();
+        for m in &moves {
+            m.carry(&mut damage);
         }
         for l in &frame.layers {
             if let Some(s) = &l.scene {
                 self.scenes.insert((frame.window, l.id), Arc::clone(s));
             }
-            for r in &l.damage {
-                b.damage(*r);
-            }
+            damage.extend_from_slice(&l.damage);
         }
-        let damage = b.pending().to_vec();
         let layers: Vec<&Committed> = self
             .scenes
             .range((frame.window, LayerId(0))..=(frame.window, LayerId(u32::MAX)))
             .map(|(_, s)| &**s)
             .collect();
-        let mut work;
-        if !damage.is_empty()
+        let mut canvas = leases.canvas();
+        let parts = Parts::of(&canvas, &moves, &damage);
+        let (work, missing);
+        if !parts.painted.is_empty()
             && let Some(u) = &mut self.units
         {
             let t0 = stund::Instant::now();
-            let unit = u.decide(b2, &layers, &damage);
+            let unit = u.decide(b, &layers, &parts.painted);
             let mut drew = false;
             if unit == Unit::Gpu {
                 // the GPU draws what it can (quads); a part it refuses, or a failure, is drawn on the CPU
                 let gpu = &mut u.gpu;
                 let mut draw = |prims: &[Prim], t: &mut Target| {
-                    let ok = gpu.raster(b2, prims, t).is_ok();
+                    let ok = gpu.raster(b, prims, t).is_ok();
                     drew |= ok;
                     ok
                 };
-                work = b.compose_layers(&layers, self.bg, Some(&mut draw));
+                (work, missing) = paint(&parts, &layers, self.bg, &mut canvas, Some(&mut draw));
             } else {
-                work = b.compose_layers(&layers, self.bg, None);
+                (work, missing) = paint(&parts, &layers, self.bg, &mut canvas, None);
             }
             if drew {
                 u.gpu_rasters += 1;
@@ -211,24 +208,13 @@ impl Compose for Scenes {
             u.plan
                 .observe(if drew { Unit::Gpu } else { Unit::Cpu }, t0.elapsed());
         } else {
-            work = b.compose_layers(&layers, self.bg, None);
+            (work, missing) = paint(&parts, &layers, self.bg, &mut canvas, None);
         }
-        work.moved_px += moved_px;
-        let pixels = b.picture();
-        work.copied_bytes += std::mem::size_of_val(pixels.as_slice()) as u64;
-        // the screen has the old picture: for it, all of a moved band changed
-        let mut shown = bands.clone();
-        shown.extend(
-            damage
-                .into_iter()
-                .filter(|d| !bands.iter().any(|b| b.intersect(d) == *d)),
-        );
-        Composed {
-            window: frame.window,
-            scale_gen: frame.scale_gen,
-            size: b.size(),
-            pixels,
-            damage: shown,
+        if !missing.is_empty() {
+            self.missing.insert(frame.window, missing);
+        }
+        Painted {
+            damage: parts.changed,
             work,
         }
     }
@@ -245,6 +231,7 @@ impl Compose for Scenes {
 
     fn forget(&mut self, window: u64) {
         self.scenes.retain(|(w, _), _| *w != window);
+        self.missing.remove(&window);
     }
 
     fn set_gpu_mode(&mut self, m: GpuMode) {
@@ -272,10 +259,10 @@ pub fn gpu_mode(settings: &skipan::Settings) -> GpuMode {
 /// The frames waiting for the raster, one per window, and whether the raster should stop.
 #[derive(Default)]
 struct Queue {
-    waiting: BTreeMap<u64, (Frame, (i32, i32))>,
+    waiting: BTreeMap<u64, (Frame, Leases)>,
     stop: bool,
-    /// The open windows and whether each one shows, as the UI thread said last ([`Raster::windows`]).
-    windows: BTreeMap<u64, bool>,
+    /// The open windows, as the UI thread said last ([`Raster::windows`]).
+    windows: BTreeSet<u64>,
     /// The raster thread has not read `windows` since it changed.
     windows_new: bool,
     /// The `render.gpu` setting's new value, for the next frame's plan.
@@ -284,9 +271,26 @@ struct Queue {
     model: Option<CostModel>,
 }
 
+/// The way back to the UI thread: the answers, and the wake that says there is one.
+struct Answers {
+    done: mpsc::Sender<Composed>,
+    kick: UnixStream,
+}
+
+impl Answers {
+    /// Answer with PIC; `false`: nobody takes answers any more.
+    fn give(&self, pic: Composed) -> bool {
+        let taken = saman::delivered(self.done.send(pic), "a composed picture");
+        // the UI thread drains the wake before it reads the pictures; a full pipe already wakes it
+        (&self.kick).write_all(&[1]).unwrap_or_default();
+        taken
+    }
+}
+
 /// The raster thread and its queue.
 pub struct Raster {
     queue: Arc<(Mutex<Queue>, Condvar)>,
+    answers: Arc<Answers>,
     done: mpsc::Receiver<Composed>,
     wake: UnixStream,
     /// The raster thread: [`Raster::end`] ends it; a drop only reports and asks.
@@ -306,7 +310,9 @@ impl Raster {
                 villa::Error::io("The raster's wake could not be made.").with_source(e)
             })?;
         }
+        let answers = Arc::new(Answers { done: tx, kick });
         let (q, asked) = (Arc::clone(&queue), Arc::clone(&queue));
+        let gives = Arc::clone(&answers);
         let thread = saman::owner::ThreadEnd::start(
             "raster",
             move || {
@@ -314,10 +320,11 @@ impl Raster {
                 saman::lock(m).stop = true;
                 cv.notify_one();
             },
-            move |b| run(b, c, &q, &tx, kick),
+            move |b| run(b, c, &q, &gives),
         )?;
         Ok(Raster {
             queue,
+            answers,
             done,
             wake,
             thread,
@@ -333,30 +340,28 @@ impl Raster {
         }
     }
 
-    /// Hand FRAME (its window `size` device pixels) to the raster; a frame of its window still waiting is replaced.
-    /// Never waits on a compose.
-    pub fn submit(&self, frame: Frame, size: (i32, i32)) {
+    /// Hand FRAME to the raster, which paints it with LEASES. Never waits on a compose. A frame of its window that still
+    /// waits is not painted, and its answer gives its buffers back.
+    pub fn submit(&self, frame: Frame, leases: Leases) {
         let (m, cv) = &*self.queue;
-        let mut q = saman::lock(m);
-        // the replaced frame's damage stays owed: the newer frame takes it over (a frame damages only what changed)
-        let replaced = q.waiting.insert(frame.window, (frame, size));
-        if let Some((old, _)) = replaced
-            && let Some((new, _)) = q.waiting.get_mut(&old.window)
-        {
-            carry_damage(old, new);
-        }
+        let waited = saman::lock(m).waiting.insert(frame.window, (frame, leases));
         cv.notify_one();
+        if let Some((old, leases)) = waited {
+            // `self` has the receiver, so the answer is taken
+            self.answers.give(Composed {
+                window: old.window,
+                scale_gen: old.scale_gen,
+                leases,
+                painted: None,
+            });
+        }
     }
 
-    /// The pictures composed since the last call (never waits), each window's newest only.
+    /// The answers since the last call (never waits), oldest first.
     pub fn composed(&self) -> Vec<Composed> {
         let mut drain = [0u8; 64];
         while matches!((&self.wake).read(&mut drain), Ok(n) if n > 0) {}
-        let mut out: BTreeMap<u64, Composed> = BTreeMap::new();
-        while let Ok(c) = self.done.try_recv() {
-            out.insert(c.window, c);
-        }
-        out.into_values().collect()
+        self.done.try_iter().collect()
     }
 
     /// The `render.gpu` setting is M from the next frame on.
@@ -365,13 +370,12 @@ impl Raster {
         saman::lock(q).mode = Some(m);
     }
 
-    /// The open windows are NOW, and whether each one shows. The raster keeps nothing for a closed window, and no picture
-    /// for a hidden one (33 MB at 4K, two times): its next frame is painted whole, from the scenes that are kept.
-    pub fn windows(&self, now: BTreeMap<u64, bool>) {
+    /// The open windows are NOW: the raster keeps nothing for a closed one, and paints no frame of it that waits.
+    pub fn windows(&self, now: BTreeSet<u64>) {
         let (m, cv) = &*self.queue;
         let mut q = saman::lock(m);
         if q.windows != now {
-            q.waiting.retain(|w, _| now.contains_key(w));
+            q.waiting.retain(|w, _| now.contains(w));
             q.windows = now;
             q.windows_new = true;
             cv.notify_one();
@@ -390,78 +394,15 @@ impl Raster {
     }
 }
 
-/// A newer frame replaced OLD: what OLD would have composed is composed by NEW too, and what OLD would have moved NEW
-/// moves too, in one step. When the two sets of moves are not one set (another scale, bands that overlap), nothing moves
-/// and the bands are painted whole.
-fn carry_damage(mut old: Frame, new: &mut Frame) {
-    let taken = |f: &mut Frame| -> Vec<Move> {
-        let each = f.layers.iter_mut();
-        each.flat_map(|l| std::mem::take(&mut l.moves)).collect()
-    };
-    let (before, after) = (taken(&mut old), taken(new));
-    if !before.is_empty() || !after.is_empty() {
-        let one = (old.scale_gen == new.scale_gen)
-            .then(|| joined(&before, &after))
-            .flatten();
-        if one.is_some() {
-            for l in &mut old.layers {
-                l.damage.extend(before.iter().map(Move::exposed));
-                for m in &after {
-                    m.carry(&mut l.damage);
-                }
-            }
-        }
-        // the moves go with the content layer: they are the picture's, not a layer's
-        let content = |l: &LayerCommit| l.kind == LayerKind::Content;
-        let at = new.layers.iter().position(content).unwrap_or(0);
-        if let Some(l) = new.layers.get_mut(at) {
-            match one {
-                Some(moves) => l.moves = moves,
-                None => l.damage.extend(before.iter().chain(&after).map(|m| m.band)),
-            }
-        }
-    }
-    // by layer id: a frame's layers come and go (a floating card), so their places in the list differ
-    for o in old.layers {
-        match new.layers.iter_mut().find(|n| n.id == o.id) {
-            Some(n) => {
-                if n.scene.is_none() {
-                    n.scene = o.scene;
-                }
-                n.damage.extend(o.damage);
-            }
-            None => new.layers.push(o),
-        }
-    }
-}
-
-/// The moves BEFORE and then AFTER as one set, in which each band moves once; `None` when two bands overlap and are not
-/// the same.
-fn joined(before: &[Move], after: &[Move]) -> Option<Vec<Move>> {
-    let mut out = before.to_vec();
-    for n in after {
-        if let Some(o) = out.iter_mut().find(|o| o.band == n.band) {
-            o.dy = Px(o.dy.0.saturating_add(n.dy.0));
-        } else if out.iter().all(|o| o.band.intersect(&n.band).is_empty()) {
-            out.push(*n);
-        } else {
-            return None;
-        }
-    }
-    Some(out)
-}
-
-/// The raster thread: take the oldest window's waiting frame, compose it, hand the picture back.
+/// The raster thread: take the oldest window's waiting frame, paint it, hand its leases back.
 fn run(
     b: &saman::Blocking,
     mut c: impl Compose,
     queue: &(Mutex<Queue>, Condvar),
-    done: &mpsc::Sender<Composed>,
-    mut kick: UnixStream,
+    answers: &Answers,
 ) {
-    let mut backings = Backings::default();
     let mut scale_gens: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut windows: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut windows: BTreeSet<u64> = BTreeSet::new();
     loop {
         // asked before the lock: a wake that finds nothing to do ends the wait, so this runs again
         let due = c.due(b);
@@ -505,34 +446,30 @@ fn run(
             }
         };
         if let Some(now) = now {
-            for w in windows.keys().filter(|w| !now.contains_key(w)) {
-                backings.forget(*w);
+            for w in windows.difference(&now) {
                 scale_gens.remove(w);
                 c.forget(*w);
             }
-            for (w, _) in now.iter().filter(|(_, shows)| !**shows) {
-                backings.forget(*w);
-            }
             windows = now;
         }
-        let Some((frame, size)) = taken else {
+        let Some((frame, mut leases)) = taken else {
             c.tick(b);
             continue;
         };
         let seen = scale_gens.entry(frame.window).or_default();
-        if frame.is_stale(*seen) {
-            continue;
-        }
-        *seen = frame.scale_gen;
-        let pic = c.compose(b, &mut backings, &frame, size);
-        // a frame that waited while its window was hidden
-        if windows.get(&frame.window) == Some(&false) {
-            backings.forget(frame.window);
-        }
-        if !saman::delivered(done.send(pic), "a composed picture") {
+        // a frame that is not painted is answered too: its buffer goes back with the answer
+        let painted = (!frame.is_stale(*seen)).then(|| {
+            *seen = frame.scale_gen;
+            c.compose(b, &frame, &mut leases)
+        });
+        let pic = Composed {
+            window: frame.window,
+            scale_gen: frame.scale_gen,
+            leases,
+            painted,
+        };
+        if !answers.give(pic) {
             return;
         }
-        // the UI thread drains the wake before it reads the pictures; a full pipe already wakes it
-        kick.write_all(&[1]).unwrap_or_default();
     }
 }

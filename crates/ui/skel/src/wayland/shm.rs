@@ -5,35 +5,44 @@
 
 use crate::wayland::MainState;
 use crate::wayland::reader::ReaderState;
+use glitnir::pool::Memory;
 use rustix::fs::{
     FallocateFlags, MemfdFlags, SealFlags, fallocate, fcntl_add_seals, ftruncate, memfd_create,
 };
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::ptr::NonNull;
+use std::sync::Arc;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::{Dispatch, QueueHandle};
 
+/// The compositor's side of a buffer, which belongs to the host's thread, and a hold on its memory.
 pub struct ShmBuf {
     pub buffer: WlBuffer,
     pub w: i32,
     pub h: i32,
     pub stride: i32,
-    ptr: *mut u8,
     /// The mapping's length, and the memfd's size: a multiple of the page size.
     pub len: usize,
-    /// The memfd.
-    fd: OwnedFd,
+    map: Arc<Mapping>,
     /// A content layer's ring buffer (`punch` and `blocks` apply).
     ring: bool,
 }
 
-// SAFETY: the mapping is plain shared memory, written by one thread at a time: the host between `present_begin` and
-// `present_commit`, or whoever presents between taking the buffer and committing it; the reader thread never uses
-// the pointer.  A content layer's newest buffer is read while another of its buffers is written (`Sync`).
-unsafe impl Send for ShmBuf {}
+/// The memory of a buffer, counted: whoever still paints into it or reads from it keeps it mapped.
+struct Mapping {
+    ptr: NonNull<u32>,
+    len: usize,
+    /// The memfd.
+    fd: OwnedFd,
+}
+
+// SAFETY: the mapping is plain shared memory, written by one thread at a time: a window's buffer by who has its lease, a
+// content layer's by the host.  The reader thread never uses the pointer.
+unsafe impl Send for Mapping {}
 // SAFETY: as above; shared references only read the mapping or punch pages outside every source rectangle.
-unsafe impl Sync for ShmBuf {}
+unsafe impl Sync for Mapping {}
 
 fn page_size() -> usize {
     // SAFETY: sysconf has no preconditions.
@@ -103,7 +112,7 @@ impl ShmBuf {
         )?;
         ftruncate(&fd, len as u64)?;
         fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW)?;
-        // SAFETY: a fresh shared mapping of the whole file; it is unmapped in `Drop`.
+        // SAFETY: a fresh shared mapping of the whole file; it is unmapped in `Mapping`'s `Drop`.
         let ptr = unsafe {
             mmap(
                 std::ptr::null_mut(),
@@ -113,16 +122,16 @@ impl ShmBuf {
                 &fd,
                 0,
             )?
-        } as *mut u8;
+        };
+        let ptr = NonNull::new(ptr.cast()).ok_or_else(bad)?;
         let buffer = Self::wl_buffer(&fd, len, w, h, stride, shm, qh, rqh, data);
         Ok(ShmBuf {
             buffer,
             w,
             h,
             stride,
-            ptr,
             len,
-            fd,
+            map: Arc::new(Mapping { ptr, len, fd }),
             ring,
         })
     }
@@ -161,7 +170,7 @@ impl ShmBuf {
         ReaderState: Dispatch<WlBuffer, U>,
     {
         self.buffer = Self::wl_buffer(
-            &self.fd,
+            &self.map.fd,
             self.len,
             self.w,
             self.h,
@@ -174,7 +183,22 @@ impl ShmBuf {
     }
 
     pub fn pixels(&self) -> *mut u8 {
-        self.ptr
+        self.map.ptr.as_ptr().cast()
+    }
+
+    /// The mapping for the window's pool ([`glitnir::pool`]): it stays until the last hold on it ends, also when this
+    /// buffer has gone.
+    pub fn memory(&self) -> Memory {
+        // SAFETY: the mapping has `stride * h` bytes, page-aligned, until the last `Arc` of it is dropped.  The words of a
+        // buffer in a pool are reached through the pool's leases alone (`pixels` is for the buffers of the OS layers).
+        unsafe {
+            Memory::new(
+                self.map.ptr,
+                self.stride as usize / 4,
+                (self.w, self.h),
+                Arc::clone(&self.map),
+            )
+        }
     }
 
     /// Give back the pages that lie wholly inside rows `from..to` (a ring buffer's; they read as zeros after).
@@ -182,7 +206,7 @@ impl ShmBuf {
         if !self.ring {
             return;
         }
-        let fd = &self.fd;
+        let fd = &self.map.fd;
         let page = page_size();
         let row = |r: i32| (r.clamp(0, self.h) as usize * self.stride as usize).min(self.len);
         let (start, end) = (row(from).next_multiple_of(page), row(to) / page * page);
@@ -201,7 +225,7 @@ impl ShmBuf {
         if !self.ring {
             return 0;
         }
-        let fd = &self.fd;
+        let fd = &self.map.fd;
         // SAFETY: `fd` is open, and `st` a zeroed, writable stat (all-zero is a valid value of it).
         unsafe {
             let mut st: libc::stat = std::mem::zeroed();
@@ -216,9 +240,14 @@ impl ShmBuf {
 impl Drop for ShmBuf {
     fn drop(&mut self) {
         self.buffer.destroy();
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
         // SAFETY: `ptr`/`len` are the mapping made in `create`, unmapped once.
         unsafe {
-            let _unmap_failed_nothing_to_do = munmap(self.ptr.cast(), self.len);
+            let _unmap_failed_nothing_to_do = munmap(self.ptr.as_ptr().cast(), self.len);
         }
     }
 }

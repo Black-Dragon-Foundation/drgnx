@@ -218,7 +218,8 @@ impl WaylandShell {
     }
 
     /// [`WaylandShell::open`] with FORCE_CSD given, not read from `NIDHOGG_SHELL_FORCE_CSD` (a process never changes its
-    /// own environment, so a test that wants it forced says so here).
+    /// own environment, so a test that wants it forced says so here). Each step that waits for the compositor is in the log
+    /// before it begins: no step has a deadline, so the last line names the one that an open stopped in.
     pub fn open_with(
         b: &saman::Blocking,
         display: Option<&CStr>,
@@ -227,6 +228,8 @@ impl WaylandShell {
         fn lost<E>(_: E) -> ShellError {
             ShellError::Unsupported
         }
+        let begins = |step: &str| tracing::info!(step, "the display opens");
+        begins("connect");
         let conn = conn::connect(b, display)?;
         let socket_path = conn::socket_path(display);
         let socket_dup = rustix::io::fcntl_dupfd_cloexec(conn.backend().poll_fd(), 0).ok();
@@ -239,6 +242,7 @@ impl WaylandShell {
             force_csd,
             ..MainState::default()
         };
+        begins("the registry's round trip");
         main_queue.roundtrip(&mut main).map_err(lost)?;
         if !main.globals.required() {
             return Err(ShellError::Unsupported);
@@ -250,10 +254,12 @@ impl WaylandShell {
         main.bind_globals(&mut rstate, &mqh, &rqh, &shared)?;
         // Before the reader owns its queue, this thread may still read: two round trips let the seat announce its
         // capabilities and the keyboard bind, so the shell opens with its input objects in place.
-        for _ in 0..2 {
+        for step in ["the first input round trip", "the second input round trip"] {
+            begins(step);
             conn.roundtrip().map_err(lost)?;
             reader_queue.dispatch_pending(&mut rstate).map_err(lost)?;
         }
+        begins("the reader thread");
         let text_input = rstate.text_input.clone();
         let main_waker = Waker::from(Arc::new(MainWaker(Arc::downgrade(&shared))));
         let wire = Arc::new(main.wire(&mqh, &rqh));
@@ -276,6 +282,7 @@ impl WaylandShell {
         };
         // dispatches the setup's main-queue events and registers the waker
         shell.dispatch_main().map_err(|_| ShellError::Unsupported)?;
+        begins("done");
         Ok(shell)
     }
 

@@ -1,5 +1,5 @@
-//! Random input for the moved picture: several changes in one frame, lost pictures, frames that wait behind a busy
-//! raster, at fractional scales. The rows of numbers are fixed, so a failure comes again.
+//! Random input for the moved picture: several changes in one frame and lost pictures, at fractional scales. The rows of
+//! numbers are fixed, so a failure comes again.
 //! test-pattern: as the module above it.
 
 use super::*;
@@ -224,91 +224,6 @@ fn a_cursor_that_leaves_after_a_lost_picture_is_gone() {
         let got = p.settle(&mut app, b, "the scroll");
         assert!(got.iter().all(|g| g.moves.is_empty()), "no move");
         p.is_fresh(&mut app, b, 1, "the old cursor");
-        drop((stub, app, rt));
-    })
-    .unwrap();
-}
-
-/// Random changes of window 2 until it has a frame, which goes to RASTER; the frame's size.
-fn send(
-    app: &mut App,
-    b: &saman::Blocking,
-    (dice, files): (&mut Dice, &[&Path]),
-    (raster, last): (&Raster, &mut Layers),
-    said: &mut Vec<&'static str>,
-) -> (i32, i32) {
-    loop {
-        said.push(change(app, b, dice, 2, files));
-        while let Some(frame) = app.commit(b) {
-            let window = frame.window;
-            if window != 2 {
-                common::shown(app, window);
-                continue;
-            }
-            keep(last, &frame);
-            let size = app.size_px(2).unwrap();
-            raster.submit(frame, size);
-            common::shown(app, 2);
-            return size;
-        }
-    }
-}
-
-/// Random frames that wait behind a busy raster and become one: the picture is the last one's.
-#[test]
-fn frames_that_wait_become_the_last_ones_picture() {
-    saman::entry(|b| {
-        let rt = pool();
-        let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app, files) = two_windows(b, &rt, dir.path(), 180);
-        let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let (mut took, says) = UnixStream::pair().unwrap();
-        let (mut open, gate) = UnixStream::pair().unwrap();
-        let raster = Raster::start(Held {
-            scenes: Scenes::new(BELOW),
-            took: says,
-            gate,
-        })
-        .unwrap();
-        let mut last = Layers::new();
-        let mut dice = Dice(21);
-        app.uncommitted(2);
-        for round in 0..8 {
-            let mut said = Vec::new();
-            let mut next = |last: &mut Layers| {
-                let from = (&mut dice, &files[..]);
-                send(&mut app, b, from, (&raster, last), &mut said)
-            };
-            let size = next(&mut last);
-            took.read_exact(&mut [0u8; 1]).unwrap();
-            let first = last.clone();
-            let mut end = size;
-            for _ in 0..1 + round % 3 {
-                end = next(&mut last);
-            }
-            let what = format!("round {round}, {said:?}");
-            let mut picture = || {
-                open.write_all(&[1]).unwrap();
-                saman::ui::wait_readable(&[raster.wake_fd()]).unwrap();
-                raster.composed().remove(0).pixels
-            };
-            same(&picture(), &whole(&first, 2, size), size.0, &what);
-            took.read_exact(&mut [0u8; 1]).unwrap();
-            same(&picture(), &whole(&last, 2, end), end.0, &what);
-            if round % 4 == 3 {
-                // what is still due, and then no layer has an out-of-date scene
-                while let Some(frame) = app.commit(b) {
-                    keep(&mut last, &frame);
-                    common::shown(&mut app, frame.window);
-                }
-                let size = app.size_px(2).unwrap();
-                let (_, full) = fresh(&mut app, b, 2);
-                same(&whole(&last, 2, size), &full, size.0, &what);
-                // the raster got none of these frames
-                app.uncommitted(2);
-            }
-        }
-        raster.end();
         drop((stub, app, rt));
     })
     .unwrap();

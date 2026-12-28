@@ -158,21 +158,17 @@ fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
 
 pub(crate) mod live_frame_path {
     use super::*;
+    use crate::common::live::{HANG, Watched, ask};
     use std::ffi::OsStr;
-    use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
     use stund::Instant;
-
-    /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
-    const HANG: Duration = Duration::from_secs(60);
 
     /// A recorder (nh-recorder) on a manual clock with one output of `w` x `h` device px at `scale120`.
     pub(crate) struct Recorder {
         _child: raun::proc::TestChild,
         dir: tempfile::TempDir,
+        control: PathBuf,
     }
-
     impl Recorder {
         pub(crate) fn start(w: i32, h: i32, scale120: u32) -> Recorder {
             let bin = stig::var_os("NH_RECORDER")
@@ -203,20 +199,21 @@ pub(crate) mod live_frame_path {
             )
             .expect("spawn nh-recorder");
             assert_eq!(child.read_line().unwrap(), "READY\n");
-            Recorder { _child: child, dir }
+            Recorder {
+                _child: child,
+                dir,
+                control,
+            }
         }
 
         pub(crate) fn control(&self, b: &saman::Blocking, req: &str) -> String {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
-            writeln!(s, "{req}").unwrap();
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
+            let line = ask(b, &self.control, req).unwrap();
             assert!(line.contains("\"ok\":true"), "{req}: {line}");
             line
         }
 
         /// The toplevel commits that attached a buffer, so far.
-        fn buffer_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
+        pub(crate) fn buffer_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
             let mut log: serde_json::Value =
                 serde_json::from_str(&self.control(b, r#"{"cmd":"log"}"#)).unwrap();
             let serde_json::Value::Array(all) = log["commits"].take() else {
@@ -227,84 +224,58 @@ pub(crate) mod live_frame_path {
                 .collect()
         }
 
-        /// Wait until `n` toplevel commits with a buffer are in the log: the recorder answers when the n-th is there (its
-        /// `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only ends
-        /// a run whose editor never starts.
-        fn wait_first_commit(&self, b: &saman::Blocking) {
-            let reply = self.ask(
-                b,
-                &format!(
-                    r#"{{"cmd":"wait","for":"commits","n":1,"timeout_ms":{}}}"#,
-                    HANG.as_millis()
-                ),
-            );
-            assert!(
-                reply.contains("\"ok\":true"),
-                "the editor never committed a frame: {reply}"
-            );
-        }
-
         /// Where the display's socket is.
         pub(crate) fn display(&self) -> PathBuf {
             self.dir.path().join("wl")
         }
 
-        /// One request and its reply line, whatever the reply says.
-        pub(crate) fn ask(&self, b: &saman::Blocking, req: &str) -> String {
-            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
-            writeln!(s, "{req}").unwrap();
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
-            line
-        }
-
-        /// The toplevel commit that acked configure SERIAL: the frame the editor drew for the configure it was sent, which
+        /// The toplevel commit that acked configure SERIAL: the frame that EDITOR drew for the configure it was sent, which
         /// holds the whole scene for its size (a commit of the right size that came earlier does not prove it). The
         /// recorder's display presents on a manual clock, so each round presents one frame and waits for the ack on the
-        /// recorder's own `wait` (an event); `HANG` only ends a run that never answers.
-        fn wait_ack(&self, b: &saman::Blocking, serial: u64) -> serde_json::Value {
-            let deadline = Instant::now() + HANG;
-            let seq = loop {
+        /// recorder's own `wait` (an event).
+        fn wait_ack(
+            &self,
+            b: &saman::Blocking,
+            editor: &Watched<'_>,
+            serial: u64,
+        ) -> serde_json::Value {
+            let wait = format!(r#""for":"ack","serial":{serial}"#);
+            let what = format!("the frame for configure {serial}");
+            let reply = editor.until(b, &wait, &what, || {
                 self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
-                let reply: serde_json::Value = serde_json::from_str(&self.ask(
-                    b,
-                    &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":50}}"#),
-                ))
-                .unwrap();
-                if reply["ok"] == true {
-                    break reply["seq"].as_u64().expect("the ack commit's seq");
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the editor never drew the frame for configure {serial}: {reply}"
-                );
-            };
+            });
+            let seq = reply["seq"].as_u64().expect("the ack commit's seq");
             self.buffer_commits(b)
                 .into_iter()
                 .find(|c| c["seq"].as_u64() == Some(seq))
                 .expect("the ack commit is in the log")
         }
 
-        /// The first picture of the output that READY takes, from the one that is there now on. The editor commits a
-        /// frame when something that it draws changed, so each round presents one frame on the manual clock and waits on
-        /// the recorder for the next buffer commit (an event). The short bound of that wait only lets the clock present
-        /// again. A run whose picture never comes gets the last one at `HANG`, for its caller's assertion.
-        fn picture(&self, b: &saman::Blocking, ready: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+        /// The first picture of the output that READY takes, from the one that is there now on. EDITOR commits a frame
+        /// when something that it draws changed, so each round presents one frame on the manual clock and waits on the
+        /// recorder for the next buffer commit (an event). The short bound of that wait only lets the clock present again.
+        /// A run whose picture never comes gets the last one at `HANG`, for its caller's assertion.
+        fn picture(
+            &self,
+            b: &saman::Blocking,
+            editor: &Watched<'_>,
+            ready: impl Fn(&[u32]) -> bool,
+        ) -> Vec<u32> {
             let deadline = Instant::now() + HANG;
             loop {
                 let commits = self.buffer_commits(b).len();
+                let ended = editor.ended(b);
                 let px = self.snapshot(b);
                 if ready(&px) || Instant::now() >= deadline {
                     return px;
                 }
+                editor.go_on(b, ended, deadline, "the picture");
                 self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
-                self.ask(
-                    b,
-                    &format!(
-                        r#"{{"cmd":"wait","for":"commits","n":{},"timeout_ms":50}}"#,
-                        commits + 1
-                    ),
+                let wait = format!(
+                    r#"{{"cmd":"wait","for":"commits","n":{},"timeout_ms":50}}"#,
+                    commits + 1
                 );
+                ask(b, &self.control, &wait).unwrap();
             }
         }
 
@@ -354,7 +325,12 @@ pub(crate) mod live_frame_path {
             &env,
         )
         .expect("spawn drgnx");
-        rec.wait_first_commit(b);
+        let editor = Watched {
+            control: &rec.control,
+            ed: &ed,
+            home: home.path(),
+        };
+        editor.frame(b, 1, "the first one");
         let sent = rec.control(
             b,
             r#"{"cmd":"configure","surface":"focused","size":[1440,900],"states":[]}"#,
@@ -362,7 +338,7 @@ pub(crate) mod live_frame_path {
         let serial = serde_json::from_str::<serde_json::Value>(&sent).unwrap()["serial"]
             .as_u64()
             .expect("the configure's serial");
-        let commit = rec.wait_ack(b, serial);
+        let commit = rec.wait_ack(b, &editor, serial);
         assert_eq!(
             commit["buffer"]["w"],
             i64::from(w),
@@ -373,7 +349,7 @@ pub(crate) mod live_frame_path {
             i64::from(h),
             "the frame for the configure has the output's height"
         );
-        let px = rec.picture(b, ready);
+        let px = rec.picture(b, &editor, ready);
         drop(ed);
         (commit, px)
     }
