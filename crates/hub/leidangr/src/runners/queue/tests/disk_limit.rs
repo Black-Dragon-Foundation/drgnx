@@ -256,7 +256,11 @@ fn the_place_of_a_disk_job_over_the_ceiling_is_kept() {
     with_r1(|q| async move {
         fill(&q, Priority::P2);
         ready(&q, "r1", 16000, &[], &[], 101);
-        say_state(&q, "r1", 101, false, None, |s| s.ceiling_mib = 10_000);
+        // 5000 MiB are used under a ceiling of 15000: w1 is under the ceiling by its minimum, and over it beside the rest
+        say_state(&q, "r1", 101, false, None, |s| {
+            s.ceiling_mib = 15_000;
+            s.need_mib = 5_000;
+        });
         q.submit_on_owner(of_key("w1", "w1", Priority::P2, 12000), 102);
         assert_eq!(asked(&q, "w1", 102), None);
         ends(&q, "d0", 103);
@@ -368,8 +372,10 @@ fn a_number_that_moved_asks_for_a_placement() {
                 })));
                 q.job_on_owner("none");
                 hold.release();
-                // answered in the turn of the ack or after it
+                // the batch is on the file after the flush; the writer may still be on its way to say so, so the message
+                // is sent here too: the first of the two takes the move
                 q.flush().await;
+                q.mail.tell(Msg::Acked);
                 q.settle_owner(false);
                 q.core(|st| st.wake.any())
             };
