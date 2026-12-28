@@ -16,7 +16,7 @@ use crate::thumb::{file_of, views};
 use crate::typing::{on_disk, run, save, titled};
 
 const NOT_SAVED: &str = "The file was not saved.";
-const NOT_KEPT: &str = "Your unsaved text is not protected against a crash";
+const NOT_KEPT: &str = "Your unsaved text is not protected";
 const CLOSES: &str = "The editor closes when the save ends";
 
 /// The one thread of the app's work pool is taken until the test waits on the barrier: a save stays on its way.
@@ -102,7 +102,7 @@ fn text_that_no_journal_takes_is_said_while_it_lasts_and_a_save_still_goes() {
             titled(&app, NOT_KEPT),
             [(
                 NOT_KEPT.to_owned(),
-                "The disk is full. Your text stays while the editor runs.".to_owned()
+                "The disk is full. A crash would lose it.".to_owned()
             )]
         );
         common::type_keys(&mut app, b, 1, "b");
@@ -121,8 +121,7 @@ fn text_that_no_journal_takes_is_said_while_it_lasts_and_a_save_still_goes() {
         skra::refuse_writes_under(&streams, None);
         common::type_keys(&mut app, b, 1, "d");
         app.keep_unsaved(b).unwrap();
-        common::turn(&mut app, b, 1);
-        assert!(!app.window_text(1).contains(bar));
+        until_app(b, &rt, &mut app, |app| !app.window_text(1).contains(bar));
         assert!(titled(&app, NOT_KEPT).is_empty());
         drop(app);
         let mut app = app_at(b, &rt, dir.path(), stub.socket());
@@ -201,6 +200,8 @@ run!(
     a_click_ends_the_composed_text_and_the_next_goes_in_where_the_click_was,
     "one\ntwo",
     |b, rt, app, file| {
+        // the turn that tells the input method of the view
+        common::turn(&mut app, b, 1);
         common::compose(&mut app, b, 1, false, "\u{304B}");
         assert_eq!(app.composed_text(1).as_deref(), Some("\u{304B}"));
         let view = views(&mut app)[0];

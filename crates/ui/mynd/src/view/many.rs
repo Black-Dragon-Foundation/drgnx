@@ -396,7 +396,7 @@ impl Documents {
                 }
                 let edges = t.rows.row(row);
                 let col = t.map.to_display(t.buf, s.head).col;
-                let x = edges.x_of(col).saturating_sub(edges.x_of(left));
+                let x = edges.x_of(col).saturating_sub(edges.edge_of(left));
                 (0..=width).contains(&x)
             };
             let outside = t.sels.iter().filter(|s| !shows(s)).count();

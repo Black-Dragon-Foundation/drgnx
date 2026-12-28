@@ -31,7 +31,7 @@ fn gateway() -> String {
          pub fn push(&mut self, reply: Reply) {\n        \
          log(\"reply\", \"kept\", reply, 30, LIMIT);\n        \
          let note = \"\u{8A2D}\u{5B9A} \u{5E9}\u{5DC}\u{5D5}\u{5DD} done\";\n\n        \
-         self.pending.push_back(reply);\n    }\n    \
+          self.pending.push_back(reply)\n    }\n    \
          // From here three lines are selected.\n\n    \
          pub fn next(&mut self) -> Option<Reply> {\n        self.pending.pop_front()\n    }\n}\n",
     );
@@ -69,7 +69,6 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
     let main = Path::new(ROOT).join("src/main.rs");
     match scene {
         "cursors" => {
-            open(app, "src/main.rs", MAIN, How::Pin)?;
             open_typed(b, app, "src/gateway.rs", &gateway(), (8, 37, ";"))?;
             app.split_file_tab(super::WINDOW, &Path::new(ROOT).join("src/gateway.rs"))?;
             if let Some((_, view)) = app.shown_view(super::WINDOW) {
@@ -94,13 +93,19 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::R
         "one" => {
             app.close_file_tab(super::WINDOW, &main)?;
             open(app, "README.md", "# aurora\n", How::Pin)?;
+            if let Some((_, view)) = app.shown_view(super::WINDOW) {
+                let docs = app.docs.documents();
+                docs.goto_line(&mut app.engine, view, 0, 8);
+            }
             app.say_window_unsaved(2, vec![main]);
         }
         "unkept" => app.made_trouble(skra::Trouble::DiskFull),
         "closing" => app.say_closing(true),
         "damaged" => {
-            let kept = Path::new("/people/dev/.local/state/drgnx/hub/streams/files/main.damaged-1");
-            app.notices.post(crate::unsaved::damaged(&main, kept));
+            let home = Path::new("/people/dev");
+            let kept = home.join(".local/state/drgnx/hub/streams/files");
+            let said = crate::unsaved::damaged(&main, &kept, Some(home));
+            app.notices.post(said);
         }
         "undone" => app.say_undo(false, false),
         "changed" => app.say_changed(&main),
@@ -118,7 +123,7 @@ fn cursors(scene: &str) -> Vec<[Place; 2]> {
     match scene {
         "cursors" => {
             let words = [(5, 29, 34), (5, 13, 18), (4, 27, 32), (8, 31, 36)];
-            let carets = [(6, 22), (6, 23), (7, 0), (15, 1), (52, 3), (60, 3), (72, 3)];
+            let carets = [(6, 22), (6, 27), (7, 0), (15, 1), (52, 3), (60, 3), (72, 3)];
             let mut all: Vec<_> = words.into_iter().map(word).collect();
             all.push([(10, 33), (12, 15)]);
             all.extend(carets.map(caret));
@@ -170,6 +175,11 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
     }
     docs.place_cursors(e, view, &sels);
     match scene {
+        "folds" => {
+            // the picture starts at line 4
+            docs.scroll_view(view, mynd::ScrollBy::Top);
+            docs.scroll_view(view, mynd::ScrollBy::Lines(3));
+        }
         "replaced" => docs.type_text(b, e, view, "x", false)?,
         "composed" => docs.type_text(b, e, view, "\u{65E5}\u{672C}\u{8A9E}", true)?,
         _ => {}

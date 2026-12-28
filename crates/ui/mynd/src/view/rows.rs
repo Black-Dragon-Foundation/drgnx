@@ -117,8 +117,9 @@ const CHEVRON: f32 = 14.0;
 const FOLDS_NUMBER_WIDTH: f32 = 40.0;
 const FOLDS_NUMBER_GAP: f32 = 14.0;
 
-/// The mark of a closed fold, logical px (the look's `.fsum`): its height, the room at its ends, before it and after it,
-/// the room between the lines and the cursors, the bar that stands for the cursors, and the room after that bar.
+/// The mark of a closed fold, logical px (the look's `.fsum`): its height, the room at its ends, before it and after it
+/// (a blank follows there), the room between the lines and the cursors, the bar that stands for the cursors, and the room
+/// after that bar.
 const FOLD_HIGH: f32 = 19.0;
 const FOLD_PAD: f32 = 7.0;
 const FOLD_BEFORE: f32 = 8.0;
@@ -215,7 +216,7 @@ fn shape_row(
         shaped.columns.piece(piece, x, &run);
         shaped.pieces.push((run, x, token));
         let (col, end) = shaped.columns.end();
-        if col >= left && end.saturating_sub(shaped.columns.x_of(left)) >= width {
+        if col >= left && end.saturating_sub(shaped.columns.edge_of(left)) >= width {
             break;
         }
     }
@@ -718,10 +719,20 @@ impl Emit<'_> {
                 shapes.insert(line.row, shaped);
             }
         }
-        // where a column of a row is, from the left edge of the text
+        // where a cursor at a column of a row is, from the left edge of the text
         let x_of = |row: u64, col: u32| {
             let edges = columns.row(row);
-            edges.x_of(col).saturating_sub(edges.x_of(left))
+            edges.x_of(col).saturating_sub(edges.edge_of(left))
+        };
+        // where the characters between two columns of a row are, from the left edge of the text
+        let parts_of = |row: u64, from: u32, to: u32| {
+            let edges = columns.row(row);
+            let cut = edges.edge_of(left);
+            let parts = edges.parts(from, to).into_iter();
+            parts
+                .map(|(a, z)| ((a - cut).max(0), z - cut))
+                .filter(|(a, z)| a < z)
+                .collect::<Vec<_>>()
         };
         // the marks of the closed folds: what each hides, and how many of the user's cursors are in it
         let mut heads: Vec<usize> = own.iter().map(|s| s.head).collect();
@@ -742,13 +753,13 @@ impl Emit<'_> {
                 .columns
                 .end()
                 .1
-                .saturating_sub(shaped.columns.x_of(left));
+                .saturating_sub(shaped.columns.edge_of(left));
             let at = text_end.saturating_add(px(FOLD_BEFORE));
             let count = cursors.as_ref().map_or(0, |c| {
                 px(FOLD_GAP) + px(FOLD_CURSOR.0).max(1) + px(FOLD_CURSOR_GAP) + c.width()
             });
             let right = at.saturating_add(2 * px(FOLD_PAD) + lines.width() + count);
-            let tail_x = right.saturating_add(px(FOLD_AFTER));
+            let tail_x = right.saturating_add(px(FOLD_AFTER) + columns::cells(1, cell_px));
             let closing = skuggsja::DisplayLine {
                 row: line.row,
                 buffer_line: line.buffer_line,
@@ -810,79 +821,95 @@ impl Emit<'_> {
                 if !shown(row) {
                     continue;
                 }
-                let x0 = if row == a.row {
-                    x_of(row, a.col).max(0)
-                } else {
-                    0
-                };
-                let x1 = if row == z.row {
-                    closed.map_or_else(|| x_of(row, z.col), |f| f.end).max(0)
-                } else {
-                    r.w
-                };
-                if x1 <= x0 && bk.deco != Deco::CurrentLine && bk.deco != Deco::Link {
-                    continue;
-                }
                 // a surface of a whole line goes on under the strip of the bar, the text's ranges do not
-                let (x0, x1) = if bk.deco == Deco::CurrentLine
-                    || bk.deco == Deco::Link
-                    || bk.deco == Deco::Added
-                    || bk.deco == Deco::Removed
-                {
-                    (0, r.w + bar)
+                let whole_line = matches!(
+                    bk.deco,
+                    Deco::CurrentLine | Deco::Link | Deco::Added | Deco::Removed
+                );
+                let parts = if whole_line {
+                    vec![(0, r.w + bar)]
                 } else {
-                    (x0.min(r.w), x1.min(r.w))
+                    let from = if row == a.row { a.col } else { 0 };
+                    // past the end of the text: to the end of what closes a fold, or to the edge when it goes on
+                    let beyond = if row < z.row {
+                        Some(r.w)
+                    } else {
+                        closed.map(|f| f.end)
+                    };
+                    let to = if beyond.is_some() {
+                        columns.row(row).end().0.max(from)
+                    } else {
+                        z.col
+                    };
+                    let mut parts = parts_of(row, from, to);
+                    if let Some(end) = beyond {
+                        let text_end = x_of(row, to).max(0);
+                        match parts.last_mut() {
+                            Some(last) if last.1 >= text_end => last.1 = last.1.max(end),
+                            _ => parts.push((text_end, end)),
+                        }
+                    }
+                    parts
+                        .into_iter()
+                        .map(|(x0, x1)| (x0.min(r.w), x1.min(r.w)))
+                        .filter(|(x0, x1)| x0 < x1)
+                        .collect()
                 };
-                if bk.deco == Deco::Selection {
-                    picked.entry(row).or_default().push((r.x + x0, r.x + x1));
-                }
-                let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
-                drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
-                let fill = self.theme.colour(bk.colour).to_argb();
-                let q = if bk.deco == Deco::Presented {
-                    let line = Lp(1.0).to_px(s).0.max(1);
-                    Prim::Quad {
-                        id: row_id(name, row, 0),
-                        rect: Rect::new(
-                            Px(row_r.x),
-                            Px(row_r.y + row_r.h - line),
-                            Px(row_r.w),
-                            Px(line),
-                        )
-                        .intersect(&clip),
-                        radius: 0.0,
-                        fill,
+                let last = parts.last().copied();
+                for (x0, x1) in parts {
+                    if bk.deco == Deco::Selection {
+                        picked.entry(row).or_default().push((r.x + x0, r.x + x1));
                     }
-                } else {
-                    Prim::Quad {
-                        id: row_id(name, row, 0),
-                        rect: Rect::new(
-                            Px(row_r.x),
-                            Px(row_r.y + inset),
-                            Px(row_r.w),
-                            Px(row_r.h - 2 * inset),
-                        )
-                        .intersect(&clip),
-                        radius,
-                        fill,
-                    }
-                };
-                // a selection that goes on in the next row has square corners at the right
-                let on = (bk.deco == Deco::Selection && row < z.row).then(|| match &q {
-                    Prim::Quad { rect, .. } => {
-                        let w = (radius.ceil() as i32).min(rect.w);
-                        Rect::new(Px(rect.x + rect.w - w), Px(rect.y), Px(w), Px(rect.h))
-                    }
-                    _ => row_r,
-                });
-                quads.push(q);
-                if let Some(rect) = on {
-                    quads.push(Prim::Quad {
-                        id: piece_id(name, row, GOES_ON, 0),
-                        rect,
-                        radius: 0.0,
-                        fill,
+                    let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
+                    drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
+                    let fill = self.theme.colour(bk.colour).to_argb();
+                    let q = if bk.deco == Deco::Presented {
+                        let line = Lp(1.0).to_px(s).0.max(1);
+                        Prim::Quad {
+                            id: row_id(name, row, 0),
+                            rect: Rect::new(
+                                Px(row_r.x),
+                                Px(row_r.y + row_r.h - line),
+                                Px(row_r.w),
+                                Px(line),
+                            )
+                            .intersect(&clip),
+                            radius: 0.0,
+                            fill,
+                        }
+                    } else {
+                        Prim::Quad {
+                            id: row_id(name, row, 0),
+                            rect: Rect::new(
+                                Px(row_r.x),
+                                Px(row_r.y + inset),
+                                Px(row_r.w),
+                                Px(row_r.h - 2 * inset),
+                            )
+                            .intersect(&clip),
+                            radius,
+                            fill,
+                        }
+                    };
+                    // a selection that goes on in the next row has square corners at the right
+                    let goes_on =
+                        bk.deco == Deco::Selection && row < z.row && last == Some((x0, x1));
+                    let on = goes_on.then(|| match &q {
+                        Prim::Quad { rect, .. } => {
+                            let w = (radius.ceil() as i32).min(rect.w);
+                            Rect::new(Px(rect.x + rect.w - w), Px(rect.y), Px(w), Px(rect.h))
+                        }
+                        _ => row_r,
                     });
+                    quads.push(q);
+                    if let Some(rect) = on {
+                        quads.push(Prim::Quad {
+                            id: piece_id(name, row, GOES_ON, 0),
+                            rect,
+                            radius: 0.0,
+                            fill,
+                        });
+                    }
                 }
             }
         }
@@ -956,21 +983,22 @@ impl Emit<'_> {
             let end = map.to_display(buf, head);
             let from = end.col.saturating_sub(skuggsja::tabs::cols(text, TAB));
             if shown(end.row) {
-                let (x0, x1) = (x_of(end.row, from).max(0), x_of(end.row, end.col).min(r.w));
                 let m = self.fonts.metrics(b, Role::Code, s);
                 let base = y_of(end.row) + (lh + m.ascent.0 - m.descent.0) / 2;
-                overlay.push(Prim::Quad {
-                    id: piece_id(name, end.row, COMPOSED, 0),
-                    rect: Rect::new(
-                        Px(r.x + x0),
-                        Px(base + Lp(3.0).to_px(s).0),
-                        Px((x1 - x0).max(0)),
-                        Px(Lp(1.0).to_px(s).0.max(1)),
-                    )
-                    .intersect(&clip),
-                    radius: 0.0,
-                    fill: self.theme.colour(Token::Fg).to_argb(),
-                });
+                for (i, (x0, x1)) in (0..).zip(parts_of(end.row, from, end.col)) {
+                    overlay.push(Prim::Quad {
+                        id: piece_id(name, end.row, COMPOSED, i),
+                        rect: Rect::new(
+                            Px(r.x + x0),
+                            Px(base + Lp(3.0).to_px(s).0),
+                            Px((x1.min(r.w) - x0).max(0)),
+                            Px(Lp(1.0).to_px(s).0.max(1)),
+                        )
+                        .intersect(&clip),
+                        radius: 0.0,
+                        fill: self.theme.colour(Token::Fg).to_argb(),
+                    });
+                }
             }
         }
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
@@ -1023,7 +1051,7 @@ impl Emit<'_> {
             let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
             let inside = r.intersect(&clip);
             if let Some(shaped) = shapes.get(&line.row) {
-                let origin = r.x.saturating_sub(shaped.columns.x_of(left));
+                let origin = r.x.saturating_sub(shaped.columns.edge_of(left));
                 let at = (origin, *row_r, inside);
                 self.draw_row(b, name, (line.row, shaped), at, selected)?;
             }

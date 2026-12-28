@@ -66,19 +66,17 @@ impl Unsaved {
     }
 }
 
-/// The notice for the file PATH whose journal cannot be read, and is in KEPT.
-pub(crate) fn damaged(path: &Path, kept: &Path) -> Notice {
+/// The notice for the file PATH whose journal cannot be read, and is kept in the folder KEPT. HOME in it is `~`.
+pub(crate) fn damaged(path: &Path, kept: &Path, home: Option<&Path>) -> Notice {
     let name = path.file_name().unwrap_or(path.as_os_str());
     Notice {
         source: "editor".into(),
         level: Level::Error,
-        title: format!(
-            "The unsaved text of {} cannot be read",
-            name.to_string_lossy()
-        ),
+        title: "Unsaved text cannot be read".to_owned(),
         text: format!(
-            "Its journal is damaged. It is not deleted: it is in {}.",
-            kept.display()
+            "The journal of {} is damaged. It is kept in {}.",
+            name.to_string_lossy(),
+            crate::start::shown_path(kept, home)
         ),
         key: Some(DedupTag(format!("damaged:{}", path_text::encode(path)))),
         ..Notice::default()
@@ -157,8 +155,10 @@ impl App {
             return false;
         }
         if let Some(journals) = &self.unsaved.journals {
+            let env = stig::Env::process();
+            let home = env.home().map(Path::new);
             for path in &found.damaged {
-                self.notices.post(damaged(path, journals));
+                self.notices.post(damaged(path, journals, home));
             }
         }
         let files = &found.files;
@@ -324,7 +324,7 @@ impl App {
             source: "editor".into(),
             level: Level::Warning,
             life: Life::Condition,
-            title: "Your unsaved text is not protected against a crash".to_owned(),
+            title: "Your unsaved text is not protected".to_owned(),
             text: match why.trim_end_matches('.') {
                 "" => String::new(),
                 why => {
@@ -332,7 +332,7 @@ impl App {
                     if let Some(first) = why.get_mut(..1) {
                         first.make_ascii_uppercase();
                     }
-                    format!("{why}. Your text stays while the editor runs.")
+                    format!("{why}. A crash would lose it.")
                 }
             },
             clear: now.is_none(),

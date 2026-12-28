@@ -364,7 +364,7 @@ impl Documents {
         let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
         // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
         let edges = p.rows.row(row);
-        let origin = edges.x_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
+        let origin = edges.edge_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));
         let width = (seen.width * p.rows.eff).round() as i32;
         let x = (((at.0.0 - seen.x) * p.rows.eff).round() as i32).clamp(0, width);
         let col = edges.col_near(

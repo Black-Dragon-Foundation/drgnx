@@ -36,7 +36,7 @@ tafl::model! {
 
 /// The commands that a notice's button runs in the window that shows it. A notice of the hub can name others: those have
 /// no button here.
-const BUTTONS: [&str; 1] = ["file.open-unsaved"];
+const BUTTONS: [&str; 2] = ["file.open-unsaved", "window.close"];
 
 fn row_of(e: &Entry) -> NoticeRow {
     let button = e

@@ -16,8 +16,8 @@ end
 -- the file's own words: the order in which they go, and the room of the two that are read as one
 local words = {
   { name = "cursors", drop = 11, pad = { left = 7 } },
-  { name = "outside", drop = 9, pad = { right = 7 } },
-  { name = "cursor", drop = 12 },
+  { name = "outside", drop = 9, pad = { x = 0 } },
+  { name = "cursor", drop = 12, after = { left = 14, right = 7 } },
   { name = "indent", drop = 3 },
   { name = "encoding", drop = 4 },
   { name = "eol", drop = 5 },
@@ -105,11 +105,16 @@ ui.present("StatusBar", function(ui, s)
       end)
     end)
     -- one segment for each of the file's words. While the file is read they keep their room (`hold`), so that no other
-    -- part of the bar moves
+    -- part of the bar moves. The room after the words of the cursors is before the word that follows, as the second part of
+    -- them can go
     for _, word in ipairs(words) do
       ui.when(function() return s[word.name] ~= "" end, function(ui)
-        ui.switch(function() return s.hold and "hold" or "shown" end, function(ui, key)
-          seg(ui, { drop = word.drop, pad = word.pad, unseen = key == "hold" }, function(ui)
+        ui.switch(function()
+          if s.hold then return "hold" end
+          return word.after and s.cursors ~= "" and "after" or "shown"
+        end, function(ui, key)
+          local pad = key == "after" and word.after or word.pad
+          seg(ui, { drop = word.drop, pad = pad, unseen = key == "hold" }, function(ui)
             ui.text(function() return s[word.name] end, { style = "small" })
           end)
         end)

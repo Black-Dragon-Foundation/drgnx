@@ -187,6 +187,7 @@ impl App {
         docs.editable(view).ok()?;
         Some((docs.focused(os)?, docs.text_before(view, 4000)?))
     }
+
     /// Window OS's input method has no field any more: the field's preedit goes. Whether it had one.
     pub(crate) fn end_composition(&mut self, os: u64) -> bool {
         let Some(old) = self.text_inputs.remove(&os) else {

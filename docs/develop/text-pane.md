@@ -223,6 +223,11 @@ cursor and the pointer use it. A column that a row's text does not reach is one 
 frame keeps the edges of the rows that show and of one more on each side. A move to the side for the cursor is first
 told by these, and the next frame sets it right from the shaped row.
 
+Text that runs from right to left (Hebrew, Arabic) stands on the screen in the other order. A cursor is at the edge where
+the next character starts, so before a Hebrew letter it is at the right of it. A selection is the characters between its
+two ends in the order of the text: `Row::parts` gives the parts of the row that they take, which can be more than one.
+The glyphs tell the order: the bytes of their clusters fall in such a stretch.
+
 ## Rows
 
 A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row

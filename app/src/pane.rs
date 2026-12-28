@@ -313,9 +313,15 @@ fn restored(
     let path = &want.path;
     match skjal::Document::restore_text(b, root, path, text, ro.clone()) {
         Err(e) if e.kind() == villa::Kind::Invalid => {
-            tracing::warn!("the journal of {} is set aside: {e}", path.display());
             let kept = skra::Journal::set_aside(b, root, skra::doc_id_of(path))?;
-            want.notices.post(crate::unsaved::damaged(path, &kept));
+            tracing::warn!(
+                "the journal of {} is set aside in {}: {e}",
+                path.display(),
+                kept.display()
+            );
+            let env = stig::Env::process();
+            let home = env.home().map(Path::new);
+            want.notices.post(crate::unsaved::damaged(path, root, home));
             skjal::Document::restore_text(b, root, path, text, ro)
         }
         done => done,
