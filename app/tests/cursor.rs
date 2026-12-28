@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::common;
 use crate::explorer::{Wire, pool};
-use crate::pane::{read_done, rows_are};
+use crate::pane::rows_are;
 use crate::thumb::{button, file_of, motion, numbered_lines, pointer, press_at, views};
 
 /// The height of a line of code.
@@ -436,17 +436,15 @@ run!(
         let view = views(&mut app)[0];
         timed(&mut app, b, start_of(view, 1), 5_000);
         motion(&mut app, 1, start_of(view, 1));
-        for state in [NHSHELL_BUTTON_PRESSED] {
-            let at = start_of(view, 1);
-            let ev = PointerEv {
-                x: f64::from(at.0),
-                y: f64::from(at.1),
-                button: 0x110,
-                state,
-            };
-            app.step(Record::new(ShellEvent::Button(ev), 1, 5_100_000_000))
-                .expect("the second press");
-        }
+        let spot = start_of(view, 1);
+        let ev = PointerEv {
+            x: f64::from(spot.0),
+            y: f64::from(spot.1),
+            button: 0x110,
+            state: NHSHELL_BUTTON_PRESSED,
+        };
+        app.step(Record::new(ShellEvent::Button(ev), 1, 5_100_000_000))
+            .expect("the second press");
         motion(&mut app, 1, start_of(view, 0));
         common::draw(&mut app, b, 1);
         assert_eq!(copy(&mut app, b), ["alpha beta\nsecond"]);
