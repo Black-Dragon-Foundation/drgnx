@@ -205,6 +205,7 @@ to find it and how to start it:
   (`root` optional) or `{ into = DIR, platforms = [{ platform = "linux-x64", url = U, sha256 = H }, …] }` (the platform
   keys are `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`), `{ pip = "debugpy==V", hash = "sha256:…" }` or
   `{ system = "dnf install …" }`.
+  The recipes and the downloads are the one installer, `kanna::recipe` (the debugger adds pip and the system message).
   An archive is downloaded over https through the browser installer's client (`browser::install::fetch`, its proxy and
   certificate settings), checked against the pin, and unpacked (a tar.gz, or a zip such as CodeLLDB's `.vsix`) with
   only regular files and folders allowed: an absolute, climbing or linking entry fails the whole install. The result

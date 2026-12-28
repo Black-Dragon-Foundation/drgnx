@@ -437,8 +437,8 @@ async fn download(
     Ok(sink.finish())
 }
 
-/// URL's body into the new file TO, over https only, hashed as it comes: its sha256 as lower-case hex.  Debug: Install
-/// Adapter's downloads (`debug/install.rs`) go through here too.
+/// URL's body into the new file TO, over https only, hashed as it comes: its sha256 as lower-case hex. The recipe
+/// installer (`crate::recipe`) downloads through here too.
 pub async fn fetch(url: &str, to: &Path, limits: Limits) -> Result<String, InstallError> {
     let file = eitri::create_exclusive_async(to, 0o600)
         .await
