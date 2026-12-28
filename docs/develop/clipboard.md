@@ -65,3 +65,29 @@ The list always has it, and `PieceLog::no_disk` says why the disk has not:
 - `Newer`: a newer drgnx wrote the log.
 
 At a start a half-written record at the end of a part is cut off (`cut_bytes` says how much), and a left `N.new` is removed.
+
+## The owner in the editor (`app/src/clipboard/owner.rs`)
+
+`Pieces` is the one list for all windows and projects. Each act of the user goes in by one door, `Pieces::take`. The log is
+on a thread of its own (`app:pieces`), and the UI thread never waits for it:
+
+1. An act goes to the thread with a number. The thread does the acts in their order.
+2. The answer has the number and the whole list after that act. `Msg::Pieces` wakes the UI thread for it.
+3. `Pieces::rows` is the list of the last answer, with the acts that have no answer yet done on top. So a copy shows in the
+   same frame. When a copy has a text that the list knows, both rows show until the answer, for some milliseconds.
+
+There is no second list that could drift from the log. A copy that is made before the log is read goes on top of it.
+
+**Private or not.** A copy says if its file is normal, ignored by git, or denied. When that is not known, the piece is in
+memory (`Keep::Memory`), and `Act::Answered` brings the word: the log writes it, leaves it in memory, or takes it out. A
+denied text is never sent to the thread, and neither is one above the limit of one piece. While the clipboard has such a
+text, `Pieces::not_kept` says it.
+
+**A delete** leaves the row in the list until the disk has it out of its bytes. Then the text is in memory for the view of
+that window only, and `Act::BringBack` makes a new piece of it. The end of the view drops it. When the delete fails, the
+piece stays, and `Pieces::could_not_delete` says why.
+
+**The pause** is for the whole editor and ends with it. It takes no new text. A delete and a use of a piece go on.
+
+The settings `clipboard.pieces`, `clipboard.days` and `clipboard.limit-mib` are the limits; a change counts at once. At the
+end of the editor the run loop waits for the acts that are left (`App::end_pieces`).
