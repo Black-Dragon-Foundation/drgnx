@@ -80,7 +80,22 @@ impl Runner<'_> {
             .strip_prefix(&root)
             .unwrap_or(Path::new(&path))
             .to_path_buf();
-        let journal = skra::Journal::open(b2, Path::new(folder), doc).map_err(|e| e.to_string())?;
+        let folder = Path::new(folder);
+        if skra::Journal::file_of(b2, folder, doc).is_none() {
+            // the hub takes a journal for the project of the file that it names
+            let dir = folder.join(format!("{:016x}", doc.0));
+            let name = skra::Record::Text {
+                doc,
+                path: Some(Path::new(&root).join(&rel)),
+                text: Vec::new(),
+            };
+            let said = eitri::fs::create_dir_all(b2, &dir)
+                .map_err(villa::Error::from)
+                .and_then(|()| skra::Segment::open(b2, &dir, "0000.seg"))
+                .and_then(|seg| seg.append(&name).and_then(|_| seg.sync(b2)));
+            said.map_err(|e| e.to_string())?;
+        }
+        let journal = skra::Journal::open(b2, folder, doc).map_err(|e| e.to_string())?;
         let now = stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);

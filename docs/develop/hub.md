@@ -6979,10 +6979,10 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   a merge of a stream that is not there, are `invalid-params`. `merge`, `undo`, `resolve`, `settings-set`, `journal` and
   `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
   written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
-- **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
-  hash of the project folder (`streams/journal` answers the folder). The folder is a pure function, `runstav::paths::journal_dir(env,
-  root)` (`<state>/hub/streams/journals/<key>`, the key the first 8 bytes of the root's SHA-256 in hex), so the editor
-  names it with no hub call and the hub names it with the same function (`journal_dir_in`). The hub follows the folder with the OS (`eitri::watch`, no
+- **Journal intake.** The editor is the one writer of its journals, one for each file it edits, under
+  `<state>/hub/streams/journals/files/<doc>/` (`runstav::paths::file_journals_in`): the editor names the folder with no
+  hub call and the hub names it with the same function. Each journal names its file, and the hub takes it for the open
+  project that the file is in. The hub follows the folder with the OS (`eitri::watch`, no
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.

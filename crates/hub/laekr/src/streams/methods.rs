@@ -27,7 +27,7 @@ use spor::{
 use super::Service;
 use super::door::{self, Names};
 use super::edit::{Agent, ids_of, version_of};
-use super::intake::docs_in;
+use super::journals::{files_in, is_of};
 use crate::host::Host;
 use stofn::caller::Caller;
 
@@ -438,9 +438,9 @@ impl Service {
         .await?
     }
 
-    /// The editor's journal folder for the project at `p.root`, and how far each document's journal is taken.
+    /// The folder of the editor's journals, and how far the journal of each document of the project at `p.root` is taken.
     pub async fn journal(&self, p: JournalParams) -> villa::Result<Journal> {
-        let folder = self.journal_dir(Path::new(&p.root));
+        let folder = self.journals();
         let at = folder.clone();
         let root = PathBuf::from(&p.root);
         let branch = match self.opened_branch(&root) {
@@ -452,8 +452,12 @@ impl Service {
             .call(
                 move |b, st| -> villa::Result<(Vec<Taken>, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
-                    for doc in docs_in(b, &at)? {
-                        if let Some(pos) = st.journal_pos(&at, doc)? {
+                    // a stream's paths are from the top of the checkout, not from the folder the editor opened
+                    let top = bru::Top::of(b, &root);
+                    for (doc, file) in files_in(b, &at)? {
+                        if is_of(b, &file, top.dir())
+                            && let Some(pos) = st.journal_pos(&at, doc)?
+                        {
                             out.push(Taken {
                                 doc: doc.0,
                                 segment: pos.segment,
@@ -470,8 +474,6 @@ impl Service {
                         None => (None, Default::default()),
                     };
                     let mut docs = Vec::new();
-                    // a stream's paths are from the top of the checkout, not from the folder the editor opened
-                    let top = bru::Top::of(b, &root);
                     for path in &asked {
                         let full = root.join(path);
                         let rel = full.strip_prefix(top.dir()).unwrap_or(Path::new(path));
@@ -643,8 +645,8 @@ pub async fn open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Opened, Err
         return Err(invalid("root", "the project's folder is an absolute path"));
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
-    let (following, at) = (svc.clone(), root.clone());
-    crate::clock::blocking(move |b| following.follow(b, &at))
+    let following = svc.clone();
+    crate::clock::blocking(move |b| following.follow(b))
         .await
         .and_then(|r| r)
         .map_err(wire)?;

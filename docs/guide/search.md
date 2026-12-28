@@ -46,7 +46,8 @@ its bytes as they are on disk at that moment, so its definitions are in the answ
 ### Text that you have not saved
 
 A search reads the text of your editor as you see it, before you save it. Your agents see that text too, and each hit in
-it ends in `[not saved]`, so an agent knows that the file on disk is different. An agent's own model reads the hits that the agent gets. Hrafn
+it ends in `[not saved]`, so an agent knows that the file on disk is different. An agent cannot commit its change to a file
+while you have text in it that is not saved. An agent's own model reads the hits that the agent gets. Hrafn
 gives the text to no embedding provider and to no reranker, so a ranked answer names these files as `not ranked`.
 
 - `lags: the editor's unsaved text could not be read, the saved text answers`: the search looked only at the files on disk.

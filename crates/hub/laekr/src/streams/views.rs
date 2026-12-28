@@ -721,10 +721,10 @@ fn revert_in(
     // has not taken yet
     let in_buffer = disk.as_deref() != Some(now.as_slice());
     if in_buffer {
-        let open = st
-            .paths(b, s)?
-            .get(rel)
-            .is_some_and(|doc| eitri::fs::is_dir(b, journals.join(format!("{:016x}", doc.0))));
+        let typed_in =
+            |doc: skra::DocId| eitri::fs::is_dir(b, journals.join(format!("{:016x}", doc.0)));
+        let known = st.paths(b, s)?.get(rel).copied();
+        let open = typed_in(skra::doc_id_of(&top.join(rel))) || known.is_some_and(typed_in);
         if !open {
             return Err(villa::Error::refused(format!(
                 "stale: {} on disk differs from its history: save it, then try again",
@@ -778,7 +778,7 @@ pub async fn revert_hunk(
             "a revert, a redo or a take of this tree runs",
         ));
     };
-    let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
+    let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journals());
     let out = on(&svc, move |b, st| {
         let top = bru::Top::of(b, &r2);
         revert_in(

@@ -144,13 +144,13 @@ impl Watches {
 }
 
 impl Service {
-    /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
-    /// check. Stops when the service ends.
-    pub fn follow(self: &Arc<Self>, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+    /// Follows the editor's journals and the worktrees: an event on either asks for an intake or a check. Stops when the
+    /// service ends.
+    pub fn follow(self: &Arc<Self>, b: &saman::Blocking) -> villa::Result<()> {
         if self.is_stopped() {
             return Err(villa::Error::cancelled("the streams service has ended"));
         }
-        let dir = self.journal_dir(root);
+        let dir = self.journals();
         eitri::fs::create_dir_all(b, &dir)?;
         {
             let mut w = saman::lock(&self.watcher);
@@ -192,7 +192,7 @@ impl Service {
 
     /// One pass for the paths the OS named (none: a lost word, so every journal is read).
     fn on_seen(&self, b: &saman::Blocking, paths: &[PathBuf]) {
-        let journals = self.dir.join("journals");
+        let journals = self.journals();
         let worktrees = self.dir.join("worktrees");
         let mut intake = paths.is_empty();
         let mut changed: BTreeMap<u64, BTreeSet<PathBuf>> = BTreeMap::new();

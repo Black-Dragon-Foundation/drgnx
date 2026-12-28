@@ -27,6 +27,7 @@ use skra::{
 use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
+use super::journals::{files_in, is_of};
 use super::{Quarantined, Service};
 
 /// Events one document may have waiting for a parent, by default.
@@ -71,28 +72,6 @@ fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-/// The documents that have a journal under `root`: one folder for each, named by the document's id in 16 hex digits.
-pub(super) fn docs_in(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<DocId>> {
-    let rd = match eitri::fs::read_dir(b, root) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut docs = Vec::new();
-    for entry in rd {
-        let name = entry?.file_name();
-        if let Some(n) = name
-            .to_str()
-            .filter(|s| s.len() == 16)
-            .and_then(|s| u64::from_str_radix(s, 16).ok())
-        {
-            docs.push(DocId(n));
-        }
-    }
-    docs.sort();
-    Ok(docs)
 }
 
 /// A journal's events and where each one is.
@@ -237,7 +216,7 @@ fn set_aside(
     Ok(kept)
 }
 
-/// One project of the intake: its journal folder ROOT and its BRANCH.
+/// One project of the intake: the journals' folder ROOT, the top DIR of its checkout and its BRANCH.
 struct Project<'a> {
     root: &'a Path,
     dir: &'a Path,
@@ -634,48 +613,75 @@ fn intake_doc(
     Ok(sum)
 }
 
-/// A document whose journal was not taken: its journal folder, its id and why.
-pub(super) type NotTaken = (PathBuf, DocId, String);
+/// A document whose journal was not taken: its id and why.
+pub(super) type NotTaken = (DocId, String);
 
 /// What one round of an intake did.
 pub(super) struct Round {
     pub taken: Taken,
     failed: Vec<NotTaken>,
-    /// The projects whose noted cause a batch carried.
+    /// The folders whose noted cause a batch carried.
     caused: Vec<PathBuf>,
     pub files: Files,
 }
 
-/// Every journal of every project in `projects` (journal folder, branch) into the store, as far as `files` lets it. A
+/// The journals in the folder ROOT of the files of `projects` (branch, folder) into the store, as far as `files` lets it. A
 /// document whose journal the store refuses is told and left; the others go on. The batches of a journal carry the cause
-/// a session noted for it.
+/// a session noted for its checkout.
 pub(super) fn intake_round(
     b: &saman::Blocking,
     st: &mut Store,
-    projects: &[(PathBuf, String, PathBuf)],
+    (root, projects): (&Path, &[(String, PathBuf)]),
     causes: &BTreeMap<PathBuf, Cause>,
     waits: &Waits,
     files: Files,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> Round {
-    let mut sum = Taken::default();
-    let mut failed = Vec::new();
-    let mut caused = Vec::new();
-    for (root, name, dir) in projects {
-        // a stream's paths are from the top of the checkout, and its trunk is of the repository's branch
+    let mut round = Round {
+        taken: Taken::default(),
+        failed: Vec::new(),
+        caused: Vec::new(),
+        files,
+    };
+    // a stream's paths are from the top of the checkout, so two folders of one checkout are one project here
+    let mut tops: Vec<(Top, &str, Vec<DocId>)> = Vec::new();
+    for (name, dir) in projects {
         let top = Top::of(b, dir);
+        if !tops.iter().any(|(t, ..)| *t == top) {
+            tops.push((top, name, Vec::new()));
+        }
+    }
+    if tops.is_empty() {
+        return round;
+    }
+    let named = match files_in(b, root) {
+        Ok(named) => named,
+        Err(e) => {
+            tracing::warn!(root = %root.display(), "streams: the journals' folder is not read: {e}");
+            return round;
+        }
+    };
+    for (doc, file) in named {
+        // of two folders with no git, one in the other, the file is of the nearer one
+        let of = tops
+            .iter_mut()
+            .filter(|(top, ..)| is_of(b, &file, top.dir()))
+            .max_by_key(|(top, ..)| top.dir().components().count());
+        if let Some((_, _, docs)) = of {
+            docs.push(doc);
+        }
+    }
+    for (top, name, docs) in &tops {
+        if docs.is_empty() {
+            continue;
+        }
+        let dir = top.dir();
         // the branch that the checkout is on now; a detached head has none, and keeps the one the project was opened on
-        let name = head_branch(b, top.dir()).unwrap_or_else(|| name.clone());
-        let (branch, dir) = (&repo_branch(b, dir, &name), top.dir());
-        let cause = causes.get(root).cloned().unwrap_or_default();
-        let docs = match docs_in(b, root) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!(root = %root.display(), "streams: a journal folder is not read: {e}");
-                continue;
-            }
-        };
-        for doc in docs {
+        let name = head_branch(b, dir).unwrap_or_else(|| (*name).to_owned());
+        let branch = &repo_branch(b, dir, &name);
+        let noted = causes.iter().find(|(at, _)| Top::of(b, at) == *top);
+        let cause = noted.map(|(_, cause)| cause.clone()).unwrap_or_default();
+        for &doc in docs {
             match intake_doc(
                 b,
                 st,
@@ -683,16 +689,16 @@ pub(super) fn intake_round(
                 doc,
                 &cause,
                 waits,
-                &files,
+                &round.files,
                 told,
             ) {
                 Ok(t) => {
                     if t.added > 0 {
-                        caused.push(root.clone());
+                        round.caused.extend(noted.map(|(at, _)| at.clone()));
                     }
-                    sum.added += t.added;
-                    sum.duplicates += t.duplicates;
-                    sum.version = sum.version.max(t.version);
+                    round.taken.added += t.added;
+                    round.taken.duplicates += t.duplicates;
+                    round.taken.version = round.taken.version.max(t.version);
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -700,17 +706,12 @@ pub(super) fn intake_round(
                         doc = doc.0,
                         "streams: a journal is not taken: {e}"
                     );
-                    failed.push((root.clone(), doc, e.to_string()));
+                    round.failed.push((doc, e.to_string()));
                 }
             }
         }
     }
-    Round {
-        taken: sum,
-        failed,
-        caused,
-        files,
-    }
+    round
 }
 
 /// What the rounds of one intake did together.
@@ -748,16 +749,16 @@ impl Service {
     pub(super) fn intake_here(
         &self,
         b: &saman::Blocking,
-        projects: Vec<(PathBuf, String, PathBuf)>,
+        projects: Vec<(String, PathBuf)>,
     ) -> villa::Result<(Taken, Vec<NotTaken>)> {
         let causes = saman::lock(&self.noted).clone();
         let mut done = Rounds::default();
         let mut files = Files::default();
         loop {
-            let (projects, causes) = (projects.clone(), causes.clone());
+            let (at, projects, causes) = (self.journals(), projects.clone(), causes.clone());
             let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
             let round = self.call_sync(b, move |b, st| {
-                intake_round(b, st, &projects, &causes, &waits, files, &*told)
+                intake_round(b, st, (&at, &projects), &causes, &waits, files, &*told)
             })?;
             let Some(mut asked) = done.add(round) else {
                 break;
@@ -772,16 +773,18 @@ impl Service {
     /// [`Service::intake_here`] for a caller on the runtime.
     async fn intake_of(
         &self,
-        projects: Vec<(PathBuf, String, PathBuf)>,
+        projects: Vec<(String, PathBuf)>,
     ) -> villa::Result<(Taken, Vec<NotTaken>)> {
         let causes = saman::lock(&self.noted).clone();
         let mut done = Rounds::default();
         let mut files = Files::default();
         loop {
-            let (projects, causes) = (projects.clone(), causes.clone());
+            let (at, projects, causes) = (self.journals(), projects.clone(), causes.clone());
             let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
             let round = self
-                .call(move |b, st| intake_round(b, st, &projects, &causes, &waits, files, &*told))
+                .call(move |b, st| {
+                    intake_round(b, st, (&at, &projects), &causes, &waits, files, &*told)
+                })
                 .await?;
             let Some(mut asked) = done.add(round) else {
                 break;
@@ -811,148 +814,98 @@ impl Service {
     /// a trunk that cannot be read is an error, never an empty list; so is unsaved text of a document that the intake
     /// could not take in full (the error names it), since its file would else count as saved.
     pub async fn unsaved_texts(&self, root: &Path) -> villa::Result<muninn::host::EditorTexts> {
-        // the project at ROOT, and each one that an editor opened on a folder of this checkout (not on another one below it)
-        let mut roots = vec![root.to_path_buf()];
-        let opened: Vec<PathBuf> = saman::lock(&self.opened).keys().cloned().collect();
-        let checkout = root.to_path_buf();
-        let inside = crate::clock::blocking(move |b| {
-            opened
-                .into_iter()
-                .filter(|p| {
-                    p != &checkout
-                        && p.starts_with(&checkout)
-                        && !p
-                            .ancestors()
-                            .take_while(|a| *a != checkout)
-                            .any(|a| eitri::fs::symlink_metadata(b, a.join(".git")).is_ok())
-                })
-                .collect::<Vec<_>>()
-        })
-        .await?;
-        roots.extend(inside);
-        let folders: Vec<(PathBuf, PathBuf)> = roots
-            .into_iter()
-            .map(|p| (self.journal_dir(&p), p))
-            .collect();
-        let read = folders.clone();
-        let (unsaved, unread) =
-            crate::clock::blocking(move |b| -> villa::Result<(Vec<_>, Vec<NotTaken>)> {
-                let mut out = Vec::new();
-                // the journals that do not read: they fail the call below, where the trunk can name their files
-                let mut unread = Vec::new();
-                for (journals, project) in read {
-                    let mut docs = BTreeSet::new();
-                    for doc in docs_in(b, &journals)? {
-                        // whether the file holds a save that has no save point yet is judged by the caller, who compares texts
-                        match Journal::read_unsaved(b, &journals, doc, &|_| Ok(false)) {
-                            Ok(read) if read.events.is_empty() && read.aside.is_empty() => continue,
-                            Ok(_) => {}
-                            Err(e) => unread.push((journals.clone(), doc, e.to_string())),
-                        }
-                        docs.insert(doc);
-                    }
-                    if !docs.is_empty() {
-                        out.push((journals, project, docs));
-                    }
-                }
-                Ok((out, unread))
-            })
-            .await??;
+        let (journals, checkout) = (self.journals(), root.to_path_buf());
+        let (unsaved, mut failed) =
+            crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout)).await??;
         if unsaved.is_empty() {
             return Ok(Default::default());
         }
         let name = self.branch_at(root).await.ok_or_else(|| {
             villa::Error::invalid(format!("{} is on no branch the hub knows", root.display()))
         })?;
-        let taking: Vec<(PathBuf, String, PathBuf)> = unsaved
-            .iter()
-            .map(|(journals, project, _)| (journals.clone(), name.clone(), project.clone()))
-            .collect();
-        let (_, mut failed) = self.intake_of(taking).await?;
-        let checkout = root.to_path_buf();
+        let taking = vec![(name.clone(), root.to_path_buf())];
+        failed.extend(self.intake_of(taking).await?.1);
+        let (journals, checkout) = (self.journals(), root.to_path_buf());
         let waits = self.waits.clone();
         self.call(move |b, st| -> villa::Result<_> {
-            failed.splice(0..0, unread);
             let trunk = st.trunk(&repo_branch(b, &checkout, &name))?;
             let known = st.paths(b, trunk)?;
             let mut out = BTreeMap::new();
             let mut unplaced = Vec::new();
             let mut unknown = BTreeMap::new();
-            for (journals, project, docs) in &unsaved {
-                // where the typing of this journal's files is: from the top of the checkout
-                let top = Top::of(b, project);
-                let project = top.dir();
-                for &doc in docs {
-                    // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
-                    // the document that the intake placed the journal's typing on
-                    let of = st.journal_bases(journals, doc)?.pop().map(|r| r.stream_doc);
-                    let placed: Vec<_> = known
-                        .iter()
-                        .filter(|(rel, d)| {
-                            **d == doc
-                                || Some(**d) == of
-                                || skra::doc_id_of(&project.join(rel)) == doc
-                        })
-                        .collect();
-                    let marked = st.why_not_known(of.unwrap_or(doc))?;
-                    if placed.is_empty() {
-                        // a file that no document of the trunk has, with typing whose text the hub does not know
-                        let rel = st.journal_bases(journals, doc)?.pop().and_then(|r| r.rel);
-                        if let (Some(why), Some(rel)) = (&marked, rel)
-                            && let Ok(below) = project.join(rel).strip_prefix(&checkout)
-                        {
-                            unknown.insert(below.to_string_lossy().into_owned(), why.clone());
-                            continue;
-                        }
-                        // not an error, whatever the intake said: an old journal of a file that is gone would refuse
-                        // every commit of the checkout
-                        unplaced.push(doc.0);
+            // where the typing is: from the top of the checkout
+            let top = Top::of(b, &checkout);
+            let below = |rel: &Path| {
+                let file = top.join(rel);
+                let below = file.strip_prefix(&checkout).ok()?;
+                Some(below.to_string_lossy().into_owned())
+            };
+            for Held { doc, whole } in unsaved {
+                // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
+                // the document that the intake placed the journal's typing on
+                let row = st.journal_bases(&journals, doc)?.pop();
+                let of = row.as_ref().map(|r| r.stream_doc);
+                let placed: Vec<_> = known
+                    .iter()
+                    .filter(|(rel, d)| {
+                        **d == doc || Some(**d) == of || skra::doc_id_of(&top.join(rel)) == doc
+                    })
+                    .collect();
+                let marked = match st.why_not_known(of.unwrap_or(doc))? {
+                    None if whole => Some(WHOLE.to_owned()),
+                    marked => marked,
+                };
+                if placed.is_empty() {
+                    // a file that no document of the trunk has, with typing whose text the hub does not know
+                    if let (Some(why), Some(rel)) = (&marked, row.and_then(|r| r.rel))
+                        && let Some(below) = below(&rel)
+                    {
+                        unknown.insert(below, why.clone());
                         continue;
                     }
-                    let records = st.quarantined(journals, doc)?;
-                    // one file, not the whole answer: its text is one that no editor or file has
-                    if let Some(why) = marked {
-                        for (rel, _) in &placed {
-                            if let Ok(below) = project.join(rel).strip_prefix(&checkout) {
-                                unknown.insert(below.to_string_lossy().into_owned(), why.clone());
-                            }
-                        }
-                        continue;
+                    // not an error, whatever the intake said: an old journal of a file that is gone would refuse
+                    // every commit of the checkout
+                    unplaced.push(doc.0);
+                    continue;
+                }
+                let records = st.quarantined(&journals, doc)?;
+                // one file, not the whole answer: its text is one that no editor or file has
+                if let Some(why) = marked {
+                    for (rel, _) in &placed {
+                        unknown.extend(below(rel).map(|at| (at, why.clone())));
                     }
-                    let why = if let Some((_, _, why)) =
-                        failed.iter().find(|f| &f.0 == journals && f.1 == doc)
-                    {
-                        Some(why.clone())
-                    } else if records
-                        .iter()
-                        .any(|r| !matches!(r.why, BadWhy::Unanchored { .. }))
-                    {
-                        Some("a record of its journal is set aside".to_owned())
-                    } else if saman::lock(&waits.seen)
-                        .keys()
-                        .any(|k| &k.0 == journals && k.1 == doc)
-                    {
-                        Some("an edit of it waits for another".to_owned())
-                    } else {
-                        None
+                    continue;
+                }
+                let why = if let Some((_, why)) = failed.iter().find(|f| f.0 == doc) {
+                    Some(why.clone())
+                } else if records
+                    .iter()
+                    .any(|r| !matches!(r.why, BadWhy::Unanchored { .. }))
+                {
+                    Some("a record of its journal is set aside".to_owned())
+                } else if saman::lock(&waits.seen)
+                    .keys()
+                    .any(|k| k.0 == journals && k.1 == doc)
+                {
+                    Some("an edit of it waits for another".to_owned())
+                } else {
+                    None
+                };
+                for (rel, _) in placed {
+                    if let Some(why) = &why {
+                        return Err(villa::Error::invalid(format!(
+                            "{}: the editor holds unsaved text that cannot be read ({why})",
+                            top.join(rel).display()
+                        )));
+                    }
+                    let Some(below) = below(rel) else {
+                        continue;
                     };
-                    for (rel, _) in placed {
-                        let file = project.join(rel);
-                        if let Some(why) = &why {
-                            return Err(villa::Error::invalid(format!(
-                                "{}: the editor holds unsaved text that cannot be read ({why})",
-                                file.display()
-                            )));
+                    match st.text(b, trunk, rel)? {
+                        Some(text) => {
+                            out.insert(below, Arc::from(text));
                         }
-                        let Ok(below) = file.strip_prefix(&checkout) else {
-                            continue;
-                        };
-                        match st.text(b, trunk, rel)? {
-                            Some(text) => {
-                                out.insert(below.to_string_lossy().into_owned(), Arc::from(text));
-                            }
-                            None => unplaced.push(doc.0),
-                        }
+                        None => unplaced.push(doc.0),
                     }
                 }
             }
@@ -964,4 +917,49 @@ impl Service {
         })
         .await?
     }
+}
+
+/// Why the hub does not know a text that a journal started again with ([`skra::Whole`]).
+const WHOLE: &str = "the editor's history of this text has a gap";
+
+/// A document with text that its file does not have, as its journal says.
+struct Held {
+    doc: DocId,
+    /// The journal started again with the whole text, which no event of the store makes.
+    whole: bool,
+}
+
+/// The journals in the folder JOURNALS with unsaved text of the checkout at ROOT, and those that do not read: they fail
+/// the caller, where the trunk can name their files.
+fn unsaved_in(
+    b: &saman::Blocking,
+    journals: &Path,
+    root: &Path,
+) -> villa::Result<(Vec<Held>, Vec<NotTaken>)> {
+    let (mut held, mut unread) = (Vec::new(), Vec::new());
+    let top = Top::of(b, root);
+    for doc in Journal::documents(b, journals)? {
+        let file = Journal::file_of(b, journals, doc);
+        if file.as_ref().is_some_and(|f| !is_of(b, f, top.dir())) {
+            continue;
+        }
+        // whether the file holds a save that has no save point yet is judged by the caller, who compares texts
+        let whole = match Journal::read_unsaved(b, journals, doc, &|_| Ok(false)) {
+            // a journal that names no file is of no project
+            Ok(_) if file.is_none() => continue,
+            Ok(read) => {
+                let whole = read.over.is_some();
+                if read.events.is_empty() && read.aside.is_empty() && !whole {
+                    continue;
+                }
+                whole
+            }
+            Err(e) => {
+                unread.push((doc, e.to_string()));
+                false
+            }
+        };
+        held.push(Held { doc, whole });
+    }
+    Ok((held, unread))
 }

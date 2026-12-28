@@ -15,6 +15,7 @@ mod disk;
 pub(crate) mod door;
 pub(crate) mod edit;
 mod intake;
+mod journals;
 pub mod merged;
 pub mod methods;
 pub mod paths;
@@ -164,8 +165,8 @@ pub struct Service {
     dir: PathBuf,
     /// The projects an editor opened since the hub started, and each one's branch: where intake looks.
     opened: Mutex<BTreeMap<PathBuf, String>>,
-    /// The cause the next batch of a project's editor journal carries (by journal folder): set by a session that is about
-    /// to write through an open buffer, dropped when a batch of that journal is taken.
+    /// The cause that the next batch of a checkout's editor journals carries (by a folder of it): set by a session that is
+    /// about to write through an open buffer, dropped when a batch of that checkout is taken.
     noted: Arc<Mutex<BTreeMap<PathBuf, Cause>>>,
     /// The events of the editor journals that wait for a parent the stream lacks (see `intake`).
     waits: Arc<intake::Waits>,
@@ -309,7 +310,7 @@ impl Service {
         saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
         // a write that a crash cut short is ended before the editor reads the files
         let kept = crate::undo::revert::recover_writes(root).await;
-        let journals = self.journal_dir(root);
+        let journals = self.journals();
         let (branch, at) = (branch.to_owned(), root.to_path_buf());
         let (trunk, version, instance) = self
             .call(move |b, st| -> villa::Result<_> {
@@ -346,15 +347,10 @@ impl Service {
             .await?
     }
 
-    /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
-    /// with no hub.
-    pub fn journal_dir(&self, root: &Path) -> PathBuf {
-        runstav::paths::journal_dir_in(&self.dir, root)
-    }
-
-    /// The folder that has the journals of each project ([`runstav::paths::journal_dir_in`]).
-    fn journals(&self) -> PathBuf {
-        self.dir.join("journals")
+    /// The folder of the editor's journals, of all files: the editor finds it with no hub
+    /// ([`runstav::paths::file_journals_in`]). Each journal names its file, which says the project that it is of.
+    pub fn journals(&self) -> PathBuf {
+        runstav::paths::file_journals_in(&self.dir)
     }
 
     /// Whether ROOT is in a worktree that the hub made from a stream's text ([`Service::worktree_path`]).
@@ -365,11 +361,6 @@ impl Service {
     /// The branch the editor opened the project at `root` on.
     pub fn opened_branch(&self, root: &Path) -> Option<String> {
         saman::lock(&self.opened).get(root).cloned()
-    }
-
-    /// The projects that an editor opened, on any branch.
-    fn opened(&self) -> Vec<PathBuf> {
-        saman::lock(&self.opened).keys().cloned().collect()
     }
 
     /// The projects that an editor opened on `branch`.
@@ -406,17 +397,17 @@ impl Service {
             .ok()
     }
 
-    /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
-    /// buffer: the editor applies it and names only the session and step). Dropped when a batch of that journal is taken.
+    /// The next batch of the editor's journals for the checkout of `root` carries `cause` (a session's write through an open
+    /// buffer: the editor applies it and names only the session and step). Dropped when a batch of them is taken.
     pub(crate) fn note_cause(&self, root: &Path, cause: Cause) {
-        saman::lock(&self.noted).insert(self.journal_dir(root), cause);
+        saman::lock(&self.noted).insert(root.to_path_buf(), cause);
     }
 
-    /// The branch each project that an editor opened follows, as the journal folder of each.
-    pub(crate) fn projects(&self) -> Vec<(PathBuf, String, PathBuf)> {
+    /// The folders that an editor opened, each after the branch it was opened on.
+    pub(crate) fn projects(&self) -> Vec<(String, PathBuf)> {
         saman::lock(&self.opened)
             .iter()
-            .map(|(root, branch)| (self.journal_dir(root), branch.clone(), root.clone()))
+            .map(|(root, branch)| (branch.clone(), root.clone()))
             .collect()
     }
 }

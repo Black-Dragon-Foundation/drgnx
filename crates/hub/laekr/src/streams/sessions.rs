@@ -220,7 +220,7 @@ impl InTree {
         if failed.is_empty() {
             return Ok(());
         }
-        let docs: Vec<skra::DocId> = failed.iter().map(|f| f.1).collect();
+        let docs: Vec<skra::DocId> = failed.iter().map(|f| f.0).collect();
         let (branch, top) = (self.branch(b), self.top.clone());
         let held = self.svc.call_sync(b, move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
@@ -530,10 +530,7 @@ impl TreeHistory for InTree {
     }
 
     fn note_cause(&self, cause: Cause) {
-        // the journal is the opened folder's
-        let opened = self.svc.opened_branch(&self.dir).is_some();
-        let at = if opened { &self.dir } else { self.top.dir() };
-        self.svc.note_cause(at, cause);
+        self.svc.note_cause(self.top.dir(), cause);
     }
 
     fn on_agent_write(

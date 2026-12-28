@@ -20,8 +20,8 @@ async fn streams_as_the_hub_has_them(w: &World) -> Arc<laekr::streams::Service> 
 }
 
 /// The journal of an editor that opened `path`, which holds `v0\n`, and typed at its end.
-async fn typed_in(svc: &laekr::streams::Service, root: &Path, path: PathBuf) {
-    let journals = svc.journal_dir(root);
+async fn typed_in(svc: &laekr::streams::Service, path: PathBuf) {
+    let journals = svc.journals();
     crate::clock::blocking(move |b| {
         eitri::fs::write(b, &path, "v0\n").unwrap();
         let doc = skra::doc_id_of(&path);
@@ -71,7 +71,7 @@ fn intake_reads_no_file_that_the_deny_list_keeps_out() {
         let _kept = w.search_keeps_out(&[&w.root.join("mine.rs")]).await;
         let svc = streams_as_the_hub_has_them(&w).await;
         let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
-        typed_in(&svc, &w.root, w.root.join("mine.rs")).await;
+        typed_in(&svc, w.root.join("mine.rs")).await;
         svc.intake_once().await.unwrap();
         let got = mine(&svc, trunk).await;
         assert!(got.is_err(), "not known, with a reason: {got:?}");
@@ -102,7 +102,7 @@ fn intake_reads_again_when_the_deny_list_is_right() {
         crate::clock::blocking(move |b| eitri::fs::write(b, at, "{ broken").unwrap())
             .await
             .unwrap();
-        typed_in(&svc, &w.root, w.root.join("mine.rs")).await;
+        typed_in(&svc, w.root.join("mine.rs")).await;
         svc.intake_once().await.unwrap();
         let got = mine(&svc, trunk).await;
         assert!(

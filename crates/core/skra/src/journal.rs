@@ -775,17 +775,24 @@ impl Journal {
     /// How to name the journal of `doc` to the user, also a damaged one: the document's file when a record that can be
     /// read says it, else the journal's folder.
     pub fn named(b: &saman::Blocking, root: &Path, doc: DocId) -> PathBuf {
+        Journal::file_of(b, root, doc).unwrap_or_else(|| doc_dir(root, doc))
+    }
+
+    /// The file of the journal of `doc`, by the first record that names it: a journal is of one file for its whole life.
+    /// None when no record that can be read names one. It reads no more than up to that record.
+    pub fn file_of(b: &saman::Blocking, root: &Path, doc: DocId) -> Option<PathBuf> {
         let dir = doc_dir(root, doc);
-        let mut f = Fold::default();
-        for num in segments_in(b, &dir).unwrap_or_default() {
-            for (_, record) in Segment::reader(b, &dir, &seg_name(num), 0)
+        let nums = segments_in(b, &dir).unwrap_or_default();
+        nums.into_iter().find_map(|num| {
+            Segment::reader(b, &dir, &seg_name(num), 0)
                 .tolerant()
                 .map_while(Result::ok)
-            {
-                f.step(num, record);
-            }
-        }
-        f.out.path.unwrap_or(dir)
+                .find_map(|(_, record)| match record {
+                    Record::Base { path, .. } | Record::Text { path, .. } => path,
+                    Record::Whole(w) => w.path,
+                    _ => None,
+                })
+        })
     }
 
     /// Moves the journal of `doc`, which is damaged, out of the way of a new one and gives its new folder, beside the

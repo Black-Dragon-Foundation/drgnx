@@ -38,6 +38,24 @@ impl Root {
     }
 }
 
+/// The journal of `doc` in the folder JOURNALS names its file, FILE, when nothing of it does yet: the hub takes a journal
+/// for the project of its file.
+pub fn name_journal(b: &saman::Blocking, journals: &Path, doc: skra::DocId, file: &Path) {
+    if skra::Journal::file_of(b, journals, doc).is_some() {
+        return;
+    }
+    let dir = journals.join(format!("{:016x}", doc.0));
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    let seg = skra::Segment::open(b, &dir, "0000.seg").unwrap();
+    seg.append(&skra::Record::Text {
+        doc,
+        path: Some(file.to_path_buf()),
+        text: Vec::new(),
+    })
+    .unwrap();
+    seg.sync(b).unwrap();
+}
+
 /// The evidence quotes a hub's log, its stack dumps and its last stall, and of every other file only the name and the
 /// size: a key is never printed, when its bytes are text too, and nor is a file whose name only looks like one of those.
 #[test]

@@ -65,8 +65,8 @@ in between: it keeps the new files if the committed seals check over their event
 processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
 than 8 chars.
 
-`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
-document is taken and, for each
+`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journals' folder, how far each
+document of the project is taken and, for each
 path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
 parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
@@ -126,7 +126,13 @@ segments stay then (`SAVES_WITH_NO_TEXT`), and the next save drops them. Each fi
 with its lock.
 
 **One place for a file.** The journal of a file is in one folder for each user, whichever project opened the file
-(`runstav::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
+(`runstav::paths::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
+
+**Whose text a journal is.** Each journal names its file (`Journal::file_of`: the first `Base`, `Text` or `Whole` that has a
+path). The hub takes a journal for an open project when the file is in that project's checkout and not in another
+checkout below it (`laekr::streams::journals::is_of`). A journal that names no file is of no project, and nobody gets its
+text. `Service::unsaved_texts` reads the same folder, so an agent's search and commit see what the editor has not saved.
+
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

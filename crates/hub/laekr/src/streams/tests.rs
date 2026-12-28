@@ -32,16 +32,40 @@ async fn service(dir: &Path) -> Service {
         .unwrap()
 }
 
-/// The editor's journal folder of the project, which must be inside the service's folder (a pure function of the project).
+/// The folder of the editor's journals, which must be inside the service's folder. A journal that these tests make with a
+/// path is of a file of the test's own project ([`name_journal`]).
 fn journal_root(svc: &Service, project: &Path) -> PathBuf {
-    let dir = svc.journal_dir(project);
+    let dir = svc.journals();
     assert!(
         dir.starts_with(svc.dir()) && dir != svc.dir(),
-        "the journal folder {} is under the service folder {}",
+        "the journal folder {} of {} is under the service folder {}",
         dir.display(),
+        project.display(),
         svc.dir().display()
     );
     dir
+}
+
+/// The project of the journals' folder ROOT: the folder that [`service`] was made in.
+fn project_of(root: &Path) -> &Path {
+    root.ancestors().nth(3).unwrap()
+}
+
+/// The journal of `doc` in ROOT names its file, FILE, when nothing of it does yet.
+fn name_journal(b: &saman::Blocking, root: &Path, doc: DocId, file: &Path) {
+    if Journal::file_of(b, root, doc).is_some() {
+        return;
+    }
+    let dir = root.join(format!("{:016x}", doc.0));
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    let seg = skra::Segment::open(b, &dir, "0000.seg").unwrap();
+    seg.append(&skra::Record::Text {
+        doc,
+        path: Some(file.to_path_buf()),
+        text: Vec::new(),
+    })
+    .unwrap();
+    seg.sync(b).unwrap();
 }
 
 async fn person(svc: &Service, name: &str) -> WriterId {
@@ -76,6 +100,7 @@ impl Editor {
         path: &str,
         task: Option<TaskId>,
     ) -> Editor {
+        name_journal(b, root, DocId(doc), &project_of(root).join(path));
         let mut e = Editor {
             journal: Journal::open(b, root, DocId(doc)).unwrap(),
             w,
@@ -267,6 +292,12 @@ fn create(doc: u64, path: &str) -> Op {
 
 /// Appends `evs` to the journal of `doc` under `root` and waits until they are on disk.
 fn journal_events(b: &saman::Blocking, root: &Path, doc: u64, evs: &[Event]) {
+    let made = evs.iter().find_map(|e| match &e.op {
+        Op::Create { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    let file = made.unwrap_or_else(|| format!("doc-{doc}").into());
+    name_journal(b, root, DocId(doc), &project_of(root).join(file));
     let j = Journal::open(b, root, DocId(doc)).unwrap();
     for e in evs {
         j.append(b, e).unwrap();
@@ -1312,7 +1343,9 @@ fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
             trunk_of(&svc, d.path()).await;
             let root = journal_root(&svc, d.path());
             let w = editor_writer(&svc).await;
-            let doc = skra::doc_id_of(&d.path().join("new.rs"));
+            let file = d.path().join("new.rs");
+            let doc = skra::doc_id_of(&file);
+            name_journal(b2, &root, doc, &file);
             let mut e = Editor {
                 journal: Journal::open(b2, &root, doc).unwrap(),
                 w,
@@ -1326,6 +1359,50 @@ fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
             let got = svc.unsaved_texts(d.path()).await.unwrap();
             assert!(got.texts.is_empty(), "{:?}", got.texts);
             assert_eq!(got.unplaced, [doc.0]);
+        })
+    })
+    .unwrap();
+}
+
+/// The journals of all files are in one folder. Each project gets the text of its own files: not that of another project,
+/// of a checkout inside it, of a folder beside it whose name starts with its own, or of a journal that names no file.
+#[test]
+fn a_journal_is_of_the_project_whose_file_it_names() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let at = |path: &str| d.path().join(path);
+            for project in ["one", "one/inner", "one-more"] {
+                eitri::fs::create_dir_all(b, at(project).join(".git")).unwrap();
+                let head = at(project).join(".git/HEAD");
+                eitri::fs::write(b, head, "ref: refs/heads/main\n").unwrap();
+            }
+            let (one, inner) = (at("one"), at("one/inner"));
+            trunk_of(&svc, &one).await;
+            trunk_of(&svc, &inner).await;
+            let root = svc.journals();
+            for (n, path) in ["one/a.rs", "one/inner/a.rs", "one-more/a.rs"]
+                .into_iter()
+                .enumerate()
+            {
+                let doc = skra::doc_id_of(&at(path));
+                name_journal(b, &root, doc, &at(path));
+                let w = WriterId([n as u8 + 1; 16]);
+                Editor::new(b, &root, w, doc.0, "a.rs", None).type_text(b, path);
+            }
+            let nameless = Journal::open(b, &root, DocId(9)).unwrap();
+            nameless
+                .append(b, &event(WriterId([9; 16]), 0, &[], create(9, "b.rs")))
+                .unwrap();
+            nameless.sync(b).unwrap();
+            for (project, want) in [(&one, "one/a.rs"), (&inner, "one/inner/a.rs")] {
+                let got = svc.unsaved_texts(project).await.unwrap();
+                let texts: Vec<(&str, &[u8])> =
+                    got.texts.iter().map(|(p, t)| (p.as_str(), &**t)).collect();
+                assert_eq!(texts, [("a.rs", want.as_bytes())]);
+                assert!(got.unplaced.is_empty(), "{:?}", got.unplaced);
+            }
         })
     })
     .unwrap();

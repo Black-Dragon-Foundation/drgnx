@@ -87,6 +87,36 @@ run!(
     }
 );
 
+run!(
+    agents_get_the_text_that_is_not_saved_from_the_folder_of_the_editor,
+    "one",
+    |b, rt, app, file| {
+        let streams = file.ancestors().map(|a| a.join("streams"));
+        let streams = streams.into_iter().find(|at| eitri::fs::is_dir(b, at));
+        let project = file.parent().unwrap();
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        let hub = laekr::streams::Service::open(b, &streams.unwrap(), bus).unwrap();
+        rt.block_on(hub.open_project(project, "main")).unwrap();
+        let unsaved = || {
+            let got = rt.block_on(hub.unsaved_texts(project)).unwrap();
+            assert!(got.unplaced.is_empty() && got.unknown.is_empty());
+            let text = |t: &[u8]| String::from_utf8(t.to_vec()).unwrap();
+            got.texts
+                .iter()
+                .map(|(path, t)| (path.clone(), text(t)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(unsaved(), []);
+        common::type_keys(&mut app, b, 1, "my ");
+        app.keep_unsaved(b).unwrap();
+        let name = "long.txt".to_owned();
+        assert_eq!(unsaved(), [(name, "my one".to_owned())]);
+        save(b, &rt, &mut app);
+        assert_eq!(unsaved(), [], "the file has it");
+        hub.stop(b);
+    }
+);
+
 #[test]
 fn text_that_no_journal_takes_is_said_while_it_lasts_and_a_save_still_goes() {
     saman::entry(|b| {
