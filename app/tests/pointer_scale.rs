@@ -312,20 +312,27 @@ fn the_hover_is_on_the_block_under_the_pointer() {
                 .unwrap();
             common::draw(&mut app, b, W);
             scaled(&mut app, b, W, (120, steps));
-            // a block of the chrome, found at the output scale 1, where device px are the window's
-            let (p, site) = (0..80)
-                .flat_map(|y| (0..120).map(move |x| (x as f32 * 10.0, y as f32 * 10.0 + 5.0)))
-                .find_map(|p| {
+            // the blocks of the chrome, found at the output scale 1, where device px are the window's
+            let mut found: Vec<_> = (0..30)
+                .flat_map(|y| (0..36).map(move |x| (x as f32 * 40.0 + 3.0, y as f32 * 30.0 + 7.0)))
+                .filter_map(|p| {
                     let at = device(&app, W, p);
                     motion(&mut app, W, at);
                     app.hover_link().cloned().map(|s| (p, s))
                 })
-                .expect("a block of the chrome");
+                .collect();
+            assert!(found.len() > 3, "blocks of the chrome: {found:?}");
+            // a zoom lays the chrome out again, so only the block nearest the corner is sure to stay
+            if steps > 0 {
+                found.truncate(1);
+            }
             motion(&mut app, W, (-50.0, -50.0));
             scaled(&mut app, b, W, (scale120, steps));
-            let at = device(&app, W, p);
-            motion(&mut app, W, at);
-            assert_eq!(app.hover_link(), Some(&site), "scale {scale120}, at {p:?}");
+            for (p, site) in &found {
+                let at = device(&app, W, *p);
+                motion(&mut app, W, at);
+                assert_eq!(app.hover_link(), Some(site), "scale {scale120}, at {p:?}");
+            }
         }
     })
     .unwrap();
