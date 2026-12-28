@@ -4,6 +4,7 @@
 //! packs check DIR [--builtin] [--other DIR]…
 //! packs sync --builtin OUT [--sources DIR] [PACK…]
 //! packs load-check LIB NAME MIN_ABI [FILE=PATH]…
+//! packs build NAME TREE SRC OUT
 //! packs pin REPO COMMIT [--src DIR]
 //! ```
 //!
@@ -18,6 +19,9 @@
 //!
 //! `load-check` is that child: it loads LIB, checks the ABI, compiles the queries, prints one answer line
 //! (`skald::job::check_answer`) and exits 0, or 2 (ABI), 3 (query) or 4 (load).
+//!
+//! `build` is the compiler's child, in the sandbox too: it compiles SRC of the source TREE into OUT and prints `ok`, or
+//! `build MESSAGE` and exits 2.
 //!
 //! `check` reads the pack in DIR the way sync will (skald: the manifest, every file it names, the `highlights.scm`
 //! subset, and, unless `--builtin`, the command, install, reserved-name and claim rules against the packs given with
@@ -52,6 +56,12 @@ pub enum PacksCommand {
         name: String,
         min_abi: u32,
         queries: Vec<(String, PathBuf)>,
+    },
+    Build {
+        name: String,
+        tree: PathBuf,
+        src: String,
+        out: PathBuf,
     },
     Check {
         dir: PathBuf,
@@ -145,6 +155,24 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
                 queries,
             });
         }
+        Some(Word(v)) if v == "build" => {
+            let words: Vec<OsString> = p.raw_args().map_err(e)?.collect();
+            let usage = "usage: packs build NAME TREE SRC OUT";
+            let [name, tree, src, out] = words.as_slice() else {
+                return Err(villa::Error::invalid(usage));
+            };
+            let text = |w: &OsString| {
+                w.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| villa::Error::invalid(usage))
+            };
+            return Ok(PacksCommand::Build {
+                name: text(name)?,
+                tree: PathBuf::from(tree),
+                src: text(src)?,
+                out: PathBuf::from(out),
+            });
+        }
         Some(Word(v)) => {
             return Err(villa::Error::invalid(format!(
                 "unknown packs subcommand {v:?}"
@@ -222,6 +250,16 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
             min_abi,
             queries,
         } => return load_check(b, &lib, &name, min_abi, &queries),
+        PacksCommand::Build {
+            name,
+            tree,
+            src,
+            out,
+        } => {
+            let (line, code) = skald::job::build_main(b, &name, &tree, &src, &out);
+            annall::out_line(&line);
+            return code;
+        }
     };
     let source = if builtin {
         Source::Builtin
@@ -334,8 +372,10 @@ fn build_builtin(
             }
         }
     }
-    let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
-    let mut opts = skald::job::Options::new(staging.to_path_buf(), 14, launch);
+    let env = runstav::paths::Env::process();
+    let launch = muninn::parse_worker::check_launch(b, &env);
+    let compile = muninn::parse_worker::build_launch(b, &env);
+    let mut opts = skald::job::Options::new(staging.to_path_buf(), 14, launch, compile);
     opts.sources = sources.map(Path::to_path_buf);
     let plain: Vec<skald::job::Unit> = units.iter().map(|u| u.unit().clone()).collect();
     let laid = skald::job::run(b, &plain, &[], &opts)

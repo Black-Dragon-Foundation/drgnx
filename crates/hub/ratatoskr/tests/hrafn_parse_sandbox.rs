@@ -473,50 +473,69 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too.
+/// The job's run of the JSON grammar from a repository of the fixture's `parser.c` with EXTRA appended, in the sandbox.
+fn build_in_sandbox(
+    b: &saman::Blocking,
+    fx: &Fx,
+    name: &str,
+    extra: &str,
+) -> Result<Vec<skald::job::Staged>, skald::job::JobError> {
+    let repo = fx.p(name);
+    let src = repo.join("src");
+    eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
+    eitri::fs::copy(b, fixture.join("parser.c"), src.join("parser.c")).unwrap();
+    for header in eitri::fs::read_dir(b, fixture.join("tree_sitter")).unwrap() {
+        let header = header.unwrap();
+        eitri::fs::copy(
+            b,
+            header.path(),
+            src.join("tree_sitter").join(header.file_name()),
+        )
+        .unwrap();
+    }
+    let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
+    c.push_str(extra);
+    eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
+    git(b, &repo, &["init", "-q"]);
+    git(b, &repo, &["add", "."]);
+    git(b, &repo, &["commit", "-q", "-m", "json"]);
+    let unit = skald::job::Unit {
+        name: "json".into(),
+        repo: repo.display().to_string(),
+        commit: git(b, &repo, &["rev-parse", "HEAD"]),
+        tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
+        src: "src".into(),
+    };
+    let opts = skald::job::Options::new(
+        fx.p(&format!("t/staging-{name}")),
+        14,
+        holl::parse_worker::check_launch_on(launcher(b, fx)),
+        holl::parse_worker::build_launch_on(launcher(b, fx)),
+    );
+    skald::job::run(b, &[unit], &[], &opts)
+}
+
+/// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too. The same
+/// source without the include builds there, so the refusal is the include's.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn a_grammar_source_cannot_include_a_file_of_the_user() {
     saman::entry(|b| {
         let fx = Fx::new(b);
+        let control = build_in_sandbox(b, &fx, "control", "\n");
+        assert!(control.is_ok(), "the control does not build: {control:?}");
         let secret = fx.p("home/secret.h");
         eitri::fs::write(b, &secret, "static const int drgnx_secret = 1;\n").unwrap();
-        let repo = fx.p("repo");
-        let src = repo.join("src");
-        eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
-        eitri::fs::copy(b, fixture.join("parser.c"), src.join("parser.c")).unwrap();
-        for header in eitri::fs::read_dir(b, fixture.join("tree_sitter")).unwrap() {
-            let header = header.unwrap();
-            eitri::fs::copy(
-                b,
-                header.path(),
-                src.join("tree_sitter").join(header.file_name()),
-            )
-            .unwrap();
-        }
-        let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
-        c.push_str(&format!("\n#include \"{}\"\n", secret.display()));
-        eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
-        git(b, &repo, &["init", "-q"]);
-        git(b, &repo, &["add", "."]);
-        git(b, &repo, &["commit", "-q", "-m", "json"]);
-        let unit = skald::job::Unit {
-            name: "json".into(),
-            repo: repo.display().to_string(),
-            commit: git(b, &repo, &["rev-parse", "HEAD"]),
-            tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
-            src: "src".into(),
-        };
-        let opts = skald::job::Options::new(
-            fx.p("t/staging"),
-            14,
-            holl::parse_worker::check_launch_on(launcher(b, &fx)),
+        let got = build_in_sandbox(
+            b,
+            &fx,
+            "reads",
+            &format!("\n#include \"{}\"\n", secret.display()),
         );
-        let got = skald::job::run(b, &[unit], &[], &opts);
         assert!(
-            matches!(got, Err(skald::job::JobError::Build(_))),
+            matches!(&got, Err(skald::job::JobError::Build(m)) if m.contains("secret.h")),
             "the compiler read a file of the user: {got:?}"
         );
     })

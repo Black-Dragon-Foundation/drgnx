@@ -83,7 +83,11 @@ bad arguments. Fetching, building and loading grammars, and compiling the querie
    depends on neither git's SHA-1 nor `git archive`.
 3. **Build** `parser.c` (plus `scanner.c` or `scanner.cc`) from the grammar's `src` folder into
    `libtree-sitter-LANG.so` (`.dylib` on macOS) with the `cc` crate, with target and host set explicitly because
-   there is no Cargo build-script environment at runtime.
+   there is no Cargo build-script environment at runtime. The compiler runs in its own child of this binary
+   (`packs build`, `muninn::parse_worker::build_launch`), in the sandbox: a source may include any file that it names.
+   It reads a copy of the whole source tree, writes one private folder, has no network, has 8 GiB of address space and
+   512 open files on Linux, and its process group ends after 10 minutes. A source folder (`--sources`) is copied first,
+   then hashed and built from the copy. Where the sandbox refuses, nothing is compiled.
 4. **Load check.** The library is opened, `tree_sitter_LANG` is found, and its ABI must be at least the floor
    (`Options::min_abi`: 14 in `packs sync --builtin` and `packs install`, the registry's own floor
    `skald::registry::MIN_ABI`). The library's sha256 is recorded as the lock's `lib_sha256`, a local
@@ -102,6 +106,7 @@ The test fixture is the vendored tree-sitter-json grammar (MIT) in a throwaway g
 ```
 drgnx packs sync --builtin OUT [--sources DIR] [PACK…]
 drgnx packs load-check LIB NAME MIN_ABI [FILE=PATH]…
+drgnx packs build NAME TREE SRC OUT
 drgnx packs pin REPO COMMIT [--src DIR]
 ```
 
@@ -119,8 +124,9 @@ drgnx packs pin REPO COMMIT [--src DIR]
   sandbox, and both the job's work folder of an install and the installed libraries are in it, so the child reads copies
   in `<tmp>/drgnx-grammar-UID/`, which are removed when it ends (a temporary folder mounted `noexec` cannot serve: the
   load fails there). The library is never loaded in the
-  caller's own process. `skald::job::Options` requires the launcher (`check_launch`); only skald's tests give a plain
-  one (`plain_launch_for_tests`, feature `test-support`).
+  caller's own process. `skald::job::Options` requires both launchers (`check_launch`, `build_launch`); only skald's
+  tests give plain ones (`plain_launch_for_tests`, `plain_build_for_tests`, feature `test-support`). `build` is the
+  compiler's child; `sync` and `install` start it, a user does not.
 - `pin` fetches a grammar at a commit and prints the `repo`, `commit`, `tree_sha256` and `src` lines of its
   `[[grammars]]` entry, and the ABI its `parser.c` declares (a comment line). A commit with no `src/parser.c` is
   refused (Swift's and SQL's `main` have none).

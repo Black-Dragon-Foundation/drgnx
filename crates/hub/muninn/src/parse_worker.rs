@@ -11,6 +11,9 @@
 //! - time is capped by the hub (the request deadline kills the process group) and memory by an address-space limit of 1 GiB
 //!   (Linux; macOS refuses the field, so a macOS worker has the deadline alone), with 64 open files and no core dump.
 //!
+//! The pack job's compiler runs here too ([`build_launch`]): it reads a copy of the source tree and writes one private
+//! folder, with the wider caps of [`build_rlimits`].
+//!
 //! Only the full tier runs one: on the reduced tier (no mount or network namespace to keep the grammar out of the user's
 //! files and the network) the launcher refuses, and the pack's files read as text with a doctor line saying why.
 
@@ -75,6 +78,33 @@ fn rlimits() -> Option<gleipnir::Rlimits> {
         cpu_seconds: None,
         open_files: Some(64),
     })
+}
+
+/// The compiler's resource caps, wider than the worker's: a large `parser.c` takes gigabytes to compile. The first
+/// values; the largest shipped grammars are to be measured. macOS refuses the field.
+fn build_rlimits() -> Option<gleipnir::Rlimits> {
+    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+        address_space: Some(8 << 30),
+        data: None,
+        cpu_seconds: None,
+        open_files: Some(512),
+    })
+}
+
+/// The compiler's folders in DIR: a copy of the source tree SOURCE and an empty folder for what it writes, both by their
+/// real paths (a spec's root is refused through a link).
+fn build_folders(
+    b: &saman::Blocking,
+    dir: &Path,
+    source: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
+    let tree = dir.join("tree");
+    skald::job::copy_tree(b, source, &tree).map_err(|e| e.to_string())?;
+    let out = dir.join("out");
+    eitri::fs::create_dir_all(b, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let canon =
+        |p: &Path| eitri::fs::canonicalize(b, p).map_err(|e| format!("{}: {e}", p.display()));
+    Ok((canon(&tree)?, canon(&out)?))
 }
 
 /// The spec of one child that loads a fetched grammar: see the module doc. READ is (the copy of) its library, for the
@@ -196,7 +226,7 @@ impl Sandboxed {
     ) -> Result<Ready, String> {
         let copies = Copies::make(b, &self.copies_root, files)?;
         let args = args(&copies.files);
-        match self.invocation(b, copies.files.clone(), args) {
+        match self.invocation(b, copies.files.clone(), None, args) {
             Ok((spec, status)) => Ok(Ready {
                 spec,
                 status,
@@ -209,7 +239,55 @@ impl Sandboxed {
         }
     }
 
-    /// The child that reads READ and runs this binary with ARGS.
+    /// The compiler's child of JOB ([`build_launch`]).
+    fn building(
+        &self,
+        b: &saman::Blocking,
+        job: &skald::job::BuildJob,
+    ) -> Result<skald::job::JobStart, String> {
+        let folder = Copies::make(b, &self.copies_root, &[])?;
+        let (tree, out) = match build_folders(b, &folder.dir, &job.tree) {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                folder.end(b);
+                return Err(e);
+            }
+        };
+        let inside = skald::job::BuildJob {
+            tree: tree.clone(),
+            out: out.clone(),
+            ..job.clone()
+        };
+        let args = inside
+            .args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        match self.invocation(b, vec![tree], Some(&out), args) {
+            Ok((spec, status)) => {
+                let (built, last) = (out.join(job.lib_name()), job.out.join(job.lib_name()));
+                Ok(skald::job::JobStart {
+                    spec,
+                    end: Box::new(move |b| {
+                        drop(status);
+                        // a compile that failed leaves no library: the job says so
+                        if eitri::fs::is_file(b, &built)
+                            && let Err(e) = eitri::fs::copy(b, &built, &last)
+                        {
+                            tracing::warn!(path = %last.display(), error = %e, "could not take a built library");
+                        }
+                        folder.end(b);
+                    }),
+                })
+            }
+            Err(e) => {
+                folder.end(b);
+                Err(e)
+            }
+        }
+    }
+
+    /// The child that reads READ, writes WRITE (none for a child that writes nothing) and runs this binary with ARGS.
     ///
     /// On Linux the program is the helper, which bwrap binds at [`gleipnir::HELPER_INSIDE`] (this binary's own folder
     /// is a closed directory, so a spec cannot also read it); elsewhere it is this binary, read through the spec.
@@ -217,6 +295,7 @@ impl Sandboxed {
         &self,
         b: &saman::Blocking,
         mut read: Vec<PathBuf>,
+        write: Option<&Path>,
         args: Vec<String>,
     ) -> Result<(draugr::Spec, Option<OwnedFd>), String> {
         let program = if cfg!(target_os = "linux") {
@@ -235,7 +314,13 @@ impl Sandboxed {
             .sandbox
             .target()
             .ok_or("there is no sandbox backend here: a fetched pack's grammar does not run")?;
-        let spec = spec_of(read, &self.extra_env, target);
+        let mut spec = spec_of(read, &self.extra_env, target);
+        if let Some(dir) = write {
+            spec.write = vec![dir.to_path_buf()];
+            spec.env
+                .push(("TMPDIR".to_owned(), dir.to_string_lossy().into_owned()));
+            spec.rlimits = build_rlimits();
+        }
         let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
         let prepared = self
             .sandbox
@@ -504,7 +589,7 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
             status,
             copies,
         } = ready;
-        Ok(skald::job::CheckStart {
+        Ok(skald::job::JobStart {
             spec,
             end: Box::new(move |b| {
                 drop(status);
@@ -512,6 +597,20 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
             }),
         })
     })
+}
+
+/// The launcher of the pack job's compiler: the same full tier and refusals, running `THIS-BINARY packs build …` with a
+/// copy of the source tree readable and one private folder writable; the library is copied to the job's folder after.
+pub fn build_launch(b: &saman::Blocking, env: &runstav::paths::Env) -> skald::job::BuildLaunch {
+    match sandboxed(b, env) {
+        Err(why) => Arc::new(move |_, _| Err(why.clone())),
+        Ok(sb) => build_launch_on(sb),
+    }
+}
+
+/// [`build_launch`] on a given sandbox.
+pub fn build_launch_on(sb: Sandboxed) -> skald::job::BuildLaunch {
+    Arc::new(move |b, job| sb.building(b, job))
 }
 
 /// The parser set the lock, `active.toml` and the grammar libraries name now: the built-in packs' grammars loaded, the

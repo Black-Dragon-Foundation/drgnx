@@ -7,8 +7,8 @@
 //! The library is loaded to check it (dlopen runs its constructors), and a fetched library is untrusted code: it is
 //! loaded only in a child that a launcher the caller gives ([`CheckLaunch`]) started, and no path of this crate loads it
 //! in the caller's own process. The launcher of the shipped commands runs the child in the sandbox (muninn's
-//! `Sandboxed`, the one policy for a fetched grammar's library). Sync (Task 2b) owns the lock, `active.toml` and the move
-//! out of staging.
+//! `Sandboxed`, the one policy for a fetched grammar's library). The compiler runs in a child too ([`BuildLaunch`]):
+//! a source may include any file that it names. Sync (Task 2b) owns the lock, `active.toml` and the move out of staging.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -75,9 +75,38 @@ impl CheckJob {
     }
 }
 
-/// The child a [`CheckLaunch`] made ready: the spec to run, and what to call once the child has ended. `end` owns what must
-/// stay while it runs (a sandbox's status pipe, the copies of its files) and lets go of it.
-pub struct CheckStart {
+/// One grammar's compile, as a launcher needs to know it: the whole source TREE (the compiler may read any file of it),
+/// the folder SRC of `parser.c` in it, and the folder OUT that gets `libtree-sitter-NAME` ([`LIB_EXT`]).
+#[derive(Clone, Debug)]
+pub struct BuildJob {
+    pub name: String,
+    pub tree: PathBuf,
+    pub src: String,
+    pub out: PathBuf,
+}
+
+impl BuildJob {
+    /// The arguments of the build's program, `packs build NAME TREE SRC OUT` ([`build_main`] is the program's body).
+    pub fn args(&self) -> Vec<OsString> {
+        vec![
+            "packs".into(),
+            "build".into(),
+            self.name.clone().into(),
+            self.tree.clone().into(),
+            self.src.clone().into(),
+            self.out.clone().into(),
+        ]
+    }
+
+    /// The library's file name.
+    pub fn lib_name(&self) -> String {
+        format!("libtree-sitter-{}.{LIB_EXT}", self.name)
+    }
+}
+
+/// The child a [`CheckLaunch`] or a [`BuildLaunch`] made ready: the spec to run, and what to call once the child has
+/// ended. `end` owns what must stay while it runs (a sandbox's status pipe, the copies of its files) and lets go of it.
+pub struct JobStart {
     pub spec: draugr::Spec,
     pub end: Box<dyn FnOnce(&saman::Blocking) + Send>,
 }
@@ -85,27 +114,41 @@ pub struct CheckStart {
 /// How the check's child is started, the caller's: the program, and the sandbox it runs in. Required: there is no way to
 /// load a fetched library without one. An `Err` is why this machine cannot run the check (no sandbox here).
 pub type CheckLaunch =
-    Arc<dyn Fn(&saman::Blocking, &CheckJob) -> Result<CheckStart, String> + Send + Sync>;
+    Arc<dyn Fn(&saman::Blocking, &CheckJob) -> Result<JobStart, String> + Send + Sync>;
+
+/// How the compiler's child is started. A grammar's source is somebody's code and the compiler reads any file that it
+/// names, so it runs in the sandbox too.
+pub type BuildLaunch =
+    Arc<dyn Fn(&saman::Blocking, &BuildJob) -> Result<JobStart, String> + Send + Sync>;
 
 /// A launcher that runs PROG as it is, with no sandbox. For skald's own tests and the callers' tests of the checks'
 /// answers, with a stand-in program: a shipped command never takes it (it has no sandbox, and so no business with a
 /// library it did not build itself).
 #[cfg(feature = "test-support")]
 pub fn plain_launch_for_tests(prog: PathBuf) -> CheckLaunch {
-    Arc::new(move |_, job| {
-        Ok(CheckStart {
-            spec: draugr::Spec {
-                program: prog.clone(),
-                args: job.args(),
-                env: draugr::env::build(&["PATH", "LANG"], &[], &[]),
-                cwd: None,
-                stdin_null: true,
-                pass_fds: Vec::new(),
-                new_session: false,
-            },
-            end: Box::new(|_| {}),
-        })
-    })
+    Arc::new(move |_, job| Ok(plain_start(&prog, job.args())))
+}
+
+/// [`plain_launch_for_tests`] for the compiler's child.
+#[cfg(feature = "test-support")]
+pub fn plain_build_for_tests(prog: PathBuf) -> BuildLaunch {
+    Arc::new(move |_, job| Ok(plain_start(&prog, job.args())))
+}
+
+#[cfg(feature = "test-support")]
+fn plain_start(prog: &Path, args: Vec<OsString>) -> JobStart {
+    JobStart {
+        spec: draugr::Spec {
+            program: prog.into(),
+            args,
+            env: draugr::env::build(&["PATH", "LANG", "TMPDIR"], &[], &[]),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: Vec::new(),
+            new_session: false,
+        },
+        end: Box::new(|_| {}),
+    }
 }
 
 #[derive(Clone)]
@@ -119,6 +162,10 @@ pub struct Options {
     pub check_launch: CheckLaunch,
     /// How long the checker may take before it is killed.
     pub check_timeout: Duration,
+    /// Starts the child that compiles a grammar's source, in the sandbox where the caller has one.
+    pub build_launch: BuildLaunch,
+    /// How long a compile may take before its process group is ended.
+    pub build_timeout: Duration,
     /// A folder of the grammars' sources, `SOURCES/NAME/COMMIT/` each (a checkout, its `.git` or none): read instead of
     /// fetching from the repository, and checked by the same tree hash. `None` fetches. The pack job of a CI run reads
     /// the sources its fetch step made, so the job itself needs no network.
@@ -137,12 +184,20 @@ impl fmt::Debug for Options {
 }
 
 impl Options {
-    pub fn new(staging: PathBuf, min_abi: u32, check_launch: CheckLaunch) -> Options {
+    pub fn new(
+        staging: PathBuf,
+        min_abi: u32,
+        check_launch: CheckLaunch,
+        build_launch: BuildLaunch,
+    ) -> Options {
         Options {
             staging,
             min_abi,
             check_launch,
             check_timeout: Duration::from_secs(60),
+            build_launch,
+            // the largest shipped grammars compile in well under this; a source that never ends is what it stops
+            build_timeout: Duration::from_secs(600),
             sources: None,
         }
     }
@@ -422,6 +477,126 @@ fn pin_in(
     Ok((tree, abi))
 }
 
+/// Copies the folder FROM to TO, which must not exist: folders and regular files (their modes with them), no top-level
+/// `.git`; anything else (a link) is refused, as [`tree_hash`] refuses it.
+pub fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> Result<(), JobError> {
+    fn walk(b: &saman::Blocking, from: &Path, to: &Path, top: bool) -> Result<(), JobError> {
+        eitri::fs::create_dir_all(b, to).map_err(|e| io(&to.display().to_string(), e))?;
+        for entry in eitri::fs::read_dir(b, from).map_err(|e| io(&from.display().to_string(), e))? {
+            let entry = entry.map_err(|e| io("reading a folder", e))?;
+            if top && entry.file_name() == OsStr::new(".git") {
+                continue;
+            }
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            let meta = eitri::fs::symlink_metadata(b, &src)
+                .map_err(|e| io(&src.display().to_string(), e))?;
+            if meta.is_dir() {
+                walk(b, &src, &dst, false)?;
+            } else if meta.is_file() {
+                eitri::fs::copy(b, &src, &dst).map_err(|e| io(&src.display().to_string(), e))?;
+            } else {
+                return Err(JobError::Tree(format!(
+                    "{} is not a regular file",
+                    src.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    walk(b, from, to, true)
+}
+
+/// The body of `packs build NAME TREE SRC OUT` ([`BuildJob::args`]), run in the child [`BuildLaunch`] started: compiles
+/// SRC of TREE into OUT. It gives the one line to print (`ok`, or `build MESSAGE`) and the exit code (0 or 2).
+pub fn build_main(
+    b: &saman::Blocking,
+    name: &str,
+    tree: &Path,
+    src: &str,
+    out: &Path,
+) -> (String, i32) {
+    let job = BuildJob {
+        name: name.to_owned(),
+        tree: tree.to_path_buf(),
+        src: src.to_owned(),
+        out: out.to_path_buf(),
+    };
+    let built = if safe_rel(src) {
+        build(b, name, &tree.join(src), out, &out.join(job.lib_name()))
+    } else {
+        Err(JobError::Build(format!(
+            "{name}: the source folder {src:?} is not a folder inside the repository"
+        )))
+    };
+    match built {
+        Ok(()) => ("ok".to_owned(), 0),
+        Err(e) => (format!("build {}", e.to_string().replace('\n', " ")), 2),
+    }
+}
+
+/// Compiles JOB in the child of [`Options::build_launch`].
+fn child_build(b: &saman::Blocking, job: &BuildJob, opts: &Options) -> Result<(), JobError> {
+    let fail = |m: String| JobError::Build(format!("{}: {m}", job.name));
+    eitri::fs::create_dir_all(b, &job.out).map_err(|e| io("build folder", e))?;
+    let start = (opts.build_launch)(b, job)
+        .map_err(|why| fail(format!("cannot run the compiler: {why}")))?;
+    let prog = start.spec.program.clone();
+    let ran = draugr::run(b, start.spec, opts.build_timeout);
+    (start.end)(b);
+    let run = ran.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            fail(format!(
+                "the compiler did not finish in {} s and was killed",
+                opts.build_timeout.as_secs()
+            ))
+        } else {
+            fail(format!("cannot run {}: {e}", prog.display()))
+        }
+    })?;
+    let out = String::from_utf8_lossy(&run.stdout[..run.stdout.len().min(64 * 1024)]).into_owned();
+    // the answer is the last line of its form: the compiler's driver may say things before it
+    let answer = out
+        .lines()
+        .rev()
+        .find(|l| *l == "ok" || l.starts_with("build "))
+        .unwrap_or("");
+    if answer == "ok" && run.status.success() {
+        return Ok(());
+    }
+    if let Some(m) = answer.strip_prefix("build ") {
+        return Err(JobError::Build(
+            m.trim_start_matches("build failed: ").to_owned(),
+        ));
+    }
+    let said = run.stderr_text();
+    Err(fail(format!(
+        "the compiler gave no answer (status {}) {}",
+        run.status,
+        said.trim()
+    )))
+}
+
+/// What the compiler said, kept for the error: with no cargo to print to, `cc` drops it otherwise.
+#[derive(Default)]
+struct Compiler(std::sync::Mutex<Vec<String>>);
+
+impl cc::BuildMessageLogger for Compiler {
+    fn log(
+        &self,
+        kind: cc::BuildMessageKind,
+        message: cc::BuildMessage<'_>,
+        _: &dyn std::any::Any,
+    ) {
+        if kind == cc::BuildMessageKind::StderrForwarding {
+            let mut lines = saman::lock(&self.0);
+            // the first lines name the fault
+            if lines.len() < 20 {
+                lines.push(message.to_string());
+            }
+        }
+    }
+}
+
 /// `parser.c` (and a scanner) of SRC into the shared library OUT.
 fn build(
     b: &saman::Blocking,
@@ -440,6 +615,11 @@ fn build(
     }
     let objdir = work.join("obj");
     eitri::fs::create_dir_all(b, &objdir).map_err(|e| io("object folder", e))?;
+    let said = Arc::new(Compiler::default());
+    let failed = |e: cc::Error| {
+        let lines = saman::lock(&said.0).join(" ");
+        build_err(format!("{name}: {e} {lines}"))
+    };
     let base = |cpp: bool| {
         let mut c = cc::Build::new();
         c.target(env!("SKALD_TARGET"))
@@ -452,6 +632,7 @@ fn build(
             .cargo_warnings(false)
             .cargo_debug(false)
             .cargo_output(false)
+            .message_logger(Some(said.clone()))
             .out_dir(&objdir)
             .include(src)
             .cpp(cpp);
@@ -462,17 +643,12 @@ fn build(
     if eitri::fs::is_file(b, src.join("scanner.c")) {
         c_build.file(src.join("scanner.c"));
     }
-    let mut objects = c_build
-        .try_compile_intermediates()
-        .map_err(|e| build_err(format!("{name}: {e}")))?;
+    let mut objects = c_build.try_compile_intermediates().map_err(failed)?;
     let mut linker = c_build.get_compiler();
     if eitri::fs::is_file(b, src.join("scanner.cc")) {
         let mut cpp = base(true);
         cpp.file(src.join("scanner.cc"));
-        objects.extend(
-            cpp.try_compile_intermediates()
-                .map_err(|e| build_err(format!("{name}: {e}")))?,
-        );
+        objects.extend(cpp.try_compile_intermediates().map_err(failed)?);
         linker = cpp.get_compiler();
     }
     let mut cmd = linker.to_command();
@@ -740,7 +916,10 @@ fn run_in(
                         at.display()
                     )));
                 }
-                at
+                // copied first: the folder is somebody else's and may change between the hash and the compile
+                let tree = work.join(format!("tree-{}", u.name));
+                copy_tree(b, &at, &tree)?;
+                tree
             }
             None => {
                 let tree = work.join(format!("tree-{}", u.name));
@@ -758,14 +937,17 @@ fn run_in(
         }
         let lib_dir = work.join(format!("lib-{}", u.name));
         eitri::fs::create_dir_all(b, &lib_dir).map_err(|e| io("library folder", e))?;
-        let lib = lib_dir.join(format!("libtree-sitter-{}.{LIB_EXT}", u.name));
-        build(
-            b,
-            &u.name,
-            &tree.join(&u.src),
-            &work.join(format!("build-{}", u.name)),
-            &lib,
-        )?;
+        let job = BuildJob {
+            name: u.name.clone(),
+            tree,
+            src: u.src.clone(),
+            // the compiler's objects stay out of the folder that becomes `grammars/NAME/COMMIT/`
+            out: work.join(format!("out-{}", u.name)),
+        };
+        child_build(b, &job, opts)?;
+        let lib = lib_dir.join(job.lib_name());
+        eitri::fs::rename(b, job.out.join(job.lib_name()), &lib)
+            .map_err(|e| io(&format!("{}: the compiler left no library", u.name), e))?;
         let lib_sha256 = file_sha256(b, &lib)?;
         let unit_queries: Vec<(String, String)> = queries
             .iter()

@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use skald::job::{
-    JobError, Options, Query, Unit, load_for_tests, plain_launch_for_tests, run, tree_hash,
+    JobError, Options, Query, Unit, load_for_tests, plain_build_for_tests, plain_launch_for_tests,
+    run, tree_hash,
 };
 
 fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
@@ -95,6 +96,7 @@ fn opts(root: &Path, min_abi: u32) -> Options {
         root.join("staging"),
         min_abi,
         plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        plain_build_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
     )
 }
 
@@ -464,6 +466,7 @@ fn a_source_whose_tree_differs_is_refused() {
 fn no_sandbox(root: &Path) -> Options {
     let mut o = opts(root, 14);
     o.check_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o.build_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
     o
 }
 
