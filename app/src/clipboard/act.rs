@@ -88,6 +88,9 @@ impl App {
             }
             _ => {}
         }
+        for v in self.clip.open.values_mut().filter(|v| v.os == os) {
+            v.opened = false;
+        }
         // an act is on what is selected and asked now
         self.sync_clipboard(b);
         let Some(tab) = self.clip_tab(os) else {
@@ -458,6 +461,7 @@ impl App {
         // any key ends what was said, and the wait of an Enter
         v.line.clear();
         v.enter = None;
+        v.opened = false;
         let cell = v.core.text.clone();
         let reads = v.row().is_some_and(|r| r.has_text());
         let rows = v.has_rows();

@@ -129,6 +129,8 @@ pub(super) struct View {
     pub filter: Filter,
     /// Only the project of the window.
     pub here: bool,
+    /// The user did nothing in it yet, and the text of another program is perhaps still read: the newest row is selected.
+    pub opened: bool,
     /// Its tab is the one that the window works in.
     front: bool,
     pub filters_open: bool,
@@ -228,7 +230,8 @@ impl View {
             core,
             filter: Filter::All,
             here: false,
-            front: false,
+            here: false,
+            opened: true,
             filters_open: false,
             text_open: false,
             more_open: false,
@@ -556,7 +559,6 @@ impl App {
                 };
                 let rows = d
                     .deletions()
-                    .into_iter()
                     .map(|x| match same(&x) {
                         Some(row) => row.clone(),
                         None => Row::deletion(id, &x, &place.0, &place.1),
@@ -679,6 +681,7 @@ impl App {
         if new || fresh {
             self.look_through(tab, v, question, new);
         }
+        v.opened &= self.copies.looks();
         let words = v.asked.as_ref().map(Question::found_words);
         let words = words.unwrap_or_default();
         let mut changed = v.stale;
@@ -718,7 +721,7 @@ impl App {
 
     /// The rows that QUESTION has come into the list, at once or from a thread; NEW: the user asked it just now.
     fn look_through(&mut self, tab: u64, v: &mut View, question: Question, new: bool) {
-        let first = new || v.waits.as_ref().is_some_and(|w| w.first);
+        let first = new || v.opened || v.waits.as_ref().is_some_and(|w| w.first);
         v.waits = None;
         v.asked = Some(question.clone());
         let bytes: usize = v.all.iter().map(|r| r.text.len()).sum();

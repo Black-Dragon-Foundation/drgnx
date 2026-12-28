@@ -73,6 +73,7 @@ enum Asker {
     /// The deletions that the file left when it closed.
     Deletions,
 }
+
 #[derive(Default)]
 pub(crate) struct Copies {
     /// The hub's last word for each open file, for the mark of the next copy. What the disk may have never goes by it.
@@ -107,6 +108,11 @@ impl Copies {
         let kill = self.kill.as_ref()?;
         let (before, _) = kill.before.as_ref()?;
         Some((Arc::clone(&kill.taken), Arc::clone(before)))
+    }
+
+    /// Whether a text of another program is still read, or will be at the end of this turn.
+    pub(super) fn looks(&self) -> bool {
+        self.opened || self.look.is_some()
     }
 
     /// The last kill, when the clipboard has no other offer since.
