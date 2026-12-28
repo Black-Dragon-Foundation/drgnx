@@ -5,7 +5,7 @@
 use proptest::prelude::*;
 use saga::import::{self, AnyDoc};
 use saga::plan::{self, TaskRewrite};
-use saga::status::task_with_status;
+use saga::status::{status_of, task_with_status};
 
 const PIECES: [&str; 3] = [
     include_str!("fixtures/tick-wrapped-status.md"),
@@ -119,6 +119,63 @@ fn a_task_number_with_a_dot_is_read_whole_and_keeps_its_record() {
     assert_eq!(keys, ["head", "task 0", "task 0 #2", "task 1"]);
     assert_eq!(ops[2].task.as_ref().unwrap().deps, ["0.1"]);
     assert_eq!(saga::md::task_heading("Task 5. The rest"), Some("5"));
+}
+
+#[test]
+fn a_box_in_a_section_after_the_task_is_not_the_tasks() {
+    let piece = include_str!("fixtures/tick-after-section.md");
+    let at = piece.find("### Wave 0").unwrap();
+    let (own, after) = piece.split_at(at);
+    let ticked = format!("{}{after}", own.replace("- [ ] ", "- [x] "));
+    assert_eq!(done(piece), ticked);
+    // its own steps say the task's status, the boxes after it do not
+    assert_eq!(status_of("task", "task", &ticked).as_deref(), Some("done"));
+    // and a reopened task unticks its own steps only
+    let closed = ticked.replacen("- [ ] P3", "- [x] P3", 1);
+    assert_eq!(
+        task_with_status(&closed, "open", None).unwrap(),
+        closed.replacen(own.replace("- [ ] ", "- [x] ").as_str(), own, 1)
+    );
+}
+
+#[test]
+fn a_numbered_list_under_a_status_line_is_not_its_reason() {
+    let piece = "### Task 1: a\n\n**Status:** blocked — waits\n1. first\n";
+    assert_eq!(
+        task_with_status(piece, "blocked", Some("later")).unwrap(),
+        "### Task 1: a\n\n**Status:** blocked — later\n1. first\n"
+    );
+}
+
+#[test]
+fn words_that_start_with_no_state_stay_whole() {
+    let piece = "### Task 1: a\n\n**Status:** not started\n\n- [ ] x\n";
+    assert_eq!(
+        task_with_status(piece, "done", None).unwrap(),
+        "### Task 1: a\n\n**Status:** done — not started\n\n- [x] x\n"
+    );
+}
+
+#[test]
+fn a_crlf_file_gets_crlf_lines() {
+    let piece = "### Task 1: a\r\n\r\n- [ ] x\r\n";
+    assert_eq!(
+        task_with_status(piece, "blocked", Some("y")).unwrap(),
+        "### Task 1: a\r\n**Status:** blocked — y\r\n\r\n- [ ] x\r\n"
+    );
+    assert_eq!(
+        with_steps(piece, &[(false, "x".into()), (false, "z".into())]),
+        format!("{piece}- [ ] z\r\n")
+    );
+}
+
+#[test]
+fn untick_changes_the_box_only() {
+    let piece = "### Task 1: a\n\n- [x] press [X]\n";
+    assert_eq!(
+        task_with_status(piece, "open", None).unwrap(),
+        "### Task 1: a\n\n- [ ] press [X]\n"
+    );
 }
 
 /// One line of a task's body.
