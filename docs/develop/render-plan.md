@@ -126,6 +126,11 @@ the damage: the new rows and what does not go with the text.
   one move of the sum. Frames of two scales, or bands that overlap, move nothing, and the bands are painted whole.
 - **The window's buffers:** `Composed::damage` has each moved band whole, because the screen has the old picture there. The
   buffer that shows the last picture gets this damage; an older one gets the whole picture.
+- **A glyph that is missing:** the atlas can clear a page between the layout of a text and its paint. The part of the
+  picture without the glyph stays damaged (`Work::missing`), a move takes that damage along, and the window's next picture
+  paints it. A glyph with no mask, such as a space, is not missing (`Atlas::is_blank`).
+- **After a lost picture** (`App::uncommitted`) each layer sends its scene, also an empty one: the raster holds the scenes
+  from before, and `mynd::layers` does not know them any more.
 
 `app/tests/moved.rs` compares each picture after a move with one that is painted whole.
 
@@ -157,6 +162,10 @@ laid twice has a wrong colour.
 The raster gives the UI thread a copy of the picture (`Backing::picture`). The copy goes into the memory of the copy
 before it, which the UI thread has dropped by then. New memory for each picture (33 MB at 4K) can come from the system each
 time, 8,100 pages that the kernel fills one by one, which takes longer than the paint.
+
+The raster keeps these two pictures for the windows that show only. With each turn the run loop says which windows are open
+and which of them show (`App::on_screen`, `Raster::windows`). A closed window's pictures and scenes go; a hidden window's
+pictures go, and its next frame is painted whole.
 
 ## Seeing the decisions
 

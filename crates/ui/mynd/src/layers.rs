@@ -138,8 +138,9 @@ impl Layers {
         if still && apart { moves } else { Vec::new() }
     }
 
-    /// Layer ID's commit for PRIMS after MOVES: with its scene when anything changed. A floating layer with nothing drawn
-    /// before covered nothing: its damage is only what it draws now.
+    /// Layer ID's commit for PRIMS after MOVES: with its scene when anything changed, or when what it drew last is not known
+    /// here (the raster may still hold a scene from before [`Layers::forget`]: one with no items takes its place too). A
+    /// floating layer with nothing drawn before covered nothing: its damage is only what it draws now.
     fn commit(
         &mut self,
         window: u64,
@@ -149,6 +150,7 @@ impl Layers {
         moves: &[Move],
     ) -> LayerCommit {
         let old = self.drawn.get(&(window, id)).map(Vec::as_slice);
+        let unknown = old.is_none();
         let (kind, old) = if id == CONTENT {
             (LayerKind::Content, old)
         } else {
@@ -156,7 +158,7 @@ impl Layers {
         };
         let crate::damage::Diff { damage, changed } = crate::damage::diff(old, &prims, full, moves);
         // an item that went with the text damages nothing, and its scene is a new one all the same
-        let new_scene = !damage.is_empty() || (changed && !moves.is_empty());
+        let new_scene = unknown || !damage.is_empty() || (changed && !moves.is_empty());
         let scene: Option<Arc<Committed>> = new_scene.then(|| Committed::one(full, prims.clone()));
         self.drawn.insert((window, id), prims);
         LayerCommit {

@@ -95,10 +95,11 @@ impl Backing {
         self.compose_layers(scene.as_slice(), bg, None).composed_px
     }
 
-    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost. GPU, when given,
-    /// draws each damaged part of a list first (its prims, and a target of that part, the composed pixels under it
-    /// in place); where it answers false the CPU draws the part. The GPU's parts count in the pixels composed only.
-    /// A pixel that several damages hold is painted once: a translucent colour would show twice.
+    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; what it cost. A part in which a glyph
+    /// was missing stays damaged: the next picture paints it again, and a scroll before that takes the damage along.
+    /// GPU, when given, draws each damaged part of a list first (its prims, and a target of that part, the composed
+    /// pixels under it in place); where it answers false the CPU draws the part. The GPU's parts count in the pixels
+    /// composed only. A pixel that several damages hold is painted once: a translucent colour would show twice.
     pub fn compose_layers(
         &mut self,
         scenes: &[&Committed],
@@ -117,6 +118,7 @@ impl Backing {
                 self.px[row + c.x as usize..row + (c.x + c.w) as usize].fill(bg);
             }
         }
+        let mut again: Vec<Rect> = Vec::new();
         let lists = scenes
             .iter()
             .flat_map(|s| s.layers.iter())
@@ -147,9 +149,16 @@ impl Backing {
                     stride,
                     origin: (0, 0),
                 };
-                work +=
+                let cost =
                     crate::atlas::with_shared(|a| crate::prim::compose(&p.prims, a, part, &mut t));
+                if cost.missing > 0 {
+                    again.push(part);
+                }
+                work += cost;
             }
+        }
+        for r in again {
+            self.damage(r);
         }
         work
     }

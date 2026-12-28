@@ -12,7 +12,7 @@
 //! One pair serves a process ([`with_shared`]): the shell's chrome text puts its glyphs there, and a scene's chrome
 //! primitives on window layers are composed from it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 static SHARED: Mutex<Option<Atlases>> = Mutex::new(None);
@@ -197,6 +197,9 @@ impl<T: Texel> Page<T> {
 pub struct Atlas<T> {
     pages: Vec<Page<T>>,
     slots: HashMap<GlyphId, AtlasSlot>,
+    /// The keys that have no mask to hold (a space, a mask larger than a page): a run that asks for one lacks nothing.
+    /// They stay when a page goes, as they have no room on one.
+    blank: HashSet<GlyphId>,
     tick: u64,
     misses: u64,
     evictions: u64,
@@ -207,6 +210,7 @@ impl<T: Texel> Default for Atlas<T> {
         Atlas {
             pages: Vec::new(),
             slots: HashMap::new(),
+            blank: HashSet::new(),
             tick: 0,
             misses: 0,
             evictions: 0,
@@ -228,6 +232,11 @@ impl<T: Texel> Atlas<T> {
         self.slots.contains_key(key)
     }
 
+    /// Whether KEY was asked for and has no mask to hold.
+    pub fn is_blank(&self, key: &GlyphId) -> bool {
+        self.blank.contains(key)
+    }
+
     /// KEY's slot; on a miss MASK makes it (counted). None when MASK is of the other atlas's kind or larger than a
     /// page.
     pub fn get_or_insert(
@@ -238,9 +247,14 @@ impl<T: Texel> Atlas<T> {
         if let Some(s) = self.get(&key) {
             return Some(s);
         }
-        let m = mask()?;
-        self.misses += 1;
-        self.insert(key, &m)
+        let slot = mask().and_then(|m| {
+            self.misses += 1;
+            self.insert(key, &m)
+        });
+        if slot.is_none() {
+            self.blank.insert(key);
+        }
+        slot
     }
 
     fn insert(&mut self, key: GlyphId, m: &Mask) -> Option<AtlasSlot> {

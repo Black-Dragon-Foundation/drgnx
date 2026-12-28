@@ -50,6 +50,8 @@ pub trait Compose: Send + 'static {
     }
     /// The time `due` named has come.
     fn tick(&mut self, _b: &saman::Blocking) {}
+    /// Window WINDOW is closed: nothing is kept for it.
+    fn forget(&mut self, _window: u64) {}
     /// The `render.gpu` setting changed to M.
     fn set_gpu_mode(&mut self, _m: GpuMode) {}
     /// The plan's cost model came in (read from the state folder, or calibrated).
@@ -241,6 +243,10 @@ impl Compose for Scenes {
         }
     }
 
+    fn forget(&mut self, window: u64) {
+        self.scenes.retain(|(w, _), _| *w != window);
+    }
+
     fn set_gpu_mode(&mut self, m: GpuMode) {
         if let Some(u) = &mut self.units {
             u.plan.set_mode(m);
@@ -268,6 +274,10 @@ pub fn gpu_mode(settings: &skipan::Settings) -> GpuMode {
 struct Queue {
     waiting: BTreeMap<u64, (Frame, (i32, i32))>,
     stop: bool,
+    /// The open windows and whether each one shows, as the UI thread said last ([`Raster::windows`]).
+    windows: BTreeMap<u64, bool>,
+    /// The raster thread has not read `windows` since it changed.
+    windows_new: bool,
     /// The `render.gpu` setting's new value, for the next frame's plan.
     mode: Option<GpuMode>,
     /// The cost model that came in, for the next frame's plan.
@@ -355,8 +365,18 @@ impl Raster {
         saman::lock(q).mode = Some(m);
     }
 
-    /// The open windows are NOW, and whether each one shows.
-    pub fn windows(&self, _now: BTreeMap<u64, bool>) {}
+    /// The open windows are NOW, and whether each one shows. The raster keeps nothing for a closed window, and no picture
+    /// for a hidden one (33 MB at 4K, two times): its next frame is painted whole, from the scenes that are kept.
+    pub fn windows(&self, now: BTreeMap<u64, bool>) {
+        let (m, cv) = &*self.queue;
+        let mut q = saman::lock(m);
+        if q.windows != now {
+            q.waiting.retain(|w, _| now.contains_key(w));
+            q.windows = now;
+            q.windows_new = true;
+            cv.notify_one();
+        }
+    }
 
     /// The plan's cost model is M from the next frame on (the first start's calibration, or the kept one, came in).
     pub fn set_cost_model(&self, m: CostModel) {
@@ -441,16 +461,18 @@ fn run(
 ) {
     let mut backings = Backings::default();
     let mut scale_gens: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut windows: BTreeMap<u64, bool> = BTreeMap::new();
     loop {
         // asked before the lock: a wake that finds nothing to do ends the wait, so this runs again
         let due = c.due(b);
-        let taken = {
+        let (now, taken) = {
             let (m, cv) = queue;
             let mut q = saman::lock(m);
             loop {
                 if q.stop {
                     return;
                 }
+                let now = std::mem::take(&mut q.windows_new).then(|| q.windows.clone());
                 if let Some(next) = q.waiting.pop_first() {
                     if let Some(m) = q.mode.take() {
                         c.set_gpu_mode(m);
@@ -458,7 +480,10 @@ fn run(
                     if let Some(m) = q.model.take() {
                         c.set_cost_model(m);
                     }
-                    break Some(next.1);
+                    break (now, Some(next.1));
+                }
+                if now.is_some() {
+                    break (now, None);
                 }
                 // a wait bounded only while something is due (the GPU's drop): else no timer runs
                 match due {
@@ -468,7 +493,7 @@ fn run(
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         q = g;
                         if q.waiting.is_empty() && !q.stop {
-                            break None;
+                            break (None, None);
                         }
                     }
                     None => {
@@ -479,6 +504,17 @@ fn run(
                 }
             }
         };
+        if let Some(now) = now {
+            for w in windows.keys().filter(|w| !now.contains_key(w)) {
+                backings.forget(*w);
+                scale_gens.remove(w);
+                c.forget(*w);
+            }
+            for (w, _) in now.iter().filter(|(_, shows)| !**shows) {
+                backings.forget(*w);
+            }
+            windows = now;
+        }
         let Some((frame, size)) = taken else {
             c.tick(b);
             continue;
@@ -489,6 +525,10 @@ fn run(
         }
         *seen = frame.scale_gen;
         let pic = c.compose(b, &mut backings, &frame, size);
+        // a frame that waited while its window was hidden
+        if windows.get(&frame.window) == Some(&false) {
+            backings.forget(frame.window);
+        }
         if !saman::delivered(done.send(pic), "a composed picture") {
             return;
         }

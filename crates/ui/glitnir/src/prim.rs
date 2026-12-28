@@ -288,6 +288,9 @@ pub struct Work {
     pub items: u64,
     /// Masks asked of the atlases: glyphs and icons.
     pub glyphs: u64,
+    /// Glyphs that were left out, because their mask is not in the atlas (its page was cleared since the text was laid
+    /// out). A glyph that has no mask is none.
+    pub missing: u64,
     /// Bytes of the picture copied on its way to the screen.
     pub copied_bytes: u64,
     /// Pixels that a scroll moved to their new place in the picture: they were not composed.
@@ -300,6 +303,7 @@ impl std::ops::AddAssign for Work {
         self.shape_px += o.shape_px;
         self.items += o.items;
         self.glyphs += o.glyphs;
+        self.missing += o.missing;
         self.copied_bytes += o.copied_bytes;
         self.moved_px += o.moved_px;
     }
@@ -460,7 +464,15 @@ fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target, wo
             AtlasKind::Bgra => atlases.bgra.get(&g.key),
             AtlasKind::Lcd => atlases.lcd.get(&g.key),
         };
-        let Some(s) = slot else { continue };
+        let Some(s) = slot else {
+            let blank = match g.kind {
+                AtlasKind::A8 => atlases.a8.is_blank(&g.key),
+                AtlasKind::Bgra => atlases.bgra.is_blank(&g.key),
+                AtlasKind::Lcd => atlases.lcd.is_blank(&g.key),
+            };
+            work.missing += u64::from(!blank);
+            continue;
+        };
         let (gx, gy) = (run.x + g.x + s.bearing_x, run.baseline - s.bearing_y);
         let r = Rect::new(Px(gx), Px(gy), Px(s.w as i32), Px(s.h as i32));
         match g.kind {
