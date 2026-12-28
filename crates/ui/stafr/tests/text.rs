@@ -140,6 +140,26 @@ fn han_follows_the_language_tag() {
 }
 
 #[test]
+fn code_draws_the_two_characters_of_an_arrow() {
+    saman::entry(|b| {
+        let mut set = FontSettings::default();
+        // the code font in a role that joins letters: the test sees that the font has the arrow
+        set.set(Role::Ui, set.get(Role::ListCode).clone());
+        let f = Fonts::open(&set).unwrap();
+        let ids = |r: Role, text: &str| -> Vec<u32> {
+            let run = shape(b, &f, r, text, None, &scale(1.0));
+            run.glyphs.iter().map(|g| glyph_of(&g.key)).collect()
+        };
+        let two = [ids(Role::Ui, "-"), ids(Role::Ui, ">")].concat();
+        assert_ne!(ids(Role::Ui, "->"), two, "the font joins no arrow");
+        for r in [Role::Code, Role::ListCode] {
+            assert_eq!(ids(r, "->"), two, "{r:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_font_setting_change_reshapes_at_once() {
     saman::entry(|b2| {
         let mut f = fonts();
