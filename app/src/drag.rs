@@ -5,7 +5,7 @@
 //! press: the view moves with the pointer, and the release runs nothing. [`App::pointer_press`], [`App::view_press`],
 //! [`App::pointer_move`] and [`App::pointer_release`] are the whole path. There is one drag at a time, here.
 
-use kvardi::{Lp, WindowPos};
+use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
 use smidja::{

@@ -6,7 +6,6 @@
 //! models (title row, status bar, breadcrumb, dock headers, each window's view) are written in the same step
 //! ([`App::sync_chrome`]). A click is a hit on the documents' last frame, and the button's own command ([`App::click`]).
 
-use kvardi::Lp;
 use runstav::path_text;
 use serde_json::{Value, json};
 use smidja::{
