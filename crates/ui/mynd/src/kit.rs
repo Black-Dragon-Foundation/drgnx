@@ -27,6 +27,8 @@ pub mod size {
     pub const BUTTON: f32 = 26.0;
     /// The button of a notice or a strip.
     pub const BUTTON_SMALL: f32 = 22.0;
+    /// The cap of a key in a small button: a focus ring of 2 px, its line and a px more stay free above and below it.
+    pub const KEY_SMALL: f32 = 14.0;
     /// The room between a button's words and the cap of its key, and a strip's room above and below its two lines.
     pub const CAP_GAP: f32 = 10.0;
     pub const STRIP_PAD: f32 = 6.0;
@@ -190,8 +192,8 @@ impl Ui<'_> {
     }
 
     /// A strip over a text: what happened and what the user can do about it. F puts an icon, one block of words and then
-    /// the buttons. A text between the words and the buttons is one that must be read: it gets a line of its own when the
-    /// strip is too narrow, and it never goes.
+    /// the buttons. A text between the words and the buttons is one that must be read: when it does not fit beside the
+    /// words it gets a line of its own under them, and it never goes.
     pub fn strip(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
         b.pad(Pad::xy(size::S3, 0.0))

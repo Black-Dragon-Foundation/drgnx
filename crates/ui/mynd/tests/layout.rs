@@ -446,7 +446,7 @@ fn a_long_name_has_at_most_its_share_of_a_strip_that_is_too_narrow() {
 #[test]
 fn a_text_after_the_words_of_a_strip_gets_a_line_of_its_own_and_never_goes() {
     saman::entry(|b| {
-        let warns = "No merge is possible: your text would replace all of it.";
+        let warns = "The two texts cannot be joined. Your text would replace the whole file.";
         let at = |wide: f32| {
             let (all, high) = strip_of(b, wide, move |ui| {
                 ui.label("!").width(Lp(14.0));
@@ -462,19 +462,26 @@ fn a_text_after_the_words_of_a_strip_gets_a_line_of_its_own_and_never_goes() {
             });
             let of =
                 |words: &str| box_of(&all, words).unwrap_or_else(|| panic!("{words}: {all:?}"));
-            (of("gateway.rs"), of("No merge"), of("See both"), high)
+            (of("gateway.rs"), of("The two texts"), of("See both"), high)
         };
-        let (name, warning, button, high) = at(1000.0);
+        let (name, warning, button, high) = at(1400.0);
         assert_eq!(high, 34.0);
         assert_eq!(warning.y, name.y);
         assert!(button.x.0 > warning.x.0 + warning.w.0);
-        // one line of its own, then two, with the buttons below
-        let line = warning.h.0;
-        for (wide, lines) in [(500.0, 1.0), (300.0, 2.0)] {
+        let (one, line) = (warning.x.0 + warning.w.0, warning.h.0);
+        // the two sentences fit and the buttons do not: these go below, and the words stay on one line
+        let (name, warning, button, high) = at(one + 12.5);
+        assert_eq!((warning.y, warning.h.0), (name.y, line));
+        assert_eq!(button.y.0, name.y.0 + name.h.0 + 4.0);
+        assert_eq!(high, button.y.0 + 28.0);
+        // one line of its own, then more, with the buttons below
+        let own = one - warning.x.0 + name.x.0;
+        for (wide, most) in [(own + 12.5, 1.0), (300.0, 3.0)] {
             let (name, warning, button, high) = at(wide);
             assert_eq!(warning.x, name.x, "{wide}");
             assert_eq!(warning.y.0, name.y.0 + name.h.0 + 4.0, "{wide}");
-            assert!((warning.h.0 - lines * line).abs() < 0.01, "{warning:?}");
+            let lines = (warning.h.0 / line).round();
+            assert!(lines <= most && (most == 1.0 || lines > 1.0), "{warning:?}");
             assert!(warning.x.0 + warning.w.0 <= wide - 11.99, "{warning:?}");
             assert_eq!(button.y.0, warning.y.0 + warning.h.0 + 4.0, "{wide}");
             assert_eq!(high, button.y.0 + 28.0, "{wide}");

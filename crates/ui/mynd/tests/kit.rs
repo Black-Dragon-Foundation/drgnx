@@ -308,6 +308,30 @@ fn a_quiet_button_has_no_surface_and_a_cap_makes_its_button_wider() {
     );
 }
 
+/// The cap in a small button leaves the focus ring (2 px, and a line of 1) and a px of ground free on each side.
+#[test]
+fn the_cap_in_a_button_that_has_the_focus_does_not_touch_the_ring() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run")
+            .small()
+            .cap("\u{21b5}")
+            .shows(State::Focus);
+    });
+    let focus = t.colour(Token::Focus).to_argb();
+    let rings: Vec<(u32, glitnir::geom::Rect)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Ring { rect, argb, .. } => Some((*argb, *rect)),
+            _ => None,
+        })
+        .collect();
+    let around = rings.iter().find(|r| r.0 == focus).expect("the ring").1;
+    let cap = rings.iter().min_by_key(|r| r.1.w).expect("the cap").1;
+    assert!(cap.y - around.y >= 4, "{cap:?} in {around:?}");
+    assert!(around.y + around.h - cap.y - cap.h >= 4, "{cap:?}");
+    assert!(around.x + around.w - cap.x - cap.w >= 4, "{cap:?}");
+}
+
 #[test]
 fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
     let (prims, _, t) = drawn(|ui| {

@@ -528,7 +528,6 @@ impl Emit<'_> {
         let whole = r;
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
         // the text of a file ends before it, bar or not (the current line's surface goes on to the edge)
-        let total = super::drawn_lines(doc) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         let bar = if numbers {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
@@ -564,6 +563,8 @@ impl Emit<'_> {
         let own = view.cursors.get(me, buf).unwrap_or_default();
         let caret = own.first().map(|s| s.head);
         sync_map(p, buf, view, cfg, caret)?;
+        // the one scale of the scroll bar and of the marks on it: the rows of the display, where a fold is one
+        let total = p.map.as_ref().map_or(1, DisplayMap::display_lines).max(1);
         let top_line = view.scroll.top_line;
         if let Some(lines) = nav::lines_from(buf, top_line) {
             let cursor = caret.map(|c| {
@@ -1030,14 +1031,23 @@ impl Emit<'_> {
                 continue;
             }
             let at = map.to_display(buf, *head);
-            let across = x_of(at.row, at.col);
+            let edges = columns.row(at.row);
+            let across = edges
+                .caret_x(at.col, bar_w)
+                .saturating_sub(edges.edge_of(left));
             if !shown(at.row) || across < 0 || across > r.w {
                 continue;
             }
             let bar = Rect::new(Px(r.x + across), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
                 if lit {
-                    // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour
+                    // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour; a quiet one while
+                    // the keys are not here
+                    let ink = if vin.focused {
+                        Token::Fg
+                    } else {
+                        Token::Subtle
+                    };
                     let one = Rect::new(
                         Px(bar.x),
                         Px(bar.y + Lp(CARET_TOP).to_px(s).0),
@@ -1048,7 +1058,7 @@ impl Emit<'_> {
                         id: row_id(name, at.row, 2),
                         rect: one.intersect(&clip),
                         radius: 0.0,
-                        fill: self.theme.colour(Token::Fg).to_argb(),
+                        fill: self.theme.colour(ink).to_argb(),
                     });
                     drawn.carets.push(self_lp(one, eff));
                     if vin.focused && caret == Some(*head) {
@@ -1112,17 +1122,20 @@ impl Emit<'_> {
                 .then(|| (line.buffer_line + 1).to_string());
             texts.push((line, row_r, number));
         }
+        // where the display row ROW is on the bar, for a mark HIGH px high
+        let on_bar = |row: u64, high: i32| {
+            let middle = ((row as f64 + 0.5) / total as f64 * f64::from(r.h)) as i32;
+            (middle - high / 2).clamp(0, (r.h - high).max(0))
+        };
         // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
         let mut marks: Vec<i32> = Vec::new();
         if bar > 0 && total > fit && own.len() > 1 {
-            let rows = map.display_lines().max(1) as f64;
             let high = Lp(MARK_HIGH).to_px(s).0.max(1);
             for head in &heads {
                 let row = map
                     .row_of_char(buf, *head)
                     .unwrap_or_else(|| map.row_of_line(buf.line_of_char(*head)));
-                let middle = ((row as f64 + 0.5) / rows * f64::from(r.h)) as i32;
-                marks.push((middle - high / 2).clamp(0, (r.h - high).max(0)));
+                marks.push(on_bar(row, high));
             }
             marks.sort_unstable();
             marks.dedup();
@@ -1130,13 +1143,11 @@ impl Emit<'_> {
         // one mark for each block of lines from the disk
         let mut came_marks: Vec<i32> = Vec::new();
         if bar > 0 && total > fit {
-            let rows = map.display_lines().max(1) as f64;
             let high = Lp(CAME_MARK.1).to_px(s).0.max(1);
             for c in doc.came_some(usize::try_from(r.h / high).unwrap_or(0)) {
                 let line = c.rows.start + c.rows.len() / 2;
                 let row = map.row_of_line(line.min(buf.lines().saturating_sub(1)));
-                let middle = ((row as f64 + 0.5) / rows * f64::from(r.h)) as i32;
-                came_marks.push((middle - high / 2).clamp(0, (r.h - high).max(0)));
+                came_marks.push(on_bar(row, high));
             }
             came_marks.dedup();
         }
@@ -1450,7 +1461,8 @@ pub(crate) fn excerpt_lines(x: &skjal::Excerpts, docs: &Docs) -> Vec<String> {
 }
 
 /// Pane P's display map of VIEW for CFG, caught up with BUF: made again when the width or the cell changed, synced
-/// when it is older than its buffer; the preedit is its inlay at the user's caret.
+/// when it is older than its buffer; the preedit is its inlay at the user's caret. The view may go as far as the rows of
+/// the map go, also before a frame draws them.
 pub(super) fn sync_map(
     p: &mut Pane,
     buf: &Buffer,
@@ -1471,6 +1483,9 @@ pub(super) fn sync_map(
     match (&p.preedit, caret) {
         (Some(t), Some(at)) => map.set_inlay(at, t),
         _ => map.clear_inlay(),
+    }
+    if let Some(seen) = &mut p.seen {
+        seen.total = map.display_lines().max(1);
     }
     Ok(())
 }

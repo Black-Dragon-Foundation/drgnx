@@ -92,7 +92,7 @@ impl Fonts {
         let chain = inner.disc.chain(&key);
         let (mut ascent, mut descent) = (0, 0);
         if let Some(c) = chain.first()
-            && let Some(i) = inner.faces.open(b, &c.file, c.index, rf.weight)
+            && let Some(i) = inner.faces.open(b, c, (rf.weight, rf.italic && c.upright))
         {
             let face = inner.faces.get(i);
             let k = size / face.upem;
@@ -189,7 +189,7 @@ pub fn advance(
 
 /// Whether text of role R joins letters into ligatures: code does not (the look's `.code`).
 fn ligatures(r: Role) -> bool {
-    !matches!(r, Role::Code | Role::CodeItalic)
+    !matches!(r, Role::Code | Role::CodeItalic | Role::Compare)
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).

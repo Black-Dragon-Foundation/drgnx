@@ -657,13 +657,21 @@ proptest! {
                     }
                     Do::Mine(back) if matches!(d.state(), DocState::Conflicted { .. }) => {
                         let asked = d.state().clone();
-                        d = crate::disk::keep_mine(b, d);
-                        let dirty = matches!(d.state(), DocState::Dirty { .. });
-                        prop_assert!(dirty);
                         let same_lines = matches!(
                             asked,
                             DocState::Conflicted { why: Conflict::DiskChanged { .. }, .. }
                         );
+                        d = crate::disk::keep_mine(b, d);
+                        // with every step taken back there is no line of the user's to keep
+                        if matches!(d.state(), DocState::Clean { .. }) {
+                            prop_assert!(same_lines && before == base, "a text is lost");
+                            let file = eitri::fs::read_to_string(b, &path).expect("the file");
+                            prop_assert_eq!(&text(&d), &file);
+                            base = file;
+                            continue;
+                        }
+                        let dirty = matches!(d.state(), DocState::Dirty { .. });
+                        prop_assert!(dirty);
                         if back && same_lines {
                             undo(&mut d, b);
                             prop_assert_eq!(text(&d), before);

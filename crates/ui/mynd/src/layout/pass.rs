@@ -94,7 +94,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Muted => (TextRole::Ui, mot::Token::Muted),
         Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
         Style::Code => (TextRole::Code, mot::Token::Fg),
-        Style::SmallCode => (TextRole::SmallCode, mot::Token::Fg),
+        Style::Compare => (TextRole::Compare, mot::Token::Fg),
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
         Style::Display => (TextRole::Display, mot::Token::Fg),
         Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
@@ -667,7 +667,8 @@ impl<'a> Pass<'a> {
 
     /// A strip: an icon, words and buttons. All on one line, the buttons at the right, when they fit; else the buttons go
     /// below the words, at the left, on as many lines as they need, and the words have what the icon leaves. A button is
-    /// never cut. A text after the words is one that must be read: it goes to a line of its own under them.
+    /// never cut. A text after the words is one that must be read: when the two do not fit on one line, it goes to a line of
+    /// its own under them.
     fn strip(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
         use crate::kit::size;
         let p = pad_of(self.tree, b);
@@ -710,15 +711,19 @@ impl<'a> Pass<'a> {
             let room = room.unwrap_or(whole);
             // the words, in what is before them on their line
             let before = sizes.first().map_or(0.0, |s| s.0 + gap);
-            for (size, k) in sizes.iter_mut().zip(&kids).take(head).skip(1) {
-                let w = Some((room - before).max(0.0));
-                *size = self.lay(b2, *k, Cons { w, h: None });
+            // the text after the words stays beside them while the two fit
+            let beside = own && before + sizes[1].0 + size::S1 + sizes[2].0 <= room;
+            if !beside {
+                for (size, k) in sizes.iter_mut().zip(&kids).take(head).skip(1) {
+                    let w = Some((room - before).max(0.0));
+                    *size = self.lay(b2, *k, Cons { w, h: None });
+                }
             }
             let tall = |s: &[(f32, f32)]| s.iter().map(|s| s.1).fold(0.0f32, f32::max);
-            let first = &sizes[..head.min(2)];
+            let first = &sizes[..if beside { head } else { head.min(2) }];
             let (mut x, mut y, mut line) = (0.0, size::STRIP_PAD, tall(first));
             for (i, s) in sizes.iter().enumerate() {
-                if own && i == 2 {
+                if own && i == 2 && !beside {
                     x = before;
                     y += line + size::S1;
                     line = s.1;
@@ -728,7 +733,7 @@ impl<'a> Pass<'a> {
                     line = tall(&sizes[i..]);
                 }
                 at.push((p.left + x, y + (line - s.1) / 2.0));
-                x += s.0 + gap;
+                x += s.0 + after(i);
             }
             y + line + size::STRIP_PAD
         };

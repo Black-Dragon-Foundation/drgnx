@@ -669,7 +669,14 @@ impl Emit<'_> {
                             Lp(pad).to_px(s).0,
                         )?;
                         if let Some(key) = &n.mods.cap {
-                            self.cap(b2, name, key, fg, Placed { r, clip }, Lp(pad).to_px(s).0)?;
+                            use crate::kit::size;
+                            let high = if n.mods.small {
+                                size::KEY_SMALL
+                            } else {
+                                size::KEY
+                            };
+                            let room = (Lp(pad).to_px(s).0, Lp(high).to_px(s).0);
+                            self.cap(b2, name, key, fg, Placed { r, clip }, room)?;
                         }
                     }
                 }
@@ -938,8 +945,8 @@ impl Emit<'_> {
         Ok(Some(Prim::Text { id, run }))
     }
 
-    /// The cap of the key KEY at the right end of button NAME, which is at R with ROOM px at its sides: the button's own
-    /// colour FG at 70 % (the look's `.btn .k`).
+    /// The cap of the key KEY at the right end of button NAME, which is at R with ROOM px at its sides, HIGH px high: the
+    /// button's own colour FG at 70 % (the look's `.btn .k`).
     fn cap(
         &mut self,
         b: &saman::Blocking,
@@ -947,7 +954,7 @@ impl Emit<'_> {
         key: &str,
         fg: Token,
         Placed { r, clip }: Placed,
-        room: i32,
+        (room, high): (i32, i32),
     ) -> villa::Result<()> {
         let s = self.scale;
         let role = TextRole::Caption;
@@ -956,7 +963,6 @@ impl Emit<'_> {
         let ink = ink.to_argb();
         let pad = Lp(crate::kit::size::KEY_PAD).to_px(s).0;
         let wide = self.cache.get(b, self.fonts, role, key, None, s).width() + 2 * pad;
-        let high = Lp(crate::kit::size::KEY).to_px(s).0;
         let rect = Rect::new(
             Px(r.x + r.w - room - wide),
             Px(r.y + (r.h - high) / 2),

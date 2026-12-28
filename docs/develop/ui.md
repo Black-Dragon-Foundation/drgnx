@@ -65,10 +65,11 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
-| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it goes to a row under the words, and never away. A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it |
+| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it, low enough to leave the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `small-code` (the code font, 12 px) and `mark` (the code font, 11 px 600).
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `small-code` (the code font, 12 px),
+`compare` (the code font, 12.5 px on 21 px lines, for a compare view) and `mark` (the code font, 11 px 600).
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's

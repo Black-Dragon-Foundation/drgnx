@@ -31,7 +31,7 @@ pub enum Indent {
 
 impl Indent {
     /// The indent of a text that has none yet.
-    const NEW: Indent = Indent::Spaces(4);
+    pub const NEW: Indent = Indent::Spaces(4);
 
     /// How many columns one level is.
     fn level(self) -> usize {

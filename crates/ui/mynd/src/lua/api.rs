@@ -254,7 +254,7 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "muted" => Style::Muted,
                     "subtle" => Style::Subtle,
                     "code" => Style::Code,
-                    "small-code" => Style::SmallCode,
+                    "compare" => Style::Compare,
                     "heading" => Style::Heading,
                     "display" => Style::Display,
                     "italic" => Style::Italic,

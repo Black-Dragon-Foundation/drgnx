@@ -99,7 +99,8 @@ pub(crate) struct Pane {
 /// What a view's last frame drew, logical px.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Seen {
-    /// The rows that are whole in the view, and all the rows of the text.
+    /// The rows that are whole in the view, and all the rows of the display: a fold is one, a wrapped line is several. The
+    /// scroll bar, the marks on it and each scroll count these rows, not the lines of the file.
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,

@@ -67,8 +67,8 @@ pub enum Style {
     Muted,
     Subtle,
     Code,
-    /// Code in the small size (12 px): a compare view.
-    SmallCode,
+    /// A line of a compare view: the code font, 12.5 px.
+    Compare,
     Heading,
     /// A page's title (the look's page `h1`).
     Display,

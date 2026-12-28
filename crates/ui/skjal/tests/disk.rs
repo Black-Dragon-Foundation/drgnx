@@ -332,6 +332,24 @@ fn a_choice_that_brings_no_lines_is_taken_back_by_one_undo_too() {
     .unwrap();
 }
 
+/// The user took every step back while the question stands: "Keep mine" has no line of theirs, so the file's text comes.
+#[test]
+fn keep_mine_of_a_text_with_every_step_taken_back_is_the_files_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (mut d, path) = on_main(b, &sb, "one\n");
+        typed(&mut d, b, 0, "1 ");
+        write(b, &path, "uno\n");
+        d = crash(b, &sb, d, &path);
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        assert_eq!(text(&d), "one\n");
+        d = keep_mine(b, d);
+        assert_eq!(text(&d), "uno\n");
+        is_clean(&d);
+    })
+    .unwrap();
+}
+
 /// A kept text of which nobody knows what it was made on: no merge is possible, and the document says so.
 #[test]
 fn with_no_base_keep_mine_keeps_the_whole_text() {

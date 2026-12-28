@@ -90,12 +90,18 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
         MINE => Some(("+", Token::Ok, Token::OkTint, Token::AddBg)),
         _ => None,
     };
+    // a number on a red or a green ground is a step brighter, so that it is as easy to read
+    let number = if side.is_some() {
+        Token::Muted
+    } else {
+        Token::Subtle
+    };
     let mut row = ui.row(move |ui| {
         ui.row(move |ui| {
             ui.spacer();
             ui.text(move |r| it.number(r).to_string())
-                .style(mynd::Style::SmallCode)
-                .colour(Token::Subtle);
+                .style(mynd::Style::Compare)
+                .colour(number);
         })
         .width(Lp(NUMBER))
         .pad(mynd::Pad {
@@ -105,13 +111,14 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
             bottom: 0.0,
         });
         ui.row(move |ui| {
+            // the minus of the code font is as short as a hyphen: the signs are of the interface font
             if let Some((sign, colour, ..)) = side {
-                ui.label(sign).style(mynd::Style::SmallCode).colour(colour);
+                ui.label(sign).colour(colour);
             }
         })
         .width(Lp(SIGN));
         ui.text(move |r| it.text(r))
-            .style(mynd::Style::SmallCode)
+            .style(mynd::Style::Compare)
             .cut();
     });
     row.centre()
@@ -173,7 +180,8 @@ fn groups(hunks: Vec<Hunk>, end: usize) -> Vec<(Range<usize>, Vec<Hunk>)> {
 }
 
 /// What the view says when "Keep all of mine" would take away the lines that only the file has.
-const WHOLE_NOTE: &str = "\"Keep all of mine\" removes the red lines from the file when you save.";
+const WHOLE_NOTE: &str =
+    "\u{201c}Keep all of mine\u{201d} removes the red lines from the file when you save.";
 
 /// The row that says TEXT over the lines.
 fn heading_row(text: String) -> CompareRow {
