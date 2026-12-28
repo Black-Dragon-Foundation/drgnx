@@ -32,5 +32,6 @@ mod render;
 mod scene;
 mod settings;
 mod start;
+mod thumb;
 mod ui_scene_file;
 mod windows;

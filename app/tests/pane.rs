@@ -21,7 +21,7 @@ pub(crate) fn read_done(b: &saman::Blocking, rt: &saman::Executor, app: &mut App
 
 /// An editor that was started with the file NAME of bytes TEXT, drawn once; the file's path. GONE: the file is deleted
 /// after the editor knows its project and before its tab opens.
-fn started(
+pub(crate) fn started(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
