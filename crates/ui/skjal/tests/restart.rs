@@ -182,7 +182,8 @@ fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
         drop(d.save_job().expect("the job"));
         eitri::fs::write(b, &path, "hello world").expect("the write landed");
         d.save_failed(&skjal::SaveFailed {
-            error: villa::Error::io("a folder was not synced".to_string()),
+            error: Box::new(villa::Error::io("a folder was not synced".to_string())),
+            why: None,
             found: Some(Some(skra::content_hash(b"hello world"))),
             written: true,
         })

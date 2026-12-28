@@ -146,8 +146,13 @@ impl App {
         }
     }
 
-    /// [`App::save_command`] in view VIEW, at once.
+    /// [`App::save_command`] in view VIEW, at once. While the strip asks what to do with the file, nothing is written.
     pub(crate) fn save_in(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
+        if let Some(tab) = self.tab_of_view(view)
+            && self.save_asks(os, tab)
+        {
+            return Ok(self.all_dirty());
+        }
         self.save_view(view)?;
         Ok(self.edited(os, view))
     }

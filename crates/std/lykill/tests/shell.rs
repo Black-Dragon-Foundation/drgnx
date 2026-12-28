@@ -198,7 +198,7 @@ fn the_shipped_profiles_read_clean() {
         // the palette's and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
         // cursors among them), the keys that change text and lines, undo and save, those that move the focus, and the
         // vscode profile's quick open and folder
-        let want = if name == "emacs" { 88 } else { 79 };
+        let want = if name == "emacs" { 89 } else { 80 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

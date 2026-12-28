@@ -274,11 +274,17 @@ lines until the next change that differs there.
 
 | What happens | What the user sees |
 |---|---|
-| The file changes | the new text; with text that is not saved, that text stays, one notice says so, and a save is refused |
+| The file changes and nothing is unsaved | the new text |
+| The file changes on other lines than the unsaved text | the new lines come in, with marks |
+| The file changes on the same lines, on another branch, or cannot be compared | the unsaved text stays, and the strip asks |
 | The file is cut short | the new text and one notice |
-| The file is deleted | the last text stays, one warning, and the tab's name crossed out; it is read again when the file comes back |
+| The file is deleted | the last text stays, and the tab's name is crossed out; with nothing unsaved one warning, else the strip; it is read again when the file comes back |
 | A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |
-| A later read of a file that shows fails | the last text stays, and one notice says why |
+| A later read of a file that shows fails, with nothing unsaved | the last text stays, and one notice says why |
+
+What a document does with a new text of its file is in [documents](documents.md), "The file changed". The view draws the
+blocks that came in (`Document::came_lines`, `crates/ui/mynd/src/view/rows.rs`): a ground for the lines, a bar where lines
+went away, and marks on the scroll bar. A block has no marks any more when the user's main cursor comes to it.
 
 The end of a watch or of a file's mapping can wait for a folder that does not answer, so a closed file is let go on a
 thread of its own. A tab that closes stops its read.
@@ -286,6 +292,27 @@ thread of its own. A tab that closes stops its read.
 `App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark. A notice is dismissed by its close
 button (`notices.dismiss`).
 
+## The strip
+
+`app/src/strip.rs` says what happened to the file of a text that is not saved. The document's state is the only truth:
+`ask_of` gives the question from it, and the strip, the words of the status bar and the notice are made from that. The part is
+`app/chrome/strip.luau`, between the tabs and the breadcrumb of each group. Its model (`Strip`) is written by
+`Chrome::sync_groups`. So each pane of the file has the strip, and one choice ends all of them.
+
+- **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
+  the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
+- **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button. A save that
+  failed is another question: there a save tries again.
+- **The keys.** `strip.focus` goes to the first button. Enter in the text types a new line, always. Esc in the strip goes back
+  to the text (`App::leave_strip`).
+- **A narrow pane.** `ui.strip` gives way in a fixed order: the buttons go to a second row, the second sentence goes, then the
+  names end in an ellipsis. A button is never cut.
+- **The compare view** (`app/src/pane/compare.rs`) takes the place of the text in one tab. Its rows are made off the UI thread
+  and are of the texts of now: `App::sync_compares` asks again when a text is another one. A change shows one line before it
+  and two after it. A line shows 2,000 characters at most, and a view 5,000 rows.
+- **Files that no pane shows** have one notice (`App::say_changed`), again for each new question. `file.open-changed` opens the
+  file, or a list when there are more.
+- **Kept texts** (`app/src/kept.rs`) is a list in the palette's card. The folder is read each time the list opens.
 ## Huge files
 
 A jump to a line that the start of a file does not have yet is kept by the view (`Documents::goto_line`): the cursor goes

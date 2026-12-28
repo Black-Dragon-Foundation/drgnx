@@ -150,6 +150,11 @@ path). The hub takes a journal for an open project when the file is in that proj
 checkout below it (`laekr::streams::journals::is_of`). A journal that names no file is of no project, and nobody gets its
 text. `Service::unsaved_texts` reads the same folder, so an agent's search and commit see what the editor has not saved.
 
+**Kept texts.** A text that the user did not save and that left its window is a file of its own, `kept/<id>.text` beside the
+journals (`skra::KeptText`): the file's path, the git head, why and when, how many lines are different, the text that it was
+made on, and the text. It is on the disk before its document lets go of it. A list reads only the first frame of each file. A
+text that is back in its document gets the ending `.back` and is in no list. Nothing deletes a kept text.
+
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

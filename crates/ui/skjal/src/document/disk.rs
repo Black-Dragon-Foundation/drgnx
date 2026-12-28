@@ -29,6 +29,7 @@ use skra::{
 use skra::{EventId, Version, WriterId, content_hash, content_hash_of};
 use vefr::{Anchor, Bias, Edit, Rope};
 
+use super::moves::moves;
 use super::{Document, NewStep, Slot, now_ms, step_in};
 use crate::delta::Delta;
 use crate::head::{Git, place};
@@ -337,6 +338,13 @@ pub struct StagedDisk {
 impl StagedDisk {
     fn head(&self) -> Option<Head> {
         self.git.as_ref().and_then(|g| g.head.clone())
+    }
+
+    /// For each of PLACES, a char of the text as it is now: where a cursor in lines that change goes; none for the others,
+    /// which move with the text.
+    pub fn moves(&self, places: &[usize]) -> Vec<Option<usize>> {
+        let edits = self.step.as_ref().map_or(&[][..], |s| &s.edits);
+        moves(edits, places)
     }
 }
 
@@ -656,6 +664,10 @@ impl Document {
                 hash: None,
                 head: now.git.as_ref().and_then(|g| g.head.clone()),
             },
+            // the user puts it back: the next save makes it
+            Found::Gone if self.disk.is_none() && matches!(self.state, DocState::Dirty { .. }) => {
+                return Ok(None);
+            }
             Found::Gone => Conflict::Gone,
             Found::Unreadable { why, .. } => Conflict::Unreadable { why: why.clone() },
         };
@@ -908,6 +920,8 @@ impl Document {
     /// The lines of STEP, which the buffer has now, came in from the disk.
     fn mark(&mut self, step: &Step) -> villa::Result<()> {
         let mut shift = 0isize;
+        // the edits go from the last place to the first: the blocks are in the order of the text, and none touches another
+        let mut fresh: Vec<(Range<usize>, Came)> = Vec::with_capacity(step.edits.len());
         for e in step.edits.iter().rev() {
             let (del, ins) = (e.del.chars().count(), e.ins.chars().count());
             let at = e.at.saturating_add_signed(shift);
@@ -919,23 +933,30 @@ impl Document {
                 lines: lines(&e.del).max(lines(&e.ins)),
                 gone: e.ins.is_empty(),
             };
-            // a later change of the same lines takes the place of the mark that is there
-            let rows = self.rows_of(&block)?;
-            let mut stay = Vec::with_capacity(self.came.len() + 1);
-            for old in std::mem::take(&mut self.came) {
-                let is = self.rows_of(&old)?;
-                let apart = if is.is_empty() || rows.is_empty() {
-                    is.end < rows.start || is.start > rows.end
-                } else {
-                    is.end <= rows.start || is.start >= rows.end
-                };
-                if apart {
-                    stay.push(old);
-                }
-            }
-            stay.push(block);
-            self.came = stay;
+            fresh.push((self.rows_of(&block)?, block));
         }
+        // a later change of the same lines takes the place of the mark that is there
+        let apart = |is: &Range<usize>, rows: &Range<usize>| {
+            if is.is_empty() || rows.is_empty() {
+                is.end < rows.start || is.start > rows.end
+            } else {
+                is.end <= rows.start || is.start >= rows.end
+            }
+        };
+        let mut all = Vec::with_capacity(self.came.len() + fresh.len());
+        for old in std::mem::take(&mut self.came) {
+            let is = self.rows_of(&old)?;
+            let near = fresh.partition_point(|(rows, _)| rows.end < is.start);
+            let mut near = fresh[near..]
+                .iter()
+                .take_while(|(rows, _)| rows.start <= is.end);
+            if near.all(|(rows, _)| apart(&is, rows)) {
+                all.push((is, old));
+            }
+        }
+        all.append(&mut fresh);
+        all.sort_by_key(|(rows, _)| (rows.start, rows.end));
+        self.came = all.into_iter().map(|(_, block)| block).collect();
         Ok(())
     }
 
@@ -949,39 +970,69 @@ impl Document {
         Ok(first..self.buffer.line_of_char(end - 1) + 1)
     }
 
+    fn came_of(&self, c: &Came) -> Option<CameLines> {
+        Some(CameLines {
+            rows: self.rows_of(c).ok()?,
+            lines: c.lines,
+        })
+    }
+
+    /// The blocks of `came` that have a line of ROWS or stand at its edge: the blocks are in the order of the text, so only
+    /// those near ROWS are looked at.
+    fn came_near(&self, rows: &Range<usize>) -> Range<usize> {
+        let is = |c: &Came| self.rows_of(c).unwrap_or(0..0);
+        let first = self.came.partition_point(|c| is(c).end < rows.start);
+        let near = self.came[first..].partition_point(|c| is(c).start <= rows.end);
+        first..first + near
+    }
+
     /// The lines that came in from the disk beside the unsaved text and that the user has not been to yet, in the order
     /// of the text.
     pub fn came_lines(&self) -> Vec<CameLines> {
-        let mut out: Vec<CameLines> = self
-            .came
-            .iter()
-            .filter_map(|c| {
-                Some(CameLines {
-                    rows: self.rows_of(c).ok()?,
-                    lines: c.lines,
-                })
-            })
-            .collect();
-        out.sort_by_key(|c| c.rows.start);
-        out
+        self.came.iter().filter_map(|c| self.came_of(c)).collect()
+    }
+
+    /// [`Document::came_lines`] at the lines ROWS: a picture of a part of the text asks for no more.
+    pub fn came_at(&self, rows: Range<usize>) -> Vec<CameLines> {
+        let near = self.came_near(&rows);
+        let blocks = self.came[near].iter();
+        blocks.filter_map(|c| self.came_of(c)).collect()
+    }
+
+    /// About MOST of [`Document::came_lines`], from the whole text: what a scroll bar has room for.
+    pub fn came_some(&self, most: usize) -> Vec<CameLines> {
+        let step = self.came.len().div_ceil(most.max(1)).max(1);
+        let blocks = self.came.iter().step_by(step);
+        blocks.filter_map(|c| self.came_of(c)).collect()
+    }
+
+    /// How many lines came in from the disk that the user has not been to yet: those that went away count.
+    pub fn came_count(&self) -> usize {
+        self.came.iter().map(|c| c.lines).sum()
     }
 
     /// The user's main cursor is on the line ROW now: the block that came in there needs no mark any more. Whether one went.
     pub fn went_to(&mut self, row: usize) -> bool {
-        let before = self.came.len();
-        if before == 0 {
-            return false;
-        }
-        let mut came = std::mem::take(&mut self.came);
-        came.retain(|c| {
+        let near = self.came_near(&(row..row + 1));
+        let there = |c: &Came| {
             let rows = self.rows_of(c).unwrap_or(0..0);
             // where lines went away, the line before them and the one after are its place
-            let there = rows.contains(&row)
-                || rows.is_empty() && (row == rows.start || row + 1 == rows.start);
-            !there
-        });
-        self.came = came;
-        self.came.len() != before
+            rows.contains(&row) || rows.is_empty() && (row == rows.start || row + 1 == rows.start)
+        };
+        let goes: Vec<usize> = near.filter(|i| there(&self.came[*i])).collect();
+        for i in goes.iter().rev() {
+            self.came.remove(*i);
+        }
+        !goes.is_empty()
+    }
+
+    /// [`Document::went_to`] for the line that holds the char AT.
+    pub fn went_to_char(&mut self, at: usize) -> bool {
+        if self.came.is_empty() {
+            return false;
+        }
+        let at = at.min(self.buffer.len_chars());
+        self.went_to(self.buffer.line_of_char(at))
     }
 
     /// Whether the text is the file's, char for char.

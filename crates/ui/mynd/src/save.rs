@@ -87,19 +87,24 @@ pub fn run(
     Ok(())
 }
 
+/// The notice of a save that found another text at its path and set it aside: KEPT says where.
+pub fn kept_beside(kept: String) -> tidindi::Notice {
+    tidindi::Notice {
+        source: "editor".into(),
+        level: tidindi::Level::Warning,
+        title: "The file was saved, and a text is kept beside it.".into(),
+        text: kept,
+        ..tidindi::Notice::default()
+    }
+}
+
 /// What a finished save has to say, posted on NOTICES. A failure that the state of the document SAYS is no notice: the view
 /// of the text shows it. Whether the save came to its end.
 fn post(res: Ended, says: bool, notices: &Notices) -> bool {
     match res {
         Ok(None) => true,
         Ok(Some(kept)) => {
-            notices.post(tidindi::Notice {
-                source: "editor".into(),
-                level: tidindi::Level::Warning,
-                title: "The file was saved, and a text is kept beside it.".into(),
-                text: kept,
-                ..tidindi::Notice::default()
-            });
+            notices.post(kept_beside(kept));
             true
         }
         Err(failed) => {

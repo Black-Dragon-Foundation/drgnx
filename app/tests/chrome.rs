@@ -615,16 +615,17 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
     .unwrap();
 }
 
-/// A save runs on the work pool: a finished save wakes the loop, and the loop takes its result and posts the save's failure
-/// on the app's own notices, once, before the next frame. (The write fails because its folder is gone.)
+/// A save runs on the work pool: a finished save wakes the loop, and the loop takes its result. A file that is gone is no
+/// notice of the save: its document says it, and the strip above the text asks what to do.
 #[test]
-fn a_finished_save_wakes_the_loop_and_a_failure_is_one_notice() {
+fn a_finished_save_wakes_the_loop_and_its_document_says_what_failed() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         eitri::replace_file(b, &path, b"hello\n").unwrap();
         let mut app = shown(b, (1440, 900));
         let doc = skjal::Document::open_file(b, &path, false).unwrap();
+        let id = doc.id;
         let view = app.open_text_view(doc).unwrap();
         drop(dir);
         app.save_view(view).unwrap();
@@ -650,9 +651,12 @@ fn a_finished_save_wakes_the_loop_and_a_failure_is_one_notice() {
         assert_eq!(told, vec![Msg::Saved]);
         assert!(changed.redraws(), "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 0, "the wake did not take the save");
-        assert_eq!(app.notices().len(), 1, "the failed write is one notice");
-        next_frame(b, &mut app);
-        assert_eq!(app.notices().len(), 1, "a later frame took the save again");
+        assert!(app.notices().is_empty(), "the strip says it");
+        let state = app.state_of(id).unwrap();
+        assert!(
+            matches!(&state, skjal::DocState::Conflicted { why, .. } if why.is_gone()),
+            "{state:?}"
+        );
     })
     .unwrap();
 }

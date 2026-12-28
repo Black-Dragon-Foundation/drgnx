@@ -186,7 +186,7 @@ pub const ICONS: [&str; 10] = [
 pub(crate) fn file_icon(name: &str) -> &'static str {
     match name.rsplit('.').next() {
         Some("rs" | "luau" | "lua" | "zig" | "c" | "h" | "py" | "js" | "ts" | "sh") => "file-code",
-        Some("md" | "toml" | "txt" | "json" | "yaml" | "yml") => "file-text",
+        Some("md" | "toml" | "txt" | "log" | "json" | "yaml" | "yml") => "file-text",
         _ => "file",
     }
 }

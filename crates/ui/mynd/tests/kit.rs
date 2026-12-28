@@ -258,6 +258,41 @@ fn a_button_draws_its_surface_ring_and_focus_in_the_looks_tokens() {
 }
 
 #[test]
+fn a_quiet_button_has_no_surface_and_a_cap_makes_its_button_wider() {
+    let (prims, _, _) = drawn(|ui| {
+        ui.command_button("a.run").small().quiet();
+    });
+    let (fills, rings) = surfaces(&prims);
+    assert!(fills.is_empty() && rings.is_empty(), "{fills:?} {rings:?}");
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run")
+            .small()
+            .quiet()
+            .shows(State::Hover);
+    });
+    assert_eq!(
+        surfaces(&prims).0.first().map(|f| f.0),
+        Some(t.colour(Token::Hover).to_argb())
+    );
+    let all = boxes(|ui| {
+        ui.row(|ui| {
+            ui.command_button("a.run").small();
+            ui.command_button("a.run").small().cap("\u{21b5}");
+        });
+    });
+    let buttons = all.iter().filter(|x| x.kind == "button");
+    let sizes: Vec<(f32, f32)> = buttons.map(|x| (x.rect.w.0, x.rect.h.0)).collect();
+    let [(plain, _), (capped, _)] = sizes[..] else {
+        panic!("two buttons: {sizes:?}");
+    };
+    assert!(sizes.iter().all(|s| s.1 == 22.0), "{sizes:?}");
+    assert!(
+        capped >= plain + 20.0,
+        "10 to the cap, and the cap: {sizes:?}"
+    );
+}
+
+#[test]
 fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
     let (prims, _, t) = drawn(|ui| {
         ui.chip(None, None, "c");

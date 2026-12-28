@@ -263,6 +263,8 @@ pub(crate) struct Mods {
     /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
     /// the theme has `rings = "current"` (high contrast): the look's `currentColor` ring on a tinted item.
     pub ring_current: bool,
+    /// The surface in the place of `fill` in such a theme.
+    pub fill_current: Option<mot::Token>,
     /// The block takes the window's focus at the first frame in which the window has none (a page's first action).
     pub autofocus: bool,
     pub round: Option<mot::Token>,

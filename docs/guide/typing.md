@@ -127,6 +127,52 @@ A notice says why, one time for each tab:
 
 ## When a different program changes the file
 
-- With no unsaved text of yours, the editor shows the new text.
-- With unsaved text, your text stays, and a notice says that the file changed. A save is refused then, so that nothing
-  is lost. You cannot choose between the two texts yet.
+With no unsaved text of yours, the editor shows the new text. An undo still takes back only what you typed.
+
+With unsaved text, the editor compares the lines:
+
+- **Other lines changed.** They come in beside your text, and nothing asks. They have a blue ground, a short line shows where
+  lines went away, and the status bar says "3 lines changed on disk". The marks of a block go when your cursor comes to it,
+  and all of them go when you save. An undo never takes these lines out.
+- **The same lines changed**, or the file cannot be compared. Your text stays, and a line above it, the strip, asks what to
+  do. You can type on while it asks. Nothing is written before you choose: a save moves the keys to the strip.
+
+| The strip says | You can choose |
+|---|---|
+| the file changed on disk | "See both", "Keep mine", "Keep the file's" |
+| it is different on another branch | "Compare", "Keep my text", "Show the file" |
+| it is not on that branch | "Keep my text", "Close the tab" |
+| it is not on disk any more | "Put the file back", "Close the tab" |
+| it is not text now, or too large to compare | "See your text", "Keep mine", "Keep the file's" |
+| it cannot be read | "See your text", "Try again" |
+| it is not saved, and why | "Try again" |
+
+- "See both" and "Compare" show the changed lines in the place of the text: red is the file, green is your text. Press the
+  button again, or `escape`, to go back.
+- "Keep mine" and "Keep my text" end the question. The file changes when you save: then it has your text.
+- "Put the file back" keeps your text too. The file is there again when you save.
+- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
+- When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
+  back by itself.
+
+| To | Command | VS Code | Emacs |
+|---|---|---|---|
+| go to the strip; `tab` goes to its next button, `escape` back to the text | `strip.focus` | `ctrl+f6` | `C-f6` |
+| compare | `file.compare` | | |
+| keep your text | `file.keep-mine` | | |
+| keep the file's text | `file.keep-disk` | | |
+| close the tab of a file that is gone | `file.close-changed` | | |
+| look at the file again | `file.look-again` | | |
+| open the files that ask and that no pane shows | `file.open-changed` | | |
+| see the kept texts | `file.show-kept` | | |
+
+The commands with no key are in [the palette](palette.md), and you can give them one ([settings](settings.md)).
+
+When the file is in no pane, a notice says that it changed, one time for each question. The status bar says it too, for as
+long as a file asks: click the words to open the file, or the list when there are more.
+
+## Kept texts
+
+`file.show-kept` lists the texts that you did not save and that left their window: the file, how many lines are different, why
+it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
+kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).

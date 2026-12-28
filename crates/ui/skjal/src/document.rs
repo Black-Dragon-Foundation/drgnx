@@ -25,6 +25,7 @@ use crate::seq::SeqSpace;
 use crate::state::{DocEvent, DocState, ReadOnlyWhy};
 
 mod disk;
+mod moves;
 mod replay;
 
 pub use disk::{
@@ -257,7 +258,8 @@ impl SaveJob {
                 return Err(SaveFailed {
                     found: Some(refused.found),
                     written: refused.written,
-                    error: refused.into(),
+                    why: words_of(&refused.why),
+                    error: Box::new(refused.into()),
                 });
             }
         };
@@ -277,10 +279,25 @@ impl SaveJob {
     }
 }
 
+/// The usual reasons of a write that failed, WHY, in words that go on a sentence; none for another one.
+fn words_of(why: &eitri::safe::Why) -> Option<&'static str> {
+    use eitri::safe::Why;
+    use std::io::ErrorKind as E;
+    match why {
+        Why::Io(E::StorageFull | E::QuotaExceeded) => Some("the disk is full"),
+        Why::Io(E::PermissionDenied) => Some("you do not have the permission to write it"),
+        Why::Io(E::ReadOnlyFilesystem) => Some("the disk is read only"),
+        Why::OpenForWriting => Some("another program has it open to write"),
+        _ => None,
+    }
+}
+
 /// A save that did not come to its end.
 #[derive(Debug)]
 pub struct SaveFailed {
-    pub error: villa::Error,
+    pub error: Box<villa::Error>,
+    /// The reason in a few words, when it is a usual one.
+    pub why: Option<&'static str>,
     /// The text at the path as the safe write left it (none inside: no file); none when the write was not tried.
     pub found: Option<Option<[u8; 32]>>,
     /// The new text is at the path, and the write did not end.
@@ -290,7 +307,8 @@ pub struct SaveFailed {
 impl From<villa::Error> for SaveFailed {
     fn from(error: villa::Error) -> SaveFailed {
         SaveFailed {
-            error,
+            error: Box::new(error),
+            why: None,
             found: None,
             written: false,
         }
@@ -786,7 +804,9 @@ impl Document {
         let wrote = self.saving.take();
         self.transition(DocEvent::SaveFailed {
             kind: failed.error.kind(),
-            why: failed.error.message().to_owned(),
+            why: failed
+                .why
+                .map_or_else(|| failed.error.message().to_owned(), str::to_owned),
         })?;
         match failed.found {
             // the new text is at the path: the file holds it
@@ -930,7 +950,7 @@ impl Document {
             Ok(receipt) => self.saved(receipt)?,
             Err(failed) => {
                 self.save_failed(&failed)?;
-                return Err(failed.error);
+                return Err(*failed.error);
             }
         }
         // the file has the text: a journal that keeps more than it needs fails no save

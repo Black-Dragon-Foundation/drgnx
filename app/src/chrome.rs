@@ -1,5 +1,6 @@
-//! The chrome's documents: the window, its title row, tabs, breadcrumb, status bar, dock headers and the notices are Luau
-//! parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override (docs/guide/customising.md).
+//! The chrome's documents: the window, its title row, tabs, the strip over a text, breadcrumb, status bar, dock headers and
+//! the notices are Luau parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override
+//! (docs/guide/customising.md).
 //!
 //! Two Luau states hold them. The shipped parts run in a `Builtin` state, from the sources compiled into the binary. An
 //! override is the file `<config>/chrome/<part>.luau`; it runs in a `User` state, and a part it defines replaces the
@@ -24,16 +25,17 @@ use mynd::{Args, Documents, InstanceId, List, LpRect, Markup, Obj, Placement, Su
 use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
-use crate::models::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use crate::models::chrome::{Crumbs, DockHeader, StatusBar, Strip, TitleRow};
 use crate::models::notices::NoticeRow;
 use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 10] = [
+pub const PARTS: [(&str, &str); 11] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
+    ("strip", include_str!("../chrome/strip.luau")),
     ("breadcrumb", include_str!("../chrome/breadcrumb.luau")),
     ("status_bar", include_str!("../chrome/status_bar.luau")),
     ("dock_header", include_str!("../chrome/dock_header.luau")),
@@ -122,6 +124,7 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<TitleRow>();
     docs.expose::<StatusBar>();
     docs.expose::<Crumbs>();
+    docs.expose::<Strip>();
     docs.expose::<DockHeader>();
     docs.expose::<Tab>();
     docs.expose::<Group>();
@@ -365,7 +368,7 @@ impl ChromeDocs {
     pub fn probe(b: &saman::Blocking, app: &Engine, part: &str, path: &Path) -> Option<String> {
         if !matches!(
             part,
-            "title_row" | "status_bar" | "breadcrumb" | "dock_header"
+            "title_row" | "status_bar" | "strip" | "breadcrumb" | "dock_header"
         ) {
             return None;
         }
@@ -379,6 +382,7 @@ impl ChromeDocs {
         let said = match part {
             "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
             "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
+            "strip" => first_presentation::<Strip>(&mut e, &mut docs, &lua),
             "breadcrumb" => first_presentation::<Crumbs>(&mut e, &mut docs, &lua),
             _ => first_presentation::<DockHeader>(&mut e, &mut docs, &lua),
         };

@@ -247,8 +247,21 @@ fn a_change_on_other_lines_comes_in_and_my_undo_leaves_it() {
         is_dirty(&d);
         let at = |rows, lines| CameLines { rows, lines };
         assert_eq!(d.came_lines(), [at(2..4, 2), at(5..5, 1)]);
+        assert_eq!(d.came_count(), 3);
+        assert_eq!(d.came_some(1), [at(2..4, 2)]);
+        assert_eq!(d.came_at(0..2), [at(2..4, 2)], "it stands at the edge");
+        assert_eq!(d.came_at(0..1), []);
         assert!(!d.went_to(0));
         assert!(d.went_to(3), "the cursor came to the block");
+        assert_eq!(d.came_lines(), [at(5..5, 1)]);
+        // a later change of other lines keeps the marks that are there, and each block has its own
+        write(b, &path, "one\nTWO\nTHREE\n3b\nfour\n");
+        d = look(b, d, &path);
+        assert_eq!(d.came_lines(), [at(1..2, 1), at(5..5, 1)]);
+        assert!(d.went_to_char(6), "the line after the first");
+        write(b, &path, "one\ntwo\nTHREE\n3b\nfour\n");
+        d = look(b, d, &path);
+        assert!(d.went_to(1));
         assert_eq!(d.came_lines(), [at(5..5, 1)]);
         d = crash(b, &sb, d, &path);
         assert_eq!(text(&d), both);

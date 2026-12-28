@@ -258,6 +258,10 @@ impl BlockRef<'_> {
     pub fn ring_current(&mut self) -> &mut Self {
         self.mods(|m| m.ring_current = true)
     }
+    /// The block's surface where the theme has rings of that kind: there a tint is no colour.
+    pub fn fill_current(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill_current = Some(colour))
+    }
     /// The corner radius of the block's surface and ring: a metric token.
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {
         self.mods(|m| m.round = Some(radius))

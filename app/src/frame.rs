@@ -238,6 +238,10 @@ pub struct App {
     pub(crate) panes: crate::pane::Panes,
     /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
     pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// What the user was told of files that changed on disk (`app::strip`).
+    pub(crate) changed: crate::strip::Told,
+    /// The texts that the open list of kept texts shows (`app::kept`).
+    pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
     pub(crate) private: crate::private::Private,
     /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
@@ -471,6 +475,8 @@ impl App {
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
+            changed: Default::default(),
+            kept: Default::default(),
             private: Default::default(),
             paste: None,
             pastes: Default::default(),
@@ -731,6 +737,12 @@ impl App {
     /// How many saves are on the pool, their receipts not landed.
     pub fn saves_pending(&mut self) -> usize {
         self.docs.documents().saves_pending()
+    }
+
+    /// The state of the text DOC, for a test.
+    #[doc(hidden)]
+    pub fn state_of(&self, doc: skra::DocId) -> villa::Result<skjal::DocState> {
+        self.docs.docs().store().doc_state(doc)
     }
 
     /// Turns readable while an override of a chrome part changed on disk (none: nothing is watched).

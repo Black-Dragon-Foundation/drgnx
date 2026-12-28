@@ -134,6 +134,39 @@ impl State {
         self.rebase(doc)?;
         self.keep_tops(doc, &tops)
     }
+
+    /// [`State::take`] for a text that comes from the disk: a cursor of the user in lines that changed stays on its line and
+    /// at its column, with nothing selected.
+    fn take_disk(&mut self, doc: DocId, staged: skjal::StagedDisk) -> villa::Result<()> {
+        let me = self.me;
+        let buf = self.docs.get(doc)?.buffer();
+        let mut stay: Vec<(u64, Vec<(usize, usize)>)> = Vec::new();
+        for (n, v) in self.views.iter().filter(|(_, v)| v.doc == doc) {
+            let heads: Vec<usize> = v.cursors.get(me, buf)?.iter().map(|s| s.head).collect();
+            let moved = staged.moves(&heads).into_iter().enumerate();
+            let moved: Vec<_> = moved.filter_map(|(i, at)| Some((i, at?))).collect();
+            if !moved.is_empty() {
+                stay.push((*n, moved));
+            }
+        }
+        let tops = self.tops(doc)?;
+        self.docs.get_mut(doc)?.commit_disk(staged)?;
+        // before the rebase, which makes one of those that meet at the start of a block
+        let buf = self.docs.get(doc)?.buffer();
+        for (n, moved) in stay {
+            if let Some(v) = self.views.get_mut(&n) {
+                let mut sels = v.cursors.get(me, buf)?;
+                for (i, at) in moved {
+                    if let Some(s) = sels.get_mut(i) {
+                        *s = Sel::caret(at);
+                    }
+                }
+                v.cursors.set(me, buf, &sels);
+            }
+        }
+        self.rebase(doc)?;
+        self.keep_tops(doc, &tops)
+    }
 }
 
 /// The store's door to one document for [`skjal::edit_in`] and its like: the state is locked for each short step, never
@@ -154,7 +187,7 @@ impl skjal::Slot for Door<'_> {
     }
 
     fn commit_disk(&self, staged: skjal::StagedDisk) -> villa::Result<()> {
-        saman::lock(&self.store.shared.state).take(self.doc, |d| d.commit_disk(staged))
+        saman::lock(&self.store.shared.state).take_disk(self.doc, staged)
     }
 }
 
@@ -412,6 +445,11 @@ impl DocStore {
                 v.cursors.set(by, buf, sels);
                 let heads: Vec<usize> = sels.iter().map(|s| s.head).collect();
                 v.folds.open_at(buf, &heads)?;
+            }
+            if by == s.me
+                && let Some(main) = sels.first()
+            {
+                s.docs.get_mut(doc)?.went_to_char(main.head);
             }
         }
         self.shared.owner.transition(straumr::Delta::Docs {

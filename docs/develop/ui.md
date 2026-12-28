@@ -63,6 +63,7 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
+| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A button is never cut. A button with `.quiet()` has no surface, and `.cap(key)` puts a key cap in it |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
 (12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
@@ -77,7 +78,7 @@ theme's `faded` colour (on a selection, high contrast keeps the selection's ink)
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `unreadable`, `deleted`, `empty`,
-`loading`).
+`loading`), and those of a file that changed under its text (`app/src/scene/disk.rs`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
 below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card. `.mark_top`
 draws a line 2 px high on the upper edge of a block, 10 px in from each side.
@@ -629,7 +630,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   file's words and the maximise button are that window's. The file that a window shows is the one of the centre group
   worked in last, also with the focus in a dock; when that group has no tab, of its first group
   (`app::nav::shown_tab`); never a file of another window. Each centre group has a breadcrumb of its own active tab,
-  whatever has the focus (`Chrome::sync_crumbs`, by the group's id), so the text of two groups starts at one height; the
+  whatever has the focus (`Chrome::sync_groups`, by the group's id), and a strip over its text when the file changed, so the text of two groups starts at one height; the
   ring of a split is where the focus is. The
   selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
   Explorer are one list for the project, so a closed folder is marked for the file of any window.

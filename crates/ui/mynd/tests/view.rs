@@ -1390,6 +1390,58 @@ fn both_ends_of_a_selection_stand_at_the_edges_of_the_drawn_text() {
 }
 
 #[test]
+fn lines_from_the_disk_are_marked_until_the_main_cursor_comes_to_them() {
+    saman::entry(|b2| {
+        for theme in ["dark", "high-contrast"] {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "came.txt", &lines(100)));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+                ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+            });
+            docs.set_user_writer(ME);
+            let mine = Edit {
+                at: 0,
+                del: 0,
+                ins: "my ".into(),
+            };
+            docs.edit(b2, &mut e, v, ME, mine).expect("typing");
+            // two lines that touch, one that goes, and one below the view
+            let now = lines(100)
+                .replace("line 3\nline 4\n", "LINE 3\nLINE 4\n")
+                .replace("line 10\n", "")
+                .replace("line 80\n", "LINE 80\n");
+            let began = docs.text_doc(doc, |d| d.disk()).expect("the document");
+            let found = skjal::OnDisk::of(skjal::Found::of(now.as_bytes()));
+            docs.store().look(b2, doc, began, &found).expect("the look");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let block = view_block(&docs, i);
+            let lh = line_h(b2, &w) as f32;
+            let (came, marks) = docs.from_disk(block);
+            let places: Vec<(f32, f32)> = came.iter().map(|r| (r.y.0, r.h.0)).collect();
+            assert_eq!(places, [(3.0 * lh, 2.0 * lh), (10.0 * lh - 1.0, 2.0)]);
+            assert_eq!(came[0].w.0, 800.0, "the whole row");
+            assert_eq!(marks.len(), 3, "one for each block, also below the view");
+            // another writer's cursor is not the user
+            let at4 = line_start(&docs, doc, 4);
+            let there = [Sel {
+                anchor: at4,
+                head: at4,
+            }];
+            docs.set_cursors(&mut e, v, ALICE, &there)
+                .expect("a cursor");
+            assert_eq!(docs.text_doc(doc, |d| d.came_count()).ok(), Some(4));
+            docs.set_cursors(&mut e, v, ME, &there).expect("a cursor");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let (came, marks) = docs.from_disk(block);
+            assert_eq!((came.len(), marks.len()), (1, 2), "{theme}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn high_contrast_draws_selected_code_in_the_text_colour() {
     saman::entry(|b2| {
         let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");

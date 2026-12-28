@@ -134,6 +134,9 @@ pub(crate) struct Drawn {
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
+    /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
+    pub came: Vec<LpRect>,
+    pub came_marks: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -582,6 +585,11 @@ impl Documents {
             if let Some(view) = views.get_mut(&n) {
                 view.cursors.set(by, d.buffer(), sels);
             }
+            if by == *me
+                && let Some(main) = sels.first()
+            {
+                d.went_to_char(main.head);
+            }
             Ok::<(), villa::Error>(())
         })?;
         if by == self.user_writer()
@@ -670,6 +678,15 @@ impl Documents {
     pub fn cursor_marks(&self, b: BlockId) -> Vec<LpRect> {
         let drawn = self.text.drawn.get(&b);
         drawn.map(|d| d.marks.clone()).unwrap_or_default()
+    }
+
+    /// Where view block B drew the lines that came in from the disk in the last frame (a block of them, or the bar where
+    /// lines went away), and their marks on its scroll bar.
+    pub fn from_disk(&self, b: BlockId) -> (Vec<LpRect>, Vec<LpRect>) {
+        let drawn = self.text.drawn.get(&b);
+        drawn
+            .map(|d| (d.came.clone(), d.came_marks.clone()))
+            .unwrap_or_default()
     }
 
     /// How many edits the one writer wrote.

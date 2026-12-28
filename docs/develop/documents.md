@@ -31,12 +31,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
 - **An event is replayed only on the text it was made on.** The journal says what that is: a `Base` record holds the
-  content hash of the text the document opened and its file, written before its first event and by a restart that
-  replays nothing; after a save it is the hash of the `Saving` record. A file with another hash (another program changed it), or events with no such record, make the
-  document `Conflicted` (`OutsideChange`) with the file's text. Those events are set aside: a `Base` record of the file's
-  text follows them, no save point and no `retire` removes them, and what is typed next is replayed as usual. The
-  document stays `Conflicted` after each restart while the journal holds set-aside events. To take the hash, a load reads
-  every byte of the file once more on its own thread.
+  content hash of the text the document opened and its file, written before its first event, and the journal has the text
+  itself (`skra::Record::Text`). After a save it is the hash of the `Saving` record. When the file has another text now, the
+  events are replayed on the text of the journal, so the user's text shows, and then the document looks at the file ("The file
+  changed", below). Events with no such record are replayed on nothing: they stay in the journal, and no `retire` removes
+  them. To take the hash, a load reads every byte of the file once more on its own thread.
 - **The hub does not give a text it cannot know.** Its text of such a document holds, or would get, edits that were not
   made on the file. When the intake reads a journal that says so (a `Base` record that sets unsaved events aside, or one of
   another text than before it with an edit after it), it writes a quarantine row `diverged` first; from then on a read of
@@ -77,9 +76,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   ask). Nothing else writes a document's file.
 - **A save never replaces a text that the document did not read.** The document holds the hash of the text on the
   disk as it last read or wrote it (`None` for an untitled document, which must then meet no file). The safe write
-  refuses when the file holds another text or is gone: the save fails with the reason, the document becomes
-  `Conflicted` with `SaveFailed`, the notice says why, and the text stays in the editor and in its journal. A file
-  that already holds the bytes of the save counts as saved.
+  refuses when the file holds another text or is gone. Then the document looks at the file ("The file changed", below), and
+  the text stays in the editor and in its journal. The save does not run again by itself. A file that already holds the
+  bytes of the save counts as saved.
 - **The journal of a private file has its text only while something is not saved.** Private is a file that the user's
   deny list or git keeps out, or whose name is one of a secret. Only the hub knows that, so the editor asks it
   (`files/private`, `app/src/private.rs`) at each save, at each new connection, when a text is the file's again with no
@@ -171,22 +170,49 @@ lock). A constructor gives the first state; nothing else assigns it. An event th
 | State | Data | Moves on |
 |---|---|---|
 | `Opening` | the path | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
-| `Clean` | `v`: the last event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a gone file gives `Conflicted` |
-| `Dirty` | `since`: the first unsaved event | `BackToSaved` (an undo to the text of the file) gives `Clean`; `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
-| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile), `changed` (the content that the file was seen with) | `Saved` gives `Clean`, `Dirty` since `edited`, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
-| `Conflicted` | `why` (`OutsideChange` or `SaveFailed{kind}`), `since` | `Reloaded` gives `Clean`; `KeepMine` gives `Dirty`; `SaveStarted` retries a failed save, and is refused after a change from outside |
+| `Clean` | `v`: the last event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `Outside` of a file that is gone gives `Conflicted` |
+| `Dirty` | `since`: the first unsaved event | `BackToSaved` (an undo to the text of the file) and `Reloaded` give `Clean`; `TookIn` stays; `SaveStarted` gives `Saving`; `Outside` gives `Conflicted` |
+| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile), `changed` (what the file was seen with) | `Saved` gives `Clean`, `Dirty` since `edited`, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
+| `Conflicted` | `why` (`DiskChanged`, `Gone`, `BranchChanged`, `Unreadable` or `SaveFailed`), `since` | `Reloaded` gives `Clean`; `KeepMine` and `TookIn` give `Dirty`; `DiskSame` (the file has the known text again) ends a change from outside; `SaveStarted` retries a failed save, and is refused after a change from outside |
 | `ReadOnly` | `why` (`Mapped`, `Perm`, `Large`, `NotText`, `Elsewhere`) | refuses `Edited` and `SaveStarted` |
 | `Closed` | `why` (`User`, `OpenFailed`, `Deleted`) | ends: it takes no event |
 
 `Close` works from every state but `Closed`. Every edit path (`edit`, `stage` and `commit`, `apply_remote`) goes through
 the state, so an edit and its state change are one step. `Document::save_job` is the `SaveStarted` event; `saved` and
 `save_failed` end the save. The store publishes one version of `docs` for each change of state, so a view of the state
-(a tab's dot, the status line) follows the bus. A failed save posts one notice.
+(a tab's dot, the status line, the strip) follows the bus. The strip tells of a failed save ([text pane](text-pane.md)).
 
 **Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
-when nothing is unsaved. It gives `Conflicted` for typed text that is set aside (above). A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
-`Conflicted` with unsaved events is `Dirty`, and one with none is `Clean`. A property test (`doc_state_rules_hold_over_random_events_and_restarts`)
-runs random edits, saves, failures, outside changes, restarts and closes.
+when nothing is unsaved. Then the document looks at its file as at any other time, so a question that waited comes again. A
+choice "keep mine" is a record, so it is not asked again. A property test
+(`any_order_of_typing_saves_switches_and_crashes_loses_no_text`) runs random typing, saves, changes of the branch and crashes.
+
+## The file changed
+
+`Document::look` is the one decision for each source: a watch, a restart, a save that was refused, a new `HEAD`. It gets what
+the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads git's files, and no git runs).
+
+| The document | The file | What happens |
+|---|---|---|
+| any | the text that it knows | nothing; on another branch, only the branch is new |
+| nothing unsaved | another text | the text comes in as one step by the disk; undo and the cursors stay |
+| unsaved text | other lines changed | they come in as one step by the disk; an undo of the user leaves them |
+| unsaved text | the same lines changed, or lines that touch | the user chooses |
+| unsaved text | another branch, another text | the user chooses: no text goes from one branch into another |
+| unsaved text | gone, or no text any more | the user chooses |
+
+- **The work is off the lock.** A look that must compare gives a `Merge`, which holds the texts and no document. `Merge::run`
+  is for the thread that read the file. `take_in` takes the result only when the document is still the same, else the look
+  starts again.
+- **The step by the disk** is a `Disk` record in the journal before the text shows it, with only the changed parts. Its writer
+  is the disk, so no undo of the user takes it back.
+- **git writes the files first and `HEAD` last.** So a text that came in before `HEAD` changed can be of the new branch. Then
+  the document takes that step out again and looks once more (`Took::LookAgain`). **Limit:** a crash between the two writes of
+  git, after the text came in, leaves the lines of the other branch in the text with no question. No text of the user is lost.
+- **The choices.** `keep_mine_in` makes the other text the one that the next save may replace, and no other one.
+  `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the file's. A text that
+  was kept because of a branch comes back with that branch (`DocStore::give_back`) when the file is open and has nothing
+  unsaved.
 
 ## Undo
 

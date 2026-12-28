@@ -12,6 +12,10 @@
 //! edited is never replaced: the thread that read its file has it look at what the file has now ([`look_at`]), and its
 //! state says what came of it.
 
+mod compare;
+
+pub(crate) use compare::CompareRow;
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -82,6 +86,8 @@ const SHOWS_LAST: &str = "The editor shows the last text that it read.";
 const LOADING: u64 = 0;
 const READY: u64 = 1;
 const FAILED: u64 = 2;
+/// The compare view is in the place of the text.
+const COMPARE: u64 = 3;
 
 /// A file that a tab shows. The reading threads and the watches say what happened; [`App::take_read`] is what
 /// changes it.
@@ -149,6 +155,9 @@ struct Tab {
     /// The window that asked for the tab's file and the window's frame it was asked after: the place says nothing of
     /// the wait until a later frame was shown ([`App::say_tabs`]).
     quiet: Option<(u64, u64)>,
+    /// The compare view, while the tab shows one or waits for its rows; and the rows.
+    compare: Option<compare::Comparing>,
+    rows: compare::Rows,
 }
 
 /// What a thread read, or what a watch heard.
@@ -164,6 +173,8 @@ enum Read {
     },
     Changed(PathBuf),
     Grammars(Box<Grammars>),
+    /// A work off the UI thread ended: what the app does then ([`App::work_then`]).
+    Done(Box<dyn FnOnce(&mut App) + Send>),
 }
 
 /// The table.
@@ -183,8 +194,10 @@ pub(crate) struct Panes {
     parsers: Option<Arc<saman::Executor>>,
     /// What colours the views, once the grammars are loaded.
     highlighting: Option<mynd::Highlighting>,
-    /// The models of closed tabs, for the next ones.
-    spare: Vec<Obj<Source>>,
+    /// The models and the compare rows of closed tabs, for the next ones.
+    spare: Vec<(Obj<Source>, compare::Rows)>,
+    /// The number of the last compare view that was started.
+    compares: u64,
     /// Why files show no colour, as far as it was said: once for a session.
     told: mynd::Told,
     /// What drops the watches and documents of closed files ([`drop_on_a_thread`]; a test keeps them).
@@ -205,6 +218,7 @@ impl Panes {
             parsers: None,
             highlighting: None,
             spare: Vec::new(),
+            compares: 0,
             told: mynd::Told::default(),
             closer: Arc::new(drop_on_a_thread),
         }
@@ -649,13 +663,14 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({})),
 }
 
-/// The document of a tab's place: the view of its file; what it waits for while the file is read, with "Try again" and
-/// "Cancel" (the look's `opening.html`); else the kit's empty state with the reason.
+/// The document of a tab's place: the view of its file, or the compare view with ROWS; what it waits for while the file is
+/// read, with "Try again" and "Cancel" (the look's `opening.html`); else the kit's empty state with the reason.
 fn install(
     docs: &mut mynd::Documents,
     tab: u64,
     model: Obj<Source>,
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
+    rows: tafl::List<CompareRow>,
 ) {
     docs.register(&source_name(tab), move |ui, _| {
         let view = view.clone();
@@ -673,6 +688,25 @@ fn install(
                             .steady()
                             .width(mynd::Size::Fill(1.0))
                             .height(mynd::Size::Fill(1.0));
+                    }
+                    (COMPARE, _) => {
+                        ui.column(move |ui| {
+                            ui.list(rows, |ui, it| {
+                                ui.show(it);
+                            })
+                            .label("The lines that are different")
+                            .width(mynd::Size::Fill(1.0))
+                            .height(mynd::Size::Fill(1.0));
+                        })
+                        // 6 px above the first row (`typing.css`, `.dvw`): the place has 4 of them
+                        .pad(mynd::Pad {
+                            left: 0.0,
+                            top: 2.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .width(mynd::Size::Fill(1.0))
+                        .height(mynd::Size::Fill(1.0));
                     }
                     (LOADING, _) => waiting(ui, model),
                     (FAILED, _) => {
@@ -744,6 +778,39 @@ impl App {
             .map(|(id, _)| TabId(*id))
     }
 
+    /// The file of tab TAB; none for a tab of another kind, or one that no pane showed yet.
+    pub(crate) fn path_of_tab(&self, tab: TabId) -> Option<PathBuf> {
+        self.panes.tabs.get(&tab.0)?.path.clone()
+    }
+
+    /// The files of the table that have a text, each with its document.
+    pub(crate) fn open_texts(&self) -> Vec<(PathBuf, DocId)> {
+        let texts = self.panes.files.iter();
+        texts
+            .filter_map(|(path, f)| match f.shows {
+                Shows::Text(id) => Some((path.clone(), id)),
+                Shows::Nothing | Shows::Why(_) => None,
+            })
+            .collect()
+    }
+
+    /// WORK, named NAME, runs off the UI thread after every job sent before it, and THEN takes what it gave, in a later
+    /// turn of this thread.
+    pub(crate) fn work_then<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        work: impl FnOnce(&saman::Blocking) -> villa::Result<T> + Send + 'static,
+        then: impl FnOnce(&mut App, villa::Result<T>) + Send + 'static,
+    ) {
+        let (tx, post) = (self.panes.tx.clone(), self.post.clone());
+        self.io.run(name, move |b| {
+            let got = work(b);
+            let done = Read::Done(Box::new(move |app: &mut App| then(app, got)));
+            saman::delivered(tx.send(done), "what a work gave");
+            post.send(Msg::Pane);
+            Ok(())
+        });
+    }
     /// The first tab that shows PATH: window OS's own when it has one.
     fn tab_showing(&self, os: u64, path: &Path) -> villa::Result<TabId> {
         let shows = |t: &&Tab| t.path.as_deref() == Some(path);
@@ -1194,7 +1261,8 @@ impl App {
     /// are not, so their files stay; one with no text is read again.
     pub(crate) fn reset_panes(&mut self) {
         let old = std::mem::take(&mut self.panes.tabs);
-        self.panes.spare.extend(old.into_values().map(|t| t.model));
+        let left = old.into_values().map(|t| (t.model, t.rows));
+        self.panes.spare.extend(left);
         self.abandon_reads(|_| true);
         let (files, none): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.panes.files)
             .into_iter()
@@ -1257,7 +1325,7 @@ impl App {
             docs.close_view(v);
         }
         docs.unregister(&source_name(id));
-        self.panes.spare.push(t.model);
+        self.panes.spare.push((t.model, t.rows));
         self.abandon_reads(|r| r.tab == Some(id));
         self.release(t.path);
     }
@@ -1318,6 +1386,50 @@ impl App {
         (self.panes.closer)(Box::new((file.watches, doc, closed)));
     }
 
+    /// The file PATH, whose text the user let go, is read as one that no tab showed before: it has no text that can be
+    /// edited.
+    pub(crate) fn read_new(&mut self, path: &Path) {
+        let tabs = self.tabs_of_file(path);
+        let Some(file) = self.panes.files.get_mut(path) else {
+            return;
+        };
+        let old = std::mem::replace(&mut file.shows, Shows::Nothing);
+        (file.gone, file.again, file.not_before) = (false, false, None);
+        for read in file.reads.drain(..) {
+            read.stop.cancel();
+            self.asks.abandon(read.look);
+        }
+        for tab in &tabs {
+            let Some((model, view)) = self.panes.tabs.get(tab).map(|t| (t.model, t.view.clone()))
+            else {
+                continue;
+            };
+            if let Some(v) = view.take() {
+                self.docs.documents().close_view(v);
+            }
+            self.clear_place(model);
+        }
+        if let Shows::Text(doc) = old {
+            let doc = self.docs.documents().close_text(doc);
+            (self.panes.closer)(Box::new(doc));
+        }
+        if tabs.is_empty() {
+            self.release(Some(path.to_path_buf()));
+        }
+        for tab in tabs {
+            self.start_read(path.to_path_buf(), Some(tab));
+            self.show_tab(tab);
+        }
+        self.say_held();
+    }
+
+    /// The file PATH is read again at once: the user asks.
+    pub(crate) fn look_again(&mut self, path: PathBuf) {
+        if let Some(file) = self.panes.files.get_mut(&path) {
+            file.not_before = None;
+        }
+        self.file_changed(path);
+    }
     /// Files above BYTES are mapped and show their start first: for a test, which has no file of 64 MB.
     #[doc(hidden)]
     pub fn set_mapped_above(&mut self, bytes: u64) {
@@ -1356,6 +1468,7 @@ impl App {
             Some(t) if t.path != path => {
                 t.os = os;
                 let old = std::mem::replace(&mut t.path, path.clone());
+                t.compare = None;
                 let (model, view) = (t.model, t.view.take());
                 if let Some(v) = view {
                     self.docs.documents().close_view(v);
@@ -1367,27 +1480,32 @@ impl App {
             }
             Some(t) => t.os = os,
             None => {
-                let model = match self.panes.spare.pop() {
-                    Some(m) => {
+                let (model, rows) = match self.panes.spare.pop() {
+                    Some((m, rows)) => {
                         self.clear_place(m);
-                        m
+                        (m, rows)
                     }
-                    None => self.engine.write(Origin::Model, |w| {
-                        w.insert(Source {
-                            status: LOADING,
-                            round: 0,
-                            sentence: String::new(),
-                        })
-                    }),
+                    None => {
+                        let model = self.engine.write(Origin::Model, |w| {
+                            w.insert(Source {
+                                status: LOADING,
+                                round: 0,
+                                sentence: String::new(),
+                            })
+                        });
+                        (model, compare::Rows::new(&mut self.engine))
+                    }
                 };
                 let view = Rc::new(Cell::new(None));
-                install(self.docs.documents(), id, model, view.clone());
+                install(self.docs.documents(), id, model, view.clone(), rows.list);
                 let tab = Tab {
                     path: path.clone(),
                     model,
                     view,
                     os,
                     quiet: None,
+                    compare: None,
+                    rows,
                 };
                 self.panes.tabs.insert(id, tab);
             }
@@ -1691,6 +1809,7 @@ impl App {
             return;
         };
         let (model, view) = (t.model, t.view.clone());
+        let compares = t.compare.as_ref().is_some_and(|c| c.shown);
         let file = t.path.as_ref().map(|p| self.panes.files.get(p));
         let (status, sentence) = match file {
             None => (FAILED, NOT_A_FILE.to_owned()),
@@ -1751,6 +1870,7 @@ impl App {
                 (READY, String::new())
             }
         };
+        let status = if compares { COMPARE } else { status };
         self.engine.write(Origin::Model, |w| {
             model.update(w, |s| {
                 if s.status != status || s.sentence != sentence {
@@ -1772,7 +1892,7 @@ impl App {
     }
 
     /// The text ID of the file PATH knows what its file has: the tab and the notices say what the state says.
-    fn looked(&mut self, path: &Path, id: DocId) {
+    pub(crate) fn looked(&mut self, path: &Path, id: DocId) {
         let Ok(state) = self.docs.docs().store().doc_state(id) else {
             return;
         };
@@ -2074,6 +2194,7 @@ impl App {
                     watches,
                 } => self.take_file(path, ticket, got, head, watches),
                 Read::Changed(path) => self.file_changed(path),
+                Read::Done(then) => then(self),
             }
         }
         // a read that answered abandoned the others, which may have waited for a place

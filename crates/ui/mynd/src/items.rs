@@ -256,7 +256,8 @@ impl Emit<'_> {
                 rect: r.intersect(&clip),
             });
         }
-        if let Some(fill) = n.mods.fill.filter(|_| own) {
+        let strong = n.mods.fill_current.filter(|_| t.current_rings());
+        if let Some(fill) = strong.or(n.mods.fill).filter(|_| own) {
             let (rect, radius) = shape;
             let fill = t.colour(fill).to_argb();
             self.push(match n.mods.gradient {

@@ -1720,16 +1720,15 @@ pub(crate) fn until_app(
 ) {
     let begun = stund::Instant::now();
     while !done(app) {
+        let limit = std::time::Duration::from_secs(10);
+        let woke = begun.elapsed() < limit && rt.drive(stund::timeout(limit, woken(app))).is_ok();
         assert!(
-            begun.elapsed() < std::time::Duration::from_secs(10),
-            "the change never showed: {}",
-            app.window_text(1)
+            woke,
+            "the change never showed: {}\nrows {:?}\nnotices {:?}",
+            app.window_text(1),
+            app.window_rows(1).iter().take(20).collect::<Vec<_>>(),
+            notices(app)
         );
-        rt.drive(stund::timeout(
-            std::time::Duration::from_secs(10),
-            woken(app),
-        ))
-        .expect("no wake came");
         let (changed, _) = app.poll_hub_told(b).unwrap();
         if changed != Changed::Nothing {
             assert!(

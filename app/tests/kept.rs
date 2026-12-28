@@ -77,7 +77,8 @@ run!(
         keys(&mut app, b, &["ctrl+s"]);
         saves_end(b, &rt, &mut app);
         eitri::fs::set_permissions(b, folder, mode(0o700)).unwrap();
-        assert_eq!(titled(&app, NOT_SAVED).len(), 1, "{:?}", notices(&app));
+        assert!(app.window_text(1).contains("is not saved:"));
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
         assert_eq!(on_disk(b, &file), "one");
         assert_eq!(app.window_rows(1), ["my one"]);
         assert_eq!(app.unsaved_tabs(), ["long.txt"]);
@@ -249,7 +250,8 @@ run!(
         common::turn_only(&mut app, b);
         assert!(closed().is_empty(), "the user must see why");
         assert!(titled(&app, CLOSES).is_empty());
-        assert_eq!(titled(&app, NOT_SAVED).len(), 1);
+        common::draw(&mut app, b, 1);
+        assert!(app.window_text(1).contains("is not saved:"));
     }
 );
 
@@ -305,10 +307,13 @@ fn a_restart_with_another_text_in_the_file_has_the_text_and_no_save_goes_over_it
         common::configure(&mut app, 1, (1440, 900));
         app.open_now(b, file.parent().unwrap()).unwrap();
         rows_are(b, &rt, &mut app, &["my one"]);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("See both")
+        });
         let view = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(view, 0));
         keys(&mut app, b, &["ctrl+s"]);
-        until_app(b, &rt, &mut app, |app| !titled(app, NOT_SAVED).is_empty());
+        assert_eq!(app.saves_pending(), 0);
         assert_eq!(on_disk(b, &file), "theirs");
         assert_eq!(app.window_rows(1), ["my one"]);
         drop((stub, app, rt));

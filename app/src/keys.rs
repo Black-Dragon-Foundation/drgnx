@@ -317,6 +317,12 @@ impl App {
         !session.pending().is_empty()
     }
 
+    /// EV is the one key of `edit.copy`, as it is over the text of a file.
+    fn copies(&self, ev: KeyEvent) -> bool {
+        let cx = KeyContext::new().with_flag("fileView", true);
+        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        matches!(at, Resolution::Command(id) if id == "edit.copy")
+    }
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
@@ -337,9 +343,13 @@ impl App {
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
-            if self.explorer_end_filter(os) {
+            if self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
+        }
+        // the list of kept texts: the key of a copy takes the selected one
+        if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
+            return self.copy_kept(os);
         }
         // 3. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
         // the focus, as there is nothing to indent
@@ -532,6 +542,10 @@ impl App {
             }
             "file.save" => self.save_command(os),
             "file.open-unsaved" => self.open_unsaved(os),
+            "file.open-changed" => self.open_changed(os),
+            "file.show-kept" => self.show_kept(os),
+            "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
+            | "file.close-changed" | "file.look-again" => self.strip_command(os, id, None),
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");

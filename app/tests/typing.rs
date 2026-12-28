@@ -480,24 +480,18 @@ fn a_file_that_is_no_text_of_the_editor_refuses_typing_with_one_notice() {
 }
 
 run!(
-    a_change_of_the_disk_beside_unsaved_text_keeps_mine_and_no_save_goes_over_it,
+    the_end_of_a_save_wakes_an_editor_that_started_as_the_program_does,
     "one",
     |b, rt, app, file| {
+        // the start makes the documents a second time: the wake of a save and the user's writer are in them too
         common::type_keys(&mut app, b, 1, "my ");
-        assert_eq!(app.window_rows(1), ["my one"]);
-        eitri::fs::write(b, &file, "theirs\n").unwrap();
-        until_app(b, &rt, &mut app, |app| {
-            !titled(app, "The file changed on disk").is_empty()
-        });
-        assert_eq!(app.window_rows(1), ["my one"]);
         keys(&mut app, b, &["ctrl+s"]);
-        until_app(b, &rt, &mut app, |app| {
-            !titled(app, "The file was not saved.").is_empty()
-        });
-        assert_eq!(on_disk(b, &file), "theirs\n");
-        // and typing goes on
-        common::type_keys(&mut app, b, 1, "s");
-        assert_eq!(app.window_rows(1), ["my sone"]);
+        assert_eq!(app.saves_pending(), 1);
+        until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
+        assert_eq!(on_disk(b, &file), "my one");
+        assert!(app.unsaved_tabs().is_empty());
+        keys(&mut app, b, &["ctrl+z"]);
+        assert_eq!(app.window_rows(1), ["one"], "the user's own step");
     }
 );
 

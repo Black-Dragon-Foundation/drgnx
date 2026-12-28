@@ -35,6 +35,8 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
     }
     if let Some(scene) = super::many::scene(name) {
         super::many::state(b, app, scene)?;
+    } else if let Some(scene) = super::disk::scene(name) {
+        super::disk::state(b, app, scene)?;
     } else if let Some(scene) = typing(name) {
         typed(b, app, scene)?;
     } else if name.starts_with("file") || name.starts_with("goto-line") {
@@ -451,7 +453,7 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
                 item("main.rs", false, "modified"),
             ],
         ),
-        "cursors" | "folds" => (
+        "cursors" | "folds" | "disk" => (
             "modified",
             vec![
                 item(companion, false, ""),
@@ -549,7 +551,9 @@ fn explorer(app: &mut App, name: &str) {
                 .collect(),
         ),
     ];
-    let made = super::many::scene(name).or_else(|| typing(name));
+    let made = super::many::scene(name)
+        .or_else(|| super::disk::scene(name).map(|_| "disk"))
+        .or_else(|| typing(name));
     let folders = made.map_or(folders, typing_folders);
     if let Some(x) = app.explorer.as_mut() {
         if empty {

@@ -93,6 +93,16 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.pasting end, { style = "small" })
       end)
     end)
+    -- what happened to the file on the disk. The words are a button when they are of files that do not show
+    ui.when(function() return s.changed ~= "" end, function(ui)
+      ui.switch(function() return s.changed_opens and "opens" or "" end, function(ui, key)
+        local opts = { drop = 13, role = "status" }
+        if key == "opens" then opts = { drop = 13, press = "file.open-changed" } end
+        seg(ui, opts, function(ui)
+          ui.text(function() return s.changed end, { style = "small" })
+        end)
+      end)
+    end)
     ui.when(function() return s.unsaved ~= "" end, function(ui)
       seg(ui, { drop = 0 }, function(ui)
         ui.text(function() return s.unsaved end, { style = "small" })

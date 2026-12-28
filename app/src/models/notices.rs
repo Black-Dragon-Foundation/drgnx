@@ -31,20 +31,30 @@ tafl::model! {
         /// The words of its button, and the command of it; both empty when it has none.
         pub action_label: String,
         pub action: String,
+        /// The words of a second button that only takes the notice away (empty: it has none).
+        pub later: String,
     }
 }
 
 /// The commands that a notice's button runs in the window that shows it. A notice of the hub can name others: those have
 /// no button here.
-const BUTTONS: [&str; 2] = ["file.open-unsaved", "window.close"];
+const BUTTONS: [&str; 4] = [
+    "file.open-unsaved",
+    "file.open-changed",
+    "file.show-kept",
+    "window.close",
+];
+/// The command of the second button.
+const LATER: [&str; 1] = ["notices.dismiss"];
 
 fn row_of(e: &Entry) -> NoticeRow {
-    let button = e
-        .notice
-        .actions
-        .iter()
-        .find(|a| BUTTONS.contains(&a.id.as_str()) && !a.label.is_empty());
-    let words = |f: fn(&tidindi::Action) -> &String| button.map(f).cloned().unwrap_or_default();
+    let of = |ids: &[&str], f: fn(&tidindi::Action) -> &String| {
+        let mut all = e.notice.actions.iter();
+        all.find(|a| ids.contains(&a.id.as_str()) && !a.label.is_empty())
+            .map(f)
+            .cloned()
+            .unwrap_or_default()
+    };
     NoticeRow {
         id: e.id.0,
         level: e.notice.level.name().to_owned(),
@@ -54,8 +64,9 @@ fn row_of(e: &Entry) -> NoticeRow {
         count: e.count,
         line: e.line(),
         command: e.notice.command.clone(),
-        action_label: words(|a| &a.label),
-        action: words(|a| &a.id),
+        action_label: of(&BUTTONS, |a| &a.label),
+        action: of(&BUTTONS, |a| &a.id),
+        later: of(&LATER, |a| &a.label),
     }
 }
 
