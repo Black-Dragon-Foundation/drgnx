@@ -6128,9 +6128,31 @@ placement is what it was; with no history it is the static rule's.
 
 **The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
 a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
-and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
+and the facts from its result. The queue keeps none of the rows in memory. `Frame::Started` makes the
 row, the result fills it (a late one too), and every other end closes it: `Queue::apply` and the job's own end in
 the store (`Effect::Ended`), which comes also when the runner of a stopped job says nothing.
+
+**The disk limit** (`queue::disk_limit`). The hub offers a disk job to a runner only while fewer disk jobs run there than
+the number that the runner's disk takes well (`forseti::disk_learn::learned`). A light job passes. The number is never under
+3, so a machine with no disk job always takes one; a machine with no facts has 3. A job that was started past its soft holds
+is held by no limit. A runner job on this machine is under the limit of the runner `local`; a job that the hub starts in
+place has no row and no limit.
+
+- **One owner, one writer.** The number is a function of `jobs.db`: the rows of the last two days and the times that a disk
+  job waited for a place (the `meta` key `disk_waited`, which the queue writes when the set of machines with such a job
+  changes). The store's writer computes it after each result and each end of a job, and once after a restart, and publishes
+  it to the queue. The next ack then places again (no timer). There is no stored copy of the number, so it cannot be stale
+  or lost. Until the first computation after a start, each machine has 3.
+- **Why a job waits.** `WaitReason::DiskLimit { running, limit }`: `jobs why` and the machine's line say it. It has no time
+  box of its own, because the end of a job frees it.
+- **The minutes come with the result**, so a minute teaches only when the runs beside it have ended. The number follows
+  with this delay.
+- **No second check on the runner.** Each job on a runner starts from the hub's offer, so the runner admits what it is
+  offered.
+- **The switch.** `jobs.sizing.control.<dedicated|away|present>.disk-limit = false`, or the same under a machine's own
+  `control`. The recording goes on, and `jobs disk` says that the limit does not act.
+
+Tests: `queue::tests::disk_limit`.
 
 - **A lost `started`.** The next hello that names the attempt makes the row, or its result does. `late` marks it: the hub
   judged later than the start whether it is a disk job. The result's `launched_at` says the true start.
