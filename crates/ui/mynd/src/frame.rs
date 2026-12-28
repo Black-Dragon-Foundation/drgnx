@@ -98,8 +98,12 @@ impl Documents {
             let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
             p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);
-            if windows.is_empty() || pass + 1 == MAX_PASSES {
+            let rooms = std::mem::take(&mut p.rooms);
+            if (windows.is_empty() && rooms.is_empty()) || pass + 1 == MAX_PASSES {
                 break;
+            }
+            for (b, now) in rooms {
+                self.set_room(e, b, now);
             }
             for (b, first, count) in windows {
                 self.set_window(e, b, first, count);

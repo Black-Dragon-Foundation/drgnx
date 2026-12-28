@@ -750,6 +750,39 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
     .unwrap();
 }
 
+// Proves: the text of a part of a file has the file's numbers, and no cursor and no strong number while its view has not
+// the focus.
+#[test]
+fn a_part_of_a_file_has_the_numbers_of_the_file() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd"));
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v)
+                .line_numbers_from(99_998)
+                .read_only()
+                .width(Lp(800.0))
+                .height(Lp(600.0));
+        });
+        let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (fg, subtle) = (
+            w.theme.colour(mot::Token::Fg).to_argb(),
+            w.theme.colour(mot::Token::Subtle).to_argb(),
+        );
+        let wide =
+            |ink: u32| -> Vec<i32> { runs.iter().filter(|r| r.0 == ink).map(|r| r.2).collect() };
+        let (numbers, text) = (wide(subtle), wide(fg));
+        assert_eq!((numbers.len(), text.len()), (2, 2), "{runs:?}");
+        // a number of five digits, and a text of two characters
+        assert!(numbers.iter().all(|w| *w * 2 > text[0] * 4), "{runs:?}");
+        let at_text = runs.iter().find(|r| r.0 == fg).map(|r| r.1);
+        assert!(at_text > Some(53), "the gutter did not grow: {runs:?}");
+    })
+    .unwrap();
+}
+
 /// One turn of the current runtime: a task that waits runs before this returns.
 pub(crate) async fn a_turn() {
     let mut turned = false;

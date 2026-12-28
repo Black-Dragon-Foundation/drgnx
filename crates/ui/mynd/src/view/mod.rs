@@ -225,12 +225,33 @@ pub(crate) enum Source {
 /// A decoration set as the block holds it: its kind and its ranges, read from the set's items.
 pub(crate) type DecoSet = (Deco, Formula<Vec<deco::Range>>);
 
+/// What stands left of a view's text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gutter {
+    None,
+    /// The number of each line, from 1.
+    File,
+    /// The numbers from `first` on, of a text that was taken out of a file.
+    Part {
+        first: usize,
+    },
+}
+
+impl Gutter {
+    /// The number of the first line.
+    fn first(self) -> usize {
+        match self {
+            Gutter::Part { first } => first,
+            Gutter::None | Gutter::File => 1,
+        }
+    }
+}
+
 /// A view block's own data.
 pub(crate) struct ViewKind {
     pub src: Source,
     pub read_only: bool,
-    /// A gutter with each line's number stands left of the text.
-    pub numbers: bool,
+    pub gutter: Gutter,
     pub decos: Vec<DecoSet>,
     /// Whether the view has its window's focus (the frame writes it).
     pub focus: State<bool>,
@@ -286,7 +307,16 @@ impl ViewBlock<'_> {
     /// A gutter with each line's number stands left of the text.
     pub fn line_numbers(mut self) -> Self {
         if let Some(v) = self.kind() {
-            v.numbers = true;
+            v.gutter = Gutter::File;
+        }
+        self
+    }
+
+    /// The text is a part of a file, whose first line has the number FIRST there: the gutter of [`Self::line_numbers`]
+    /// with the file's numbers. Its cursor shows only while the view has the focus, because nothing is typed there.
+    pub fn line_numbers_from(mut self, first: usize) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::Part { first };
         }
         self
     }
@@ -729,7 +759,7 @@ impl<'a> Ui<'a> {
             Kind::View(ViewKind {
                 src,
                 read_only: false,
-                numbers: false,
+                gutter: Gutter::None,
                 decos: Vec::new(),
                 focus,
                 blink,

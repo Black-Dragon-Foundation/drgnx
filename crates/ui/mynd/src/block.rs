@@ -322,6 +322,15 @@ pub(crate) struct Mods {
     pub keycap: Option<String>,
     /// A list whose typed letters go to the field of its group.
     pub letters_to_field: bool,
+    /// The column says how much room it has ([`crate::Ui::room`]).
+    pub room: Option<Rc<RoomSteps>>,
+}
+
+/// The steps of a [`crate::Ui::room`], and how many of each the column has reached.
+pub(crate) struct RoomSteps {
+    pub widths: Vec<f32>,
+    pub heights: Vec<f32>,
+    pub now: State<(usize, usize)>,
 }
 
 /// One block.

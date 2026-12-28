@@ -143,6 +143,8 @@ pub(crate) struct Pass<'a> {
     content: HashMap<BlockId, String>,
     /// The lists whose rows in view moved: (the list, its first row, how many).
     pub windows: Vec<(BlockId, usize, usize)>,
+    /// The columns whose room is another one now ([`crate::Ui::room`]).
+    pub rooms: Vec<(BlockId, (usize, usize))>,
 }
 
 impl<'a> Pass<'a> {
@@ -165,6 +167,7 @@ impl<'a> Pass<'a> {
             descend: HashSet::new(),
             content: HashMap::new(),
             windows: Vec::new(),
+            rooms: Vec::new(),
         }
     }
 
@@ -425,6 +428,20 @@ impl<'a> Pass<'a> {
             Kind::Each { windowed: true, .. } => self.list(b2, b, c),
             _ => self.column(b2, b, c),
         };
+        if let Some(room) = &n.mods.room {
+            // a side that is not given is only measured: it says nothing about the place
+            let was = self.e.peek(room.now);
+            let reached = |steps: &[f32], given: Option<f32>, was: usize| {
+                given.map_or(was, |g| steps.iter().filter(|s| **s <= g).count())
+            };
+            let now = (
+                reached(&room.widths, c.w, was.0),
+                reached(&room.heights, c.h, was.1),
+            );
+            if now != was {
+                self.rooms.push((b, now));
+            }
+        }
         let size = out.size;
         self.relayout.remove(&b);
         self.lay.cache.insert(

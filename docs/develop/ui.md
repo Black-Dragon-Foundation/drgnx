@@ -41,6 +41,11 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   builds the rows in view and one screen of overscan above and below (`Documents::set_window`, which the layout
   writes). Each item has its own slab, and its key path names the object, so an item keeps its blocks while its object
   stays in the rows.
+- `room(widths, heights, f)` is a column that can hold other blocks in a narrow or a low place. F gets a state: how many
+  of the widths and of the heights the column has reached. The layout writes it before the frame is drawn, as it writes a
+  list's window. A field or a list outside the `when` that reads the state stays the same block at each size.
+- `view(v).line_numbers()` is the gutter of a file. `line_numbers_from(n)` is the gutter of a text that was taken out of
+  a file: its first line has the number N, and its cursor shows only while the view has the focus.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
 ## The kit

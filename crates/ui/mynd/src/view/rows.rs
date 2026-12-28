@@ -28,7 +28,7 @@ use super::deco::Range;
 use super::many::cursors_word;
 use super::nav;
 use super::preview;
-use super::{Deco, Drawn, Pane, Seen, Source, Texts};
+use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
@@ -275,7 +275,7 @@ impl Emit<'_> {
         let Kind::View(vk) = &n.kind else {
             return Ok(());
         };
-        let (name, src, numbers) = (n.key, vk.src, vk.numbers);
+        let (name, src, gutter) = (n.key, vk.src, vk.gutter);
         let empty = ViewIn::default();
         let views = self.views;
         let vin = views.get(&b).unwrap_or(&empty);
@@ -290,7 +290,7 @@ impl Emit<'_> {
         let drawn = match src {
             Source::View(v) => {
                 let at = Placed { r, clip };
-                self.view_rows(b2, (name, numbers), v.key(), at, vin, float)?
+                self.view_rows(b2, (name, gutter), v.key(), at, vin, float)?
             }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
@@ -511,7 +511,7 @@ impl Emit<'_> {
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
-        (name, numbers): (BlockName, bool),
+        (name, gutter_of): (BlockName, Gutter),
         pane: tafl::Key,
         Placed { r, clip }: Placed,
         vin: &ViewIn,
@@ -539,6 +539,7 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
+        let numbers = gutter_of != Gutter::None;
         // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
         let folds = numbers && !view.folds.ranges(buf)?.is_empty();
         let (number_gap, number_least, chevrons) = if folds {
@@ -547,7 +548,8 @@ impl Emit<'_> {
             (NUMBER_GAP, NUMBER_WIDTH, 0.0)
         };
         let gutter = if numbers {
-            let digits = buf.lines().to_string().len() as f32;
+            let last = buf.lines() + gutter_of.first() - 1;
+            let digits = last.to_string().len() as f32;
             let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
             let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
             (before + number.max(Lp(number_least).to_px(s).0)).min(r.w)
@@ -735,7 +737,11 @@ impl Emit<'_> {
         }
         // the line of the user's main caret has a surface, across the gutter too
         let current = caret
-            .filter(|_| numbers)
+            .filter(|_| match gutter_of {
+                Gutter::None => false,
+                Gutter::File => true,
+                Gutter::Part { .. } => vin.focused,
+            })
             .map(|head| map.to_display(buf, head).row)
             .filter(|row| shown(*row));
         let at_left = view.scroll.left_col;
@@ -988,7 +994,11 @@ impl Emit<'_> {
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
         let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
         // they blink together; in a file without the focus they stay, so that its place is seen
-        let lit = if vin.focused { vin.blink } else { numbers };
+        let lit = if vin.focused {
+            vin.blink
+        } else {
+            gutter_of == Gutter::File
+        };
         for (w, head) in &carets {
             if *w == me && map.row_of_char(buf, *head).is_none() {
                 // the mark of the fold says that it is there
@@ -1076,7 +1086,7 @@ impl Emit<'_> {
             let number = match &through {
                 _ if !numbers || map.row_of_line(line.buffer_line) != line.row => None,
                 Some(t) => t.number(text, line.buffer_line),
-                None => Some(line.buffer_line + 1),
+                None => Some(line.buffer_line + gutter_of.first()),
             };
             let number = number.map(|n| n.to_string());
             texts.push((line, row_r, number));

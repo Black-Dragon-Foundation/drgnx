@@ -495,6 +495,26 @@ impl<'a> Ui<'a> {
         self.track(Kind::Track(Axis::Column), f)
     }
 
+    /// A column whose blocks can be other ones in a narrow or a low place: F gets a state with how many of WIDTHS and of
+    /// HEIGHTS (logical px) the column has reached. The layout writes it before the frame is drawn, so no frame shows the
+    /// blocks of another size.
+    pub fn room(
+        &mut self,
+        widths: &[f32],
+        heights: &[f32],
+        f: impl FnOnce(&mut Ui, State<(usize, usize)>),
+    ) -> BlockRef<'_> {
+        let now = self.e.state(self.slab, (widths.len(), heights.len()));
+        let steps = crate::block::RoomSteps {
+            widths: widths.to_vec(),
+            heights: heights.to_vec(),
+            now,
+        };
+        let mut b = self.column(|ui| f(ui, now));
+        b.mods(|m| m.room = Some(Rc::new(steps)));
+        b
+    }
+
     pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Card(level), f)
     }
