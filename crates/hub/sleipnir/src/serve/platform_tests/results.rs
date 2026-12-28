@@ -499,6 +499,7 @@ fn the_parts_that_a_running_job_reads_are_held_after_a_join() {
         let mut reg = Register::open(b, &c.root()).unwrap();
         reg.set_policy(b, &policy).unwrap();
         drop(reg);
+        c.out.take();
         assert!(c.s.results_kept() == Next::Go);
         // where nothing stacks, each job works in a copy and reads no other part
         if !crate::sync::share::probe(b, &c.root()).facts.overlay {
@@ -511,20 +512,23 @@ fn the_parts_that_a_running_job_reads_are_held_after_a_join() {
         assert_eq!(parts.len(), 1, "joined while the job runs: {parts:?}");
         let held = |c: &Case<'_>| c.s.live_held().contains(old);
         assert!(held(&c), "{:?}", c.s.live_held());
-        c.out.take();
-        assert!(c.s.disk_report() == Next::Go);
+        // no job ended here: the join itself is the event that reads the sizes and tells the hub
         let frames = c.out.take();
-        let report = frames.iter().find_map(|f| match f {
+        let report = frames.iter().rev().find_map(|f| match f {
             Frame::Disk(r) => Some(r),
             _ => None,
         });
-        let states = &report.expect("a report").states;
-        assert_eq!(states[old].reason(), "held by a job that runs or waits");
+        let report = report.expect("a report of the join");
+        assert_eq!(
+            report.states[old].reason(),
+            "held by a job that runs or waits"
+        );
         c.end("t1", "Pass", "");
         assert!(!held(&c), "{:?}", c.s.live_held());
     })
     .unwrap();
 }
+
 /// The loop's events by hand (a pump and an owed look before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(
